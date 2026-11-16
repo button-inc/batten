@@ -74,8 +74,8 @@ use crate::config_model::PerfExempt;
 #[cfg(test)]
 use crate::config_model::PerfLatency;
 use crate::config_model::SCHEMA_PATH;
-pub use crate::config_model::Shared;
 use crate::config_model::SUPPORTED_VERSION;
+pub use crate::config_model::Shared;
 use crate::config_model::Strictness;
 use crate::config_model::Unit;
 use crate::config_model::Unresolvable;
@@ -3873,7 +3873,7 @@ pub const DEFAULTS_NOTE: &str =
 #[must_use]
 pub fn defaults() -> Config {
     Config {
-        rules: default_rules(),
+        rules: default_rules().into(),
         ..Config::declaring_nothing()
     }
 }
