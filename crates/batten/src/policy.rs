@@ -1232,7 +1232,7 @@ pub fn load_from(
                     *text = without_test_rules(text);
                 }
             }
-            let bundle = compile_for(root, &rule.id, &sources, data, checks)?;
+            let bundle = compile_for(root, &rule.id, &sources, data, (checks, Origin::Shipped))?;
             let declared = bundle.declared.clone();
             check_predicate_severity(rule, &declared, source_key)?;
             // A PRESET IS A MODULE TOO, and this branch's `continue` skipped the
@@ -1267,7 +1267,7 @@ pub fn load_from(
         // one engine from N sources, which is the whole of CLOUD-837. The hot
         // path reads it from the bytecode cache when nothing it is a function
         // of has changed (CLOUD-2236).
-        let bundle = compile_for(root, &rule.id, &sources, data, checks)?;
+        let bundle = compile_for(root, &rule.id, &sources, data, (checks, Origin::Tree))?;
         let declared = bundle.declared.clone();
 
         // The pointer a bundle-level fault is reported against.
@@ -1437,7 +1437,7 @@ fn compile_for(
     id: &str,
     sources: &[(String, String)],
     (pattern_data, pattern_text): (&serde_json::Value, &PatternText),
-    checks: ModuleChecks,
+    (checks, origin): (ModuleChecks, Origin),
 ) -> Result<Bundle> {
     let (text, digest) = pattern_text.get_or_init(|| {
         let text = pattern_data.to_string();
@@ -1445,7 +1445,7 @@ fn compile_for(
         (text, digest)
     });
     if checks == ModuleChecks::SkipOnHotPath {
-        compile_cached(root, id, sources, pattern_data, (text, digest))
+        compile_cached(root, id, sources, pattern_data, (text, digest), origin)
     } else {
         // EVERY LOAD DECIDES ON BYTECODE (#1276). A surface that reports
         // config faults still compiles from source, because its checks read
@@ -1457,7 +1457,7 @@ fn compile_for(
         let bundle = compile(id, sources, pattern_data)?;
         Ok(with_bytecode(
             root,
-            (id, sources),
+            (id, sources, origin),
             (pattern_data, text, digest),
             bundle,
             true,
@@ -2847,8 +2847,9 @@ fn compile_cached(
     sources: &[(String, String)],
     data: &serde_json::Value,
     (text, digest): (&str, &[u8; 32]),
+    origin: Origin,
 ) -> Result<Bundle> {
-    let key = cache_key(id, sources, digest);
+    let key = cache_key(id, sources, digest, origin);
     if let Some(bundle) = cache_path(root, id)
         .as_deref()
         .and_then(|path| read_cached(path, &key, id, sources, text))
@@ -2858,7 +2859,7 @@ fn compile_cached(
     let bundle = compile(id, sources, data)?;
     Ok(with_bytecode(
         root,
-        (id, sources),
+        (id, sources, origin),
         (data, text, digest),
         bundle,
         false,
@@ -2875,7 +2876,7 @@ fn compile_cached(
 /// mediated call the same shape of bundle.
 fn with_bytecode(
     root: &Path,
-    (id, sources): (&str, &[(String, String)]),
+    (id, sources, origin): (&str, &[(String, String)], Origin),
     (data, text, digest): (&serde_json::Value, &str, &[u8; 32]),
     bundle: Bundle,
     keep_ast: bool,
@@ -2897,7 +2898,7 @@ fn with_bytecode(
     } else {
         sources
     };
-    let key = cache_key(id, sources, digest);
+    let key = cache_key(id, sources, digest, origin);
     let path = cache_path(root, id);
     if keep_ast
         && let Some((_, compiled)) = path
@@ -3293,8 +3294,8 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
 /// included, is a miss, and a relink to identical code is not. The pattern
 /// table enters by its digest, taken once per load, which names its content
 /// exactly as its text would.
-fn cache_key(id: &str, sources: &[(String, String)], data: &[u8; 32]) -> String {
-    cache_key_over(id, sources, data, library())
+fn cache_key(id: &str, sources: &[(String, String)], data: &[u8; 32], origin: Origin) -> String {
+    cache_key_over(id, sources, data, library(), origin)
 }
 
 /// [`cache_key`] over the library texts `library`, apart so a case can vary them.
@@ -3303,12 +3304,23 @@ fn cache_key_over(
     sources: &[(String, String)],
     data: &[u8; 32],
     library: &[(&str, std::borrow::Cow<'_, str>)],
+    origin: Origin,
 ) -> String {
-    let mut fields: Vec<&[u8]> = Vec::with_capacity(2 + 2 * sources.len());
+    let mut fields: Vec<&[u8]> = Vec::with_capacity(3 + 2 * sources.len());
     fields.push(id.as_bytes());
+    fields.push(origin.tag());
     for (path, source) in sources {
         fields.push(path.as_bytes());
-        fields.push(source.as_bytes());
+        // A SHIPPED module's bytes are the binary's own, which the key already
+        // names by its build ID, so hashing them again on every call keys
+        // nothing the binary does not (2026-11-16). A tree module's are hashed.
+        // UNDER `preset-overlay` THE BYTES ARE NOT THE BINARY'S: a sweep's one
+        // binary reads each mutated preset copy (`preset::read_overlay`), and
+        // an entry keyed without them would answer every mutant with the
+        // unmutated program, so that build hashes them like a tree module's.
+        if origin == Origin::Tree || cfg!(feature = "preset-overlay") {
+            fields.push(source.as_bytes());
+        }
     }
     // THE LIBRARY A BUNDLE COMPOSES IS PART OF ITS PROGRAM (CLOUD-2253). The
     // binary's identity keyed it while only a rebuild could change it; under a
@@ -3322,6 +3334,25 @@ fn cache_key_over(
     }
     fields.push(data);
     crate::cache::key(CACHE_FORMAT, &fields)
+}
+
+/// Where a bundle's module sources came from, which decides what keys them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A preset's modules, compiled into this binary.
+    Shipped,
+    /// Modules read from the tree, or from a ref.
+    Tree,
+}
+
+impl Origin {
+    /// The field that keeps the two kinds of key apart.
+    const fn tag(self) -> &'static [u8] {
+        match self {
+            Self::Shipped => b"shipped",
+            Self::Tree => b"tree",
+        }
+    }
 }
 
 /// The data document as a `regorus::Value`, parsed once per distinct text
@@ -6604,10 +6635,13 @@ fn suite_key(id: &str, engine: &regorus::Engine) -> Option<String> {
         .map(|source| (source.file().clone(), source.contents().clone()))
         .collect();
     let data = engine.get_data().to_json_str().ok()?;
+    // A suite is keyed by its modules as written, shipped or not: a `policy
+    // test` run is never the hot path the shipped arm saves time on.
     Some(cache_key(
         &format!("{id}\0suite"),
         &sources,
         blake3::hash(data.as_bytes()).as_bytes(),
+        Origin::Tree,
     ))
 }
 
@@ -7642,14 +7676,18 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
             "lib.rego",
             Cow::Borrowed("package batten.library\nx := 2\n"),
         )];
-        assert_ne!(
-            cache_key_over("r", &asks, &[0; 32], &one),
-            cache_key_over("r", &asks, &[0; 32], &two)
-        );
-        assert_eq!(
-            cache_key_over("r", &alone, &[0; 32], &one),
-            cache_key_over("r", &alone, &[0; 32], &two)
-        );
+        // The library keys a bundle that asks for it whichever origin its own
+        // modules have: a shipped preset composes the library as a tree one does.
+        for origin in [Origin::Shipped, Origin::Tree] {
+            assert_ne!(
+                cache_key_over("r", &asks, &[0; 32], &one, origin),
+                cache_key_over("r", &asks, &[0; 32], &two, origin)
+            );
+            assert_eq!(
+                cache_key_over("r", &alone, &[0; 32], &one, origin),
+                cache_key_over("r", &alone, &[0; 32], &two, origin)
+            );
+        }
     }
 
     fn sources_of(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -8555,9 +8593,26 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             id,
             sources,
             (data, &text),
-            ModuleChecks::SkipOnHotPath,
+            (ModuleChecks::SkipOnHotPath, Origin::Tree),
         )
         .expect("the fixture loads")
+    }
+
+    /// A shipped module is keyed by its path and the binary, never its bytes,
+    /// which the binary fixes; a tree module's bytes are its key, and the two
+    /// kinds never share one. Under `preset-overlay` a shipped module's bytes
+    /// are a sweep's mutated copy, not the binary's, so that build keys them.
+    #[test]
+    fn a_shipped_modules_key_is_its_path_and_a_tree_modules_its_bytes() {
+        let digest = [0_u8; 32];
+        let module = |text: &str| vec![("presets/p/m.rego".to_owned(), text.to_owned())];
+        let key = |text, origin| cache_key("row", &module(text), &digest, origin);
+        assert_eq!(
+            key("a", Origin::Shipped) == key("b", Origin::Shipped),
+            !cfg!(feature = "preset-overlay")
+        );
+        assert_ne!(key("a", Origin::Tree), key("b", Origin::Tree));
+        assert_ne!(key("a", Origin::Shipped), key("a", Origin::Tree));
     }
 
     #[test]
@@ -9352,7 +9407,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         let sources = sources_of(&[("policy/r.rego", &module)]);
         let data = serde_json::json!({});
         let path = crate::scratch::scratch("policy-interpreted-reads").join("row.rvm");
-        let key = cache_key("row", &sources, &[0; 32]);
+        let key = cache_key("row", &sources, &[0; 32], Origin::Tree);
         let first = compile("row", &sources, &data).expect("the fixture compiles");
         remember_reads(&path, &key, &first);
         assert_eq!(first.tree_reads(), known(&["lines"]));
