@@ -204,10 +204,11 @@ jobs:
       # and the attestation would faithfully attest to the compromised build.
       - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         # LOCKED INSTALLS ARE THIS STEP'S, NOT THE WORKFLOW'S (CLOUD-2527, as in
-        # `rust.yml`). `[settings] lockfile = false` turns locked installs off with
-        # the install-time write it denies (CLOUD-223); this step restores them.
-        # Set workflow-wide it also let every later mise call write the checkout's
-        # lock on the macOS legs, which every pull request now runs.
+        # `rust.yml`). Until CLOUD-2881 `[settings] lockfile = false` turned locked
+        # installs off with the install-time write it denied (CLOUD-223), and this
+        # step restored them; set workflow-wide it also let every later mise call
+        # write the checkout's lock on the macOS legs. `[settings]` now lock every
+        # install and no install writes, so this is the belt.
         env:
           MISE_LOCKFILE: "true"
         with:
