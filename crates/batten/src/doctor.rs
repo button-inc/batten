@@ -377,7 +377,7 @@ const HOOK_HANDLERS: &str = "hook-handlers";
 /// **A residual false positive is accepted, on an asymmetry that paragraph does
 /// not weigh.** A source file can still take a fresh mtime with unchanged
 /// content on an A→B→A branch round trip. The cost of that is one unnecessary
-/// `mise run install:local`, which is idempotent and cheap. The cost of the
+/// `batten engine install`, which is idempotent and cheap. The cost of the
 /// false NEGATIVE it replaces is an entire unenforced session — `config.rs`'s
 /// own record has three mediated gates permitting for a whole session and six
 /// commits carrying a denied trailer reaching the remote. Those are not
@@ -1244,13 +1244,10 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // no fault, and the repair this verdict names — the local build — would be a
     // cold `cargo build --release` on every session start for nothing. Only a
     // source pin makes the checkout's build the engine to compare against.
-    let source_pinned = crate::fsio::read_to_string(dir.join(crate::config_model::CONFIG_FILE))
+    let source_pinned = std::fs::read_to_string(dir.join(crate::config::CONFIG_FILE))
         .ok()
         .and_then(|text| crate::engine::declared(&text))
-        .is_some_and(|pin| {
-            use crate::engine::PinExt as _;
-            matches!(pin.kind(), crate::engine::PinKind::Source(_))
-        });
+        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Source(_)));
     if !source_pinned {
         return Mediator::NotApplicable;
     }
@@ -4408,8 +4405,7 @@ mod probe_tests {
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
             std::fs::write(dir.join("crates/batten/Cargo.toml"), "# marker\n").expect("a manifest");
             if let Some(config) = config {
-                std::fs::write(dir.join(crate::config_model::CONFIG_FILE), config)
-                    .expect("a config");
+                std::fs::write(dir.join(crate::config::CONFIG_FILE), config).expect("a config");
             }
             dir
         };
