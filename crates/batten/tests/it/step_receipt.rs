@@ -1301,6 +1301,43 @@ fn a_row_keyed_on_a_record_misses_when_the_record_or_its_claim_moves() {
     );
 }
 
+/// CLOUD-2329: a row whose OWN command writes the record its key reads
+/// (`evaluator-io-record`) keeps a receipt: the run that writes it records,
+/// and the unchanged re-run answers without executing. Fails by: the record's
+/// `absent` → `present` read as the key moving under the run, so no receipt is
+/// ever kept and every lap runs the step.
+#[test]
+fn a_row_that_writes_its_own_record_answers_the_next_run() {
+    let repo = Repo::new("record-self");
+    let branch = common::git_in(&repo.dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.trim().replace('/', "-");
+    repo.script(
+        "probe",
+        &format!(
+            "#!/bin/sh\necho ran >>bin/ran.log\necho 'probe ok' >.git/batten-receipts/probe-fam.{branch}\n"
+        ),
+    );
+    std::fs::create_dir_all(repo.path(".git/batten-receipts")).unwrap();
+    let first = repo.run_step(&["recorded"], &["probe"], &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", common::stderr(&first));
+    assert!(
+        common::stderr(&first).contains("recorded"),
+        "the run that wrote its record keeps a receipt: {}",
+        common::stderr(&first)
+    );
+    let again = repo.run_step(&["recorded"], &["probe"], &[]);
+    assert!(
+        common::stderr(&again).starts_with("hit"),
+        "{}",
+        common::stderr(&again)
+    );
+    assert_eq!(
+        read(&repo.path("bin/ran.log")).lines().count(),
+        1,
+        "the unchanged re-run did not execute"
+    );
+}
+
 /// A STEP RUN ALREADY UNDER A TRACER RUNS UNTRACED (CLOUD-2784): ptrace takes
 /// one tracer, so a second `strace` cannot attach. The read is undeclared, so a
 /// run that tried to trace anyway fails either way — it could not attach, or it
