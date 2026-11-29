@@ -1931,7 +1931,9 @@ pub(crate) fn kill_group(pgid: u32) {
 
 /// The variable a `land` exports its own pid in (`land::LAP_PID`, which
 /// `lap_markers` publishes to the gate), so every step under its gate ends with
-/// it even where a task runner between them survives (CLOUD-2955).
+/// it even where a task runner between them survives (CLOUD-2955). Linux only,
+/// as [`end_with_starter`]'s watch is.
+#[cfg(target_os = "linux")]
 pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 
 /// END WITH THE LAP'S STARTER (CLOUD-2955): once any process this one runs
