@@ -877,6 +877,32 @@ fn a_passing_step_whose_record_refuses_stays_green() {
 
 // --- the consumer: this repository's own tasks --------------------------------
 
+/// The step names `manifest`'s uncommented lines hand `batten step check`,
+/// `record` or `run`, asserting none still spells the retired task.
+fn step_names_in(manifest: &str) -> Vec<String> {
+    let mut named = Vec::new();
+    for line in manifest
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+    {
+        assert!(
+            !line.contains("run -q step-receipt"),
+            "a caller still spells the retired task: {line}"
+        );
+        for verb in ["step check ", "step record ", "step run "] {
+            for (at, _) in line.match_indices(verb) {
+                let rest = &line[at + verb.len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != '|' && *c != '"')
+                    .collect();
+                named.push(name);
+            }
+        }
+    }
+    named
+}
+
 /// Every step name a task in the committed `mise.toml` hands `batten step` is a
 /// `[[step]]` row in the committed `batten.toml`, and the retired task is gone.
 ///
@@ -900,26 +926,7 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
         common::task_block("step-receipt").is_none(),
         "`[tasks.step-receipt]` retired onto `batten step`"
     );
-    let mut named = Vec::new();
-    for line in manifest
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-    {
-        assert!(
-            !line.contains("run -q step-receipt"),
-            "a caller still spells the retired task: {line}"
-        );
-        for verb in ["step check ", "step record ", "step run "] {
-            for (at, _) in line.match_indices(verb) {
-                let rest = &line[at + verb.len()..];
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != '|' && *c != '"')
-                    .collect();
-                named.push(name);
-            }
-        }
-    }
+    let named = step_names_in(&manifest);
     // THE TWO SETS ARE ONE SET, which is stronger than any count: a call site
     // naming no row can never hit, and a row no call site names is an orphan
     // caching nothing. The count this replaced (`>= 10`) dated from the paired
