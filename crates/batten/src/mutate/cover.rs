@@ -458,14 +458,33 @@ mod tests {
         );
     }
 
+    /// A symbolic link at `link` to `target`; off unix, an error the caller's
+    /// `cfg!` never reaches.
+    fn symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (target, link);
+            Err(std::io::Error::other("no symbolic link off unix"))
+        }
+    }
+
     /// A link out of the checkout is no part of its tree: on CLOUD-2959 a
     /// harness linked `.claude/.transcript.jsonl` to its live transcript, so
     /// every snapshot differed and no digest memo was ever recalled.
     ///
     /// Fails by: following every link, wherever it lands.
-    #[cfg(unix)]
+    ///
+    /// Unix only, through `cfg!` so the case compiles on every target: a link
+    /// off unix needs a privilege the suite does not hold.
     #[test]
     fn a_link_out_of_the_checkout_is_not_snapshotted() {
+        if !cfg!(unix) {
+            return;
+        }
         let dir = crate::scratch::scratch("cover-pristine-outside");
         let repo = dir.join("repo");
         let outside = dir.join("outside");
@@ -475,9 +494,8 @@ mod tests {
         std::fs::write(outside.join("live.jsonl"), "{}\n").unwrap();
         std::fs::write(outside.join("o.rs"), "fn o() {}\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[String::from("src/a.rs")], "fixture").unwrap();
-        std::os::unix::fs::symlink(outside.join("live.jsonl"), repo.join("transcript.jsonl"))
-            .unwrap();
-        std::os::unix::fs::symlink(&outside, repo.join("tasks")).unwrap();
+        symlink(&outside.join("live.jsonl"), &repo.join("transcript.jsonl")).unwrap();
+        symlink(&outside, &repo.join("tasks")).unwrap();
         let dest = dir.join("pristine");
         pristine(&repo, &dest).unwrap();
         assert!(dest.join("src/a.rs").is_file(), "the checkout's own file");
