@@ -38,7 +38,7 @@ use batten::capture::StreamedChild as _;
 use std::io::Write as _;
 use std::process::Stdio;
 
-use common::{at_root, batten, write};
+use common::{batten, write};
 
 /// The hatches the committed config declares, read the way the helper reads them.
 fn declared_row_hatches() -> Vec<String> {
