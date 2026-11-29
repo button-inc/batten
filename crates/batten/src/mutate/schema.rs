@@ -9160,7 +9160,6 @@ thread_local! {
 }
 
 /// How many case digests this thread has derived ([`CASE_DERIVATIONS`]).
-#[cfg(test)]
 fn case_derivations() -> usize {
     CASE_DERIVATIONS.with(std::cell::Cell::get)
 }
@@ -9247,11 +9246,24 @@ impl<'k> CaseKeys<'k> {
                 let each: BTreeSet<[u8; 32]> = ids
                     .iter()
                     .map(|id| {
+                        // A POSITION ONLY WHERE THE DIGEST CAN READ ONE
+                        // (CLOUD-2904 loop c): a probe naming an observer, as
+                        // [`compiled_part`] keys them. Keyed for every probe, a
+                        // comment above a function moved the key of every case
+                        // running it, and the store's digest went unread.
+                        let names_observer = depends.names.get(*id).is_some_and(|names| {
+                            names.iter().any(|name| {
+                                let name = bare(name);
+                                compiled
+                                    .observer_names
+                                    .contains(name.rsplit("::").next().unwrap_or(name))
+                            })
+                        });
                         let probe = serde_json::to_vec(&(
                             depends.probes.get(*id),
                             depends.names.get(*id),
                             compiled.probe_includes.get(id),
-                            compiled.positions.get(id),
+                            names_observer.then(|| compiled.positions.get(id)),
                             compiled.observers.contains(id),
                         ))
                         .unwrap_or_default();
@@ -13526,6 +13538,7 @@ fn reached(
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
     let at = stage_took(out, "reach context", started)?;
+    let derived_before = case_derivations();
     let (reach, passed, whole) = record_reach(
         work,
         target,
@@ -13540,6 +13553,13 @@ fn reached(
         recorded.entry(case.clone()).or_default();
     }
     let at = stage_took(out, "reach record", at)?;
+    // COUNTED, NEVER TIMED (CLOUD-2904): a carry that derives what the store
+    // held is the cost a warm lap must not pay, and only a count names it.
+    crate::mutate::progress!(
+        out,
+        "mutate schema: reach derived {} case digest(s) the store did not hold",
+        case_derivations() - derived_before
+    )?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
