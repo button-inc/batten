@@ -626,7 +626,17 @@ pub(crate) fn shell_word(word: &str) -> String {
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
 fn built_in(source: &str) -> bool {
-    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+    std::env::current_exe().is_ok_and(|exe| built_in_at(&exe, source))
+}
+
+/// [`built_in`] for the running binary's path as the OS reports it, `exe`.
+///
+/// A BINARY REPLACED WHILE IT RUNS IS STILL JUDGED BY ITS PATH (CLOUD-2789):
+/// Linux reports it as `<path> (deleted)`, which does not canonicalize, so the
+/// suffix is dropped and the path's directory is canonicalized instead. A tree
+/// build relinked by a sibling gate's `cargo run` is still that tree's build.
+fn built_in_at(exe: &Path, source: &str) -> bool {
+    let Some(exe) = canonical_exe(exe) else {
         return false;
     };
     std::fs::canonicalize(source)
@@ -634,6 +644,16 @@ fn built_in(source: &str) -> bool {
         .as_deref()
         .and_then(std::path::Path::parent)
         .is_some_and(|root| exe.starts_with(root))
+}
+
+/// `exe` canonicalized, or, for a binary replaced on disk while it runs
+/// (`<path> (deleted)`), its directory canonicalized and its name kept.
+fn canonical_exe(exe: &Path) -> Option<PathBuf> {
+    if let Ok(found) = std::fs::canonicalize(exe) {
+        return Some(found);
+    }
+    let name = exe.file_name()?.to_str()?.strip_suffix(" (deleted)")?;
+    Some(std::fs::canonicalize(exe.parent()?).ok()?.join(name))
 }
 
 /// The variable that runs this binary as it is under a SOURCE pin.
@@ -2310,6 +2330,31 @@ mod tests {
 
     /// CLOUD-2903: a release pin is met by the release itself, or by its tree's
     /// own build when the pin names the release that tree declares.
+    /// Fails by: a tree build whose file was rebuilt under it while it ran
+    /// judged an installed engine. Linux then reports the running binary as
+    /// `<path> (deleted)`, which does not canonicalize; measured on #1276's lap,
+    /// `config lint` refused the branch's own dev pin while a sibling gate's
+    /// `cargo run` relinked `target/debug/batten` (CLOUD-2789).
+    #[test]
+    fn a_tree_build_replaced_while_it_runs_is_still_the_trees_own() {
+        let dir = crate::scratch::scratch("engine-built-in-deleted");
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("target/debug")).unwrap();
+        std::fs::write(tree.join("batten.toml"), "version = 1\n").unwrap();
+        let source = tree.join("batten.toml");
+        let exe = tree.join("target/debug/batten (deleted)");
+        assert!(
+            built_in_at(&exe, source.to_str().unwrap()),
+            "{}",
+            exe.display()
+        );
+        let outside = dir.join("elsewhere/batten (deleted)");
+        assert!(
+            !built_in_at(&outside, source.to_str().unwrap()),
+            "a replaced binary outside the tree is still not its build"
+        );
+    }
+
     #[test]
     fn a_release_pin_is_answered_by_the_release_or_by_its_own_build_only() {
         let dev = "v0.0.221-dev.pr1282.20261124054448+3f9c2a1b7d04";
