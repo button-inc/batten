@@ -9173,6 +9173,29 @@ thread_local! {
     static CASE_UNHELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Say how many case digests were derived since `(derived, unheld)` were
+/// counted, and how many of those had an entry kept under their key.
+///
+/// COUNTED, NEVER TIMED (CLOUD-2904): a carry that derives what the store
+/// held is the cost a warm lap must not pay, and only a count names it.
+///
+/// # Errors
+///
+/// `out` cannot be written.
+fn derived_said(
+    (derived, unheld): (usize, usize),
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    crate::mutate::progress!(
+        out,
+        "mutate schema: reach derived {} case digest(s) the store did not hold, {} of them \
+         kept under their key but no longer held",
+        case_derivations() - derived,
+        case_unheld() - unheld
+    )?;
+    Ok(())
+}
+
 /// How many kept case entries this thread found under their key but did not
 /// hold ([`CASE_UNHELD`]).
 fn case_unheld() -> usize {
@@ -13590,7 +13613,7 @@ fn reached(
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
     let at = stage_took(out, "reach context", started)?;
-    let (derived_before, unheld_before) = (case_derivations(), case_unheld());
+    let before = (case_derivations(), case_unheld());
     let (reach, passed, whole) = record_reach(
         work,
         target,
@@ -13609,15 +13632,7 @@ fn reached(
         recorded.entry(case.clone()).or_default();
     }
     let at = stage_took(out, "reach record", at)?;
-    // COUNTED, NEVER TIMED (CLOUD-2904): a carry that derives what the store
-    // held is the cost a warm lap must not pay, and only a count names it.
-    crate::mutate::progress!(
-        out,
-        "mutate schema: reach derived {} case digest(s) the store did not hold, {} of them \
-         kept under their key but no longer held",
-        case_derivations() - derived_before,
-        case_unheld() - unheld_before
-    )?;
+    derived_said(before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
