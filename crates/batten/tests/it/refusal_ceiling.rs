@@ -312,9 +312,8 @@ fn fixture(name: &str) -> PathBuf {
     stage(name, &common::without_session_handlers(&committed()))
 }
 
-/// The committed config, as every fixture here stages it.
-
-/// The committed config ([`common::committed_config`]) plus the retired substitution row (CLOUD-2698): the row this
+/// The committed config, as every fixture here stages it:
+/// the committed config ([`common::committed_config`]) plus the retired substitution row (CLOUD-2698): the row this
 /// suite's corpus refuses under.
 fn committed() -> String {
     format!("{}{}", common::committed_config(), common::SUBSTITUTION_ROW)
