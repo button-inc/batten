@@ -134,7 +134,7 @@ fn checkout_files(root: &Path) -> Result<Vec<String>> {
     let mut paths: BTreeSet<String> = crate::git::tracked_paths(root)?.into_iter().collect();
     paths.extend(crate::git::changed_paths(root)?);
     // A LINK OUT OF THE CHECKOUT IS NOT ITS TREE (CLOUD-2959): a harness's
-    // live transcript linked in moved every snapshot, so no digest was ever
+    // live transcript, linked in, moved every snapshot, so no digest was ever
     // recalled. A link landing inside the checkout is still followed.
     let home = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for entry in crate::git::walker(root)
