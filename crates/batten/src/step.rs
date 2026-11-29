@@ -336,6 +336,26 @@ fn material(
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
+    material_as(root, row, args, command, Records::AsFound)
+}
+
+/// How a key renders the row's [`RECORD`] lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Records {
+    /// As the git directory holds them now.
+    AsFound,
+    /// Every family absent: the key a check took before the run wrote them.
+    Absent,
+}
+
+/// [`material`], with its record lines rendered as `records` says.
+fn material_as(
+    root: &Path,
+    row: &Step,
+    args: &[String],
+    command: Option<&[String]>,
+    records: Records,
+) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
     let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
         return None;
@@ -355,7 +375,13 @@ fn material(
     // `tools`, answered in-process by `tool_said`: a row without one keys byte
     // for byte as before, and one that will not parse is no key.
     for tool in tools {
-        let (code, said) = tool_said(root, tool)?;
+        let (code, said) = match (records, after(tool, &RECORD)) {
+            (Records::Absent, Some(words)) => (
+                0,
+                record_ask(words).and_then(|families| record_said_as(root, families, false))?,
+            ),
+            _ => tool_said(root, tool)?,
+        };
         let said = said.trim();
         if code != 0 || said.is_empty() {
             return None;
@@ -458,6 +484,12 @@ fn record_ask(words: &[String]) -> Option<&[String]> {
 /// branch's claim, and whether that file is there. `None` outside a repository
 /// or where `HEAD` keys no record.
 fn record_said(root: &Path, families: &[String]) -> Option<String> {
+    record_said_as(root, families, true)
+}
+
+/// [`record_said`], each family's state read from the git directory where
+/// `found`, and rendered `absent` where not.
+fn record_said_as(root: &Path, families: &[String], found: bool) -> Option<String> {
     let git_dir = crate::git::git_dir(root).ok()?;
     let branch = crate::git::record_key(root).ok()?;
     let lines: Vec<String> = families
@@ -467,7 +499,11 @@ fn record_said(root: &Path, families: &[String]) -> Option<String> {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            let state = if path.is_file() { "present" } else { "absent" };
+            let state = if found && path.is_file() {
+                "present"
+            } else {
+                "absent"
+            };
             format!("record {family} {} {state}", quoted(&name))
         })
         .collect();
@@ -1243,10 +1279,29 @@ fn record_as(
     };
     // An authority that will not load is no key, and no key never matches: the
     // record refuses below rather than erroring in a passed step's place.
-    let key = declared(step)
+    let row = declared(step);
+    let key = row
         .as_ref()
         .and_then(|row| material(Path::new("."), row, args, command))
         .map(|material| key_of(&material));
+    // A RECORD THE RUN WROTE ITSELF (CLOUD-2329): a row keying `step record`
+    // over a family its own command writes saw `absent` at the check and
+    // `present` now, so the key always moved under the run and the step could
+    // never keep a receipt (`evaluator-io-record`, lap 2 of an unchanged tree).
+    // Where the check's key is this one with every record absent, nothing else
+    // moved: the receipt goes under the key as found, which the next check
+    // takes with the record present.
+    let wrote_its_record = key.as_deref() != Some(expected.as_str())
+        && row
+            .as_ref()
+            .and_then(|row| material_as(Path::new("."), row, args, command, Records::Absent))
+            .map(|material| key_of(&material))
+            .as_deref()
+            == Some(expected.as_str());
+    let expected = match (wrote_its_record, &key) {
+        (true, Some(key)) => key.clone(),
+        _ => expected,
+    };
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
             err,
