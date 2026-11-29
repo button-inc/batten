@@ -1600,3 +1600,37 @@ fn reach_record_prints_a_line_per_phase() {
         assert!(said.contains(&line), "{line:?} in {said}");
     }
 }
+
+/// A comment added above every function moves no case's digest: the store
+/// answers each one, and the carry derives none (CLOUD-2904 loop c).
+///
+/// Fails by: a key taken over a function's line, or over the whole tree, so
+/// a one-line comment re-derived all 11,799 carried digests (1,261 s).
+#[test]
+fn a_comment_edit_derives_no_case_digest() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = seeded("mutate-schema-comment");
+    let file = listing("mutate-schema-comment-listing");
+    let sweep = || {
+        let output = common::batten()
+            .args(["__mutate-schema", &file, "2"])
+            .current_dir(&repo)
+            .env_remove("CI")
+            .streamed_output()
+            .expect("run batten");
+        (common::stdout(&output), common::stderr(&output))
+    };
+    let (first, err) = sweep();
+    assert!(first.contains("reach runs 3 of 3"), "{first}\n{err}");
+    let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    common::write(
+        &repo,
+        "src/lib.rs",
+        &format!("// A note above it all.\n{lib}"),
+    );
+    let (again, err) = sweep();
+    assert!(
+        again.contains("mutate schema: reach derived 0 case digest(s) the store did not hold"),
+        "{again}\n{err}"
+    );
+}
