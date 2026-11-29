@@ -13321,17 +13321,53 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     if let Some(now) = rebuilt_at(used, &now) {
         *cell = Some((exe.clone(), now.to_owned()));
     }
-    let engine = (used != EngineUse::Fallback)
-        .then(|| engine_for_gate(&exe, &now, &now))
-        .flatten();
     // THE ENGINE HANDED TO A GATE CARRIES ITS SOURCE (CLOUD-2904), so a step's
     // key reads `$BATTEN_BIN` and `cargo run` as the one engine they are
     // (`step.rs` `keyed_command`). An economy: a stamp not written keys the
     // path literally, a miss and never a wrong hit.
-    if engine.is_some() {
-        let _ = engine::stamp(&exe, &now);
-    }
+    //
+    // AND IT IS A COPY CARGO NEVER RELINKS (CLOUD-2329). Handed
+    // `target/debug/batten` itself, a gate step's own `cargo` build relinked it
+    // mid-lap, the binary outdated its stamp, and every step spelled
+    // `{{vars.batten}}` saw its key move between check and record: lap 2 of an
+    // unchanged tree ran `test-replay` (1514 s), `test:traced`, `enforce-tree`
+    // and `dist:lap` again, each refusing its receipt.
+    // Where no copy can be placed, the lap's own path as before, stamped.
+    let engine = (used != EngineUse::Fallback)
+        .then(|| {
+            gate_copy(root, &exe, &now).unwrap_or_else(|| {
+                let _ = engine::stamp(&exe, &now);
+                exe.clone()
+            })
+        })
+        .and_then(|gate| engine_for_gate(&gate, &now, &now));
     Some((engine, used))
+}
+
+/// The lap engine `exe` placed at `<git dir>/batten-lap-engine/batten-<digest>`
+/// and stamped there, or `None` where that cannot be done. One per digest: an
+/// existing copy whose stamp names `digest` is reused, and every other copy in
+/// the directory is removed, so the store holds one engine.
+fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
+    let dir = git::git_dir(root).ok()?.join("batten-lap-engine");
+    let copy = dir.join(format!("batten-{digest}"));
+    if engine::stamp_of(&copy).as_deref() == Some(digest) && copy.is_file() {
+        return Some(copy);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    // A HARD LINK FIRST: cargo replaces its output by linking a new inode in,
+    // so the inode linked here keeps the bytes the lap built. A copy where the
+    // filesystem refuses a link.
+    if std::fs::hard_link(exe, &copy).is_err() {
+        std::fs::copy(exe, &copy).ok()?;
+    }
+    engine::stamp(&copy, digest).ok()?;
+    Some(copy)
 }
 
 /// The lap's engine as the `BATTEN_BIN` a gate it spawns outside verify reads
@@ -35548,6 +35584,42 @@ mod tests {
         );
         assert_eq!(super::live_lap_outside_its_gate(holder, Some("4242")), None);
         assert_eq!(super::live_lap_outside_its_gate(None, Some("4242")), None);
+    }
+
+    /// THE GATE'S ENGINE OUTLIVES A RELINK OF CARGO'S (CLOUD-2329): a gate
+    /// step's own build replaces `target/debug/batten` mid-lap, and the engine
+    /// handed on must still be the stamped bytes, its stamp no older than it.
+    ///
+    /// Fails by: the gate handed cargo's own output path (the relink outdates
+    /// its stamp and every `{{vars.batten}}` step's key moves under its run),
+    /// a copy that follows the relink, or a second digest's copy kept beside it.
+    #[test]
+    fn the_gate_engine_survives_a_relink_of_cargos_output() {
+        let root = crate::scratch::scratch("lap-gate-copy");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let exe = root.join("target/debug/batten");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "built from a\n").unwrap();
+        let copy = super::gate_copy(&root, &exe, "a").expect("a copy");
+        assert!(
+            !copy.starts_with(root.join("target")),
+            "outside cargo's dir"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Cargo's relink: a new inode at the same path.
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::write(&exe, "relinked\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "built from a\n");
+        let modified =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        assert!(
+            modified(&crate::engine::stamp_path(&copy)) >= modified(&copy),
+            "the copy's stamp is still trusted"
+        );
+        assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some("a"));
+        let next = super::gate_copy(&root, &exe, "b").expect("a second copy");
+        assert!(!copy.exists(), "one engine kept");
+        assert_eq!(std::fs::read_to_string(&next).unwrap(), "relinked\n");
     }
 
     /// A LAP BUILDS A MOVED ENGINE ONCE, FOR EVERY GATE STEP (CLOUD-2783): an
