@@ -13505,6 +13505,32 @@ fn seal_context(
     })?)
 }
 
+/// Seal the selection digest over the reach store at `base`, and say what it
+/// took on `out`.
+///
+/// THE SELECTION DIGEST IS AN ECONOMY: one that cannot be taken leaves each
+/// record to the suite's build key, and never fails the sweep.
+///
+/// # Errors
+///
+/// When `out` cannot be written.
+fn take_selection_digest(
+    (base, root): (&std::path::Path, &std::path::Path),
+    (resources, format): (&std::collections::BTreeMap<String, String>, &Format),
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    match seal_tested(base, root, resources, format) {
+        Ok((taken, tried)) => crate::mutate::progress!(
+            out,
+            "mutate schema: selection digest taken for {taken} case(s), {tried} tried"
+        )?,
+        Err(why) => {
+            crate::mutate::progress!(out, "mutate schema: no selection digest taken: {why:#}")?;
+        }
+    }
+    Ok(())
+}
+
 /// Record reach over the schema, carrying every case the change left alone;
 /// key every recorded case on what it depends on; take each case's seconds,
 /// a carried one's as sealed; and seal the record for the next sweep.
@@ -13606,17 +13632,7 @@ fn reached(
         whole,
     )?;
     let at = stage_took(out, "reach seal", at)?;
-    // THE SELECTION DIGEST IS AN ECONOMY: one that cannot be taken leaves each
-    // record to the suite's build key, and never fails the sweep.
-    match seal_tested(&base, root, ids.0, format) {
-        Ok((taken, tried)) => crate::mutate::progress!(
-            out,
-            "mutate schema: selection digest taken for {taken} case(s), {tried} tried"
-        )?,
-        Err(why) => {
-            crate::mutate::progress!(out, "mutate schema: no selection digest taken: {why:#}")?;
-        }
-    }
+    take_selection_digest((&base, root), (ids.0, format), out)?;
     stage_took(out, "selection digest", at)?;
     // ONE RED CASE NO LONGER REFUSES THE SWEEP (#1276: four of ~10,500 left
     // 12,452 mutants with no verdict). Each is a finding, and poisons only the
