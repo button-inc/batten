@@ -169,6 +169,13 @@ verify_named := concat("\n", [
 	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify", "depends"], [])),
 	task_run("verify:gated"),
 	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify:gated", "depends"], [])),
+	# `verify:gated` is one ordered fan since CLOUD-2904, and its first member
+	# `verify:tiers` holds the `step graph run` line tiers 1 and 2 are; without
+	# this hop no group was found and every task those tiers run read CI-only.
+	task_run("verify:tiers"),
+	# The fan's second member, the dist leg (`dist:lap`, `sbom-binary`,
+	# `sbom-binary-check`), which `dist.yml` runs as jobs.
+	task_run("verify:dist"),
 ])
 
 # A STEP GRAPH IS WHAT THOSE BLOCKS RUN, TOO (CLOUD-2785). Tiers 1 and 2 moved
