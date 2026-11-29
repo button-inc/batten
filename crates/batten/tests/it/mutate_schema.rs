@@ -1601,6 +1601,43 @@ fn reach_record_prints_a_line_per_phase() {
     }
 }
 
+/// A carried pass's selection digest is taken through the run's store: the
+/// second carry over helpers no case runs derives no case digest at all.
+///
+/// Fails by: `retest_carried` deriving every carried pass afresh with no
+/// store, 11,800 derivations and most of a warm carry's 1,359 s (CLOUD-2904
+/// loop c).
+#[test]
+fn a_carried_pass_takes_its_selection_digest_from_the_store() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = seeded("mutate-schema-retest");
+    let file = listing("mutate-schema-retest-listing");
+    let sweep = || {
+        let output = common::batten()
+            .args(["__mutate-schema", &file, "2"])
+            .current_dir(&repo)
+            .env_remove("CI")
+            .streamed_output()
+            .expect("run batten");
+        (common::stdout(&output), common::stderr(&output))
+    };
+    let (first, err) = sweep();
+    assert!(first.contains("reach runs 3 of 3"), "{first}\n{err}");
+    let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    for (at, helper) in ["unrun_first", "unrun_second"].into_iter().enumerate() {
+        let grown = format!("{lib}pub fn {helper}(x: u8) -> u8 {{\n    x\n}}\n");
+        common::write(&repo, "src/lib.rs", &grown);
+        let (said, err) = sweep();
+        assert!(said.contains("reach carried 3 case(s)"), "{said}\n{err}");
+        if at == 1 {
+            assert!(
+                said.contains("mutate schema: reach derived 0 case digest(s)"),
+                "{said}\n{err}"
+            );
+        }
+    }
+}
+
 /// A comment added above every function moves no case's digest: the store
 /// answers each one, and the carry derives none (CLOUD-2904 loop c).
 ///

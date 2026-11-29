@@ -6452,7 +6452,11 @@ fn finished_passing(dir: &std::path::Path) -> bool {
 /// Whether the case recorded at `dir` finished, passing or not: a red record
 /// is a record like any other (CLOUD-2959), carried by the same rule.
 fn finished(dir: &std::path::Path) -> bool {
-    crate::fsio::read_to_string(dir.join(DONE)).is_ok()
+    // A RED CASE IS FINISHED ONLY WITH ITS FAILURE LINE (CLOUD-2904): that is
+    // stored once the suite's own report names it ([`store_failures`]), so a
+    // case a killed run cut short, its exit non-zero and no report read, runs
+    // again rather than standing as a baseline-red case nothing ever saw fail.
+    finished_passing(dir) || (dir.join(DONE).is_file() && dir.join(FAILURE).is_file())
 }
 
 /// The file a red record holds its failure line in, from the run that
@@ -6491,7 +6495,7 @@ fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
         let Some(line) = kept_case(&dir).and_then(|case| red.get(&case).cloned()) else {
             continue;
         };
-        if finished(&dir) && !finished_passing(&dir) {
+        if dir.join(DONE).is_file() && !finished_passing(&dir) {
             crate::durable::replace(dir.join(FAILURE), line)?;
         }
     }
@@ -6632,11 +6636,13 @@ fn ids_by_value<T: AsRef<str>>(
 
 /// The live tree a sweep verifies carried records over, for each to take its
 /// selection digest there ([`retest_carried`]): the snapshot's root, the
-/// checkout's content ids ([`resource_ids`]) and the [`Format`] it is read in.
+/// checkout's content ids ([`resource_ids`]), the [`Format`] it is read in,
+/// and the run's [`Derived`] store its case digests are kept in.
 pub type Over<'a> = (
     &'a std::path::Path,
     &'a std::collections::BTreeMap<String, String>,
     &'a Format,
+    Option<&'a Derived>,
 );
 
 /// The digests a carried case's dependencies would have on this rendering.
@@ -6879,7 +6885,7 @@ fn carry_counted(
 fn retest_carried(
     base: &std::path::Path,
     carried: &[(std::path::PathBuf, Case, Ran)],
-    (root, resources, format): Over<'_>,
+    (root, resources, format, store): Over<'_>,
 ) -> anyhow::Result<()> {
     let key = format.key();
     let due: Vec<&(std::path::PathBuf, Case, Ran)> = carried
@@ -6903,7 +6909,11 @@ fn retest_carried(
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
         .collect();
-    let digests = test_digests(root, &index, &format.dirs, &cases, resources);
+    // THROUGH THE RUN'S STORE (CLOUD-2904 loop c): without one every carried
+    // pass re-derived its case digest on every lap, 11,800 of them and most
+    // of a warm carry's 1,359 s; the key holds every input the derivation
+    // reads, so a digest kept for the reach's own walk is never read wrong.
+    let digests = test_digests_in(root, &index, &format.dirs, &cases, (resources, store));
     let from = Provenance::taken("retest_carried", resources);
     for (dir, case, _) in due {
         let Some(Some(digest)) = digests.get(case) else {
@@ -9157,6 +9167,16 @@ thread_local! {
     /// How many case digests this thread derived ([`case_digests`]), rather
     /// than took from a store: what a memo's test counts, never times.
     static CASE_DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Of those, how many had an entry kept under their key whose crate
+    /// reads no longer held ([`CaseKeys::holds`]): a derivation the key alone
+    /// did not owe.
+    static CASE_UNHELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many kept case entries this thread found under their key but did not
+/// hold ([`CASE_UNHELD`]).
+fn case_unheld() -> usize {
+    CASE_UNHELD.with(std::cell::Cell::get)
 }
 
 /// How many case digests this thread has derived ([`CASE_DERIVATIONS`]).
@@ -9332,7 +9352,13 @@ impl<'k> CaseKeys<'k> {
         let key = self.key(case, ran, depends, parsed);
         let held = store
             .read::<CaseEntry>("case", key.as_bytes())
-            .filter(|held| self.holds(&held.read, case, depends, shared))
+            .filter(|held| {
+                let holds = self.holds(&held.read, case, depends, shared);
+                if !holds {
+                    CASE_UNHELD.with(|count| count.set(count.get() + 1));
+                }
+                holds
+            })
             .map(|held| held.digest);
         (key, held)
     }
@@ -13538,13 +13564,17 @@ fn reached(
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
     let at = stage_took(out, "reach context", started)?;
-    let derived_before = case_derivations();
+    let (derived_before, unheld_before) = (case_derivations(), case_unheld());
     let (reach, passed, whole) = record_reach(
         work,
         target,
         state,
         &packages,
-        (identity, &recompute, Some((root, ids.0, format))),
+        (
+            identity,
+            &recompute,
+            Some((root, ids.0, format, Some(&derived))),
+        ),
         (root, &rendered_files(work, mutants, schema)),
         out,
     )?;
@@ -13557,8 +13587,10 @@ fn reached(
     // held is the cost a warm lap must not pay, and only a count names it.
     crate::mutate::progress!(
         out,
-        "mutate schema: reach derived {} case digest(s) the store did not hold",
-        case_derivations() - derived_before
+        "mutate schema: reach derived {} case digest(s) the store did not hold, {} of them \
+         kept under their key but no longer held",
+        case_derivations() - derived_before,
+        case_unheld() - unheld_before
     )?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
@@ -14357,6 +14389,20 @@ pub fn test_digests(
     cases: &std::collections::BTreeMap<Case, Ran>,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<Case, Option<String>> {
+    test_digests_in(root, index, dirs, cases, (resources, None))
+}
+
+/// [`test_digests`], its case digests kept in and read from `store`.
+fn test_digests_in(
+    root: &std::path::Path,
+    index: &DependencyIndex,
+    dirs: &std::collections::BTreeMap<String, String>,
+    cases: &std::collections::BTreeMap<Case, Ran>,
+    (resources, store): (
+        &std::collections::BTreeMap<String, String>,
+        Option<&Derived>,
+    ),
+) -> std::collections::BTreeMap<Case, Option<String>> {
     let by_digest = ids_by_value(index.probes.iter().enumerate());
     let untraced = tree_ids_digest(resources);
     let mut out = std::collections::BTreeMap::new();
@@ -14388,7 +14434,7 @@ pub fn test_digests(
         resources,
         untraced: &untraced,
         compiled: &index.compiled,
-        derived: None,
+        derived: store,
     };
     let base = case_digests(root, executed.keys(), dirs, &executed, &depends);
     // ONE INDEXED GRAPH FOR EVERY CASE'S SELECTION WALK, as `case_digests`
@@ -15599,7 +15645,7 @@ mod tests {
                 &base,
                 "t1",
                 &identity,
-                (&same, Some((&root, &none, &format))),
+                (&same, Some((&root, &none, &format, None))),
                 true,
             )
             .unwrap(),
@@ -15791,7 +15837,7 @@ mod tests {
     fn an_unsealed_reach_record_resumes_only_over_its_own_tree() {
         let base = crate::scratch::scratch("schema-reach-resume");
         record(&base, "a", "a", Some("0"), &[("1", "f0\n")]);
-        record(&base, "b", "b", Some("101"), &[]);
+        record(&base, "b", "b", Some("101"), &[(FAILURE, "the line")]);
         record(&base, "c", "c", None, &[]);
         std::fs::write(base.join(TREE), "tree-1").unwrap();
         let none = |_: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
@@ -15939,7 +15985,7 @@ mod tests {
             "red",
             "red",
             Some("101"),
-            &[(DEPENDS, &proven("same", "fa"))],
+            &[(DEPENDS, &proven("same", "fa")), (FAILURE, "the line")],
         );
         record(&base, "killed", "killed", None, &[]);
         record(
@@ -16901,7 +16947,15 @@ mod tests {
             "a skip is marked, so its run's time is never sealed"
         );
         std::fs::remove_file(base.join(&key).join(SKIPPED)).unwrap();
+        // A RED CASE A KILLED RUN CUT SHORT: no failure line was ever read
+        // off a report, so it runs again (CLOUD-2904).
         std::fs::write(base.join(&key).join(DONE), "101").unwrap();
+        assert!(
+            !matches!(record_into(&base, &test, None), Ok(0)),
+            "a red record with no failure line runs again"
+        );
+        std::fs::write(base.join(&key).join(DONE), "101").unwrap();
+        std::fs::write(base.join(&key).join(FAILURE), "the line").unwrap();
         assert_eq!(record_into(&base, &test, None).unwrap(), 0, "red, skipped");
         std::fs::remove_file(base.join(&key).join(SKIPPED)).unwrap();
         std::fs::remove_file(base.join(&key).join(DONE)).unwrap();
@@ -22628,8 +22682,10 @@ mod tests {
         };
         record("1", Some("a::passed\tfix::it"), Some("0"));
         record("2", Some("a::failed\tfix::it"), Some("101"));
+        std::fs::write(base.join("2").join(FAILURE), "the line").unwrap();
         record("3", Some("a::running\tfix::it"), None);
         record("4", None, Some("0"));
+        record("5", Some("a::killed\tfix::it"), Some("101"));
         assert_eq!(
             finished_cases(&base),
             BTreeSet::from([
