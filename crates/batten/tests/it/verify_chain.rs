@@ -489,6 +489,18 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
         .collect()
 }
 
+/// The steps a `hk check` invocation names after each `--skip-step`.
+fn skipped_steps(invocation: &str) -> Vec<String> {
+    let mut words = invocation.split_whitespace();
+    let mut skipped = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "--skip-step" {
+            skipped.push(words.next().expect("a skip names a step").to_owned());
+        }
+    }
+    skipped
+}
+
 /// EACH `hk check` STEP RUNS ONCE PER LAP (CLOUD-2789). Measured on #1276, tier
 /// 1's nine untagged steps ran again in `ci:checks`, and every step there ran a
 /// third time in tier 3's `ci` before the suite started: a step a tier repeats
@@ -520,14 +532,7 @@ fn each_hk_step_runs_in_exactly_one_place_per_lap() {
         .filter(|(_, (profiles, _))| profiles.is_empty())
         .map(|(name, _)| name.as_str())
         .collect();
-    let checks_run = steps("ci:checks");
-    let mut words = checks_run[0].split_whitespace();
-    let mut checks_skips = Vec::new();
-    while let Some(word) = words.next() {
-        if word == "--skip-step" {
-            checks_skips.push(words.next().expect("a skip names a step").to_owned());
-        }
-    }
+    let checks_skips = skipped_steps(&steps("ci:checks")[0]);
     let suite_skips: Vec<String> = env_of("verify:ci-suite", "HK_SKIP_STEPS")
         .split(',')
         .map(|name| name.trim().to_owned())

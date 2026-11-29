@@ -725,7 +725,7 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
         .env("GRAPH_LOG", &graph.log)
         .env("TICK", "/dev/null")
         .env("HOLD_TICKS", "1")
-        .env("BATTEN_LAP_PID", owner.to_string())
+        .env("BATTEN_LAND_LAP", owner.to_string())
         .env_remove("CI")
         .env_remove("BATTEN_TASK_PID")
         .env_remove("BATTEN_STEP_RECEIPT_BYPASS")

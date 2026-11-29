@@ -1828,9 +1828,11 @@ fn the_traced_lane_runs_every_module_that_reaches_a_tracer() {
 // the body never dies of SIGPIPE on its own; the guard kills what is left.
 // Linux only: liveness is read off `/proc`, where a zombie is not alive.
 
+#[cfg(unix)]
 /// The looping body: its pid and a counter to `$MARK` and to `$TICK`.
 const LOOP: &str = "#!/bin/sh\nexec 3>\"$TICK\"\ni=0\nwhile :; do\n  i=$((i+1))\n  echo \"$$ $i\" >>\"$MARK\"\n  echo \"$$ $i\" >&3\n  sleep 0.1\ndone\n";
 
+#[cfg(unix)]
 /// One looping run under way: the `step run` child, the FIFO's read end, the
 /// marker, and the body's pid, which leads its group where the body has one.
 struct Looping {
@@ -1841,6 +1843,7 @@ struct Looping {
     body: u32,
 }
 
+#[cfg(unix)]
 impl Drop for Looping {
     fn drop(&mut self) {
         // Whatever the case left: the body, its group, the `step run`.
@@ -1858,6 +1861,7 @@ impl Drop for Looping {
     }
 }
 
+#[cfg(unix)]
 impl Looping {
     /// The next line the body wrote to the FIFO.
     fn tick(&mut self) -> String {
@@ -1875,6 +1879,7 @@ impl Looping {
     }
 }
 
+#[cfg(unix)]
 impl Repo {
     /// `step run <step> -- loop`, its body two ticks in.
     fn looping(&self, step: &str, name: &str) -> Looping {
@@ -1967,6 +1972,7 @@ impl Repo {
     }
 }
 
+#[cfg(unix)]
 fn mkfifo(path: &Path) {
     use batten::capture::Streamed as _;
     #[expect(
@@ -1980,6 +1986,7 @@ fn mkfifo(path: &Path) {
     assert!(made.status.success(), "{}", common::stderr(&made));
 }
 
+#[cfg(unix)]
 /// `/proc/<pid>/stat`'s state and process group, or `None` for no process.
 fn stat(pid: u32) -> Option<(char, u32)> {
     let body = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -1992,11 +1999,13 @@ fn stat(pid: u32) -> Option<(char, u32)> {
     Some((state, group))
 }
 
+#[cfg(unix)]
 /// Whether `pid` is a process that has not exited: a zombie has.
 fn alive(pid: u32) -> bool {
     stat(pid).is_some_and(|(state, _)| state != 'Z')
 }
 
+#[cfg(unix)]
 /// Every live process whose group is `group`.
 fn group_members(group: u32) -> Vec<u32> {
     std::fs::read_dir("/proc")
@@ -2008,6 +2017,7 @@ fn group_members(group: u32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 /// Wait, on each member's exit and never a clock, until `group` has no live
 /// process. A group that never empties hangs the case, and the suite's cut
 /// reports that as the failure it is.
@@ -2034,6 +2044,7 @@ fn await_group_gone(group: u32) {
     }
 }
 
+#[cfg(unix)]
 /// Fails by: a killed run's body still alive once the next run of its step
 /// has started and ended, or the old body writing after the new one.
 #[test]
@@ -2071,6 +2082,7 @@ fn a_killed_step_run_leaves_no_body_alive_once_the_next_one_starts() {
     assert_eq!(repo.receipts().len(), 1, "exactly one receipt");
 }
 
+#[cfg(unix)]
 /// Fails by: a second run of a step whose first runner was killed starting
 /// its body while the first's body still runs.
 #[test]
@@ -2107,6 +2119,7 @@ fn two_runs_of_one_step_never_overlap() {
     assert!(group_members(first.body).is_empty());
 }
 
+#[cfg(unix)]
 /// Fails by: two runs sharing one trace path, a dead run's trace left behind,
 /// or the tracer outliving its killed tracee.
 #[test]
@@ -2169,6 +2182,7 @@ fn a_trace_is_one_runs_and_a_dead_runs_trace_is_removed() {
     }
 }
 
+#[cfg(unix)]
 /// Fails by: a terminated `step run` leaving its body running, or exiting 0.
 #[test]
 fn a_terminated_step_run_takes_its_body_with_it() {
