@@ -1391,16 +1391,7 @@ pub fn run_step(
     let answer = check(step, args, Some(command));
     let _ = writeln!(err, "{}", answer.line(step));
     if let Answer::Hit(key) = &answer {
-        // A HIT REPORTS THE RUN IT STANDS FOR (CLOUD-2776), never its own few
-        // milliseconds: a resumed lap must not look faster than the work was.
-        // The matched record is the one for this key (CLOUD-2784).
-        let recorded = crate::git::git_dir(Path::new("."))
-            .ok()
-            .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
-            .and_then(|body| recorded_millis(&body));
-        let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
-        record_pass(step);
-        return Ok(ExitCode::Success);
+        return Ok(answer_hit(step, key, err));
     }
     if let Answer::Red(key, failure) = &answer {
         return answer_red(step, key, failure, err);
@@ -1533,6 +1524,21 @@ pub fn run_step(
     let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
     ran
+}
+
+/// A hit: the stage line for the run it stands for, then a pass.
+///
+/// A HIT REPORTS THE RUN IT STANDS FOR (CLOUD-2776), never its own few
+/// milliseconds: a resumed lap must not look faster than the work was. The
+/// matched record is the one for this key (CLOUD-2784).
+fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
+    let recorded = crate::git::git_dir(Path::new("."))
+        .ok()
+        .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
+        .and_then(|body| recorded_millis(&body));
+    let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
+    record_pass(step);
+    ExitCode::Success
 }
 
 /// A nextest suite case as `JUnit` and `nextest list` name it: its name and

@@ -1929,9 +1929,10 @@ pub(crate) fn kill_group(pgid: u32) {
     let _ = pgid;
 }
 
-/// The variable a `land` exports its own pid in, so every step under its gate
-/// ends with it even where a task runner between them survives (CLOUD-2955).
-pub(crate) const LAP_PID: &str = "BATTEN_LAP_PID";
+/// The variable a `land` exports its own pid in (`land::LAP_PID`, which
+/// `lap_markers` publishes to the gate), so every step under its gate ends with
+/// it even where a task runner between them survives (CLOUD-2955).
+pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 
 /// END WITH THE LAP'S STARTER (CLOUD-2955): once any process this one runs
 /// under exits, every process this one started is sent SIGKILL and this one

@@ -959,16 +959,7 @@ fn a_hold_from_outside_the_checkout_admits_the_move_back_with_the_dispatch() {
 fn a_hold_at_the_checkouts_parent_is_cleared_by_the_admitted_dispatch() {
     let parent = common::scratch_outside_tree("install-gate", "hold-parent");
     let dir = parent.join("checkout");
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(bench("install-gate-hold-parent"))
-        .arg(&dir)
-        .status()
-        .expect("cp runs");
-    assert!(
-        copied.success(),
-        "the checkout lands under a non-repository"
-    );
+    common::copy_tree(&bench("install-gate-hold-parent"), &dir);
     let session = "cloud-2953-parent";
     let payload = serde_json::json!({
         "hook_event_name": "SessionStart",

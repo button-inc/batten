@@ -64,7 +64,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{at_root, git_in, init_repo, scratch, write};
+use common::{git_in, init_repo, scratch, write};
 use serde_json::{Value, json};
 
 /// The repository a case names — deliberately not this one.
