@@ -681,7 +681,7 @@ const STAGE: &str = "[[step]]\nid = \"hold\"\ninputs = [\"input.txt\"]\ntools = 
     run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step run hold -- bin/hold; :\"]\n\n";
 
 /// Fails by: a stage's `step run`, started outside any inner graph, running
-/// its body on to the end once the lap that started it is SIGKILLed — the
+/// its body on to the end once the lap that started it gets `SIGKILL` — the
 /// `dist:lap` build left compiling after `land` died (CLOUD-2955, loop k).
 #[test]
 fn a_step_run_whose_starter_is_killed_leaves_no_live_child() {
@@ -716,9 +716,9 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
     }
     common::git_in(&graph.dir, &["add", "input.txt"]);
     common::git_in(&graph.dir, &["commit", "-qm", "input"]);
-    let mut gone = std::process::Command::new("true").spawn().expect("spawn");
-    let owner = gone.id();
-    gone.wait().expect("reap the owner");
+    // NO PROCESS EVER HOLDS THIS PID: Linux's absolute `pid_max` is 2^22, and
+    // a pid is always below it.
+    let owner: u32 = 1 << 22;
     let out = common::batten()
         .args(["step", "run", "hold", "--", "bin/hold"])
         .current_dir(&graph.dir)
