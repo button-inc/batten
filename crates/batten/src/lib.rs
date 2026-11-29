@@ -35584,7 +35584,6 @@ mod tests {
             !copy.starts_with(root.join("target")),
             "outside cargo's dir"
         );
-        std::thread::sleep(std::time::Duration::from_millis(20));
         // Cargo's relink: a new inode at the same path.
         std::fs::remove_file(&exe).unwrap();
         std::fs::write(&exe, "relinked\n").unwrap();
