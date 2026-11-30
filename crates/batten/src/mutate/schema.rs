@@ -9489,16 +9489,20 @@ impl<'k> CaseKeys<'k> {
             None => CrateRead::absent(callers),
             Some(index) if read.whole.is_some() => CrateRead::whole(index, callers),
             Some(index) => {
+                // THE TAKEN ITEMS AND THEIR INCLUDES ALONE (CLOUD-2904 loop c):
+                // `wanted` and `types` are the kept entry's own, so building
+                // them again by cloning every taken item's names held a warm
+                // carry at ~45 ms a case. Compared in place, never rebuilt.
                 let answering = index.answering(&read.wanted, &read.types);
-                let mut again = index.taken(
-                    &answering,
-                    &BTreeSet::new(),
-                    (depends, everything, root),
-                    callers,
-                );
-                again.wanted.clone_from(&read.wanted);
-                again.types.clone_from(&read.types);
-                again
+                return read.whole.is_none()
+                    && read.crate_held
+                    && read.callers == callers
+                    && read.taken.len() == answering.len()
+                    && answering
+                        .iter()
+                        .zip(&read.taken)
+                        .all(|(at, held)| index.content[*at] == *held)
+                    && index.includes_of(&answering, (depends, everything, root)) == read.includes;
             }
         };
         now == *read
@@ -9616,25 +9620,33 @@ impl CrateIndex {
     ) -> CrateRead {
         let mut wanted = own.clone();
         let mut types = BTreeSet::new();
-        let mut includes = blake3::Hasher::new();
-        let mut targets: BTreeSet<&String> = BTreeSet::new();
         for at in taken {
             wanted.extend(self.grows[*at].0.iter().cloned());
             types.extend(self.grows[*at].1.iter().cloned());
-            targets.extend(&self.includes[*at]);
-        }
-        for target in targets {
-            include_key(&mut includes, target, (depends.resources, everything), root);
         }
         CrateRead {
             whole: None,
             wanted,
             types,
             taken: taken.iter().map(|at| self.content[*at].clone()).collect(),
-            includes: includes.finalize().to_hex().to_string(),
+            includes: self.includes_of(taken, (depends, everything, root)),
             callers,
             crate_held: true,
         }
+    }
+
+    /// The digest of every value the items at `taken` include.
+    fn includes_of(
+        &self,
+        taken: &[usize],
+        (depends, everything, root): (&Depends<'_>, &str, &std::path::Path),
+    ) -> String {
+        let mut includes = blake3::Hasher::new();
+        let targets: BTreeSet<&String> = taken.iter().flat_map(|at| &self.includes[*at]).collect();
+        for target in targets {
+            include_key(&mut includes, target, (depends.resources, everything), root);
+        }
+        includes.finalize().to_hex().to_string()
     }
 }
 
