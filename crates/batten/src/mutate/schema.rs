@@ -6202,6 +6202,12 @@ fn carry_line(carried: usize, resumed: usize, reasons: &Reasons) -> String {
     line
 }
 
+/// The carry's account of the records it opened (CLOUD-2959 part 6): `opened`
+/// cases handed to `recompute`, of `held` records in the store.
+fn opened_line(opened: usize, held: usize) -> String {
+    format!("mutate schema: reach carry: opened {opened} of {held} record(s)")
+}
+
 /// A removal's outcome as a clearing reads it: done, or nothing there to
 /// remove; any other failure is the clearing's, since what is left would be
 /// carried. Apart from the removal so the decision is a case of its own: this
@@ -7560,14 +7566,29 @@ pub fn record_reach(
         let passed = failed_records(&base).is_empty();
         return Ok((reach, passed, true));
     }
+    // HOW MANY RECORDS THE CARRY OPENED (CLOUD-2959 part 6): the cases handed
+    // to `recompute`, of the records the store held, so a skip that opens fewer
+    // is a count a lap shows and not a claim.
+    let held = std::fs::read_dir(&base).map_or(0, |dirs| {
+        dirs.filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .count()
+    });
+    let opened = std::cell::Cell::new(0);
+    let counting = |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
+                    read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
+        opened.set(opened.get() + executed.len());
+        recompute(executed, read)
+    };
     let (carried, resumed, reasons) = carried_unless_ci(
         &base,
         (&inputs, crate::step::under_ci()),
         identity,
-        (recompute, over),
+        (&counting, over),
     )?;
     write_listed(&base, identity)?;
     crate::mutate::progress!(out, "{}", carry_line(carried, resumed, &reasons))?;
+    crate::mutate::progress!(out, "{}", opened_line(opened.get(), held))?;
     // EACH PHASE TIMED (CLOUD-2959): a stage that took 1,655 s to run 30 cases
     // said nothing of where the time went.
     let at = stage_took(out, "reach carry", at)?;
