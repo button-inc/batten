@@ -1609,6 +1609,14 @@ expression: stdout_of(&output)
           "data_channel": false,
           "flags": [
             {
+              "name": "landing",
+              "short": null,
+              "long": "landing",
+              "takes_value": false,
+              "positional": false,
+              "help": "Judge the pin as the lap that lands judges it: a dev pin is refused as a source pin is"
+            },
+            {
               "name": "lane",
               "short": null,
               "long": "lane",

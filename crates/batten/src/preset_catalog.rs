@@ -517,7 +517,7 @@ writing the family, and re-mint the record from the query.",
     },
     Manifest {
         name: "ci-hygiene",
-        version: semver::Version::new(0, 1, 2),
+        version: semver::Version::new(0, 2, 0),
         suggested: true,
         install: None,
         modules: &[
