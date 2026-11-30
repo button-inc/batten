@@ -35755,17 +35755,24 @@ mod tests {
         crate::gitwrite::commit_paths(root, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let exe = std::env::current_exe().expect("this process's path");
         let digest = super::engine::digest(root).expect("this tree's digest");
+        // THE GATE GETS THE STAMPED COPY CARGO NEVER RELINKS (CLOUD-2329),
+        // keyed by this digest under the git dir, not cargo's output path.
+        let handed = crate::git::git_dir(root)
+            .expect("the fixture's git dir")
+            .join("batten-lap-engine")
+            .join(format!("batten-{digest}"));
+        let handed = handed.to_str().map(str::to_owned);
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = Some((exe.clone(), digest));
         }
         assert_eq!(
             super::lap_engine(root),
-            Some((exe.to_str().map(str::to_owned), super::EngineUse::Reused))
+            Some((handed.clone(), super::EngineUse::Reused))
         );
         // AND THE BODY AND ENTRY GATES GET THE SAME ENGINE (CLOUD-2253 A5).
         assert_eq!(
             super::gate_engine(root),
-            vec![(String::from("BATTEN_BIN"), exe.to_str().map(str::to_owned))]
+            vec![(String::from("BATTEN_BIN"), handed)]
         );
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = None;
