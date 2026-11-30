@@ -11260,6 +11260,7 @@ fn judge_all(
         path: Some(judging.store.to_path_buf()),
         ..Journal::default()
     });
+    say_stored(judging, todo, &nobody, out);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let tally = Tally::default();
     let (sent, decided) = std::sync::mpsc::channel::<(u32, Verdict)>();
@@ -11331,8 +11332,8 @@ fn judge_all(
             verdicts.push(verdict);
             if verdicts.len() % PROGRESS_EVERY == 0 || verdicts.len() == todo.len() {
                 let judged = format!("mutate schema: judged {}/{}", verdicts.len(), todo.len());
-                let _ =
-                    crate::mutate::progress!(out, "{judged} in {}s", started.elapsed().as_secs());
+                let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
+                say_judged(&judged, started, (verdicts.len(), reused), out);
             }
         }
     });
@@ -11352,6 +11353,58 @@ fn judge_all(
         );
     }
     verdicts
+}
+
+/// THE TOTAL AND THE STORED, BEFORE ANY IS JUDGED (CLOUD-2904): a sweep
+/// killed mid-judging then still leaves how many it had to reuse.
+fn say_stored(
+    judging: &Judging<'_>,
+    todo: &[u32],
+    nobody: &BTreeSet<Case>,
+    out: &mut dyn std::io::Write,
+) {
+    let stored = todo
+        .iter()
+        .filter(|&&id| stored_verdict(judging, id, nobody).is_some())
+        .count();
+    let _ = crate::mutate::progress!(
+        out,
+        "mutate schema: judging {} mutant(s), {stored} with a stored verdict",
+        todo.len()
+    );
+}
+
+/// One progress line: REUSED AGAINST RAN ON EVERY LINE (CLOUD-2904), so the
+/// next lap's reuse is a number in the log, however this one ends.
+fn say_judged(
+    judged: &str,
+    started: std::time::Instant,
+    (done, reused): (usize, usize),
+    out: &mut dyn std::io::Write,
+) {
+    let _ = crate::mutate::progress!(
+        out,
+        "{judged} in {}s: {reused} reused, {} ran",
+        started.elapsed().as_secs(),
+        done.saturating_sub(reused)
+    );
+}
+
+/// The stored verdict mutant `id` would reuse, the same lookup a judging
+/// worker makes: keyed on its green reaching cases, never while one is red.
+fn stored_verdict<'a>(
+    judging: &'a Judging<'_>,
+    id: u32,
+    nobody: &'a BTreeSet<Case>,
+) -> Option<&'a String> {
+    let mutant = judging.mutants.get(id as usize)?;
+    let reached = judging.reach.get(&id).unwrap_or(nobody);
+    let (_, red) = split_red(reached, judging.red);
+    if red.is_some() {
+        return None;
+    }
+    let key = verdict_key(judging.root, mutant, reached, judging.digests)?;
+    judging.cache.get(&key).filter(|v| reusable(v))
 }
 
 /// What a sweep's judging decided without judging afresh, counted across its
@@ -28041,6 +28094,25 @@ pub fn repo() -> u8 {{ scratch() }}
     ///
     /// Fails by: a reused verdict re-judged (no case reaches it, so it would
     /// read uncovered), or progress printed on the wrong count.
+    /// THE COUNT IS SAID AS IT GOES (CLOUD-2904): the total and the stored
+    /// verdicts before any is judged, and reused against ran on every progress
+    /// line, so a sweep killed mid-judging leaves the number.
+    fn assert_counted_as_it_goes(said: &str) {
+        assert!(
+            said.lines()
+                .next()
+                .is_some_and(|line| line
+                    == "mutate schema: judging 105 mutant(s), 103 with a stored verdict"),
+            "{said}"
+        );
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with("mutate schema: judged 105/105 in ")
+                    && line.ends_with(": 103 reused, 2 ran")),
+            "{said}"
+        );
+    }
+
     #[test]
     fn stored_kills_are_reused_and_progress_is_counted_by_hundreds() {
         let base = crate::scratch::scratch("schema-judge-all");
@@ -28113,6 +28185,7 @@ pub fn repo() -> u8 {{ scratch() }}
             .filter(|line| line.starts_with("mutate schema: judged"))
             .map(|line| line.split(" in ").next().unwrap_or_default())
             .collect();
+        assert_counted_as_it_goes(&said);
         assert!(
             said.contains("mutate schema: reused 103 of 105 verdict(s)"),
             "{said}"
