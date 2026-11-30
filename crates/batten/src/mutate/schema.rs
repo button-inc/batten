@@ -9250,6 +9250,14 @@ struct CaseKeys<'k> {
     everything: &'k str,
     /// The sweep-wide part, taken once.
     sweep: blake3::Hash,
+    /// Each probe's part of a key ([`CaseKeys::probe_part`]), by probe id,
+    /// taken the first time a case asks for it.
+    ///
+    /// ONCE PER PROBE, NEVER ONCE PER CASE THAT RAN IT (CLOUD-2904 loop c): a
+    /// CLI-spawning case runs thousands of probes, so serializing each afresh
+    /// per case held a warm carry at ~55 ms a case, 650 s over 11,801 cases
+    /// that derived 423 digests between them.
+    probe_parts: std::collections::HashMap<usize, [u8; 32]>,
     /// Each test crate's index, by binary; `None` for a unit case's.
     crates: std::collections::HashMap<String, Option<CrateIndex>>,
 }
@@ -9291,8 +9299,39 @@ impl<'k> CaseKeys<'k> {
             package_dirs,
             everything,
             sweep: sweep.finalize(),
+            probe_parts: std::collections::HashMap::new(),
             crates: std::collections::HashMap::new(),
         }
+    }
+
+    /// Probe `id`'s part of a key: its digest, names, include targets,
+    /// whether it observes its caller, and its position only where it names
+    /// an observer, as [`compiled_part`] reads one.
+    ///
+    /// A POSITION ONLY WHERE THE DIGEST CAN READ ONE (CLOUD-2904 loop c):
+    /// keyed for every probe, a comment above a function moved the key of
+    /// every case running it, and the store's digest went unread.
+    fn probe_part(&mut self, id: usize, depends: &Depends<'_>) -> [u8; 32] {
+        *self.probe_parts.entry(id).or_insert_with(|| {
+            let compiled = depends.compiled;
+            let names_observer = depends.names.get(id).is_some_and(|names| {
+                names.iter().any(|name| {
+                    let name = bare(name);
+                    compiled
+                        .observer_names
+                        .contains(name.rsplit("::").next().unwrap_or(name))
+                })
+            });
+            let probe = serde_json::to_vec(&(
+                depends.probes.get(id),
+                depends.names.get(id),
+                compiled.probe_includes.get(&id),
+                names_observer.then(|| compiled.positions.get(&id)),
+                compiled.observers.contains(&id),
+            ))
+            .unwrap_or_default();
+            *blake3::hash(&probe).as_bytes()
+        })
     }
 
     /// The key of `case`, which ran `ran` ([`fan_out`]).
@@ -9304,39 +9343,13 @@ impl<'k> CaseKeys<'k> {
         parsed: &mut std::collections::BTreeMap<String, Parsed>,
     ) -> String {
         let (name, binary) = case;
-        let compiled = depends.compiled;
         let mut key = blake3::Hasher::new();
         key.update(self.sweep.as_bytes());
         key.update(format!("\x1d{name}\x1f{binary}\x1f").as_bytes());
         match ran {
             Some(ids) => {
-                let each: BTreeSet<[u8; 32]> = ids
-                    .iter()
-                    .map(|id| {
-                        // A POSITION ONLY WHERE THE DIGEST CAN READ ONE
-                        // (CLOUD-2904 loop c): a probe naming an observer, as
-                        // [`compiled_part`] keys them. Keyed for every probe, a
-                        // comment above a function moved the key of every case
-                        // running it, and the store's digest went unread.
-                        let names_observer = depends.names.get(*id).is_some_and(|names| {
-                            names.iter().any(|name| {
-                                let name = bare(name);
-                                compiled
-                                    .observer_names
-                                    .contains(name.rsplit("::").next().unwrap_or(name))
-                            })
-                        });
-                        let probe = serde_json::to_vec(&(
-                            depends.probes.get(*id),
-                            depends.names.get(*id),
-                            compiled.probe_includes.get(id),
-                            names_observer.then(|| compiled.positions.get(id)),
-                            compiled.observers.contains(id),
-                        ))
-                        .unwrap_or_default();
-                        *blake3::hash(&probe).as_bytes()
-                    })
-                    .collect();
+                let each: BTreeSet<[u8; 32]> =
+                    ids.iter().map(|id| self.probe_part(*id, depends)).collect();
                 key.update(&each.len().to_le_bytes());
                 for probe in each {
                     key.update(&probe);
