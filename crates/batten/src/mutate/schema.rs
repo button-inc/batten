@@ -13661,7 +13661,7 @@ fn reached(
     let base = state.join("reach");
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
-    let at = stage_took(out, "reach context", started)?;
+    stage_took(out, "reach context", started)?;
     let before = (case_derivations(), case_unheld());
     let (reach, passed, whole) = record_reach(
         work,
@@ -13676,11 +13676,14 @@ fn reached(
         (root, &rendered_files(work, mutants, schema)),
         out,
     )?;
+    // ITS PHASES SAID THEIR OWN SECONDS (CLOUD-2904): timed from here, so no
+    // line repeats the recording's total.
+    let at = std::time::Instant::now();
     let mut recorded = reach.executed.clone();
     for case in reach.sites.values().flatten() {
         recorded.entry(case.clone()).or_default();
     }
-    let at = stage_took(out, "reach record", at)?;
+    let at = stage_took(out, "reach recorded", at)?;
     derived_said(before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
