@@ -210,6 +210,13 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
         third.contains("reach carried 2 case(s) across the change"),
         "only adds, which runs five, is recorded again: {third}"
     );
+    // HOW MANY IT OPENED, OF HOW MANY HELD (CLOUD-2959 part 6): the record
+    // whose function is gone never reaches `recompute`; every other one does
+    // today, so a skip shows here as a smaller first number.
+    assert!(
+        third.contains("reach carry: opened 2 of 3 record(s)"),
+        "{third}"
+    );
     assert!(third.contains(COUNTS), "{third}");
     // THE REUSE CASE: a new function no case runs, with a doc comment, and a
     // new const no case names move no key: a function is its own probe's, and
