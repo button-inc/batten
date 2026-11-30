@@ -204,8 +204,10 @@ fn the_committed_bundles_publish_no_engine_side_rule_name() {
         .filter(|declared| declared.kind == batten::config_model::RuleKind::Policy)
         .cloned()
         .collect();
+    // THE MODULES ARE THE CHECKOUT'S: the step-key view holds only the
+    // config, so a module path resolves against the repository root.
     let bundles = policy::load(
-        root,
+        &common::at_root("."),
         &policy_rows,
         policy::Vocabulary {
             patterns: &config.patterns,
