@@ -613,11 +613,28 @@ pub(crate) fn task_reaches(name: &str) -> Vec<String> {
             continue;
         };
         for member in rest.split(":::") {
-            if let Some(task) = member
-                .split_whitespace()
-                .find(|word| !word.starts_with('-'))
-            {
-                reached.push(task.to_owned());
+            // A FLAG'S VALUE IS NOT A TASK: `--jobs 1 verify:tiers` names
+            // `verify:tiers` (CLOUD-2904's ordered fan), never `1`.
+            let mut words = member.split_whitespace();
+            let mut task = None;
+            while let Some(word) = words.next() {
+                if word == "--jobs" || word == "-j" {
+                    words.next();
+                } else if !word.starts_with('-') {
+                    task = Some(word);
+                    break;
+                }
+            }
+            let Some(task) = task else {
+                continue;
+            };
+            reached.push(task.to_owned());
+            // ONE HOP INTO A FAN MEMBER THAT IS A GRAPH (CLOUD-2904):
+            // `verify:tiers` holds the `step graph run` line tiers 1 and 2 are.
+            for inner in task_body(task).lines() {
+                for group in graph_groups(inner) {
+                    reached.extend(group_rows(&group).into_iter().filter_map(|row| row.task));
+                }
             }
         }
     }
