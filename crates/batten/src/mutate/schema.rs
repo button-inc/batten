@@ -6388,6 +6388,7 @@ fn record_into(
             super::Said::Streamed,
         ),
     };
+    let runner = runner_pid();
     let mut ran = run(traced.as_deref())?;
     // A CASE THAT ASKED FOR ITS OWN TRACER RUNS AGAIN UNTRACED (U3): under
     // this one it took the branch no judging run takes.
@@ -6395,6 +6396,15 @@ fn record_into(
         traced = None;
         why_untraced = Some(Untraced::Nested);
         ran = run(None)?;
+    }
+    // A CASE WHOSE RUNNER DIED UNDER IT DID NOT FINISH (CLOUD-2904): the
+    // sweep's kill takes nextest first, and a `--nocapture` case still running
+    // then panics on its broken stdout (exit 101), which this recorder, outliving
+    // it a moment, would record finished and red; carried as baseline-red, the
+    // relaunch's reach loses the case and judges its mutants uncovered. Left
+    // unfinished, the case simply runs again.
+    if runner_pid() != runner {
+        return Ok(101);
     }
     let code = match ran.outcome {
         super::Outcome::Passed => 0,
@@ -6437,6 +6447,20 @@ fn untraced_again(dir: &std::path::Path) -> anyhow::Result<bool> {
 
 /// The file a case's record holds once its process exited, with its exit code.
 const DONE: &str = "done";
+
+/// The process this recorder runs under, the case's runner: a changed answer
+/// means the runner died and this recorder was reparented. Off unix, no
+/// parent is read and the answer never changes.
+fn runner_pid() -> u32 {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::parent_id()
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
 
 /// The mark a case's record holds when this run's recorder skipped it: the
 /// report times a skip, not the case, so its time is never sealed. Dropped by
