@@ -2462,7 +2462,7 @@ fn step_lock_ending(
         })?;
         match taken {
             Taken::Held(held) => {
-                stamp(&held);
+                stamp(&path);
                 if let Some(root) = root {
                     drop(
                         holder
@@ -2495,15 +2495,21 @@ fn end_orphaned_run(root: &Path, holder: u32, probe: std::fs::File) {
     }
 }
 
-/// Write this process's pid into the held lock file, in place: replacing the
-/// file would put a new inode under the path and the lock on the old one.
-fn stamp(held: &batten_facts::lock_wait::Held) {
-    use std::io::{Seek as _, Write as _};
-    let mut file = held.file();
-    let _ = file
-        .set_len(0)
-        .and_then(|()| file.seek(std::io::SeekFrom::Start(0)))
-        .and_then(|_| writeln!(file, "{}", std::process::id()));
+/// Write this process's pid into the held lock file at `path`, in place:
+/// replacing the file would put a new inode under the path and the lock on the
+/// old one. TRUNCATED THROUGH AN INLINE WRITE HANDLE (CLOUD-2055): the lock's
+/// own descriptor may be one Windows refuses `set_len` through.
+fn stamp(path: &Path) {
+    use std::io::Write as _;
+    let stamped = || -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(0)?;
+        let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+        writeln!(file, "{}", std::process::id())
+    };
+    let _ = stamped();
 }
 
 /// Remove every trace of the step `digest` under `git_dir`: called with its
