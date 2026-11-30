@@ -1599,6 +1599,10 @@ fn reach_record_prints_a_line_per_phase() {
         let line = format!("mutate schema: stage reach {phase} took ");
         assert!(said.contains(&line), "{line:?} in {said}");
     }
+    // NO LINE SUMS THE OTHERS (CLOUD-2904): `reach record` timed the whole
+    // recording again, so carry 541 s and record 598 s read as 1,139 s.
+    assert!(!said.contains("stage reach record took"), "{said}");
+    assert!(said.contains("stage reach recorded took"), "{said}");
 }
 
 /// A carried pass's selection digest is taken through the run's store: the
