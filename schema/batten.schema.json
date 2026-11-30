@@ -6446,7 +6446,7 @@
       "type": "object",
       "properties": {
         "depends_on": {
-          "description": "Rows of the same group that must exit 0 before this one starts.",
+          "description": "Grouped rows, of this group or an earlier one, that must exit 0 before\nthis one starts.",
           "type": "array",
           "items": {
             "type": "string",
