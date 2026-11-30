@@ -86,9 +86,11 @@ fn move_to_next_release(scratch: &Path) -> String {
     let files = Files {
         manifest,
         lock: read("Cargo.lock"),
-        // ITS OWN FIXTURE CONFIG (CLOUD-2960): the committed parts with no pin,
-        // and the pin this case is about written in by `rewrite`.
-        config: batten::engine::rewrite(&common::committed_config(), &pinned),
+        // THE COPY'S OWN CONFIG WITH ONLY ITS PIN MOVED, as a release head is
+        // (CLOUD-2960): the step-key view drops `[[step]]`'s `group`, and a
+        // rehearsed tree without groups hides every task tiers 1 and 2 run
+        // from `ci-parity`, which then refused them as CI-only.
+        config: batten::engine::rewrite(&read("batten.toml"), &pinned),
         // Read because `bump` requires its heading; never written (above).
         changelog: read("crates/batten/CHANGELOG.md"),
     };
