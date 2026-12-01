@@ -1634,16 +1634,21 @@ fn a_carried_pass_takes_its_selection_digest_from_the_store() {
     };
     let (first, err) = sweep();
     assert!(first.contains("reach runs 3 of 3"), "{first}\n{err}");
+    // EVERY SWEEP SAID ON A RED (CLOUD-2959): a full-suite red printed only
+    // the failing sweep, so which key input moved since the one before could
+    // not be read.
+    let mut said_so_far = format!("--- sweep 1\n{first}");
     let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
     for (at, helper) in ["unrun_first", "unrun_second"].into_iter().enumerate() {
         let grown = format!("{lib}pub fn {helper}(x: u8) -> u8 {{\n    x\n}}\n");
         common::write(&repo, "src/lib.rs", &grown);
         let (said, err) = sweep();
-        assert!(said.contains("reach carried 3 case(s)"), "{said}\n{err}");
+        said_so_far.push_str(&format!("--- sweep {}\n{said}\n{err}", at + 2));
+        assert!(said.contains("reach carried 3 case(s)"), "{said_so_far}");
         if at == 1 {
             assert!(
                 said.contains("mutate schema: reach derived 0 case digest(s)"),
-                "{said}\n{err}"
+                "{said_so_far}"
             );
         }
     }
