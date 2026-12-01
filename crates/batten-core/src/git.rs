@@ -5257,7 +5257,7 @@ pub fn branch_once_held(dir: &Path, branch: &str, commit: &str) -> bool {
     };
     lines
         .flatten()
-        .any(|line| line.new_oid.to_hex().to_string() == commit)
+        .any(|line| line.new_oid == commit.as_bytes())
 }
 
 /// The paths whose blob differs between two revisions, added and removed
