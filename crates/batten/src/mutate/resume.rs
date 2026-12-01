@@ -366,7 +366,12 @@ fn select(
 ) -> Result<usize> {
     let expect = state.join(EXPECT);
     let _ = std::fs::remove_dir_all(&expect);
-    let _ = std::fs::remove_dir_all(state.join(PENDING));
+    // A RUN KILLED BEFORE ITS CLEAN END left its passes pending (CLOUD-2970
+    // part 2): kept when the tree it started on is this one, which is
+    // [`promote`]'s own test, so a pass of a moved tree still never outlives it.
+    let now = schema::tree_ids_digest(resources);
+    let started = crate::fsio::read_to_string(state.join(RUN)).ok();
+    promote_pending(state, stood(started.as_deref(), Some(&now)))?;
     let _ = std::fs::remove_dir_all(state.join(RAN));
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
@@ -374,7 +379,7 @@ fn select(
     std::fs::create_dir_all(&expect)?;
     std::fs::create_dir_all(state.join(PENDING))?;
     collect_passes(&state.join(PASS), PASS_LIFETIME)?;
-    crate::durable::replace(state.join(RUN), schema::tree_ids_digest(resources))?;
+    crate::durable::replace(state.join(RUN), now)?;
     if !builds_as_swept(command) {
         return Ok(0);
     }
@@ -2025,6 +2030,32 @@ mod tests {
                 (kept, kept)
             );
             assert!(!state.join(PENDING).exists(), "pending outlives its run");
+        }
+    }
+
+    /// CLOUD-2970 part 2: a run killed before its clean end left its
+    /// dependency passes in [`PENDING`]; the next run's [`select`] keeps them
+    /// when the tree the killed run started on is the tree now, and drops
+    /// them when it moved, so a kill costs only the cases still running.
+    ///
+    /// Fails by: [`select`] wiping [`PENDING`] unread (every finished pass
+    /// of a killed run lost), or promoting it over a tree that moved.
+    #[test]
+    fn a_killed_nextest_run_keeps_its_dependency_passes() {
+        let ids = |lib: &str| -> std::collections::BTreeMap<String, String> {
+            [(String::from("src/lib.rs"), lib.to_owned())].into()
+        };
+        for (now, kept) in [("1", true), ("2", false)] {
+            let state = crate::scratch::scratch("test-run-killed-pending");
+            std::fs::write(state.join(RUN), schema::tree_ids_digest(&ids("1"))).unwrap();
+            std::fs::create_dir_all(state.join(PENDING)).unwrap();
+            std::fs::write(state.join(PENDING).join("k"), "").unwrap();
+            select(&state, &state, &ids(now), &[]).unwrap();
+            assert_eq!(state.join(PASS).join("k").is_file(), kept, "tree {now}");
+            assert!(
+                !state.join(PENDING).join("k").exists(),
+                "a killed run's pass is pending again"
+            );
         }
     }
 
