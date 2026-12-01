@@ -182,6 +182,15 @@ Each prompt is standalone — the child starts from nothing — and carries:
    stop to report progress — the board and the PRs are the report. A blocked
    ticket is written on the issue, moved to Backlog, and skipped, not a reason to
    halt the chain.
+7. **The dispatcher's session id, and what the child does with it.** The child
+   checks it with `get_session` and no `session_id`: if its own
+   `parent_session_id` is that id, it acts on the assignment without asking the
+   owner to confirm it. Two workers refused their assignments for want of this
+   check, and were archived (CLOUD-2888). An admission or override is still the
+   owner's to give: the dispatcher relays it in the owner's words only. A
+   container step the prompt asks for is cited from a checked-in memory
+   (`mem:workflow/container-is-yours` and its step number), never spelled out
+   only in the prompt.
 
 ## 5. Verify, then report
 
