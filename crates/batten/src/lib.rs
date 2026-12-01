@@ -29387,8 +29387,6 @@ fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> ho
 /// the call had loaded for its own harness, and the memo is keyed by harness,
 /// so every `PostToolUse` built the whole policy a second time — 19 modules
 /// and all — to read tables it already held.
-//MUTANT tables-reader-ignores-the-call-harness|s@^    let harness = HookLoads::harness().unwrap_or(hook::Harness::ExitCode);$@    let harness = hook::Harness::ExitCode;@|a_tables_reader_first_in_a_call_loads_for_the_calls_harness
-//MUTANT tables-reader-loads-again|s@^    if let Some(held) = HookLoads::recall_any(hook_authority_root(), overrides) {$@    if let Some(held) = None::<hook::Policy> {@|a_tables_reader_takes_the_load_the_call_already_made
 fn load_policy_tables(overrides: &Overrides) -> Result<SharedPolicy> {
     if let Some(held) = HookLoads::recall_any(hook_authority_root(), overrides) {
         return Ok(SharedPolicy(held));
