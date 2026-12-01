@@ -1643,7 +1643,9 @@ fn a_carried_pass_takes_its_selection_digest_from_the_store() {
         let grown = format!("{lib}pub fn {helper}(x: u8) -> u8 {{\n    x\n}}\n");
         common::write(&repo, "src/lib.rs", &grown);
         let (said, err) = sweep();
-        said_so_far.push_str(&format!("--- sweep {}\n", at + 2));
+        said_so_far.push_str("--- sweep ");
+        said_so_far.push_str(&(at + 2).to_string());
+        said_so_far.push('\n');
         said_so_far.push_str(&said);
         said_so_far.push('\n');
         said_so_far.push_str(&err);
