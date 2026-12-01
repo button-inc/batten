@@ -2610,7 +2610,14 @@ mod tests {
         );
         let held = tree.join("held");
         for (name, hash) in [("busy", "3333333333333333"), ("idle", "4444444444444444")] {
-            unit(&held, name, hash, 1800, &format!("lib{name}-{hash}.rlib"), 4096);
+            unit(
+                &held,
+                name,
+                hash,
+                1800,
+                &format!("lib{name}-{hash}.rlib"),
+                4096,
+            );
         }
         let lock = std::fs::File::create(held.join(".cargo-lock")).expect("create the lock");
         lock.try_lock().expect("hold the build lock");

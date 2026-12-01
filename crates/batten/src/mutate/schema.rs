@@ -15920,7 +15920,11 @@ mod tests {
         append(&shared, &journal_line(Some("w"), "missed", "m3"));
         let loaded = load_verdicts(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(loaded.get("j").map(String::as_str), Some("caught"), "batch");
-        assert_eq!(loaded.get("w").map(String::as_str), Some("missed"), "worker");
+        assert_eq!(
+            loaded.get("w").map(String::as_str),
+            Some("missed"),
+            "worker"
+        );
         assert_eq!(loaded.len(), 3, "{loaded:?}");
     }
 
