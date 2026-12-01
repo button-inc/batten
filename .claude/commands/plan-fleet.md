@@ -191,6 +191,22 @@ Each prompt is standalone — the child starts from nothing — and carries:
    container step the prompt asks for is cited from a checked-in memory
    (`mem:workflow/container-is-yours` and its step number), never spelled out
    only in the prompt.
+8. **How a child edits beside its own live lap.** A held lap refuses writes to
+   the checkout. The child keeps working in a shared clone in its scratchpad,
+   spelling every path as a literal absolute path, one git command per call.
+   Measured on CLOUD-2888's port, where all four were admitted during a held
+   lap:
+
+   ```sh
+   git clone --shared /home/user/batten /<scratchpad>/cp
+   git -C /<scratchpad>/cp remote set-url origin https://github.com/button-inc/batten
+   git -C /<scratchpad>/cp fetch origin <branch>
+   git -C /<scratchpad>/cp checkout -B <branch> FETCH_HEAD
+   ```
+
+   The hold places a call by the repository it targets. A path it cannot
+   place is held: one given through a shell variable, `$(...)`, `~` or a
+   relative name.
 
 ## 5. Verify, then report
 
