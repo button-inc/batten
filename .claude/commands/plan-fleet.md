@@ -204,6 +204,19 @@ Each prompt is standalone — the child starts from nothing — and carries:
    git -C /<scratchpad>/cp checkout -B <branch> FETCH_HEAD
    ```
 
+   **Before the first commit in the clone, copy the checkout's identity.** A
+   shared clone has no local config, so it takes the container's global
+   config: the vendor identity, with signing on. `identity_deny` and the
+   signing-posture check refuse every commit made with it, and five commits on
+   one bundle had to be rewritten (CLOUD-2888). Copy `user.name`, `user.email`
+   and `commit.gpgsign` one key per call, then confirm with
+   `git -C /<scratchpad>/cp var GIT_AUTHOR_IDENT`:
+
+   ```sh
+   git -C /home/user/batten config --local --get <key>
+   git -C /<scratchpad>/cp config --local <key> <value>
+   ```
+
    The hold places a call by the repository it targets. A path it cannot
    place is held: one given through a shell variable, `$(...)`, `~` or a
    relative name.
