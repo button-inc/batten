@@ -552,6 +552,69 @@ fn script(repo: &Path, name: &str, body: &str) -> String {
     path.display().to_string()
 }
 
+/// Whether `pid` is a live process (a zombie is not).
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+        body.rfind(')')
+            .and_then(|end| body[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    })
+}
+
+/// **A SIGKILLED LAP LEAVES NOTHING RUNNING ONCE THE NEXT ONE STARTS**
+/// (CLOUD-2970 part 1). The gate starts a child in a session of its own
+/// (`setsid`), as nextest does for every test, so no signal to the lap's
+/// process group reaches it; the verify is then SIGKILLed with no chance to
+/// clean up, and one new start must leave that child dead.
+///
+/// Fails by: the lap's children reachable only through its process group, so
+/// the escaped child outlives both the killed lap and the next start.
+#[test]
+fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
+    if !std::path::Path::new("/sys/fs/cgroup/unified/cgroup.procs").exists()
+        && !std::path::Path::new("/sys/fs/cgroup/cgroup.procs").exists()
+    {
+        return;
+    }
+    let repo = repo("land-killed-verify");
+    let leak = repo.join("leak.pid");
+    let wedged = script(
+        &repo,
+        "wedged.sh",
+        &format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
+            leak.display()
+        ),
+    );
+    let mut first = batten();
+    first
+        .args(["land", "verify"])
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env("LAND_VERIFY", &wedged)
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = first.spawn().expect("spawn batten land verify");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(&leak)
+            && !pid.trim().is_empty()
+        {
+            break pid.trim().to_owned();
+        }
+        assert!(std::time::Instant::now() < deadline, "the gate never started");
+    };
+    child.kill().expect("SIGKILL the verify");
+    child.wait().expect("reap the verify");
+    assert!(alive(&pid), "THE PREMISE: the escaped child outlives the kill");
+    let (code, _, said) = land_verify(&repo, &gate(&repo, "ok.sh", 0));
+    assert_eq!(code, 0, "{said}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while alive(&pid) && std::time::Instant::now() < deadline {}
+    assert!(!alive(&pid), "the killed verify's child still runs: {pid}");
+}
+
 /// `batten land verify` under a registered task, with the self-stall bound
 /// and a one-second beat (CLOUD-2369).
 fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (i32, String) {
