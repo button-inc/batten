@@ -108,7 +108,13 @@ pub fn journaled(root: &Path, command: &[String]) -> Result<Vec<String>> {
     // THE SELECTION IS AN ECONOMY: a store that cannot be read or a digest
     // that cannot be taken leaves every case on the build key, never a skip.
     // WHAT IT HELD is its [`EXPECT`], which the seed weighs against what passed.
-    let _ = select(root, &state, &resources, command);
+    // WHAT IT HELD AND WHY THE REST WENT, one counted line (CLOUD-2784 part 1):
+    // a selection that held 0 must name which test emptied it.
+    let line = match select(root, &state, &resources, command) {
+        Ok(census) => census.line(),
+        Err(why) => format!("batten note selection held 0: {why:#}\n"),
+    };
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(state.join(START), id_lines(&resources))?;
@@ -363,7 +369,7 @@ fn select(
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     command: &[String],
-) -> Result<usize> {
+) -> Result<Census> {
     let expect = state.join(EXPECT);
     let _ = std::fs::remove_dir_all(&expect);
     // A RUN KILLED BEFORE ITS CLEAN END left its passes pending (CLOUD-2970
@@ -381,17 +387,54 @@ fn select(
     collect_passes(&state.join(PASS), PASS_LIFETIME)?;
     crate::durable::replace(state.join(RUN), now)?;
     if !builds_as_swept(command) {
-        return Ok(0);
+        return Ok(Census {
+            unswept: true,
+            ..Census::default()
+        });
     }
     let env = env_digest(std::env::vars_os(), &journal_env(root));
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
-    let held = held_cases(root, resources, &env)?;
+    let (held, census) = held_census(root, resources, &env)?;
     for ((name, binary), key) in &held {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
-    Ok(held.len())
+    Ok(census)
+}
+
+/// What one reading of the reach store held, and why each record it did not
+/// hold went: the counts `ci-suite`'s gate log was missing when selection held
+/// 0 of 12,128 (CLOUD-2784 part 1, open question 2).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Census {
+    /// Sealed records the store holds.
+    pub sealed: usize,
+    /// Records held: their tested digest stands.
+    pub held: usize,
+    /// Dropped: their format cannot be read.
+    pub unreadable: usize,
+    /// Dropped: their suite was built under other flags.
+    pub flags: usize,
+    /// Dropped: their tested digest moved.
+    pub moved: usize,
+    /// The command does not build as the sweep did, so nothing was read.
+    pub unswept: bool,
+}
+
+impl Census {
+    /// The one line the gate log carries: counts, never cases.
+    #[must_use]
+    pub fn line(&self) -> String {
+        if self.unswept {
+            return "batten note selection held 0: the command does not build as the sweep did\n"
+                .to_owned();
+        }
+        format!(
+            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved\n",
+            self.held, self.sealed, self.unreadable, self.flags, self.moved
+        )
+    }
 }
 
 /// Every case of the sweep's reach store under the checkout at `root` whose
@@ -413,14 +456,31 @@ pub fn held_cases(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<std::collections::BTreeMap<(String, String), String>> {
+    held_census(root, resources, env).map(|(held, _)| held)
+}
+
+/// [`held_cases`] with the [`Census`] of what it held and why the rest went.
+///
+/// # Errors
+///
+/// As [`held_cases`].
+pub fn held_census(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    env: &str,
+) -> Result<(std::collections::BTreeMap<(String, String), String>, Census)> {
     let mut held = std::collections::BTreeMap::new();
     let base = crate::state::repo_state_dir(root)?
         .join("mutate")
         .join("schema")
         .join("reach");
     let sealed = schema::sealed_cases(&base);
+    let mut census = Census {
+        sealed: sealed.len(),
+        ..Census::default()
+    };
     if sealed.is_empty() {
-        return Ok(held);
+        return Ok((held, census));
     }
     let build = build_digest(root, resources).context("the compiler cannot be asked")?;
     let flags = schema::build_flags();
@@ -432,9 +492,14 @@ pub fn held_cases(
     for (key, records) in formats {
         // A FORMAT THAT CANNOT BE READ, OR A SUITE BUILT UNDER OTHER FLAGS, is
         // unknown for every record read in it.
-        let Some(format) = schema::Format::load(&base, key).filter(|f| f.flags == flags) else {
+        let Some(format) = schema::Format::load(&base, key) else {
+            census.unreadable += records.len();
             continue;
         };
+        if format.flags != flags {
+            census.flags += records.len();
+            continue;
+        }
         let index = schema::dependency_index(root, &format)?;
         let folds = unprobed_folds(root, resources, &format);
         let cases: std::collections::BTreeMap<(String, String), schema::Ran> = records
@@ -444,6 +509,7 @@ pub fn held_cases(
         let now = schema::test_digests(root, &index, &format.dirs, &cases, resources);
         for record in records {
             if now.get(&record.case).and_then(Option::as_deref) != Some(record.tested.as_str()) {
+                census.moved += 1;
                 continue;
             }
             let (name, binary) = &record.case;
@@ -462,7 +528,8 @@ pub fn held_cases(
             );
         }
     }
-    Ok(held)
+    census.held = held.len();
+    Ok((held, census))
 }
 
 /// The build half of a key for records read in one format: the build's inputs
