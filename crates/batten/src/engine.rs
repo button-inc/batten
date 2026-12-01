@@ -613,10 +613,15 @@ fn target_triple(arch: &str, os: &str, musl: bool, gnu: bool) -> String {
 /// The release archive's asset name for `tag` on `target`.
 #[must_use]
 pub fn release_asset(tag: &str, target: &str) -> String {
-    let version = tag.trim_start_matches('v');
+    // A dev pre-release's archive carries its forge tag's version, build
+    // metadata dropped (CLOUD-2978); any other tag's carries the tag's version.
+    let version = dev_prerelease(tag).map_or_else(
+        || tag.trim_start_matches('v').to_owned(),
+        |dev| dev.to_string(),
+    );
     format!(
         "{}{}",
-        crate::dist::archive_stem("batten", version, target),
+        crate::dist::archive_stem("batten", &version, target),
         crate::dist::archive_ext(target)
     )
 }
@@ -625,9 +630,39 @@ pub fn release_asset(tag: &str, target: &str) -> String {
 #[must_use]
 pub fn release_url(repository: &str, tag: &str, file: &str) -> String {
     format!(
-        "{}/releases/download/{tag}/{file}",
-        repository.trim_end_matches('/')
+        "{}/releases/download/{}/{file}",
+        repository.trim_end_matches('/'),
+        forge_tag(tag)
     )
+}
+
+/// The tag namespace a dev pre-release is published under (CLOUD-2978).
+///
+/// **OUTSIDE `v*`, ON PURPOSE.** Every reader of this repository's releases
+/// selects `v*`, so a dev tag under `v*` would be read as a release. Under
+/// `dev/` none of them sees it.
+pub const DEV_TAG_PREFIX: &str = "dev/";
+
+/// The forge tag a release pin is published under: the pin itself for a
+/// release, `dev/` plus the pin LESS its build metadata for a dev pre-release.
+///
+/// The metadata is identity, never precedence (semver §10), and `+` is not
+/// safe in a tag a URL path carries, so the forge tag drops it.
+#[must_use]
+pub fn forge_tag(tag: &str) -> String {
+    dev_prerelease(tag).map_or_else(|| tag.to_owned(), |dev| format!("{DEV_TAG_PREFIX}v{dev}"))
+}
+
+/// `tag` as a dev pre-release, its build metadata dropped, or `None` for a
+/// release, a release candidate, or text that is no tag: the one rule both the
+/// forge tag and the asset name follow.
+fn dev_prerelease(tag: &str) -> Option<semver::Version> {
+    let mut version = release_version(tag).ok()?;
+    if !version.pre.as_str().starts_with("dev") {
+        return None;
+    }
+    version.build = semver::BuildMetadata::EMPTY;
+    Some(version)
 }
 
 /// Every `(digest, asset)` entry of a `SHA256SUMS` body: the one reading of the
@@ -1724,6 +1759,38 @@ mod tests {
     fn the_local_engine_answers_a_source_pin_only() {
         assert!(stale_as("engine = { source = \"ab\" }\n", || None, true).is_none());
         assert!(stale_as("engine = { release = \"v0.0.1\" }\n", || None, true).is_some());
+    }
+
+    /// CLOUD-2978: a dev pre-release is published under `dev/`, its build
+    /// metadata dropped; the asset and its URL follow.
+    #[test]
+    fn a_dev_prerelease_is_fetched_from_the_dev_namespace() {
+        let dev = "v0.0.222-dev.pr1290.20261124120000+abcdef012345";
+        assert_eq!(forge_tag(dev), "dev/v0.0.222-dev.pr1290.20261124120000");
+        assert_eq!(forge_tag("not a tag"), "not a tag");
+        // Only a DEV pre-release leaves `v*`: a release candidate keeps its tag.
+        assert_eq!(forge_tag("v1.0.0-rc.1"), "v1.0.0-rc.1");
+        assert_eq!(
+            release_asset(dev, "x86_64-unknown-linux-gnu"),
+            "batten-v0.0.222-dev.pr1290.20261124120000-x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            release_url("https://h/o/r/", dev, "SHA256SUMS"),
+            "https://h/o/r/releases/download/dev/v0.0.222-dev.pr1290.20261124120000/SHA256SUMS"
+        );
+    }
+
+    /// CLOUD-2978: a release pin is fetched from its own tag, unchanged.
+    #[test]
+    fn a_release_pin_is_fetched_from_its_own_tag() {
+        assert_eq!(
+            release_asset("v0.0.221", "x86_64-unknown-linux-gnu"),
+            "batten-v0.0.221-x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            release_url("https://h/o/r", "v0.0.221", "SHA256SUMS"),
+            "https://h/o/r/releases/download/v0.0.221/SHA256SUMS"
+        );
     }
 
     #[test]
