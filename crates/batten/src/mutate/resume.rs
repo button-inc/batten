@@ -459,6 +459,10 @@ pub fn held_cases(
     held_census(root, resources, env).map(|(held, _)| held)
 }
 
+/// The cases a journaled run holds, keyed by binary and case, each with its
+/// selection digest.
+type HeldCases = std::collections::BTreeMap<(String, String), String>;
+
 /// [`held_cases`] with the [`Census`] of what it held and why the rest went.
 ///
 /// # Errors
@@ -468,7 +472,7 @@ pub fn held_census(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
-) -> Result<(std::collections::BTreeMap<(String, String), String>, Census)> {
+) -> Result<(HeldCases, Census)> {
     let mut held = std::collections::BTreeMap::new();
     let base = crate::state::repo_state_dir(root)?
         .join("mutate")
