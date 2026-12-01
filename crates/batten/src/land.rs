@@ -730,7 +730,7 @@ fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
-    crate::durable::append(&path, &text)
+    crate::durable::append_whole_lines(&path, &text)
         .with_context(|| format!("land: append to the lap record {}", path.display()))
 }
 
@@ -6326,6 +6326,31 @@ mod tests {
         assert_eq!(
             super::branch_lap_lines(&root, "work"),
             [String::from("engine used x")]
+        );
+    }
+
+    /// CLOUD-2970 part 3: a lap killed mid-append leaves a torn tail with no
+    /// newline; the next record is written whole on its own line.
+    ///
+    /// Fails by: a plain append, which glues the next record to the fragment
+    /// so the record reads back as one line that is neither.
+    #[test]
+    fn a_torn_lap_record_tail_never_swallows_the_next_record() {
+        let root = crate::scratch::scratch("land-record-torn");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        super::record_line(&root, "work", "engine used x").unwrap();
+        let git_dir = crate::git::git_dir(&root).unwrap();
+        let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), "work");
+        let path =
+            crate::recorder::record_path(&git_dir, super::LAP_RECORD, "work", claim.as_deref());
+        let mut torn = std::fs::read_to_string(&path).unwrap();
+        torn.push_str("engine us");
+        std::fs::write(&path, torn).unwrap();
+        super::record_line(&root, "work", "engine used y").unwrap();
+        assert_eq!(
+            super::branch_lap_lines(&root, "work"),
+            [String::from("engine used x"), String::from("engine used y")]
         );
     }
 

@@ -8032,7 +8032,7 @@ fn append(journal: &std::sync::Mutex<Journal>, line: &str) {
     let Some(path) = held.path.clone() else {
         return;
     };
-    if let Err(why) = crate::durable::append(&path, line) {
+    if let Err(why) = crate::durable::append_whole_lines(&path, line) {
         held.failed += 1;
         held.first.get_or_insert_with(|| format!("{why:#}"));
     }
@@ -11493,7 +11493,7 @@ fn reused_line(reused: usize, held: usize, todo: usize, skipped: usize) -> Strin
 /// skips, and a survivor's line outlives the sweep that decided it.
 fn journal(path: &std::path::Path, lines: &str) -> anyhow::Result<()> {
     if !lines.is_empty() {
-        crate::durable::append(path, lines)?;
+        crate::durable::append_whole_lines(path, lines)?;
     }
     Ok(())
 }
@@ -15894,6 +15894,34 @@ mod tests {
         assert_eq!(loaded.get("u").map(String::as_str), Some("uncovered"));
         assert_eq!(loaded.len(), 4);
         assert_eq!(journal_line(None, "missed", "m"), "-\tmissed\tm\n");
+    }
+
+    /// CLOUD-2970 part 3: a sweep killed mid-append leaves a torn journal
+    /// tail; both writers (the batch [`journal`] and each worker's
+    /// [`append`]) put their next verdict on a line of its own.
+    ///
+    /// Fails by: a plain append at either site, which glues the verdict to
+    /// the fragment so [`load_verdicts`] reads neither.
+    #[test]
+    fn a_torn_journal_tail_never_swallows_the_next_verdict() {
+        let base = crate::scratch::scratch("schema-journal-torn");
+        let path = base.join("verdicts");
+        std::fs::write(&path, "k\tcaught\tm1\nt\tcau").unwrap();
+        journal(&path, &journal_line(Some("j"), "caught", "m2")).unwrap();
+        std::fs::write(
+            &path,
+            format!("{}s\tmis", std::fs::read_to_string(&path).unwrap()),
+        )
+        .unwrap();
+        let shared = std::sync::Mutex::new(Journal {
+            path: Some(path.clone()),
+            ..Journal::default()
+        });
+        append(&shared, &journal_line(Some("w"), "missed", "m3"));
+        let loaded = load_verdicts(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(loaded.get("j").map(String::as_str), Some("caught"), "batch");
+        assert_eq!(loaded.get("w").map(String::as_str), Some("missed"), "worker");
+        assert_eq!(loaded.len(), 3, "{loaded:?}");
     }
 
     /// An identity with no probes, no sites and nothing handed back.
