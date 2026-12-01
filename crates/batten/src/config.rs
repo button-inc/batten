@@ -3291,7 +3291,7 @@ fn warm_parse(path: &Path, source: &str) -> Option<Result<std::sync::Arc<Config>
 /// As [`fs::read_to_string`].
 pub fn read_head(path: &Path) -> io::Result<String> {
     use std::io::BufRead as _;
-    let mut reader = io::BufReader::new(fs::File::open(path)?);
+    let mut reader = io::BufReader::new(std::fs::File::open(path)?);
     let mut head = String::new();
     loop {
         let at = head.len();
@@ -4814,8 +4814,9 @@ mod tests {
         let (path, named, later) = digested_authority(name);
         read_at(&path, later);
         let planted = [9_u8; 32];
-        let fields = crate::cache::stamp(&path).unwrap().fields;
-        record_digest(&named, &fields, &planted);
+        let stamp = crate::cache::stamp(&path).unwrap();
+        let at = later.duration_since(std::time::UNIX_EPOCH).unwrap();
+        record_digest(&named, (&stamp, at), &planted, true);
         let parse = parse_ungated(
             "version = 1\n\n[forge]\ncredential_names = [\"BATTEN_FORGE_WARM\"]\n",
             "planted.toml",

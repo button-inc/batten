@@ -3088,7 +3088,8 @@ mod tests {
         let mut config = band(Some((10, 11)));
         config.caches = vec!["target/sccache".to_owned()];
         assert!(
-            super::collect_if_pressed(&repo, &config, &[], &mut || Ok(100), None, false).is_none()
+            super::collect_if_pressed(&repo, &config, Vec::new, &mut || Ok(100), None, false)
+                .is_none()
         );
         assert!(held.exists(), "above the band nothing is touched");
         let temp = scratch("cache-band-temp");
