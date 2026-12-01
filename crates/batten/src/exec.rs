@@ -1937,8 +1937,80 @@ pub(crate) fn kill_group(pgid: u32) {
 pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 
 /// END WITH THE LAP'S STARTER (CLOUD-2955): once any process this one runs
-/// under exits, every process this one started is sent SIGKILL and this one
-/// exits 3.
+/// Put this lap in a cgroup v2 child of its own, after killing whatever a lap
+/// of the same clone left in one (CLOUD-2970 part 1).
+///
+/// A PROCESS GROUP CANNOT HOLD A LAP: nextest gives every test its own group
+/// and a body may `setsid`, so a SIGKILLed lap's [`kill_group`] reaches its
+/// direct group only. A cgroup holds every descendant whatever group or
+/// session it moves to, and `cgroup.kill` ends them all in one write. The
+/// leaf is named by the clone and this process's pid, so a start kills only a
+/// leaf whose owner is dead, never a live lap's, and removes it.
+///
+/// BEST-EFFORT, never a refusal: a host with no writable cgroup2 (no root, no
+/// delegation, not Linux) keeps the group kill as its only recovery.
+pub fn enter_lap_cgroup(root: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(mount) = cgroup2_mount() else {
+            return;
+        };
+        let Ok(canonical) = root.canonicalize() else {
+            return;
+        };
+        let clone = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
+        let prefix = format!("batten-lap-{}-", &clone[..16]);
+        if let Ok(entries) = std::fs::read_dir(&mount) {
+            for entry in entries.filter_map(Result::ok) {
+                // ANY DEAD LAP'S LEAF, NOT ONLY THIS CLONE'S: its owner is gone,
+                // so whatever it holds is a leftover, and leaves of clones that
+                // never lap again would otherwise stay forever.
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(owner) = name
+                    .strip_prefix("batten-lap-")
+                    .and_then(|rest| rest.rsplit_once('-'))
+                    .map(|(_, owner)| owner)
+                else {
+                    continue;
+                };
+                if std::path::Path::new(&format!("/proc/{owner}")).exists() {
+                    continue;
+                }
+                let leaf = entry.path();
+                let _ = std::fs::write(leaf.join("cgroup.kill"), "1");
+                // `rmdir` succeeds once the kernel has reaped every member;
+                // bounded, so a member it cannot reap never wedges the start.
+                for _ in 0..10_000 {
+                    if std::fs::remove_dir(&leaf).is_ok() {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+        let leaf = mount.join(format!("{prefix}{}", std::process::id()));
+        if std::fs::create_dir(&leaf).is_ok() {
+            let _ = std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = root;
+}
+
+/// Where a writable cgroup2 hierarchy is mounted: the unified mount of a
+/// hybrid host, or the root of a pure-v2 one.
+#[cfg(target_os = "linux")]
+fn cgroup2_mount() -> Option<std::path::PathBuf> {
+    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+    mounts.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (_, at, kind) = (fields.next()?, fields.next()?, fields.next()?);
+        (kind == "cgroup2").then(|| std::path::PathBuf::from(at))
+    })
+}
+
+/// When the starter of the current lap exits, every process this one started
+/// is sent SIGKILL and this one exits 3.
 ///
 /// A SIGKILL of `mise run verify` left its whole lap running: mise leads a
 /// process group per task, so its `sh -c` child is reparented to init and the
