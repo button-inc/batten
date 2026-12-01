@@ -1771,7 +1771,10 @@ fn a_graph_only_stop_counts_its_graph() {
     let said = collected_below_the_floor(&dir);
     let graph = said
         .lines()
-        .find_map(|line| line.split_once("disk-skipped graph ").map(|(_, units)| units))
+        .find_map(|line| {
+            line.split_once("disk-skipped graph ")
+                .map(|(_, units)| units)
+        })
         .and_then(|units| units.parse::<usize>().ok());
     assert!(graph.is_some_and(|units| units > 0), "{said}");
     assert!(!said.contains("disk-skipped live "), "{said}");
