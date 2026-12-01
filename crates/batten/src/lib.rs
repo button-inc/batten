@@ -5190,7 +5190,7 @@ fn dispatch_session_endings(
     (mode, overrides): (Mode, &Overrides),
     err: &mut dyn Write,
 ) -> Result<()> {
-    let _memos = hook_call_memos();
+    let _memos = hook_call_memos(crate::config_model::Harness::ExitCode);
     for report in reports.iter().filter(|report| watch.ended(report)) {
         let key = session_watch::ending_key(report);
         match forge_event::unseen(ring, &key) {
@@ -28166,9 +28166,9 @@ fn write_records_for(
     // compiles what those rows read. `append_all` re-asks selection against
     // the phase-two table, where a row phase one dropped finds its selector
     // absent and is not selected again — the same answer, by the same test.
-    let by_tool: Vec<&crate::recorder::Declared> = recorders
+    let by_tool: Vec<&crate::config_model::RecorderDeclared> = recorders
         .iter()
-        .filter(|row| rules::selects_tool_name(&row.tool, raw_tool))
+        .filter(|row| crate::facts::selects_tool_name(&row.tool, raw_tool))
         .collect();
     let selectors: std::collections::BTreeSet<String> = by_tool
         .iter()
@@ -28185,7 +28185,7 @@ fn write_records_for(
         branch: Some(&branch),
         now: 0,
     };
-    let selected: Vec<&crate::recorder::Declared> = by_tool
+    let selected: Vec<&crate::config_model::RecorderDeclared> = by_tool
         .into_iter()
         .filter(|row| {
             crate::recorder::outcome(row, &probe) != crate::recorder::Outcome::NotSelected
@@ -29381,7 +29381,7 @@ fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> ho
 /// The policy for a reader of its DECLARED TABLES alone — facts, mints,
 /// recorders, patterns, programs — which no harness changes: whatever load
 /// this call already made, for any harness, else one made for
-/// [`hook::Harness::ExitCode`] as these readers always asked.
+/// [`crate::config_model::Harness::ExitCode`] as these readers always asked.
 ///
 /// WHY IT EXISTS (2026-11-15): the post-tool recorders asked for `ExitCode`,
 /// the call had loaded for its own harness, and the memo is keyed by harness,
@@ -29394,7 +29394,7 @@ fn load_policy_tables(overrides: &Overrides) -> Result<SharedPolicy> {
     // UNDER THE CALL'S OWN HARNESS where the scope knows it: the post-tool
     // readers run before the call's own load, so loading for `ExitCode` here
     // built one policy and the call then built a second for its harness.
-    let harness = HookLoads::harness().unwrap_or(hook::Harness::ExitCode);
+    let harness = HookLoads::harness().unwrap_or(crate::config_model::Harness::ExitCode);
     load_hook_config(overrides, harness).map(SharedPolicy)
 }
 
@@ -29499,7 +29499,7 @@ struct HookLoads {
     capture: CaptureRead,
     /// The harness this call is for, where the scope was opened for one: what
     /// [`load_policy_tables`] loads under, so its load is the call's own.
-    harness: Option<hook::Harness>,
+    harness: Option<crate::config_model::Harness>,
 }
 
 /// Whether this hook call has read the capture bound yet, and what it read.
@@ -29534,11 +29534,11 @@ impl Drop for HookLoadScope {
 impl HookLoads {
     /// Open the memo for the life of the returned guard, for a call made by
     /// `harness`. A case opens one for no harness with [`HookLoads::open`].
-    fn scope_for(harness: hook::Harness) -> HookLoadScope {
+    fn scope_for(harness: crate::config_model::Harness) -> HookLoadScope {
         Self::open(Some(harness))
     }
 
-    fn open(harness: Option<hook::Harness>) -> HookLoadScope {
+    fn open(harness: Option<crate::config_model::Harness>) -> HookLoadScope {
         HOOK_LOADS.with(|cell| {
             *cell.borrow_mut() = Some(Self {
                 resolved: Vec::new(),
@@ -29551,7 +29551,7 @@ impl HookLoads {
     }
 
     /// The harness the open scope is for, if it was opened for one.
-    fn harness() -> Option<hook::Harness> {
+    fn harness() -> Option<crate::config_model::Harness> {
         HOOK_LOADS.with(|cell| cell.borrow().as_ref().and_then(|loads| loads.harness))
     }
 
@@ -36482,13 +36482,13 @@ mod tests {
     fn a_tables_reader_takes_the_load_the_call_already_made() {
         let _scope = HookLoads::open(None);
         let overrides = Overrides::default();
-        let Ok(_) = load_hook_config(&overrides, hook::Harness::ClaudeCode) else {
+        let Ok(_) = load_hook_config(&overrides, crate::config_model::Harness::ClaudeCode) else {
             return; // no authority here to load; nothing to share
         };
         let tables = load_policy_tables(&overrides).expect("the tables load");
         assert_eq!(
             tables.harness(),
-            hook::Harness::ClaudeCode,
+            crate::config_model::Harness::ClaudeCode,
             "the call's own load, not a second one for exit-code"
         );
     }
@@ -36498,15 +36498,19 @@ mod tests {
     /// second policy for its own harness.
     #[test]
     fn a_tables_reader_first_in_a_call_loads_for_the_calls_harness() {
-        let _scope = HookLoads::scope_for(hook::Harness::ClaudeCode);
+        let _scope = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
         let overrides = Overrides::default();
         let Ok(tables) = load_policy_tables(&overrides) else {
             return; // no authority here to load
         };
-        assert_eq!(tables.harness(), hook::Harness::ClaudeCode);
+        assert_eq!(tables.harness(), crate::config_model::Harness::ClaudeCode);
         assert!(
-            HookLoads::recall(hook_authority_root(), &overrides, hook::Harness::ClaudeCode)
-                .is_some(),
+            HookLoads::recall(
+                hook_authority_root(),
+                &overrides,
+                crate::config_model::Harness::ClaudeCode
+            )
+            .is_some(),
             "the call's own load is now a memo hit"
         );
     }
