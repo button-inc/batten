@@ -128,8 +128,8 @@ fn a_fetch_that_cannot_complete_is_could_not_look_and_never_a_pass() {
 #[test]
 fn under_the_laps_gate_linearity_reads_the_tip_replay_set() {
     let dir = common::scratch("linear-check-lapped");
-    let origin = origin(&dir);
-    let clone = clone(&dir, &origin, "lapped", false);
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "lapped", false);
     let lapped = |clone: &Path| {
         common::batten()
             .args(["land", "linear", "main"])
