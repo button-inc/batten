@@ -72,6 +72,7 @@ Nothing in it is committed. It installs exactly the release the branch's own
 
    One command, because each command is judged on the tree it starts on. A
    later command meets the restored pin.
+
 4. **Check that `batten --version` equals the pin and the tree is clean.**
 5. **Only now can the session call `get_session`.** Verify that
    `parent_session_id` equals the dispatching session named in the brief. If
