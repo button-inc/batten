@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.223](https://github.com/button-inc/batten/compare/v0.0.222...v0.0.223) - 2026-12-01
+
+### Fixed
+
+- *(engine)* the released engine finds a dev pre-release under its dev/ tag (CLOUD-2978)
+
 ## [0.0.222](https://github.com/button-inc/batten/compare/v0.0.221...v0.0.222) - 2026-11-28
 
 ### Added
