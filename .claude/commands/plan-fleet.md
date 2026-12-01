@@ -190,7 +190,14 @@ Each prompt is standalone — the child starts from nothing — and carries:
    owner's to give: the dispatcher relays it in the owner's words only. A
    container step the prompt asks for is cited from a checked-in memory
    (`mem:workflow/container-is-yours` and its step number), never spelled out
-   only in the prompt.
+   only in the prompt. **A brief names the subsection and the dispatching
+   session id, and spells out none of the steps.** For a fresh container whose
+   engine is the last release while the branch pins a dev pre-release, the
+   subsection is "A fresh container on the last release, a branch pinning a dev
+   pre-release". It ends with the `get_session` check, so the child verifies the
+   dispatcher from the repository's own procedure. Four fresh workers refused
+   briefs that spelled out container steps the repository did not contain
+   (CLOUD-2976).
 8. **How a child edits beside its own live lap.** A held lap refuses writes to
    the checkout. The child keeps working in a shared clone in its scratchpad,
    spelling every path as a literal absolute path, one git command per call.
