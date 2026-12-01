@@ -41,7 +41,7 @@ get() {
 	*) fail "could not download $1: ${got:-000}" ;;
 	esac
 }
-tag="${BATTEN_VERSION:-v0.0.222}"
+tag="${BATTEN_VERSION:-v0.0.223}"
 asset="batten-v${tag#v}-$target.tar.gz"
 want=
 if [ -n "${BATTEN_VERSION:-}" ]; then
@@ -52,12 +52,12 @@ if [ -n "${BATTEN_VERSION:-}" ]; then
 	missing=1
 else
 	case "$asset" in
-	batten-v0.0.222-x86_64-unknown-linux-gnu.tar.gz) want=0b524153cf1e2798707cf4dba69afbf3f9b671983dbb8e07f86a9a029bc84bf6 ;;
-	batten-v0.0.222-aarch64-unknown-linux-gnu.tar.gz) want=ec9bd31b4b41a33db8c3d2e86a61ff6c7850665e26e66ac1e74e3c26ce9b3b9f ;;
-	batten-v0.0.222-x86_64-unknown-linux-musl.tar.gz) want=1b7141ba1b16566d15edd8f1b85e7d1f0d36028233a2aaabaffb7bbbed1a36f1 ;;
-	batten-v0.0.222-aarch64-unknown-linux-musl.tar.gz) want=aac0176b639abe6abf27de3ca9b192690d1549af9e37655aa621f7a061db9192 ;;
-	batten-v0.0.222-x86_64-apple-darwin.tar.gz) want=4a93652cf4ba69f6b08709417c588f3c26e19d9723126243da6291328e8e920b ;;
-	batten-v0.0.222-aarch64-apple-darwin.tar.gz) want=a821006eca01763af84b17636a5241a9e05ef1a4317b478d8e7cc006b71359e9 ;;
+	batten-v0.0.223-x86_64-unknown-linux-gnu.tar.gz) want=b7b1bed184c60aafd94b422776a05eb533bb6ecfe7c8b6f13b2496174f6ca205 ;;
+	batten-v0.0.223-aarch64-unknown-linux-gnu.tar.gz) want=8bcdf501833ec98e09681406138a517509d975af593a9b0e8b5699e073433363 ;;
+	batten-v0.0.223-x86_64-unknown-linux-musl.tar.gz) want=a08707bdc44273336966f125441854851c27fb099755bd9d28198541424bc759 ;;
+	batten-v0.0.223-aarch64-unknown-linux-musl.tar.gz) want=4eabac91ae28dae1ecbfa3a71ec267202d1249b9cdac77cd70800d1c612ccc30 ;;
+	batten-v0.0.223-x86_64-apple-darwin.tar.gz) want=34168a461b86eb61750b2a7b41a80442f23d8f3faf8c654d5c41115259c38638 ;;
+	batten-v0.0.223-aarch64-apple-darwin.tar.gz) want=a471966cad6fed9d183d7bb28f741a525a296515e2576c5cb7572b9526c57b11 ;;
 	esac
 	missing=2
 fi
