@@ -2271,6 +2271,7 @@ pub fn verify(
     // the program read as the program having run and failed. `LAND_VERIFY=true`
     // and `LAND_VERIFY=false` were byte-identical.
     let started = crate::git::repo_root(root).context("land: resolve this clone's root")?;
+    crate::exec::enter_lap_cgroup(&started);
     // A REFUSAL TRAVELS AS AN ERROR THROUGH THIS BOUNDARY, because `exec` exists
     // to pass a child's status through to the caller. Here it is an ANSWER, so
     // the two are told apart rather than collapsed: a code that came back at all
