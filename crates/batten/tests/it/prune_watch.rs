@@ -1750,6 +1750,34 @@ fn a_warm_target_collected_under_pressure_rebuilds_nothing() {
     );
 }
 
+/// A PASS STOPPED BY THE BUILD GRAPH COUNTS THE GRAPH (CLOUD-2782): every
+/// unit of a warm build is in its current graph, so the pass passes them over
+/// under `graph` and says how many, apart from `disk-live`, with no unit
+/// counted under a reason it was not skipped for.
+///
+/// Fails by: an in-graph unit left uncounted, or counted as `live`.
+#[test]
+fn a_graph_only_stop_counts_its_graph() {
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = hooked("collect-graph-counted", true);
+    cargo_workspace(&dir);
+    assert_eq!(
+        cargo_build(&dir),
+        ["app", "dep", "other", "top"],
+        "THE PREMISE: a cold build compiles every package"
+    );
+    let said = collected_below_the_floor(&dir);
+    let graph = said
+        .lines()
+        .find_map(|line| line.split_once("disk-skipped graph ").map(|(_, units)| units))
+        .and_then(|units| units.parse::<usize>().ok());
+    assert!(graph.is_some_and(|units| units > 0), "{said}");
+    assert!(!said.contains("disk-skipped live "), "{said}");
+    assert!(said.contains("disk-live"), "{said}");
+}
+
 /// AFTER A ONE-CRATE EDIT, ONLY THAT CRATE AND ITS DEPENDENTS REBUILD
 /// (CLOUD-2789). The collection runs between the edit and the build: the graph
 /// it reads is the pre-edit one, every unit of which the next build reuses but

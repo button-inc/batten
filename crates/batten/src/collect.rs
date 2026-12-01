@@ -56,6 +56,23 @@ pub struct Held {
     /// The pass ended on its stop flag before it met its need (CLOUD-2789):
     /// the run its watcher watched returned, so it reports what it did by then.
     pub stopped: bool,
+    /// How many units each reason passed over (CLOUD-2782).
+    pub skipped: Skips,
+}
+
+/// Units a pass passed over, counted per reason (CLOUD-2782), in the order the
+/// pass checks them. Only the units visited before the pass had freed its need
+/// are counted; units after that break are under no reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Skips {
+    /// A unit whose profile lock a running build held.
+    pub held: usize,
+    /// A unit with a kept artifact, or one the OS refused to remove.
+    pub kept: usize,
+    /// A unit a live run may still read.
+    pub live: usize,
+    /// A unit in the current build graph, counted before its lock is claimed.
+    pub graph: usize,
 }
 
 /// What one [`collect`] pass did.
@@ -93,6 +110,18 @@ impl Collected {
                 .iter()
                 .map(|lock| format!("disk-held {}", lock.display())),
         );
+        // ONE LINE PER NON-ZERO REASON, numbers only (CLOUD-2782).
+        let skips = self.held.skipped;
+        for (reason, units) in [
+            ("held", skips.held),
+            ("kept", skips.kept),
+            ("live", skips.live),
+            ("graph", skips.graph),
+        ] {
+            if units > 0 {
+                lines.push(format!("disk-skipped {reason} {units}"));
+            }
+        }
         if self.held.live {
             lines.push("disk-live".to_owned());
         }
@@ -1470,6 +1499,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         // (`disk-live`) rather than costing the next build a recompile.
         if unit.in_graph {
             why.live = true;
+            why.graph += 1;
             continue;
         }
         // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
@@ -1504,6 +1534,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             && read_by_a_run(&unit)
         {
             why.live = true;
+            why.live_units += 1;
             continue;
         }
         if unit
@@ -1544,6 +1575,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         ],
     );
     held.live = why.live;
+    held.skipped = skips_of(&why);
     held.stopped = halted(halt) && freed < request.need_bytes;
     let done = Pass {
         freed_bytes: freed,
@@ -1635,6 +1667,17 @@ struct Skipped {
     held: usize,
     kept: usize,
     live: bool,
+    live_units: usize,
+    graph: usize,
+}
+
+fn skips_of(why: &Skipped) -> Skips {
+    Skips {
+        held: why.held,
+        kept: why.kept,
+        live: why.live_units,
+        graph: why.graph,
+    }
 }
 
 /// Collect if free space is below the declared minimum (CLOUD-2197).
@@ -2365,6 +2408,12 @@ mod tests {
                 locks: vec![PathBuf::from("/t/debug/.cargo-lock")],
                 live: true,
                 stopped: false,
+                skipped: super::Skips {
+                    held: 2,
+                    kept: 0,
+                    live: 1,
+                    graph: 3,
+                },
             },
         };
         assert_eq!(
@@ -2373,6 +2422,9 @@ mod tests {
                 "disk-collected 3 4 900".to_owned(),
                 "disk-unlink-ms 12".to_owned(),
                 format!("disk-held {}", Path::new("/t/debug/.cargo-lock").display()),
+                "disk-skipped held 2".to_owned(),
+                "disk-skipped live 1".to_owned(),
+                "disk-skipped graph 3".to_owned(),
                 "disk-live".to_owned(),
             ]
         );
@@ -2538,6 +2590,46 @@ mod tests {
         assert!(super::await_builds(&[free]));
     }
 
+    /// A pass counts each reason it passed a unit over apart (CLOUD-2782): two
+    /// units under one held profile and one kept unit read as two `held` and
+    /// one `kept`, and nothing under `live` or `graph`.
+    ///
+    /// Fails by: one reason's count added into another's, or a reason's
+    /// count dropped on the way from the pass to [`Held`].
+    #[test]
+    fn a_pass_counts_each_skip_reason_apart() {
+        let tree = scratch("pass-skips").join("target");
+        let debug = tree.join("debug");
+        let engine = unit(
+            &debug,
+            "engine",
+            "2222222222222222",
+            3600,
+            "libengine-2222222222222222.rlib",
+            4096,
+        );
+        let held = tree.join("held");
+        for (name, hash) in [("busy", "3333333333333333"), ("idle", "4444444444444444")] {
+            unit(&held, name, hash, 1800, &format!("lib{name}-{hash}.rlib"), 4096);
+        }
+        let lock = std::fs::File::create(held.join(".cargo-lock")).expect("create the lock");
+        lock.try_lock().expect("hold the build lock");
+        let kept = super::kept(std::slice::from_ref(&engine));
+        let trees = [tree.clone()];
+        let (pass, _) = super::pass_of(&ask(&trees, &kept, u64::MAX));
+        drop(lock);
+        let kept_count = usize::from(cfg!(any(unix, windows)));
+        assert_eq!(
+            pass.held.skipped,
+            super::Skips {
+                held: 2,
+                kept: kept_count,
+                live: 0,
+                graph: 0,
+            }
+        );
+    }
+
     /// Fails by: a pass's counts, freed bytes or trace misreported, or either
     /// stop (bytes freed) read the wrong way round. Superseded generation, the
     /// oldest live unit, a kept unit and a held profile, asked for everything.
@@ -2600,6 +2692,12 @@ mod tests {
                 locks: vec![held.join(".cargo-lock")],
                 live: false,
                 stopped: false,
+                skipped: super::Skips {
+                    held: 1,
+                    kept: kept_count,
+                    live: 0,
+                    graph: 0,
+                },
             }
         );
         if kept_count == 1 {
