@@ -1428,11 +1428,19 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
 /// already on the list. The one addition, an ownership check lowering trust on
 /// the resolved git, common and worktree directories, reads metadata rather
 /// than file content, so the list is unchanged.
+///
+/// Re-audited for gix 0.91.0 / gix-config 0.63.0 / gix-discover 0.58.0
+/// (2026-12-02, CLOUD-2980): `Permissions::isolated()` is unchanged, and the
+/// repository-local load (`config/cache/incubate.rs`) still reads the common
+/// `config` and the git dir's `config.worktree` and nothing else. `gix-discover`
+/// threads the working directory through `is::git_with_cwd`, metadata only. The
+/// one new filesystem call, a `read_dir` of an inferred worktree, lists a
+/// directory and runs only for a submodule checkout, so the list is unchanged.
 #[cfg(test)]
 const AUDITED_GIX: &[(&str, &str)] = &[
-    ("gix", "0.90.0"),
-    ("gix-config", "0.62.2"),
-    ("gix-discover", "0.57.1"),
+    ("gix", "0.91.0"),
+    ("gix-config", "0.63.0"),
+    ("gix-discover", "0.58.0"),
 ];
 
 /// The bytes of every file an isolated open of `git_dir` reads — no includes,
