@@ -5452,6 +5452,40 @@ pub fn call_input_schema() -> Result<String> {
     Ok(serde_json::to_string_pretty(&document)?)
 }
 
+/// The keys each `input.call.programs` entry carries beyond the base schema,
+/// out of [`extend_call_schema`] so that function stays under
+/// `too_many_lines` (CLOUD-2980).
+fn extend_program_schema(program: &mut serde_json::Map<String, serde_json::Value>) {
+    program.insert(
+        "subcommand".to_owned(),
+        serde_json::json!({"type": ["string", "null"]}),
+    );
+    program.insert(
+        "global-options".to_owned(),
+        serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
+    );
+    // Step 14: how the entry was reached, whether its text parsed, the
+    // verb after the subcommand, and the tasks a `mise` starts.
+    program.insert(
+        "via".to_owned(),
+        serde_json::json!({"type": ["string", "null"], "enum": [null, "script", "cargo run", "step run", "ci step", "exec", "task"]}),
+    );
+    program.insert("unread".to_owned(), serde_json::json!({"type": "boolean"}));
+    program.insert(
+        "receipted".to_owned(),
+        serde_json::json!({"type": "boolean"}),
+    );
+    program.insert(
+        "nested".to_owned(),
+        serde_json::json!({"type": ["string", "null"]}),
+    );
+    program.insert(
+        "tasks".to_owned(),
+        serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
+    );
+    opaque_reach_keys(program);
+}
+
 /// Step 23 (#1276, CLOUD-2775): an interpreter's spawn whose argv is not a
 /// literal — reached but unreadable — names the file it came from and whether
 /// that file is tracked and clean. Absent on every other `programs` entry.
@@ -5597,34 +5631,7 @@ fn extend_call_schema(document: &mut serde_json::Value) {
         .pointer_mut("/properties/call/properties/programs/items/properties")
         .and_then(serde_json::Value::as_object_mut)
     {
-        program.insert(
-            "subcommand".to_owned(),
-            serde_json::json!({"type": ["string", "null"]}),
-        );
-        program.insert(
-            "global-options".to_owned(),
-            serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
-        );
-        // Step 14: how the entry was reached, whether its text parsed, the
-        // verb after the subcommand, and the tasks a `mise` starts.
-        program.insert(
-            "via".to_owned(),
-            serde_json::json!({"type": ["string", "null"], "enum": [null, "script", "cargo run", "step run", "ci step", "exec", "task"]}),
-        );
-        program.insert("unread".to_owned(), serde_json::json!({"type": "boolean"}));
-        program.insert(
-            "receipted".to_owned(),
-            serde_json::json!({"type": "boolean"}),
-        );
-        program.insert(
-            "nested".to_owned(),
-            serde_json::json!({"type": ["string", "null"]}),
-        );
-        program.insert(
-            "tasks".to_owned(),
-            serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
-        );
-        opaque_reach_keys(program);
+        extend_program_schema(program);
     }
     // Step 14: every program the call's tasks reach, each a `programs` entry
     // carrying the `task` whose body ran it; `null` where the task receipt
