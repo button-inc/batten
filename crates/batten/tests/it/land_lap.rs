@@ -211,7 +211,8 @@
 use crate::common;
 
 use batten::exit::ExitCode;
-use batten::land::{self, Progress, Step, TapVerdict};
+use batten::land::{self, Progress, TapVerdict};
+use batten::pipeline::Step;
 use batten::pipeline::{COMMIT_POINT, Pipeline};
 
 /// **EVERY WAY A LAP CAN END, and the table is total.**

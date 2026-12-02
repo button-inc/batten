@@ -489,7 +489,8 @@ fn the_rendered_body_opens_with_the_banner_and_ends_with_the_nonce() {
 #[test]
 fn a_red_wait_on_this_clones_own_base_is_what_poisons_it() {
     use batten::exit::ExitCode;
-    use batten::land::{Basis, Step, TapVerdict, poisons_this_clone};
+    use batten::land::{Basis, TapVerdict, poisons_this_clone};
+    use batten::pipeline::Step;
 
     assert!(
         poisons_this_clone(
