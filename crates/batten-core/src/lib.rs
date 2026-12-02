@@ -38,6 +38,5 @@ pub mod signer_posture;
 pub mod sink;
 pub mod state;
 pub mod step_table;
-pub mod store_root;
 pub mod stream_input;
 pub mod testing;

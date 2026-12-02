@@ -1065,7 +1065,7 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
     let store = git_dir.join("batten-receipts");

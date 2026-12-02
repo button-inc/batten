@@ -6815,7 +6815,7 @@ fn head_unpushed() -> bool {
 /// `BRANCH_KEYED_RECEIPTS`' own header records having already been caught once.
 fn marker_present(marker: &str) -> bool {
     let root = std::path::Path::new(".");
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return true;
     };
     let Ok(Some(branch)) = crate::git::current_branch(root) else {

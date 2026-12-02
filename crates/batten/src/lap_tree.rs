@@ -11,15 +11,15 @@
 //! fingerprints hold across laps and two checkouts of one repository never
 //! prune each other's. Its marker, `batten-lap-state` in the worktree's own git
 //! directory, says whether the last lap ended green (the worktree may be reused)
-//! and names the owner checkout, which [`crate::store_root`] reads to keep every
+//! and names the owner checkout, which [`crate::git::store_git_dir`] reads to keep every
 //! store the lap writes in that checkout.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::git::{MARKER, Marker};
 use crate::gitwrite;
-use crate::store_root::{MARKER, Marker};
 
 /// The variable naming the lap worktree a stage runs in; `exec` makes it the
 /// stage's working directory.
@@ -90,7 +90,7 @@ impl LapTree {
     /// The marker as it reads now, if any.
     #[must_use]
     pub fn marker(&self) -> Option<Marker> {
-        crate::store_root::marker_in(&self.admin())
+        crate::git::marker_in(&self.admin())
     }
 
     /// Write the marker: `state` at `commit`, owned by this checkout.
@@ -152,7 +152,7 @@ pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
 #[must_use]
 pub fn lap_branch(root: &Path) -> Option<String> {
     let own = crate::git::git_dir(root).ok()?;
-    crate::store_root::marker_in(&own)?;
+    crate::git::marker_in(&own)?;
     crate::fsio::read_to_string(own.join(BRANCH_FILE))
         .ok()
         .map(|line| line.trim().to_owned())
@@ -191,7 +191,7 @@ fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisione
 pub fn is_lap_tree(root: &Path) -> bool {
     crate::git::git_dir(root)
         .ok()
-        .and_then(|own| crate::store_root::marker_in(&own))
+        .and_then(|own| crate::git::marker_in(&own))
         .is_some()
 }
 
@@ -204,7 +204,7 @@ pub fn is_lap_tree(root: &Path) -> bool {
 pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
     let Some(marker) = crate::git::git_dir(root)
         .ok()
-        .and_then(|own| crate::store_root::marker_in(&own))
+        .and_then(|own| crate::git::marker_in(&own))
     else {
         return Vec::new();
     };

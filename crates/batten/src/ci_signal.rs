@@ -776,7 +776,7 @@ fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
     let root = Path::new(".");
     Ok((
         crate::race::repo_slug(root),
-        crate::store_root::store_git_dir(root)?,
+        crate::git::store_git_dir(root)?,
     ))
 }
 

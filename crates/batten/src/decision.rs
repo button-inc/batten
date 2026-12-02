@@ -459,7 +459,7 @@ impl DecisionRecord {
 
 /// The directory decision records live in, under the repository's state root.
 fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(&crate::store_root::state_checkout(repo_root))?.join(DECISIONS_DIR))
+    Ok(state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join(DECISIONS_DIR))
 }
 
 /// Append `record` to this worktree's shard, fsynced before returning.

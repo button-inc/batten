@@ -474,8 +474,7 @@ pub(crate) fn escalate_group(pgid: &str) -> bool {
 /// answer (non-negotiable rule 4): a boolean, never what was running.
 #[must_use]
 pub(crate) fn cancel_owned_group(repo_root: &Path) -> bool {
-    let Ok(dir) = crate::state::repo_state_dir(&crate::store_root::state_checkout(repo_root))
-    else {
+    let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(repo_root)) else {
         return false;
     };
     let path = dir
@@ -1080,8 +1079,8 @@ impl GroupRecord {
         if !decision.groups() {
             return Ok(Self { path: None });
         }
-        let dir = crate::state::repo_state_dir(&crate::store_root::state_checkout(repo_root))?
-            .join("exec");
+        let dir =
+            crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join("exec");
         std::fs::create_dir_all(&dir).context("create the exec group-record directory")?;
         // Keyed by Batten's OWN pid, not the group's: the reader's question is
         // "which supervisor died", and a second `exec` in the same checkout must
@@ -1903,7 +1902,7 @@ pub(crate) fn recorded_group(
     repo_root: &Path,
     supervisor: u32,
 ) -> Option<(std::path::PathBuf, u32)> {
-    let path = crate::state::repo_state_dir(&crate::store_root::state_checkout(repo_root))
+    let path = crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))
         .ok()?
         .join("exec")
         .join(format!("group.{supervisor}"));
@@ -2348,7 +2347,7 @@ pub fn hold(want: Option<&Lock>, err: &mut dyn Write) -> Result<LockOutcome> {
                 )?;
                 return Ok(LockOutcome::Refused(ExitCode::Usage));
             }
-            let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+            let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
                 writeln!(
                     err,
                     "::error:: exec: --lock names a lock under the git dir, and this is not a git repository — use --lock-path for a lock outside one"

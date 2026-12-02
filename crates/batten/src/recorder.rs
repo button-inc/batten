@@ -187,7 +187,7 @@ pub(crate) fn recorded_stores(
     std::collections::BTreeMap<String, String>,
 ) {
     match (
-        crate::store_root::store_git_dir(root),
+        crate::git::store_git_dir(root),
         crate::git::record_key(root),
     ) {
         (Ok(git_dir), Ok(branch)) => (

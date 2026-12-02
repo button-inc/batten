@@ -695,7 +695,7 @@ pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", repo_root.display()))?;
     Ok(
-        crate::state::repo_state_dir(&crate::store_root::state_checkout(&anchored))?
+        crate::state::repo_state_dir(&crate::git::state_checkout(&anchored))?
             .join("receipts")
             .join("overrides"),
     )
