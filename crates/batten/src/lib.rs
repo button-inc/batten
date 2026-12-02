@@ -14628,6 +14628,39 @@ fn say_the_laps_are_spent(laps: u32, ledger: &land::Ledger, err: &mut dyn Write)
     Ok(())
 }
 
+/// The carried stops this stop runs: none when the pull request merged (they
+/// are spent) or when its merge state would not read (they stay carried).
+fn carries_to_run(
+    root: &Path,
+    branch: &str,
+    repo: &str,
+    open: Vec<land::Carry>,
+    out: &mut dyn Write,
+) -> Result<Vec<land::Carry>> {
+    Ok(if open.is_empty() {
+        Vec::new()
+    } else {
+        match land::carry_fate(&merge_state(repo, branch)) {
+            land::CarryFate::Retire => {
+                writeln!(
+                    out,
+                    "land: the pull request merged, so the carried stop is spent and none of it runs"
+                )?;
+                spend_the_carries(root, branch, &open)?;
+                Vec::new()
+            }
+            land::CarryFate::Keep => {
+                writeln!(
+                    out,
+                    "land: could not read whether the pull request merged, so the carried stop stays carried and none of it runs"
+                )?;
+                Vec::new()
+            }
+            land::CarryFate::Run => open,
+        }
+    })
+}
+
 /// Run the stop this lap owes: the last entered row's `on_stop`, merged with
 /// any stop an unconfirmed landing carried (CLOUD-2996).
 ///
@@ -14665,28 +14698,7 @@ fn run_on_stop(
     let own = pipeline.on_stop(last.take());
     let open = land::carries(root, branch);
     let repo = repo_or_placeholder(root);
-    let carried = if open.is_empty() {
-        Vec::new()
-    } else {
-        match land::carry_fate(&merge_state(&repo, branch)) {
-            land::CarryFate::Retire => {
-                writeln!(
-                    out,
-                    "land: the pull request merged, so the carried stop is spent and none of it runs"
-                )?;
-                spend_the_carries(root, branch, &open)?;
-                Vec::new()
-            }
-            land::CarryFate::Keep => {
-                writeln!(
-                    out,
-                    "land: could not read whether the pull request merged, so the carried stop stays carried and none of it runs"
-                )?;
-                Vec::new()
-            }
-            land::CarryFate::Run => open,
-        }
-    };
+    let carried = carries_to_run(root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
         return Ok(());
     }
@@ -16784,6 +16796,25 @@ fn run_land_verify_gate(
     if let Some(pointer) = gate_streams.and_then(|held| capture::streams_pointer(root, &held)) {
         writeln!(out, "land: gate log {pointer}")?;
     }
+    answer_the_gate(
+        verified,
+        ceiling.as_ref(),
+        bet.published(),
+        reference,
+        out,
+        err,
+    )
+}
+
+/// What one gate run answers the lap: the exit code, and whether it stalled.
+fn answer_the_gate(
+    verified: land::Verified,
+    ceiling: Option<&land::Ceiling>,
+    published: Option<&str>,
+    reference: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(ExitCode, bool)> {
     match verified {
         land::Verified::Clean(head) => {
             writeln!(out, "land: {head} passed the configured gate")?;
@@ -16830,14 +16861,14 @@ fn run_land_verify_gate(
             cause: land::Refusal::Ceiling(breach),
             ..
         } => {
-            let pid = ceiling.as_ref().and_then(|ceiling| ceiling.pid);
+            let pid = ceiling.and_then(|ceiling| ceiling.pid);
             output::verdict(err, &format!("::error:: {}", breach.message(pid)))?;
             Ok((ExitCode::Violation, false))
         }
         land::Verified::Refused { sha, cause } => {
             // ONE CLASSED LINE ON STDERR (CLOUD-2078): the head is a subject
             // of `check run red`, and the cause's advice is its remedy.
-            let refused = verify_refusal(&sha, &cause, bet.published(), reference);
+            let refused = verify_refusal(&sha, &cause, published, reference);
             output::verdict(
                 err,
                 &format!(
