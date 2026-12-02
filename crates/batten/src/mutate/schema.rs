@@ -7056,6 +7056,43 @@ fn write_index(
     Ok(())
 }
 
+/// The dependency digest each candidate holds NOW: recomputed for the records
+/// a change opened, and the sealed digest kept for the ones it skipped. Also
+/// returns each candidate's read listing, which the carry decision reads.
+fn digests_now(
+    candidates: &[(std::path::PathBuf, Case, Carried, bool)],
+    skip: &BTreeSet<Case>,
+    functions: &std::collections::BTreeMap<String, Vec<usize>>,
+    recompute: &Recompute<'_>,
+) -> (
+    std::collections::BTreeMap<Case, BTreeSet<String>>,
+    std::collections::BTreeMap<Case, String>,
+) {
+    let mut executed = std::collections::BTreeMap::new();
+    let mut read = std::collections::BTreeMap::new();
+    for (dir, case, record, _) in candidates {
+        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
+            read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
+        }
+        if skip.contains(case) {
+            continue;
+        }
+        let ids: BTreeSet<usize> = record
+            .functions
+            .iter()
+            .flat_map(|f| functions.get(f).into_iter().flatten().copied())
+            .collect();
+        executed.insert(case.clone(), ids);
+    }
+    let mut now = recompute(&executed, &read);
+    for (_, case, record, _) in candidates {
+        if skip.contains(case) {
+            now.insert(case.clone(), record.digest.clone());
+        }
+    }
+    (read, now)
+}
+
 /// [`carry_counted`], handing `recompute` only the records `index` cannot
 /// show unchanged ([`unopened`]), and writing the index for the next carry.
 ///
@@ -7119,28 +7156,7 @@ fn carry_indexed(
     // ONLY WHAT A CHANGE NAMES IS OPENED (CLOUD-2959 part 6): a record whose
     // every input holds the value it was sealed over keeps its digest unasked.
     let skip = index.map_or_else(BTreeSet::new, |index| unopened(base, index, &candidates));
-    let mut executed = std::collections::BTreeMap::new();
-    let mut read = std::collections::BTreeMap::new();
-    for (dir, case, record, _) in &candidates {
-        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
-            read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
-        }
-        if skip.contains(case) {
-            continue;
-        }
-        let ids: BTreeSet<usize> = record
-            .functions
-            .iter()
-            .flat_map(|f| functions.get(f).into_iter().flatten().copied())
-            .collect();
-        executed.insert(case.clone(), ids);
-    }
-    let mut now = recompute(&executed, &read);
-    for (_, case, record, _) in &candidates {
-        if skip.contains(case) {
-            now.insert(case.clone(), record.digest.clone());
-        }
-    }
+    let (read, now) = digests_now(&candidates, &skip, &functions, recompute);
     let mut kept: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
     for (dir, case, record, carried) in candidates {
         // NO LISTING, NO PROOF IT NEVER READ THE FILE: an untraced record
@@ -7827,6 +7843,57 @@ fn filtered_config(
     Ok(text)
 }
 
+/// How many case records the reach store holds.
+fn records_held(base: &std::path::Path) -> usize {
+    std::fs::read_dir(base).map_or(0, |dirs| {
+        dirs.filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .count()
+    })
+}
+
+/// One suite run, with the in-flight watcher beside it when one is asked for:
+/// the run's answer, and the finished-record counts the watcher sealed at.
+fn suite_watched(
+    work: &std::path::Path,
+    base: &std::path::Path,
+    args: &[String],
+    env: &[(String, String)],
+    in_flight: Option<&InFlight<'_>>,
+) -> (anyhow::Result<super::Ran>, Vec<usize>) {
+    let (suite_over, ended) = std::sync::mpsc::channel::<()>();
+    let sealed_at = std::sync::Mutex::new(Vec::new());
+    let ran = std::thread::scope(|scope| {
+        if let Some(in_flight) = in_flight {
+            let sealed_at = &sealed_at;
+            scope.spawn(move || {
+                let counts = polled(|| done_count(base), ended, WATCH_PAUSE);
+                watch(counts, in_flight.floor, |k| {
+                    // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the
+                    // stage-end seal takes every record regardless.
+                    if seal_leftovers(base).is_ok() {
+                        (in_flight.handed)(base, k);
+                        if let Ok(mut sealed) = sealed_at.lock() {
+                            sealed.push(k);
+                        }
+                    }
+                });
+            });
+        }
+        let ran = super::spawn_suite(
+            work,
+            super::Program::Cargo,
+            args,
+            env,
+            super::runner_bound(),
+            super::Said::Streamed,
+        );
+        drop(suite_over);
+        ran
+    });
+    (ran, sealed_at.into_inner().unwrap_or_default())
+}
+
 /// Run the suite once on the schema build with no mutant active, recording
 /// which sites each case reaches; a case whose record [`carry_forward`] kept
 /// is skipped by the recorder, so a lap re-runs only what its change touched.
@@ -7847,8 +7914,7 @@ pub fn record_reach(
         Option<Over<'_>>,
         Option<&Index<'_>>,
     ),
-    (root, rendered): (&std::path::Path, &BTreeSet<String>),
-    in_flight: Option<&InFlight<'_>>,
+    (root, rendered, in_flight): (&std::path::Path, &BTreeSet<String>, Option<&InFlight<'_>>),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<(Reach, bool, bool)> {
     let base = state.join("reach");
@@ -7868,11 +7934,7 @@ pub fn record_reach(
     // HOW MANY RECORDS THE CARRY OPENED (CLOUD-2959 part 6): the cases handed
     // to `recompute`, of the records the store held, so a skip that opens fewer
     // is a count a lap shows and not a claim.
-    let held = std::fs::read_dir(&base).map_or(0, |dirs| {
-        dirs.filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .count()
-    });
+    let held = records_held(&base);
     let opened = std::cell::Cell::new(0);
     let counting = |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
                     read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
@@ -7930,38 +7992,9 @@ pub fn record_reach(
     let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let (suite_over, ended) = std::sync::mpsc::channel::<()>();
-        let sealed_at = std::sync::Mutex::new(Vec::new());
-        let ran = std::thread::scope(|scope| {
-            if let Some(in_flight) = in_flight {
-                let (base, sealed_at) = (&base, &sealed_at);
-                scope.spawn(move || {
-                    let counts = polled(|| done_count(base), ended, WATCH_PAUSE);
-                    watch(counts, in_flight.floor, |k| {
-                        // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the
-                        // stage-end seal takes every record regardless.
-                        if seal_leftovers(base).is_ok() {
-                            (in_flight.handed)(base, k);
-                            if let Ok(mut sealed) = sealed_at.lock() {
-                                sealed.push(k);
-                            }
-                        }
-                    });
-                });
-            }
-            let ran = super::spawn_suite(
-                work,
-                super::Program::Cargo,
-                &args,
-                &env,
-                super::runner_bound(),
-                super::Said::Streamed,
-            );
-            drop(suite_over);
-            ran
-        });
+        let (ran, sealed_at) = suite_watched(work, &base, &args, &env, in_flight);
         drop(shown);
-        for k in sealed_at.into_inner().unwrap_or_default() {
+        for k in sealed_at {
             crate::mutate::progress!(
                 out,
                 "mutate schema: reach sealed in flight at {k} finished record(s)"
@@ -14232,8 +14265,7 @@ fn reached(
                 names: &names,
             }),
         ),
-        (root, &rendered_files(work, mutants, schema)),
-        in_flight,
+        (root, &rendered_files(work, mutants, schema), in_flight),
         out,
     )?;
     // ITS PHASES SAID THEIR OWN SECONDS (CLOUD-2904): timed from here, so no
@@ -17224,8 +17256,7 @@ mod tests {
             &state,
             &BTreeSet::new(),
             (&identity, &unmoved, None, None),
-            (&work, &BTreeSet::new()),
-            None,
+            (&work, &BTreeSet::new(), None),
             &mut said,
         )
         .unwrap();
