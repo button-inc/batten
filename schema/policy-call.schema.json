@@ -812,6 +812,32 @@
             "null"
           ]
         },
+        "row-rulings": {
+          "additionalProperties": false,
+          "description": "Fact::RowRulings (CLOUD-2966). For a pre-tool `save_issue` naming its row by key in `id`: `recorded` counts the owner-ruling markers the row's `issue-read` receipt holds (one per marker, duplicates kept), `kept` the size of the multiset intersection of those digests with the digests of the markers in the call's `description` (equal to `recorded` when the call carries no `description`), and `patch` whether the call carries a partial description edit. NULL with no receipt, or when the receipt records no marker or could not read the body.",
+          "properties": {
+            "kept": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "patch": {
+              "type": "boolean"
+            },
+            "recorded": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "recorded",
+            "kept",
+            "patch"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "session-parent": {
           "additionalProperties": false,
           "description": "Fact::SessionParent (CLOUD-3000). Whether this session's own parent record (`session_setup::parent_record`, written from the session's `get_session` payload) names a parent: `parent` true when it names one, false when it names none. NULL when the session has no record or the call's envelope carries no session id.",

@@ -433,6 +433,12 @@ whose message names its row on a `row:` line — `state` one of `unread`,
 `create_session`, `save_comment` or `save_issue` call: the count of quoted owner
 answers in its judged text and of those no asked-ledger entry holds, never a
 byte of the text; `null` for any other call (CLOUD-2968).
+`input.facts["row-rulings"]` is `{recorded, kept, patch}` for a `save_issue`
+naming its row by key in `id` whose `issue-read` receipt records an owner-ruling
+marker: the count of recorded markers, how many of them the call's
+`description` still carries (all of them when it carries none), and whether the
+call is a partial `patch`; counts and a boolean, never a byte of the body, and
+`null` for any other call (CLOUD-2966).
 `input.facts["red-head"]` is the current branch's red-head record a red landing
 stop wrote — each failed run with whether its log was read, and each check still
 running — or `null` when the branch has none (CLOUD-2270).

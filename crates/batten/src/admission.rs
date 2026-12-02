@@ -794,8 +794,10 @@ pub fn issued_at(repo_root: &Path, admission: &str) -> Option<u64> {
 
 /// The rules whose refusal names an OWNER-ONLY route (CLOUD-2926): the agent's
 /// own articulation records the reasoning and never authorizes the spend.
-/// `protected-mutation` guards the rules an agent is judged by.
-pub const OWNER_ONLY: &[&str] = &["protected-mutation"];
+/// `protected-mutation` guards the rules an agent is judged by; `issue edit
+/// dropped` guards an owner ruling recorded in a row (CLOUD-2966), whose
+/// reversal is the owner's alone.
+pub const OWNER_ONLY: &[&str] = &["protected-mutation", "issue edit dropped"];
 
 /// Write `record` to the store, atomically.
 ///
@@ -1302,6 +1304,7 @@ mod tests {
         );
         assert_eq!(subject_path("policy/x.rego Write"), "policy/x.rego");
         assert!(OWNER_ONLY.contains(&"protected-mutation"));
+        assert!(OWNER_ONLY.contains(&"issue edit dropped"));
     }
     #[cfg(test)]
     fn binding() -> Binding {
