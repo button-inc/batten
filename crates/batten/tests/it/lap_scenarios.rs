@@ -34,8 +34,10 @@ const COLD: &str = "lap ran 4 step(s), 0 case(s), 0 mutant(s); answered 0 step(s
 /// The all-zero line a path that ran nothing prints.
 const NOTHING: &str = "lap ran 0 step(s), 0 case(s), 0 mutant(s); answered 0 step(s), 0 red";
 
-/// One `[[step]]` row of group `lap`: an always-green command over `inputs`,
-/// keyed by `config` (a `batten step config -- <table>` view).
+/// One `[[step]]` row of group `lap`: a green command that reads every file
+/// under `inputs`, keyed by `config` (a `batten step config -- <table>` view).
+/// It READS them because a pass is answered by what its traced run read
+/// (CLOUD-2784): a row that read nothing would hold over every edit.
 fn row(id: &str, inputs: &[&str], config: &str, after: &[&str]) -> String {
     let list = |items: &[&str]| {
         items
@@ -45,9 +47,11 @@ fn row(id: &str, inputs: &[&str], config: &str, after: &[&str]) -> String {
             .join(", ")
     };
     format!(
-        "[[step]]\nid = \"{id}\"\ngroup = \"lap\"\nrun = [\"sh\", \"-c\", \"exit 0\"]\n\
+        "[[step]]\nid = \"{id}\"\ngroup = \"lap\"\n\
+         run = [\"sh\", \"-c\", \"find {} -type f -exec cat {{}} + >/dev/null\"]\n\
          inputs = [{}]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"{config}\"]]\n\
          depends_on = [{}]\n\n",
+        inputs.join(" "),
         list(inputs),
         list(after)
     )
@@ -219,7 +223,7 @@ fn a_cold_lap_stores_a_result_for_every_unit() {
     assert!(steps == CEILING_B, "{}", closing(&second));
     assert!(steps < 4 && answered > 0, "{}", closing(&second));
     // THE MIRROR: with the lap's stores gone, nothing is answered.
-    for store in ["batten-receipts", "batten-keyed"] {
+    for store in ["batten-receipts", "batten-keyed", "batten-records"] {
         let _ = std::fs::remove_dir_all(git_dir(&dir).join(store));
     }
     let third = lap(&dir);
@@ -288,9 +292,15 @@ fn a_config_table_edit_stays_within_its_ceiling() {
 /// tightens it to the exact p line).
 #[test]
 fn the_pin_flip_stays_within_its_ceiling() {
-    let dir = fixture("pin", &rows(), "engine = { release = \"v0.0.1\" }\n");
+    // A `source` pin, so no lap fetches a release the fixture cannot reach.
+    let (from, to) = ("0".repeat(64), "1".repeat(64));
+    let dir = fixture(
+        "pin",
+        &rows(),
+        &format!("engine = {{ source = \"{from}\" }}\n"),
+    );
     green(&lap(&dir));
-    edit(&dir, "batten.toml", "v0.0.1", "v0.0.2");
+    edit(&dir, "batten.toml", &from, &to);
     let out = lap(&dir);
     green(&out);
     let (steps, _, _, _, _) = counts(&out);
@@ -361,6 +371,176 @@ fn a_count_over_its_ceiling_is_red() {
                 !lines.iter().any(|line| line.starts_with("lap ceiling")),
                 "{lines:?}"
             );
+        }
+    }
+}
+
+/// Steps a k lap (the re-run after a lap killed while stage `s` ran) may run,
+/// per stage in graph order (Q4). Measured by a held fixture lap at this tip:
+/// `test` and `mutants` already re-run only the steps from `s` on; `pin` starts
+/// beside `fmt`, so a lap killed in `pin` has recorded neither. CLOUD-2970 and
+/// CLOUD-2979 lower each toward its target.
+const CEILING_K: [(&str, u64); 4] = [("fmt", 4), ("pin", 4), ("test", 2), ("mutants", 1)];
+
+/// The Q3 rows with the k harness wrapped round every `run` (Q4): the row
+/// whose id is `$LAP_K_STAGE` starts a child in a session of its own, writes
+/// that child's pid to `$LAP_K_FIFO`, and hangs; every other row is green.
+fn k_rows() -> String {
+    rows().replace(
+        "run = [\"sh\", \"-c\", \"find",
+        "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_STAGE\\\" = \\\"$BATTEN_STEP\\\" ]; then \
+         setsid sh -c 'echo $$ > \\\"$LAP_K_FIFO\\\"; exec sleep 600' </dev/null >/dev/null 2>&1 & \
+         exec sleep 600; fi; find",
+    )
+}
+
+/// Whether `pid` names a live, unreaped process.
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+        body.rfind(')')
+            .and_then(|end| body[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    })
+}
+
+/// Fails by: a killed lap's escaped child outliving the next start on a host
+/// that can make a cgroup leaf, a start that names no boundary, or a re-run
+/// over its stage's ceiling (Q4). Every wait is an event, never a clock.
+#[test]
+fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    for (stage, ceiling) in CEILING_K {
+        let dir = fixture(&format!("killed-{stage}"), &k_rows(), "");
+        let leak = common::scratch(&format!("lap-scenarios-killed-{stage}-fifo")).join("leak");
+        let _ = std::fs::remove_file(&leak);
+        common::fifo(&leak);
+        let gate = format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"));
+        let mut first = common::batten();
+        first
+            .args(["land", "verify"])
+            .env("PATH", path_with_batten())
+            .env("LAND_VERIFY", &gate)
+            .env("LAP_K_STAGE", stage)
+            .env("LAP_K_FIFO", &leak)
+            .env_remove("LAND_VERIFY_RECEIPT")
+            .env_remove("BATTEN_TASK_PID")
+            .env_remove("MISE_TASK_PGID_MANAGED")
+            .env_remove("GH_REPO")
+            .env_remove("CI")
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = first.spawn().expect("spawn the lap");
+        // THE STAGE IS RUNNING: this read blocks until its escaped child writes.
+        let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+        let pid = pid.trim().to_owned();
+        let raw: i32 = pid.parse().expect("a pid");
+        let pidfd = rustix::process::pidfd_open(
+            rustix::process::Pid::from_raw(raw).expect("a pid"),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .expect("open a pidfd on the escaped child");
+        child.kill().expect("SIGKILL the lap");
+        child.wait().expect("reap the lap");
+        let again = lap(&dir);
+        green(&again);
+        let said = stderr(&again);
+        if said.contains("land: boundary cgroup") {
+            common::await_gone_fd(&pidfd);
+            assert!(!alive(&pid), "{stage}: the killed lap's child still runs");
+        } else {
+            // THE GROUP ARM'S KNOWN GAP: only a cgroup is sure to reach the
+            // escaped child, so the case ends any that is left.
+            assert!(said.contains("land: boundary group"), "{stage}: {said}");
+            if alive(&pid) {
+                let _ = rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL);
+                common::await_gone_fd(&pidfd);
+            }
+        }
+        let (steps, cases, mutants, _, red) = counts(&again);
+        assert!(steps <= ceiling, "{stage}: {}", closing(&again));
+        assert_eq!(
+            (cases, mutants, red),
+            (0, 0, 0),
+            "{stage}: {}",
+            closing(&again)
+        );
+    }
+}
+
+/// Fails by: a second container whose pulled `verify` receipt does not answer
+/// the head, so its gate runs, or a mirror with nothing published that is
+/// answered anyway (N1). The state repository is the loopback HTTPS host the
+/// receipt cases use: `BATTEN_STATE_REPO` resolves only on origin's
+/// `http(s)` host (`land::receipts::remote_for`), never to a `file://` path.
+#[test]
+fn a_pulled_receipt_answers_a_second_container() {
+    use crate::common::StateHome as _;
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, https_host, record as mint, state_repo, verb, wired_clone,
+        wired_second,
+    };
+    use batten::capture::StreamedChild as _;
+
+    for published in [true, false] {
+        let case = format!("lap-b2-{published}");
+        let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
+        let host = https_host(&case, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let one = wired_clone(&case, &host);
+        let config = std::fs::read_to_string(one.join("batten.toml")).expect("the config");
+        common::write(
+            &one,
+            "batten.toml",
+            &format!("{config}\n{}", row("fmt", &["src.rs"], "rule", &[])),
+        );
+        common::git_in(&one, &["commit", "-qam", "a lap step"]);
+        let two = wired_second(&case, &one, &host);
+        let (state_one, state_two) = (
+            common::scratch(&format!("{case}-state-1")).join("state-1"),
+            common::scratch(&format!("{case}-state-2")).join("state-2"),
+        );
+        if published {
+            mint(&one, &state_one, "verify");
+            let out = verb(&one, &state_one, &host, STATE_PATH, "publish");
+            assert_eq!(out.status.code(), Some(0), "{out:?}");
+        }
+        let pulled = verb(&two, &state_two, &host, STATE_PATH, "pull");
+        assert_eq!(pulled.status.code(), Some(0), "{pulled:?}");
+        let gate = format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"));
+        let mut command = common::batten();
+        command
+            .args(["land", "verify"])
+            .env("PATH", path_with_batten())
+            .env("LAND_VERIFY", &gate)
+            .env("LAND_VERIFY_RECEIPT", "verify")
+            .env(batten::session::STATE_REPO_ENV, STATE_PATH)
+            .env("SSL_CERT_FILE", &host.ca)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .env_remove("BATTEN_TASK_PID")
+            .env_remove("GH_REPO")
+            .env_remove("CI")
+            .current_dir(&two);
+        let out = command
+            .state_dir(&state_two)
+            .streamed_output()
+            .expect("run batten land verify");
+        green(&out);
+        let passed = format!("land: {} passed the configured gate", head(&two));
+        if published {
+            assert!(
+                stdout(&out).contains(&passed),
+                "{}{}",
+                stdout(&out),
+                stderr(&out)
+            );
+            assert_eq!(closing(&out), NOTHING, "{}", stderr(&out));
+        } else {
+            let (steps, _, _, _, _) = counts(&out);
+            assert!(steps > 0, "the mirror ran its gate: {}", closing(&out));
         }
     }
 }
