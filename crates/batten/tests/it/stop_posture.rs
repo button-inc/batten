@@ -2313,3 +2313,56 @@ fn a_running_land_lets_the_filed_refusal_pass_and_the_next_stop_refuses() {
     let (code, said) = claude_stop(&dir, false);
     assert_eq!(code, Some(2), "{said}");
 }
+
+/// An earlier rung's refusal is the Stop's one refusal: the filed-row rung then
+/// writes nothing and says nothing (CLOUD-3003).
+///
+/// The first Stop on an unlanded claim is the unlanded advisory, and the
+/// filed-row rung asks for its review there. The second is the ignored
+/// pointer, which the unlanded rung refuses; the filed-row rung, which would
+/// otherwise read the undispatched request as a `punt`, leaves its receipt as
+/// it was.
+#[test]
+fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
+    let (repo, home) = unlanded_fixture("filed-rung-earlier-refusal");
+    let config = fs::read_to_string(repo.join("batten.toml")).expect("read config");
+    fs::write(
+        repo.join("batten.toml"),
+        format!("{config}{FILED_ROWS}\n[filed_rows]\nreview_brief = \"brief.md\"\n"),
+    )
+    .expect("write config");
+    fs::copy(
+        common::at_root("policy/filed-here.rego"),
+        repo.join("policy/filed-here.rego"),
+    )
+    .expect("install the filed-here module");
+    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let git_dir = repo.join(".git");
+    let receipts = git_dir.join("batten-receipts");
+    fs::create_dir_all(&receipts).expect("receipts dir");
+    fs::write(receipts.join("claim.work"), "CLOUD-3003\n").expect("write claim");
+    let claim = batten::claim::claimed_token(&receipts, "work").expect("claimed");
+    let record =
+        |family: &str| batten::recorder::record_path(&git_dir, family, "work", Some(&claim));
+    fs::write(
+        record("board-writes"),
+        format!("{}\n", board_line("CLOUD-7", U1, true)),
+    )
+    .expect("write the board record");
+    let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    stop();
+    let asked = fs::read_to_string(record("filed-row-asked")).unwrap_or_default();
+    assert!(asked.contains("ask "), "the first Stop asked: {asked}");
+    let second = stop();
+    let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(
+        stderr.contains("commit ship missing"),
+        "the unlanded rung refused this Stop: {stderr}"
+    );
+    assert!(!stderr.contains("issue list unclear"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(record("filed-row-asked")).unwrap_or_default(),
+        asked,
+        "the filed-row receipt is untouched"
+    );
+}
