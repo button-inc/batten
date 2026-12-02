@@ -2702,13 +2702,16 @@ fn a_files_row_with_no_paths_runs_over_its_inputs() {
 /// index bytes are a path, and prettier refuses a link it is handed outright.
 ///
 /// Fails by: `files_of` keeping a `120000` entry (`link.txt` is logged).
-#[cfg(unix)]
+/// Off unix no link is made, and the row still runs over its one file.
 #[test]
 fn a_files_row_runs_over_regular_files_and_never_a_symlink() {
     let repo = Repo::new("own-files-link");
-    std::os::unix::fs::symlink("input.txt", repo.path("link.txt")).expect("a symlink");
-    common::git_in(&repo.dir, &["add", "link.txt"]);
-    common::git_in(&repo.dir, &["commit", "-qm", "link"]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("input.txt", repo.path("link.txt")).expect("a symlink");
+        common::git_in(&repo.dir, &["add", "link.txt"]);
+        common::git_in(&repo.dir, &["commit", "-qm", "link"]);
+    }
     let out = run_own(&repo, "files", &[], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
