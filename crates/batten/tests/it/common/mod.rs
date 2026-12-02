@@ -39,10 +39,6 @@ use batten::capture::Streamed as _;
 use batten::capture::StreamedChild as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: this module IS the end-to-end harness — `rules/rust.md` prefers a test over the compiled binary for anything a consumer depends on, and running a binary is a spawn"
-)]
 use std::process::{Command, Output};
 
 use batten::surface::ROOT;
@@ -3914,10 +3910,6 @@ impl Drop for TlsWww {
 
 /// Mint a CA into `tls` and serve `root` over HTTPS with it.
 pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: a re-terminating proxy's CA is only reproducible against a real TLS listener, and `openssl s_server` is what serves one on loopback"
-    )]
     use std::process::{Command, Stdio};
 
     mint_ca_and_server_certificate(tls);

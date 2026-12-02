@@ -1127,10 +1127,6 @@ fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
 #[test]
 fn host_ca_configuration_reaches_the_fetch() {
     use std::net::TcpListener;
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: a re-terminating proxy's CA is only reproducible against a real TLS listener, and `openssl s_server` is what serves one on loopback"
-    )]
     use std::process::{Command, Stdio};
 
     let env = Env::new("provision-https");

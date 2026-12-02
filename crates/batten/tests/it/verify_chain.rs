@@ -425,18 +425,6 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
         .collect()
 }
 
-/// The steps a `hk check` invocation names after each `--skip-step`.
-fn skipped_steps(invocation: &str) -> Vec<String> {
-    let mut words = invocation.split_whitespace();
-    let mut skipped = Vec::new();
-    while let Some(word) = words.next() {
-        if word == "--skip-step" {
-            skipped.push(words.next().expect("a skip names a step").to_owned());
-        }
-    }
-    skipped
-}
-
 /// The committed step table's rows, as parsed TOML tables: the file itself,
 /// since `committed_config`'s case view strips `run` and `group` (CLOUD-2960).
 fn step_rows() -> Vec<toml::Value> {

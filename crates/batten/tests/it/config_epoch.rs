@@ -22,10 +22,6 @@ use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `--config-from` reads the committed authority out of a git ref, so the fixtures are real repositories built by the reference implementation"
-)]
 use std::process::{Command, Output};
 
 use common::{Fixture, StateHome, batten};
