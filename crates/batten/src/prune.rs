@@ -623,20 +623,8 @@ pub(crate) fn live_units(fingerprints: &Path) -> std::collections::HashSet<Strin
     }
     let mut nodes: Vec<Node> = Vec::new();
     let mut by_value: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
-    let Ok(entries) = std::fs::read_dir(fingerprints) else {
-        return std::collections::HashSet::new();
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let dir = entry.path();
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some((package, hash)) = name.rsplit_once('-') else {
-            continue;
-        };
+    for (package, hash, dir) in fingerprint_dirs(fingerprints) {
+        let (package, hash) = (package.as_str(), hash.as_str());
         let Some(node) = graph_node(&dir) else {
             continue;
         };
@@ -688,6 +676,60 @@ pub(crate) fn live_units(fingerprints: &Path) -> std::collections::HashSet<Strin
         .zip(live)
         .filter_map(|(node, live)| live.then_some(node.hash))
         .collect()
+}
+
+/// Every unit's fingerprint directory in the profile `fingerprints` names, as
+/// `(package, hash, directory)`, in BOTH of cargo's layouts.
+///
+/// CARGO 1.100 MOVED A UNIT UNDER `build/` (CLOUD-3018): a fresh build keeps no
+/// `.fingerprint/` and no `deps/`; each unit is `build/<package>/<hash>/`, its
+/// documents in `fingerprint/` and its artifacts in `out/`. Read only from
+/// `.fingerprint/`, a fresh build's graph was empty, so a pass collected its
+/// units as if nothing depended on them. A profile built before and after the
+/// upgrade holds both, and one graph links them, so both are read here.
+pub(crate) fn fingerprint_dirs(fingerprints: &Path) -> Vec<(String, String, PathBuf)> {
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(fingerprints)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if let Some((package, hash)) = name.rsplit_once('-') {
+            dirs.push((package.to_owned(), hash.to_owned(), entry.path()));
+        }
+    }
+    let Some(profile) = fingerprints.parent() else {
+        return dirs;
+    };
+    for package in std::fs::read_dir(profile.join("build"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(name) = package.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        for unit in std::fs::read_dir(package.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let dir = unit.path().join("fingerprint");
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Some(hash) = unit.file_name().to_str() {
+                dirs.push((name.clone(), hash.to_owned(), dir));
+            }
+        }
+    }
+    dirs
 }
 
 /// One fingerprint directory as the graph reads it: the values its fingerprint
