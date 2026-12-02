@@ -371,10 +371,166 @@ pub fn added_since(root: &Path, base: &str) -> Result<Ledger> {
     Ok(compare(&base_text, &head_text))
 }
 
+/// The line prefix that opens a quoted owner answer (CLOUD-2968).
+const MARKER_OPEN: &str = "> owner (asked ";
+
+/// One quoted owner answer: the ledger second it cites and the answer it quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    /// The ledger entry's `at` the quote cites.
+    pub at: u64,
+    /// The quoted answer, continuation lines joined with `\n`.
+    pub answer: String,
+}
+
+/// Every quoted owner answer in `text` (CLOUD-2968).
+///
+/// A marker starts at a line beginning `> owner (asked <at>): `; each directly
+/// following line that begins `> ` and does not open a marker continues it,
+/// `> ` stripped, joined with `\n`. A line whose `at` does not parse still
+/// counts, citing `u64::MAX`, so a malformed citation is unfound rather than
+/// invisible.
+#[must_use]
+pub fn markers(text: &str) -> Vec<Marker> {
+    let mut found: Vec<Marker> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(MARKER_OPEN) {
+            let (at, answer) = rest
+                .split_once("): ")
+                .map_or((u64::MAX, ""), |(at, answer)| {
+                    (at.parse().unwrap_or(u64::MAX), answer)
+                });
+            found.push(Marker {
+                at,
+                answer: answer.to_owned(),
+            });
+            open = true;
+        } else if open && let Some(more) = line.strip_prefix("> ") {
+            if let Some(last) = found.last_mut() {
+                last.answer.push('\n');
+                last.answer.push_str(more);
+            }
+        } else {
+            open = false;
+        }
+    }
+    found
+}
+
+/// Every marker no ledger entry answers: none with both an equal `at` and an
+/// `answer` equal byte for byte (CLOUD-2968).
+#[must_use]
+pub fn unfound(markers: &[Marker], ledger: &[Entry]) -> Vec<Marker> {
+    markers
+        .iter()
+        .filter(|marker| {
+            !ledger
+                .iter()
+                .any(|entry| entry.at == marker.at && entry.answer == marker.answer)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Every entry on the ledgers under `roots`; an unreadable line or ledger
+/// contributes none.
+#[must_use]
+pub fn ledger_entries(roots: &[std::path::PathBuf]) -> Vec<Entry> {
+    roots
+        .iter()
+        .filter_map(|root| crate::fsio::read_to_string(root.join(LEDGER)).ok())
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    fn entry(at: u64, answer: &str) -> Entry {
+        Entry {
+            question: "q".to_owned(),
+            options: Vec::new(),
+            answer: answer.to_owned(),
+            at,
+            head: None,
+        }
+    }
+
+    /// Fails by: a true citation refused.
+    #[test]
+    fn a_marker_matching_a_ledger_answer_is_found() {
+        let found = markers("hi\n> owner (asked 10): Yes, override\n");
+        assert_eq!(found.len(), 1);
+        assert!(unfound(&found, &[entry(10, "Yes, override")]).is_empty());
+    }
+
+    /// Fails by: a citation of a second nobody answered at passing.
+    #[test]
+    fn a_marker_with_an_unknown_at_is_unfound() {
+        let found = markers("> owner (asked 11): Yes, override");
+        assert_eq!(unfound(&found, &[entry(10, "Yes, override")]).len(), 1);
+    }
+
+    /// Fails by: an altered quote passing.
+    #[test]
+    fn a_marker_whose_answer_differs_by_a_byte_is_unfound() {
+        let found = markers("> owner (asked 10): Yes, override!");
+        assert_eq!(unfound(&found, &[entry(10, "Yes, override")]).len(), 1);
+    }
+
+    /// Fails by: only the first entry at a second consulted.
+    #[test]
+    fn a_marker_is_found_when_any_entry_at_that_second_matches() {
+        let found = markers("> owner (asked 10): B");
+        assert!(unfound(&found, &[entry(10, "A"), entry(10, "B")]).is_empty());
+    }
+
+    /// Fails by: plain text or a plain quote read as a marker.
+    #[test]
+    fn text_with_no_marker_counts_nothing() {
+        assert!(markers("hello\n> a quote\nowner (asked 10): x").is_empty());
+    }
+
+    /// Fails by: continuation lines dropped or joined wrongly.
+    #[test]
+    fn a_multi_line_answer_quoted_whole_is_found() {
+        let found = markers("> owner (asked 10): one\n> two\n> three\nafter");
+        assert_eq!(found[0].answer, "one\ntwo\nthree");
+        assert!(unfound(&found, &[entry(10, "one\ntwo\nthree")]).is_empty());
+    }
+
+    /// Fails by: a truncated quote of a multi-line answer passing.
+    #[test]
+    fn a_multi_line_answer_quoted_in_part_is_unfound() {
+        let found = markers("> owner (asked 10): one\n> two");
+        assert_eq!(unfound(&found, &[entry(10, "one\ntwo\nthree")]).len(), 1);
+    }
+
+    /// Fails by: a second marker swallowed as a continuation.
+    #[test]
+    fn a_second_owner_line_starts_a_new_marker() {
+        let found = markers("> owner (asked 10): A\n> owner (asked 12): B");
+        assert_eq!(
+            found,
+            vec![
+                Marker {
+                    at: 10,
+                    answer: "A".to_owned()
+                },
+                Marker {
+                    at: 12,
+                    answer: "B".to_owned()
+                },
+            ]
+        );
+    }
 
     /// Fails by: a refusing or typed answer read as the owner's yes, or the
     /// owner's own spellings (`Admit the edit`, `Yes, override`) read as no.

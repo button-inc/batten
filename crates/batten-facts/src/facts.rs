@@ -822,6 +822,10 @@ pub enum Fact {
     /// stat'ed. `null` on every call that is not such a method, which raises
     /// nothing.
     DispatchBrief,
+    /// The quoted owner answers in a judged call's text and how many cite no
+    /// recorded answer on the asked ledger (CLOUD-2968): `{markers, unfound}`,
+    /// counts only. `null` on every call that is not judged.
+    OwnerQuote,
     /// The root of a checkout the call writes in whose singleton a live `land`
     /// lap holds, or `null` when no such lap is live (CLOUD-2781, CLOUD-2789).
     /// One lock read and a pid probe under each written checkout's per-worktree
@@ -1629,6 +1633,9 @@ pub const PINNED: Class = Class::new(Cost::Read, Surface::Hook);
 /// process (CLOUD-2858). A read, and asked only of the mediated call it is
 /// about.
 pub const DISPATCH_BRIEF: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::OwnerQuote`] — the judged call's text against the asked ledger
+/// (CLOUD-2968). A read, asked only of a judged call.
+pub const OWNER_QUOTE: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::LandLive`]: one lock read and a pid probe under `$GIT_DIR`, asked
 /// of the mediated call it would refuse (CLOUD-2781).
 pub const LAND_LIVE: Class = Class::new(Cost::Read, Surface::Hook);
@@ -1708,6 +1715,7 @@ impl Fact {
         Fact::Instant,
         Fact::Pinned,
         Fact::DispatchBrief,
+        Fact::OwnerQuote,
         Fact::LandLive,
         Fact::InstallPending,
         Fact::StateRepo,
@@ -1768,6 +1776,7 @@ impl Fact {
             Fact::Instant => "instant",
             Fact::Pinned => "pinned-programs",
             Fact::DispatchBrief => "dispatch-brief",
+            Fact::OwnerQuote => "owner-quote",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
             Fact::StateRepo => "state-repo",
@@ -1836,6 +1845,7 @@ impl Fact {
             Fact::Instant => INSTANT,
             Fact::Pinned => PINNED,
             Fact::DispatchBrief => DISPATCH_BRIEF,
+            Fact::OwnerQuote => OWNER_QUOTE,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
             Fact::StateRepo => STATE_REPO,
@@ -1934,6 +1944,7 @@ impl Fact {
             | Fact::Records
             | Fact::RecordsBlocked
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -2116,6 +2127,7 @@ impl Fact {
             // CLOUD-1978. Hook-only: the question is about THIS call's argument,
             // and a tree walk has no call.
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             // CLOUD-2781. Hook-only: whether a lap is live is asked of the call
             // it would refuse, and a tree walk has none.
             | Fact::LandLive
@@ -2196,6 +2208,7 @@ impl Fact {
             | Fact::Instant
             | Fact::Pinned
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -2296,6 +2309,7 @@ impl Fact {
             // as `Landing` did for the git family.
             Fact::Instant
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo => self.scalar_schema_fragment(),
@@ -2701,6 +2715,16 @@ impl Fact {
             // predicate over it must not hold. Collapsing the two would make
             // `--instant` optional in the worst way: a forgotten flag would date
             // every record to 1970 and report every lease expired.
+            Fact::OwnerQuote => serde_json::json!({
+                "type": ["object", "null"],
+                "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
+                "properties": {
+                    "markers": { "type": "integer", "minimum": 0 },
+                    "unfound": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["markers", "unfound"],
+                "additionalProperties": false
+            }),
             Fact::DispatchBrief => serde_json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
@@ -2888,6 +2912,7 @@ impl Fact {
             | Fact::Minted
             | Fact::Captured
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -3113,6 +3138,7 @@ impl Fact {
             | Fact::Extracted
             | Fact::Landing
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3380,6 +3406,7 @@ impl Fact {
             | Fact::GitConfig
             | Fact::GitIndex
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3428,6 +3455,7 @@ impl Fact {
             | Fact::GitRemote
             | Fact::GitWorktrees
             | Fact::DispatchBrief
+            | Fact::OwnerQuote
             | Fact::GitRef
             | Fact::GitRange
             | Fact::CommitMeta

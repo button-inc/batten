@@ -36,6 +36,54 @@ pub fn prompt_of<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<&'a
     arguments.get(*field).and_then(serde_json::Value::as_str)
 }
 
+/// The texts a call is judged on for a quoted owner answer (CLOUD-2968), or
+/// `None` for a call that is not judged.
+///
+/// Matched on the method after the last `__`: `send_message`'s `message`,
+/// `create_session`'s `prompt`, `save_comment`'s `body`, and `save_issue`'s
+/// `description` plus every `new_string` and `text` in its `patch`, each its
+/// own text.
+#[must_use]
+pub fn judged_texts<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<Vec<&'a str>> {
+    if !tool.starts_with("mcp__") {
+        return None;
+    }
+    let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str);
+    match tool.rsplit("__").next()? {
+        "send_message" => Some(field("message").into_iter().collect()),
+        "create_session" => Some(field("prompt").into_iter().collect()),
+        "save_comment" => Some(field("body").into_iter().collect()),
+        "save_issue" => {
+            let mut texts: Vec<&str> = field("description").into_iter().collect();
+            let mut patch = Vec::new();
+            collect_patch(arguments.get("patch"), &mut patch);
+            texts.extend(patch);
+            Some(texts)
+        }
+        _ => None,
+    }
+}
+
+/// Every `new_string` and `text` string anywhere under a `save_issue` patch.
+fn collect_patch<'a>(value: Option<&'a serde_json::Value>, into: &mut Vec<&'a str>) {
+    match value {
+        Some(serde_json::Value::Array(items)) => {
+            for item in items {
+                collect_patch(Some(item), into);
+            }
+        }
+        Some(serde_json::Value::Object(map)) => {
+            for (key, item) in map {
+                match (key.as_str(), item.as_str()) {
+                    ("new_string" | "text", Some(text)) => into.push(text),
+                    _ => collect_patch(Some(item), into),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The envelope a host opens a peer session's message with (CLOUD-2888).
 const CROSS_SESSION_TAG: &str = "<cross-session-message ";
 

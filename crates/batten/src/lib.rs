@@ -21860,6 +21860,7 @@ struct CallFacts {
     lap_held: Option<Vec<serde_json::Value>>,
     unread_history: facts::Look<Vec<String>>,
     dispatch: facts::Look<brief::Report>,
+    owner_quote: facts::Look<(usize, usize)>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
     red_head: facts::Look<serde_json::Value>,
     commit_subject: facts::Look<String>,
@@ -21889,6 +21890,7 @@ fn call_facts(
         lap_held,
         unread_history: unread_history(envelope),
         dispatch: dispatch_facts(envelope),
+        owner_quote: owner_quote_facts(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
@@ -22517,6 +22519,7 @@ fn dispatch_envelope(
         task_bodies: &task_bodies,
         extracted: &extracted,
         dispatch: &call.dispatch,
+        owner_quote: &call.owner_quote,
         red_head: &call.red_head,
         pathspec_status: &call.pathspec_status,
         shell_introduced: &call.shell_introduced,
@@ -26839,6 +26842,32 @@ fn dispatch_facts(envelope: &hook::Envelope) -> facts::Look<brief::Report> {
     dispatch::prompt_of(&envelope.raw_tool, &envelope.input).map_or(facts::Look::IsNot, |message| {
         facts::Look::Is(brief::problems(message))
     })
+}
+
+/// The quoted owner answers in this call's judged text, and how many no
+/// asked-ledger entry answers (CLOUD-2968).
+///
+/// Asked only of a pre-tool call `dispatch::judged_texts` judges. The ledger is
+/// read under each root `asked::ledger_roots` returns for the call's directory;
+/// a session with no checkout has no ledger, so every marker is unfound.
+fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
+    if envelope.event != crate::config_model::Event::PreTool {
+        return facts::Look::IsNot;
+    }
+    let Some(texts) = dispatch::judged_texts(&envelope.raw_tool, &envelope.input) else {
+        return facts::Look::IsNot;
+    };
+    let found: Vec<asked::Marker> = texts.into_iter().flat_map(asked::markers).collect();
+    if found.is_empty() {
+        return facts::Look::Is((0, 0));
+    }
+    let roots = envelope
+        .cwd
+        .as_deref()
+        .map(asked::ledger_roots)
+        .unwrap_or_default();
+    let ledger = asked::ledger_entries(&roots);
+    facts::Look::Is((found.len(), asked::unfound(&found, &ledger).len()))
 }
 
 /// Everything the post-tool event records, in the order it must happen.
