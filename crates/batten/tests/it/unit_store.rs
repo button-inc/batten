@@ -144,3 +144,57 @@ fn an_unopenable_store_makes_the_prune_a_no_op() {
         .count();
     assert_eq!(skipped, 1, "{stdout}");
 }
+
+// AN OLD LAYOUT IS NEVER READ: a receipt left as a file under the retired
+// `step-receipts/` directory answers nothing, and the step records its row.
+#[test]
+fn an_old_directory_layout_is_ignored_and_repopulated() {
+    let repo = Repo::new("unit-store-old-layout");
+    let old = repo.dir.join(".git/batten-records/step-receipts/group");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("key"), "2026-01-01T00:00:00Z deadbeef\n").unwrap();
+    repo.pass_once();
+    assert_eq!(repo.receipts().len(), 1, "the row is written");
+    assert_eq!(repo.check(&["mystep"]), "hit");
+}
+
+// ONE ROW PER FINISHED CASE, NO FILE: after a sweep the reach directory holds
+// no case directory and no `witness/` directory, only its store and the
+// files the whole record keeps (`tree`, `listed`, `sealed`).
+#[test]
+fn the_reach_store_writes_no_file_per_case() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = crate::mutate_schema::seeded("unit-store-reach");
+    let file = crate::mutate_schema::listing("unit-store-reach-listing");
+    let output = common::batten()
+        .args(["__mutate-schema", &file, "2"])
+        .current_dir(&repo)
+        .env_remove("CI")
+        .streamed_output()
+        .expect("run batten");
+    assert!(
+        output.status.code().is_some(),
+        "{}",
+        common::stderr(&output)
+    );
+    let target = batten::mutate::schema::mirror_target(&repo).expect("the mirror's target");
+    let reach = target
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("the mirror state")
+        .join("reach");
+    assert!(
+        batten::mutate::schema::passed_count(&reach) > 0,
+        "the premise: the sweep recorded cases"
+    );
+    let dirs: Vec<_> = std::fs::read_dir(&reach)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(
+        dirs.is_empty(),
+        "no directory per case or witness: {dirs:?}"
+    );
+}
