@@ -147,6 +147,41 @@ fn a_mapped_check_without_a_pass_at_head_refuses() {
     assert_eq!(common::stdout(&moved).trim(), "uncovered check-a");
 }
 
+/// Group `g` of two schedule-only rows: `g1` passes, `g2` runs `second`.
+fn group_table(second: &str) -> String {
+    format!(
+        "version = 1\n\n[[step]]\nid = \"g1\"\ngroup = \"g\"\nrun = [\"ok\"]\n\n\
+         [[step]]\nid = \"g2\"\ngroup = \"g\"\nrun = [\"{second}\"]\n"
+    )
+}
+
+/// `step graph run g`, then `step cover` with `check-g` mapped to the group.
+fn cover_group(name: &str, second: &str) -> Output {
+    let repo = Repo::new(name);
+    common::write(&repo.dir, "batten.toml", &group_table(second));
+    common::git_in(&repo.dir, &["commit", "-qam", "group"]);
+    let _ = repo.batten(&["step", "graph", "run", "g"], &[]);
+    repo.batten(
+        &["step", "cover"],
+        &[
+            ("CI_REQUIRED_CHECKS", "check-g"),
+            ("CI_LOCAL_PROOF", "check-g=g"),
+        ],
+    )
+}
+
+/// A CHECK MAPPED TO A GROUP NEEDS EVERY ROW OF THE GROUP PASSED (CLOUD-2974).
+/// Fails by: one passed row standing for its group, or a group read as a step
+/// id that never passed.
+#[test]
+fn a_check_mapped_to_a_group_needs_every_row_of_the_group_passed() {
+    let half = cover_group("group-half", "false");
+    assert_eq!(half.status.code(), Some(2), "{}", common::stderr(&half));
+    assert_eq!(common::stdout(&half).trim(), "uncovered check-g");
+    let whole = cover_group("group-whole", "ok");
+    assert_eq!(whole.status.code(), Some(0), "{}", common::stderr(&whole));
+}
+
 /// Fails by: a passed, mapped check refused.
 #[test]
 fn a_mapped_check_with_a_pass_passes() {
