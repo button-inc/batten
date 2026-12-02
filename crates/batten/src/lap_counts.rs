@@ -186,7 +186,7 @@ mod tests {
             "pin - hit 1",
             "fmt - red 1",
         ])
-        .expect("parses");
+        .unwrap_or_else(|| panic!("parses"));
         assert_eq!(
             counts,
             Counts {
