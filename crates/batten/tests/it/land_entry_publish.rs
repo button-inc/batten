@@ -250,10 +250,11 @@ fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
 
     let published = land::publish_at_entry(&work, REMOTE, BRANCH).unwrap();
 
-    assert!(
-        !matches!(published, EntryPublish::Pushed(_)),
-        "a head behind the remote was pushed: {published:?}"
-    );
+    // A replay onto the remote may bring the head up to C1, and pushing C1 is
+    // no rewind; pushing anything else over C1 is.
+    if let EntryPublish::Pushed(head) = &published {
+        assert_eq!(head, &c1, "a head behind the remote was pushed over it");
+    }
     let remote_head =
         String::from_utf8(git_with(&bare, &["rev-parse", "refs/heads/feat"], b"")).unwrap();
     assert_eq!(remote_head.trim(), c1, "the remote still reads C1");
