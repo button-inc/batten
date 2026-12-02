@@ -4756,6 +4756,25 @@ expression: stdout_of(&output)
       ]
     },
     {
+      "path": "review",
+      "id": "review",
+      "about": "A subagent's filed-row review, delivered where the host cannot carry it",
+      "effect": "unclassified",
+      "data_channel": false,
+      "flags": [],
+      "subcommands": [
+        {
+          "path": "review submit",
+          "id": "review.submit",
+          "about": "Record a filed-row review document from stdin: 0 recorded, 2 refused with its pointer",
+          "effect": "write",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
       "path": "sbom",
       "id": "sbom",
       "about": "Derive the SPDX and CycloneDX inventories of this tree, or of a built binary, under the names its release assets carry",
@@ -5363,7 +5382,7 @@ expression: stdout_of(&output)
               "long": null,
               "takes_value": true,
               "positional": true,
-              "help": "The step's command, after `--`: run only on a miss, recorded only when it exits 0"
+              "help": "After `--`: the step's command where its row declares no `run`, or the paths a `${FILES}` row runs over; empty runs the row's own `run`"
             },
             {
               "name": "shards",
