@@ -19906,7 +19906,7 @@ struct Narrowed {
     change: Option<(String, std::collections::BTreeSet<String>)>,
 }
 
-/// The enforced set narrowed to what changed since `$MUTANT_CHANGED_SINCE`
+/// The enforced set narrowed to what changed since `$BATTEN_LAP_BASE`
 /// (CLOUD-2072), with the change itself so a registered runner can judge its
 /// own half (CLOUD-1746).
 ///
@@ -19997,7 +19997,7 @@ fn run_registered_runner(
     let Some((_, changed)) = change else {
         writeln!(
             err,
-            "::error:: mutate: `{id}` judges a change, and MUTANT_CHANGED_SINCE names no base \
+            "::error:: mutate: `{id}` judges a change, and BATTEN_LAP_BASE names no base \
              that resolves"
         )?;
         return Ok(ExitCode::Internal);
@@ -20250,7 +20250,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
 }
 
 /// `batten mutate cargo`: every mutant cargo-mutants makes of the change since
-/// `$MUTANT_CHANGED_SINCE`, judged in one schema build (`mutate::schema`), and
+/// `$BATTEN_LAP_BASE`, judged in one schema build (`mutate::schema`), and
 /// the ones the schema hands back judged inside the sweep by cargo-mutants in
 /// place, on the cases that can observe each. Missed mutants are a violation;
 /// a run that erred or a timeout could not look.
@@ -20345,21 +20345,14 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
     mutate::watch_parent();
-    // A CHANGE OR THE WHOLE WORKSPACE, NEVER BOTH (CLOUD-2849): a schedule that
-    // inherited a base would judge only that diff while saying it swept the tree.
+    // A CHANGE OR THE WHOLE WORKSPACE, NEVER BOTH (CLOUD-2849): under the
+    // schedule's `MUTANT_WHOLE_TREE` the lap's base is not read at all
+    // (`mutate::changed_since`), so an inherited base cannot narrow the sweep.
     let base = match (mutate::changed_since(), mutate::whole_tree()) {
-        (Some(_), true) => {
-            writeln!(
-                err,
-                "::error:: mutate cargo: `{}` and `MUTANT_CHANGED_SINCE` are both set; a run judges a change or the whole workspace, not both",
-                mutate::WHOLE_TREE
-            )?;
-            return Ok(ExitCode::Usage);
-        }
         (None, false) => {
             writeln!(
                 err,
-                "::error:: mutate cargo: `MUTANT_CHANGED_SINCE` names no base"
+                "::error:: mutate cargo: `BATTEN_LAP_BASE` names no base"
             )?;
             return Ok(ExitCode::Usage);
         }

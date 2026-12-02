@@ -734,7 +734,7 @@ fn run_seed(repo: &std::path::Path, log: &std::path::Path) -> (bool, String) {
         .env("MUTANT_PHASE", "reach")
         .env("FIXTURE_LOG", log)
         .env_remove("CI")
-        .env_remove("MUTANT_CHANGED_SINCE")
+        .env_remove("BATTEN_LAP_BASE")
         .streamed_output()
         .expect("run batten");
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -807,7 +807,7 @@ fn lap_sweep(repo: &std::path::Path, base: &str, log: &std::path::Path) -> (bool
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("MUTANT_CHANGED_SINCE", base)
+        .env("BATTEN_LAP_BASE", base)
         .env("MUTANT_JOB_DISK_MB", "6200")
         .env("MUTANT_JOB_MEMORY_MB", "4000")
         .env("MUTANT_JUDGE_MEMORY_MB", "1")

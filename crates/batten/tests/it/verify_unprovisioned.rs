@@ -354,24 +354,18 @@ fn the_extracted_verify_body_is_the_task_and_not_the_whole_file() {
 /// borrowed tips were measured in on 2026-09-25/26.
 #[test]
 fn both_base_armed_gates_read_the_base_the_lap_actually_borrowed() {
+    // ONE BASE PER LAP (CLOUD-2973): both gates' variables are set once, on the
+    // graph `verify:tiers` runs, from the lap's base.
     let gated = common::task_reaches("verify:gated");
-    for (wrapper, armed, gate) in [
-        (
-            "verify:config-lint",
-            "CONFIG_LINT_BASE",
-            "mise run config-lint",
-        ),
-        ("verify:commit-lint", "BASE_SHA", "mise run commit-lint"),
-    ] {
-        assert!(
-            gated.iter().any(|task| task == wrapper),
-            "the gate set reaches {gate} through {wrapper}: {gated:?}"
-        );
-        let body = task_body(wrapper);
-        assert!(body.contains(gate), "{wrapper} runs {gate}: {body}");
+    assert!(
+        gated.iter().any(|task| task == "verify:tiers"),
+        "the gate set runs the graph: {gated:?}"
+    );
+    let body = task_body("verify:tiers");
+    for armed in ["CONFIG_LINT_BASE", "BASE_SHA"] {
         let line = arming(&body, armed);
         assert!(
-            line.contains("BATTEN_SPEC_BASE"),
+            line.contains(&format!("{armed} = \"{{{{ env.BATTEN_LAP_BASE }}}}\"")),
             "{armed} must read the base the lap borrowed, or a speculative lap \
              charges the holder's diff to this branch: {line}"
         );
@@ -396,15 +390,20 @@ fn arming<'a>(body: &'a str, armed: &str) -> &'a str {
 /// arms this gate against.
 #[test]
 fn an_unspeculated_lap_still_falls_back_to_trunk() {
-    for (wrapper, armed) in [
-        ("verify:config-lint", "CONFIG_LINT_BASE"),
-        ("verify:commit-lint", "BASE_SHA"),
+    // THE FALLBACK IS `step lap-base`'s (CLOUD-2973): with no bet, it takes the
+    // merge base with the trunk's tracking ref, and `[env]` keeps a value a
+    // caller set, so `land` and CI still name the base themselves.
+    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let line = manifest
+        .lines()
+        .find(|line| line.starts_with("BATTEN_LAP_BASE = "))
+        .expect("[env] sets the lap's base");
+    for part in [
+        "get_env(name='BATTEN_LAP_BASE', default='') != ''",
+        "step lap-base",
+        "lap | length == 40",
     ] {
-        let line = arming(&task_body(wrapper), armed).to_owned();
-        assert!(
-            line.contains("get_env(name='BATTEN_SPEC_BASE', default='origin/main')"),
-            "the fallback is the whole reason this is a no-op off a bet: {line}"
-        );
+        assert!(line.contains(part), "{part} in {line}");
     }
 }
 
