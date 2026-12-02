@@ -257,7 +257,7 @@ node = "26.14.0"
   "@yarnpkg/libzip@3.2.2",
   "fastq@1.20.2",
 ] }
-zig = "0.16" # the linker for the macOS release build and the darwin-link gate: zig carries Darwin linker support, so Linux emits a Mach-O with no Apple SDK
+zig = "0.17" # the linker for the macOS release build and the darwin-link gate: zig carries Darwin linker support, so Linux emits a Mach-O with no Apple SDK
 # github:, not ubi: — same upstream release assets, but the github backend locks
 # a url and a per-platform checksum where ubi locked a bare version and nothing
 # else, which made this the one tool installed from an unverified download
