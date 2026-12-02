@@ -908,11 +908,8 @@ pub fn run(
                 crate::step::run_graph(&groups, jobs.as_deref(), err)
             }
             cli::StepCommand::Cover => crate::step::run_cover(out, err),
-            cli::StepCommand::Base {
-                reference,
-                ref_env,
-                paths,
-            } => crate::step::run_base(&reference, ref_env.as_deref(), &paths, out, err),
+            cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
+            cli::StepCommand::LapBase => crate::step::run_lap_base(out, err),
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(&exclude, &patterns, out, err)
             }

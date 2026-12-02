@@ -2283,6 +2283,56 @@ pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
     Ok(Some(messages))
 }
 
+/// Each commit's author and committer over `base..HEAD`, newest first, as
+/// `(author name, author email, committer name, committer email)` (CLOUD-2973):
+/// [`log_messages`]' sibling for what the attribution and commit gates judge
+/// beside the message. No timestamps: a re-dated commit with the same people
+/// and words judges the same.
+///
+/// `None` is could-not-look, on [`log_messages`]' terms, and so is a walk that
+/// breaks partway: a shortened list would key fewer commits than were judged.
+///
+/// # Errors
+///
+/// None today; the `Result` matches [`log_messages`] for one call shape.
+pub fn log_identities(
+    dir: &Path,
+    base: &str,
+) -> Result<Option<Vec<(String, String, String, String)>>> {
+    let Ok(repo) = open(dir) else {
+        return Ok(None);
+    };
+    let (Ok(base_id), Ok(head_id)) = (repo.rev_parse_single(base), repo.head_id()) else {
+        return Ok(None);
+    };
+    let Ok(walk) = repo
+        .rev_walk([head_id.detach()])
+        .with_hidden([base_id.detach()])
+        .all()
+    else {
+        return Ok(None);
+    };
+    let mut identities = Vec::new();
+    for info in walk {
+        let Ok(info) = info else {
+            return Ok(None);
+        };
+        let Ok(commit) = repo.find_commit(info.id) else {
+            return Ok(None);
+        };
+        let (Ok(author), Ok(committer)) = (commit.author(), commit.committer()) else {
+            return Ok(None);
+        };
+        identities.push((
+            author.name.to_string(),
+            author.email.to_string(),
+            committer.name.to_string(),
+            committer.email.to_string(),
+        ));
+    }
+    Ok(Some(identities))
+}
+
 /// Every commit message reachable from `tip`, as one blob (CLOUD-843, retiring
 /// `[tasks.in-progress-drain]`'s `git log --format=%B origin/main`).
 ///

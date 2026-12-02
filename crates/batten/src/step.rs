@@ -1034,17 +1034,31 @@ pub fn run_env(
 }
 
 /// The tool line prefix the cache answers in-process for a two-tree step's
-/// base half (CLOUD-2787): `batten step base --ref <ref> [--ref-env <VAR>] --
-/// <path>...`, by the same function [`run_base`] prints with ([`base_said`]).
+/// base half (CLOUD-2787): `batten step base -- <path>...` or `batten step base
+/// --log`, by the same function [`run_base`] prints with ([`base_said`]).
+///
+/// ONE BASE PER LAP (CLOUD-2973): every line reads [`LAP_BASE`], the commit the
+/// lap replayed the branch onto, never a ref of its own.
 pub const BASE: [&str; 3] = ["batten", "step", "base"];
 
-/// What a `step base` line asks: the ref, the variable that overrides it when
-/// set and non-empty, and the pathspecs whose content ids are its answer.
+/// The variable naming the lap's base: a full 40-hex commit id, set by `land`
+/// and CI and otherwise by `mise.toml`'s `[env]` through `step lap-base`.
+pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
+
+/// What a `step base` line asks: the content ids of pathspecs at the lap's
+/// base, or the commits over the lap's range.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BaseAsk {
-    reference: String,
-    ref_env: Option<String>,
-    paths: Vec<String>,
+enum BaseAsk {
+    /// One `base <path> <id>` line per pathspec, read at the lap's base.
+    Paths(Vec<String>),
+    /// Each commit's author, committer and message over `base..HEAD`.
+    Log,
+}
+
+/// The lap's base under `var`: [`LAP_BASE`]'s value when it is a full 40-hex
+/// commit id, else `None`.
+fn lap_base(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    var(LAP_BASE).filter(|value| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The command as its key reads it (CLOUD-2904): by what it runs, never by how
@@ -1092,15 +1106,15 @@ fn keyed_command(
         }
         _ => command.to_vec(),
     };
-    let refs: Vec<String> = tools
+    let reads_base = tools
         .iter()
         .filter_map(|tool| after(tool, &BASE))
-        .filter_map(base_ask)
-        .map(|ask| base_ref(&ask, var))
-        .collect();
-    for word in &mut keyed {
-        if refs.contains(word) {
-            *word = String::from("<base>");
+        .any(|words| base_ask(words).is_some());
+    if let Some(base) = lap_base(var).filter(|_| reads_base) {
+        for word in &mut keyed {
+            if *word == base {
+                *word = String::from("<base>");
+            }
         }
     }
     keyed
@@ -1157,48 +1171,51 @@ fn trusted_stamp(binary: &Path) -> Option<String> {
 }
 
 /// The [`BaseAsk`] a tool line's words after [`BASE`] spell, or `None` for any
-/// other shape — which keys nothing, so the step runs. Only the canonical
-/// spelling is read: `--ref` and `--ref-env` as separate tokens, then `--`.
+/// other shape — which keys nothing, so the step runs: `--log` alone, or `--`
+/// then at least one path.
 fn base_ask(words: &[String]) -> Option<BaseAsk> {
-    let (mut reference, mut ref_env) = (None, None);
-    let mut rest = words.iter();
-    loop {
-        match rest.next()?.as_str() {
-            "--ref" => reference = Some(rest.next()?.clone()),
-            "--ref-env" => ref_env = Some(rest.next()?.clone()),
-            "--" => break,
-            _ => return None,
-        }
+    match words.split_first()? {
+        (flag, []) if flag == "--log" => Some(BaseAsk::Log),
+        (dash, paths) if dash == "--" && !paths.is_empty() => Some(BaseAsk::Paths(paths.to_vec())),
+        _ => None,
     }
-    let paths: Vec<String> = rest.cloned().collect();
-    let reference = reference.filter(|named: &String| !named.is_empty())?;
-    (!paths.is_empty()).then_some(BaseAsk {
-        reference,
-        ref_env,
-        paths,
-    })
 }
 
-/// The ref `ask` compares against: `ref_env`'s value when that variable is set
-/// and non-empty under `var`, else the declared ref.
-fn base_ref(ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -> String {
-    ask.ref_env
-        .as_deref()
-        .and_then(var)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| ask.reference.clone())
-}
-
-/// The base lines for `ask`: one `base <path> <id>` per pathspec, read at the
-/// MERGE BASE of `HEAD` and [`base_ref`], never the ref's tip — the revision
-/// `test replay` and `perf-gate` actually compare against. `None` where the
-/// ref or the merge base cannot be resolved: no key, so the step runs.
+/// The lines for `ask` at the lap's base ([`lap_base`]): `None` where it is
+/// unset or not a commit id, or the repository cannot be read — no key, so the
+/// step runs.
 ///
-/// NO COMMIT ID ENTERS THE ANSWER: a trunk that gains a commit touching none of
-/// the paths moves the merge base after a rebase, never these lines.
+/// NO COMMIT ID ENTERS A PATHS ANSWER: a trunk that gains a commit touching
+/// none of the paths moves the base after a rebase, never these lines.
 fn base_said(root: &Path, ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let fork = crate::git::merge_base(root, &base_ref(ask, var)).ok()??;
-    base_lines_at(root, &fork, &ask.paths)
+    let base = lap_base(var)?;
+    match ask {
+        BaseAsk::Paths(paths) => base_lines_at(root, &base, paths),
+        BaseAsk::Log => log_lines(root, &base),
+    }
+}
+
+/// One `commit` line per commit over `base..HEAD`, newest first: the author's
+/// and committer's names and emails and the full message, each JSON-quoted.
+/// The union of what the commit-message and attribution gates judge, and
+/// nothing they do not (no timestamps, no tree).
+fn log_lines(root: &Path, base: &str) -> Option<String> {
+    let identities = batten_core::git::log_identities(root, base).ok()??;
+    let messages = batten_core::git::log_messages(root, base).ok()??;
+    let lines: Vec<String> = identities
+        .iter()
+        .map(|(author, author_email, committer, committer_email)| {
+            format!(
+                "commit {} {} {} {}",
+                quoted(author),
+                quoted(author_email),
+                quoted(committer),
+                quoted(committer_email)
+            )
+        })
+        .chain(std::iter::once(format!("messages {}", quoted(&messages))))
+        .collect();
+    Some(lines.join("\n"))
 }
 
 /// One `base <path> <id>` line per path, `<id>` the object `commit:<path>`
@@ -1221,39 +1238,89 @@ pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Opti
     Some(lines.join("\n"))
 }
 
-/// `step base` (CLOUD-2787): print the base lines for `reference` (or
-/// `ref_env`'s value when set and non-empty) over `paths`, exit 0; 3 when the
-/// ref or its merge base with `HEAD` does not resolve, 1 for an empty ref.
+/// `step base` (CLOUD-2787, CLOUD-2973): print the lines for `paths` (or the
+/// commit log where `log`) at [`LAP_BASE`], exit 0. Exit 2 when the variable is
+/// unset or not a commit id, or when neither paths nor `--log` is asked; 3 when
+/// the repository cannot be read at that commit.
 ///
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
 pub fn run_base(
-    reference: &str,
-    ref_env: Option<&str>,
     paths: &[String],
+    log: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if reference.is_empty() || paths.is_empty() {
-        writeln!(err, "step base: --ref and at least one path are required")?;
-        return Ok(ExitCode::Usage);
-    }
-    let ask = BaseAsk {
-        reference: reference.to_owned(),
-        ref_env: ref_env.map(str::to_owned),
-        paths: paths.to_vec(),
-    };
     let var = |name: &str| std::env::var(name).ok();
-    let Some(lines) = base_said(Path::new("."), &ask, &var) else {
+    base_verb(paths, log, &var, out, err)
+}
+
+/// [`run_base`], reading variables through `var`.
+fn base_verb(
+    paths: &[String],
+    log: bool,
+    var: &dyn Fn(&str) -> Option<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let ask = match (log, paths.is_empty()) {
+        (true, true) => BaseAsk::Log,
+        (false, false) => BaseAsk::Paths(paths.to_vec()),
+        _ => {
+            writeln!(err, "step base: either --log or at least one path after --")?;
+            return Ok(ExitCode::Usage);
+        }
+    };
+    if lap_base(var).is_none() {
         writeln!(
             err,
-            "step base: {} or its merge base with HEAD does not resolve",
-            base_ref(&ask, &var)
+            "step base: {LAP_BASE} is unset or not a 40-hex commit id"
+        )?;
+        return Ok(ExitCode::Usage);
+    }
+    let Some(lines) = base_said(Path::new("."), &ask, var) else {
+        writeln!(
+            err,
+            "step base: the repository cannot be read at {LAP_BASE}"
         )?;
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "{lines}")?;
+    Ok(ExitCode::Success)
+}
+
+/// `step lap-base` (CLOUD-2973): print the merge base of `HEAD` with
+/// `BATTEN_SPEC_BASE` when set and non-empty, else with the declared trunk's
+/// tracking ref, exit 0; 3 when none resolves.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let root = Path::new(".");
+    let against = std::env::var("BATTEN_SPEC_BASE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            crate::worktree::declared_trunk(root)
+                .ok()
+                .flatten()
+                .map(|trunk| trunk.tracking)
+        });
+    let fork = against.as_deref().and_then(|against| {
+        batten_core::git::merge_base_of(root, "HEAD", against)
+            .ok()
+            .flatten()
+    });
+    let Some(fork) = fork else {
+        writeln!(
+            err,
+            "step lap-base: no merge base of HEAD with the lap's trunk resolves"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{fork}")?;
     Ok(ExitCode::Success)
 }
 
@@ -5686,24 +5753,25 @@ mod tests {
         (root, marked)
     }
 
-    fn ask(reference: &str, ref_env: Option<&str>, paths: &[&str]) -> BaseAsk {
-        BaseAsk {
-            reference: reference.to_owned(),
-            ref_env: ref_env.map(str::to_owned),
-            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
-        }
+    fn ask(paths: &[&str]) -> BaseAsk {
+        BaseAsk::Paths(paths.iter().map(|path| (*path).to_owned()).collect())
+    }
+
+    /// A variable lookup where [`LAP_BASE`] is `base` and nothing else is set.
+    fn at(base: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |name: &str| (name == LAP_BASE).then(|| base.to_owned())
     }
 
     const NO_VAR: &dyn Fn(&str) -> Option<String> = &|_| None;
 
-    /// Fails by: a base half keyed on the merge base's COMMIT id, which moves
-    /// with a trunk commit touching none of the declared paths (CLOUD-2787).
+    /// Fails by: a base half keyed on the base's COMMIT id, which moves with a
+    /// trunk commit touching none of the declared paths (CLOUD-2787).
     #[test]
     fn a_base_commit_moving_with_the_same_trees_keeps_the_key() {
         let (root, r) = based("step-base-same-trees");
-        let one = base_said(&root, &ask(r[0].as_str(), None, &["src"]), NO_VAR).unwrap();
+        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
         assert_eq!(
-            base_said(&root, &ask(r[1].as_str(), None, &["src"]), NO_VAR),
+            base_said(&root, &ask(&["src"]), &at(&r[1])),
             Some(one.clone()),
             "r2 moved only docs"
         );
@@ -5716,74 +5784,65 @@ mod tests {
     #[test]
     fn a_base_path_changing_moves_the_key() {
         let (root, r) = based("step-base-path-moves");
-        let one = base_said(&root, &ask(r[0].as_str(), None, &["src"]), NO_VAR).unwrap();
-        assert_ne!(
-            base_said(&root, &ask(r[2].as_str(), None, &["src"]), NO_VAR),
-            Some(one)
-        );
+        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
+        assert_ne!(base_said(&root, &ask(&["src"]), &at(&r[2])), Some(one));
         assert_eq!(
-            base_said(&root, &ask(r[0].as_str(), None, &["nowhere"]), NO_VAR).as_deref(),
+            base_said(&root, &ask(&["nowhere"]), &at(&r[0])).as_deref(),
             Some("base nowhere absent")
         );
-        assert_eq!(
-            base_said(&root, &ask("no-such-ref", None, &["src"]), NO_VAR),
-            None,
-            "an unresolvable ref is no key"
-        );
     }
 
-    /// Fails by: `ref_env` ignored, read when set but empty, or read when the
-    /// row names no variable.
+    /// Fails by: two rows of one lap reading two bases, or `BATTEN_SPEC_BASE`
+    /// (or any variable but the lap's) moving what a row keys (CLOUD-2973).
     #[test]
-    fn a_set_ref_env_replaces_the_ref() {
-        let (root, r) = based("step-base-ref-env");
-        let set = |name: &str| (name == "BASE_VAR").then(|| r[2].clone());
-        let empty = |_: &str| Some(String::new());
-        let at_r3 = base_said(&root, &ask(r[2].as_str(), None, &["src"]), NO_VAR);
-        let at_r1 = base_said(&root, &ask(r[0].as_str(), None, &["src"]), NO_VAR);
-        assert_ne!(at_r1, at_r3, "the premise");
-        assert_eq!(
-            base_said(&root, &ask(r[0].as_str(), Some("BASE_VAR"), &["src"]), &set),
-            at_r3
-        );
-        assert_eq!(
-            base_said(
-                &root,
-                &ask(r[0].as_str(), Some("BASE_VAR"), &["src"]),
-                &empty
-            ),
-            at_r1
-        );
-        assert_eq!(
-            base_said(&root, &ask(r[0].as_str(), None, &["src"]), &set),
-            at_r1
-        );
-    }
-
-    /// Fails by: the tool line spawned (a process per lap) or answered by a
-    /// parse other than the canonical spelling.
-    #[test]
-    fn the_base_line_is_answered_in_process() {
-        let (root, r) = based("step-base-in-process");
-        let line = |words: &[&str]| -> Vec<String> {
-            BASE.iter()
-                .chain(words)
-                .map(|word| (*word).to_owned())
-                .collect()
+    fn every_step_of_a_lap_keys_the_same_base() {
+        let (root, r) = based("step-base-one-lap");
+        let lap = at(&r[0]);
+        let with_spec = |name: &str| match name {
+            LAP_BASE => Some(r[0].clone()),
+            "BATTEN_SPEC_BASE" => Some(r[2].clone()),
+            _ => None,
         };
-        let said = base_said(&root, &ask(r[0].as_str(), None, &["src", "docs"]), NO_VAR).unwrap();
+        let src = base_said(&root, &ask(&["src"]), &lap).unwrap();
+        let both = base_said(&root, &ask(&["src", "docs"]), &lap).unwrap();
+        assert!(both.starts_with(&src), "one base under both rows: {both}");
+        assert_eq!(base_said(&root, &ask(&["src"]), &with_spec), Some(src));
+    }
+
+    /// Fails by: a `step base` read with no lap base, or with one that is not
+    /// a full commit id, keying whatever a default would resolve (CLOUD-2973).
+    #[test]
+    fn a_step_base_without_a_lap_base_is_refused() {
+        let (root, r) = based("step-base-unset");
+        assert_eq!(base_said(&root, &ask(&["src"]), NO_VAR), None);
+        let short = &r[0][..12];
+        assert_eq!(base_said(&root, &ask(&["src"]), &at(short)), None);
+        assert_eq!(base_said(&root, &ask(&["src"]), &at("origin/main")), None);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            tool_said(&root, &line(&["--ref", r[0].as_str(), "--", "src", "docs"])),
-            Some((0, said))
+            base_verb(&[String::from("src")], false, NO_VAR, &mut out, &mut err).unwrap(),
+            ExitCode::Usage
         );
+        assert!(out.is_empty());
+    }
+
+    /// Fails by: the log form blind to a commit's message or identity, so a
+    /// reword over an identical tree hits on the commit gates (CLOUD-2973).
+    #[test]
+    fn the_log_form_keys_each_commits_people_and_words() {
+        let (root, r) = based("step-base-log");
+        let log = base_said(&root, &BaseAsk::Log, &at(&r[1])).unwrap();
         assert_eq!(
-            tool_said(&root, &line(&["--ref", r[0].as_str()])),
-            Some((1, String::new()))
+            log.lines()
+                .filter(|line| line.starts_with("commit "))
+                .count(),
+            2
         );
-        assert_eq!(
-            tool_said(&root, &line(&["--bogus", "--", "src"])),
-            Some((1, String::new()))
+        assert!(
+            log.lines().any(|line| line.starts_with("messages ")),
+            "{log}"
         );
+        assert_ne!(base_said(&root, &BaseAsk::Log, &at(&r[2])), Some(log));
     }
 
     /// The words of a `step base` line after [`BASE`].
@@ -5791,56 +5850,25 @@ mod tests {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    /// CLOUD-2787's `a_base_without_inputs_is_refused`, under the tool-line
-    /// design: a `step base` line naming no path is no declaration, so the row
-    /// keys nothing and runs, and the verb refuses it as a usage error.
-    ///
-    /// Fails by: a base of no paths read as a declaration, which keys an empty
-    /// base and hits across every trunk move.
+    /// CLOUD-2787's `a_base_without_inputs_is_refused`: a `step base` line
+    /// naming no path and no `--log` is no declaration, so the row keys
+    /// nothing and runs, and the verb refuses it as a usage error. The removed
+    /// `--ref` spelling is no declaration either (CLOUD-2973).
     #[test]
     fn a_base_without_inputs_is_refused() {
-        assert_eq!(base_ask(&base_words(&["--ref", "origin/main", "--"])), None);
-        assert!(base_ask(&base_words(&["--ref", "origin/main", "--", "src"])).is_some());
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(base_ask(&base_words(&["--"])), None);
         assert_eq!(
-            run_base("origin/main", None, &[], &mut out, &mut err).unwrap(),
-            ExitCode::Usage
+            base_ask(&base_words(&["--ref", "origin/main", "--", "src"])),
+            None
         );
-    }
-
-    /// CLOUD-2787's `a_base_with_an_empty_ref_is_refused`, under the tool-line
-    /// design.
-    ///
-    /// Fails by: an empty ref read as a declaration, which resolves nothing and
-    /// would key whatever an empty revision happens to answer.
-    #[test]
-    fn a_base_with_an_empty_ref_is_refused() {
-        assert_eq!(base_ask(&base_words(&["--ref", "", "--", "src"])), None);
+        assert_eq!(base_ask(&base_words(&["--log", "--", "src"])), None);
+        assert_eq!(base_ask(&base_words(&["--", "src"])), Some(ask(&["src"])));
+        assert_eq!(base_ask(&base_words(&["--log"])), Some(BaseAsk::Log));
         let (mut out, mut err) = (Vec::new(), Vec::new());
+        let sha = "0".repeat(40);
         assert_eq!(
-            run_base("", None, &[String::from("src")], &mut out, &mut err).unwrap(),
+            base_verb(&[], false, &at(&sha), &mut out, &mut err).unwrap(),
             ExitCode::Usage
-        );
-    }
-
-    /// Fails by: `--ref-env` read as an unknown word, so a line naming the
-    /// variable a CI run overrides the ref through keys nothing.
-    #[test]
-    fn a_base_line_reads_its_ref_env() {
-        assert_eq!(
-            base_ask(&base_words(&[
-                "--ref-env",
-                "BASE_REF",
-                "--ref",
-                "origin/main",
-                "--",
-                "src"
-            ])),
-            Some(BaseAsk {
-                reference: String::from("origin/main"),
-                ref_env: Some(String::from("BASE_REF")),
-                paths: vec![String::from("src")],
-            })
         );
     }
 
@@ -5940,15 +5968,13 @@ mod keyed_command_tests {
 
     /// `test-replay`'s base tool: `origin/main`, or `$BATTEN_SPEC_BASE`.
     fn tools() -> Vec<Vec<String>> {
-        vec![words(
-            "batten step base --ref origin/main --ref-env BATTEN_SPEC_BASE -- crates",
-        )]
+        vec![words("batten step base -- crates")]
     }
 
     const DIGEST: &str = "d1g35t";
     const BIN: &str = "/repo/target/debug/batten";
 
-    /// The key's command for `command` under `spec` as `$BATTEN_SPEC_BASE`,
+    /// The key's command for `command` under `spec` as `$BATTEN_LAP_BASE`,
     /// with `BIN` stamped `stamp`.
     fn key(command: &str, spec: Option<&str>, stamp: Option<&str>) -> Vec<String> {
         let engine = || Some(String::from(DIGEST));
@@ -5957,11 +5983,7 @@ mod keyed_command_tests {
                 .then(|| stamp.map(String::from))
                 .flatten()
         };
-        let var = |name: &str| {
-            (name == "BATTEN_SPEC_BASE")
-                .then(|| spec.map(String::from))
-                .flatten()
-        };
+        let var = |name: &str| (name == LAP_BASE).then(|| spec.map(String::from)).flatten();
         keyed_command(&words(command), &tools(), &engine, &stamped, &|| None, &var)
     }
 
@@ -6066,14 +6088,15 @@ mod keyed_command_tests {
 
     #[test]
     fn two_laps_over_one_tree_key_one_command_under_either_launcher_and_base() {
+        let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
         let cargo = key(
-            "cargo run --quiet -p batten -- test replay --base origin/main",
-            None,
+            &format!("cargo run --quiet -p batten -- test replay --base {lap}"),
+            Some(lap),
             None,
         );
         let built = key(
-            &format!("{BIN} test replay --base 0123abcd"),
-            Some("0123abcd"),
+            &format!("{BIN} test replay --base {lap}"),
+            Some(lap),
             Some(DIGEST),
         );
         assert_eq!(cargo, built);
@@ -6111,17 +6134,12 @@ mod keyed_command_tests {
     }
 
     #[test]
-    fn a_base_spelled_differently_from_the_tools_ref_is_kept() {
-        assert_eq!(
-            key(
-                "cargo run -p batten -- test replay --base other/ref",
-                None,
-                None
-            )
-            .last()
-            .unwrap(),
-            "other/ref"
-        );
+    fn a_base_spelled_differently_from_the_laps_is_kept() {
+        let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
+        for other in ["other/ref", "origin/main"] {
+            let line = format!("cargo run -p batten -- test replay --base {other}");
+            assert_eq!(key(&line, Some(lap), None).last().unwrap(), other);
+        }
     }
 
     #[test]

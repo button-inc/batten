@@ -733,16 +733,16 @@ pub enum StepCommand {
     /// Say whether every required CI check passed locally at `HEAD` or is
     /// exempt (CLOUD-2788).
     Cover,
-    /// Print one `base <path> <id>` line per pathspec, read at the merge base
-    /// of `HEAD` and the ref (CLOUD-2787): a two-tree step's base half.
+    /// Print one `base <path> <id>` line per pathspec, or the commit log, at
+    /// the lap's base (CLOUD-2787, CLOUD-2973): a two-tree step's base half.
     Base {
-        /// The ref compared against, unless `ref_env` overrides it.
-        reference: String,
-        /// The variable whose value, when set and non-empty, replaces the ref.
-        ref_env: Option<String>,
-        /// The pathspecs whose content ids at the merge base are printed.
+        /// Whether the commit log over the lap's range is asked, not paths.
+        log: bool,
+        /// The pathspecs whose content ids at the lap's base are printed.
         paths: Vec<String>,
     },
+    /// Print the lap's base commit (CLOUD-2973).
+    LapBase,
     /// Print the sorted `env` lines a declared environment keys (CLOUD-2786):
     /// a step's environment half, declared as a `tools` entry.
     Env {
@@ -3828,13 +3828,12 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
                 .map_or_default(|values| values.cloned().collect()),
         }),
         ("base", matches) => Some(StepCommand::Base {
-            reference: matches.get_one::<String>("ref").cloned()?,
-            ref_env: matches.get_one::<String>("ref_env").cloned(),
+            log: matches.get_flag("log"),
             paths: matches
-                .get_many::<String>("paths")?
-                .cloned()
-                .collect::<Vec<_>>(),
+                .get_many::<String>("paths")
+                .map_or_default(|values| values.cloned().collect()),
         }),
+        ("lap-base", _) => Some(StepCommand::LapBase),
         ("graph", matches) => match matches.subcommand()? {
             ("run", matches) => Some(StepCommand::Graph {
                 groups: matches.get_many::<String>("group")?.cloned().collect(),
