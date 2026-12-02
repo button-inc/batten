@@ -2008,15 +2008,21 @@ description = "Gate: every row this branch put on the board was refined at creat
 # `stop-guard`'s callers, and `stop-guard` is retired in this same change: those
 # questions are asked at `Stop` by the engine's own hook now, over the same
 # module, so there is still exactly one implementation of the intersection.
-run = "{{vars.batten}} check --rule 'issue file other'"
+run = [
+  "{{vars.batten}} check --rule 'issue file unclear'",
+  "{{vars.batten}} check --rule 'issue file other'",
+]
 
 [tasks."filed-here:guard"]
-description = "The decision behind the filed-row-settled handler: refuse an edit while a row this branch filed is unrefined, over its diff, or left open"
+description = "The decision behind the filed-row-settled handler: refuse an edit while a row this branch filed is unrefined"
 # The pinned `batten`, not `cargo run`: this runs before every Edit and Write, and
 # a build there is a turn-length stall. The row and module are this tree's either
 # way. `-q` keeps stderr empty, so the handler door takes the finding on stdout
 # as the refusal's reason.
-run = "batten check --rule 'issue file other' -q"
+# THE UNREFINED ROW ALONE (CLOUD-3003): the proximity and left-open arms refuse a
+# row whose overlap names the diff, which is the row the next Edit builds, so they
+# run at `verify` and `land` and never before an edit.
+run = "batten check --rule 'issue file unclear' -q"
 
 [tasks.claim-race]
 description = "Gate: no other OPEN pull request already claims a key this branch claims (asks the forge; pointer-only)"
