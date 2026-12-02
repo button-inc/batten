@@ -7435,7 +7435,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
     };
     let repo_root = git::repo_root(here)?;
     let git_dir = crate::git::store_git_dir(here)?;
-    let Some(branch) = git::current_branch(here)? else {
+    let Some(branch) = lap_tree::keyed_branch(here)? else {
         return Err(UsageError::raise(
             "receipt: HEAD is detached, so there is no branch to key the receipt set on",
         ));
