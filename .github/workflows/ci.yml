@@ -499,36 +499,6 @@ jobs:
           CONFIG_LINT_BASE: origin/${{ github.event.pull_request.base.ref }}
           TEST_REPLAY_BASE: origin/${{ github.event.pull_request.base.ref }}
 
-      # CLOUD-236: THE CONFIG TRUST MECHANISM, ARMED AGAINST THIS PR'S OWN BASE.
-      # `--config-from` landed with CLOUD-31 and no caller ever passed it, so
-      # house style §8's security property — policy loads out of band of the
-      # change under review, so a branch cannot lower the bar it is judged by —
-      # was held nowhere.
-      #
-      # THE SAME TASK `verify` RUNS, which is what makes this a confirmation
-      # rather than a discovery (`ci-local-parity` property 3). `verify:gated`
-      # invokes `mise run config-lint` against `origin/main`; this invokes it
-      # against the PR's real base. The `hk` pre-commit step stays UNARMED — a
-      # pre-commit verdict must not depend on whatever a ref happens to be — and
-      # `verify` is different in kind, since it already refuses a branch that is
-      # not rebased on current `origin/main`.
-      #
-      # `origin/`-PREFIXED, and the prefix is what a red run taught. `base.ref` is
-      # a bare branch NAME; the fetch above lands it at
-      # `refs/remotes/origin/<name>`, and a CI checkout has no local branch of
-      # that name — it is a detached head on the PR merge ref. The unprefixed
-      # spelling resolved to nothing and the gate answered exit 1, "no such ref":
-      # the fail-loud path working, and still a red run. `tests/config-lint.bats`
-      # holds the fetch and this value to the same namespace.
-      #
-      # There is deliberately no bypass here. A deliberate relaxation belongs in
-      # the issue's Ready block at grooming time, not in a label the PR author
-      # sets on a review that happens after the merge.
-      - name: Judge this branch's config against the PR base
-        env:
-          CONFIG_LINT_BASE: origin/${{ github.event.pull_request.base.ref }}
-        run: mise run config-lint
-
   # CONSUMER #1's GATE, OFF THE `test` CHAIN (CLOUD-1413).
   #
   # Measured on job 100792703868: inside the `ci` job, `batten-check` began
@@ -762,7 +732,7 @@ jobs:
         with:
           shared-key: ci-
           save-if: false
-      - run: mise run batten-check
+      - run: mise run batten -- step graph run batten-check
         env:
           # `batten-check` reaches `doctor` through the same chain the `ci` job
           # does, and this job never cross-compiles. Set but empty means "assert
@@ -1025,7 +995,7 @@ jobs:
         run: sudo apt-get update -q
       - name: Install the instruction counter
         run: sudo apt-get install -y -q --no-install-recommends valgrind
-      - run: mise run batten -- step run perf-gate
+      - run: mise run batten -- step graph run perf
 
   # Single fan-in status. Point branch protection at `final` instead of
   # enumerating every leg, so adding a job never requires a ruleset change.
@@ -1124,7 +1094,7 @@ jobs:
           path: ~/.local/share/batten/*/provision
           key: provision-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('batten.toml') }}
           restore-keys: provision-${{ runner.os }}-${{ runner.arch }}-
-      - run: mise run mutant:changed
+      - run: mise run batten -- step graph run mutant
         env:
           MUTANT_PHASE: reach
           # ONE BASE FOR EVERY JOB (CLOUD-2882): the merge commit's first
@@ -1243,7 +1213,7 @@ jobs:
             ~/.local/share/batten/*/mutate/schema/reuse
             ~/.local/share/batten/*/mutate/schema/reach
           key: mutant-mirror-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - run: mise run mutant:changed
+      - run: mise run batten -- step graph run mutant
         env:
           # Both halves from `strategy`, so another matrix axis cannot leave a
           # shard unrun: k is this job's index over every combination.

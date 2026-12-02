@@ -19765,7 +19765,9 @@ tools = [
 # cargo-dist build writes and reads outside the tree; the lines key what it reads.
 [[step]]
 id = "dist:lap"
-run = ["mise", "run", "dist", "${DIST_HOST}", "--build-tool", "cargo-dist"]
+group = "dist"
+# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
+run = ["env", "CARGO_PROFILE_DIST_LTO=false", "CARGO_PROFILE_DIST_CODEGEN_UNITS=256", "CARGO_PROFILE_DIST_OPT_LEVEL=0", "CARGO_PROFILE_DIST_INCREMENTAL=true", "mise", "run", "dist", "${DIST_HOST}", "--build-tool", "cargo-dist"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
@@ -21420,3 +21422,9 @@ id = "record-verdicts"
 group = "ci"
 depends_on = ["config-validator", "renovate-config-validator"]
 run = ["batten", "record", "forge", "HEAD", "--fetch", "--answered", "${CI_ANSWERED_CONCLUSIONS}", "--fanin", "${CI_FANIN_CHECK}"]
+
+# `commit-lint`'s third check, which its task ran beside the two range rows.
+[[step]]
+id = "signing-posture-check"
+group = "commit-lint"
+run = ["sh", "-c", "batten record derive signing-posture && batten check --rule 'commit grade unsafe'"]

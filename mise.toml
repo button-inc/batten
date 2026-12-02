@@ -1015,33 +1015,8 @@ description = "Every linter over the whole tree — Rust, TOML, workflows, Markd
 # the tree is TOML-heavy and carries twelve workflows, and hk gated both while
 # the task layer offered no way to run them. The subtasks below are the entry
 # points; hk still drives its own file-scoped steps at commit time.
-depends = ["lint:clippy", "lint:fmt", "lint:toml", "lint:actions", "lint:deno", "lint:rego"]
+depends = ["lint:fmt", "lint:toml", "lint:actions", "lint:deno", "lint:rego"]
 
-[tasks."lint:clippy"]
-description = "Clippy with warnings denied"
-# hk's `cargo-clippy` step overrides the builtin command with THIS task, so the
-# flags live in one place. The workspace lints only mean anything if every
-# target is checked and a warning fails.
-# Receipt-gated (CLOUD-424): unchanged sources under an unchanged clippy are a
-# verdict already held. `batten step run` is the whole bracket — a hit exits 0,
-# a miss runs the command and records only on a zero exit — and its key is the
-# `[[step]]` row `lint:clippy` in `batten.toml` plus this exact argv.
-#
-# THE CACHE'S OWN BUILD SHARES THE ORDINARY TARGET DIRECTORY, and `env` below is
-# why. The isolation this task needs is CLIPPY's (the paragraph under the run
-# line), so the variable rides the step's own argv rather than the task's `env`,
-# where it would also send the engine's `cargo run` into `target/clippy` and pay
-# a second full debug build of it there.
-# ONE ROW PER PACKAGE CUT OUT OF `batten` (CLOUD-2789): `batten-facts`,
-# `batten-base` and `batten-core` are each keyed
-# on its own sources, so an edit confined to `batten` hits their receipts, and
-# the workspace row excludes them, so every package is still linted once.
-run = [
-  "{{vars.batten}} step run lint:clippy:facts",
-  "{{vars.batten}} step run lint:clippy:base",
-  "{{vars.batten}} step run lint:clippy:core",
-  "{{vars.batten}} step run lint:clippy",
-]
 # ITS OWN BUILD DIRECTORY, and the clippy argv above keeps its flags unchanged so
 # no CI parity reading moves. `verify` runs this beside `test:cargo`, the narrow
 # nextest lanes and the cross builds, all in `target/`, and clippy's
@@ -1450,10 +1425,6 @@ run = [
   "cargo +nightly fuzz run config_parse fuzz/work/config_parse fuzz/corpus/config_parse -- -max_total_time={% if env.FUZZ_SECONDS %}{{env.FUZZ_SECONDS}}{% else %}60{% endif %}",
 ]
 
-[tasks.test]
-description = "Run every test suite"
-depends = ["test:cargo"]
-
 # A NAMED subset of the suite, for observing one case red under one mutation
 # (CLOUD-418). `test:cargo` used to be unable to serve this: its shell body took
 # no `"$@"`, so a filter passed to it was silently DROPPED and the whole suite
@@ -1477,65 +1448,6 @@ depends = ["test:cargo"]
 [tasks."test:filter"]
 description = "Run named Rust tests (nextest filter expression) — never a substitute for test:cargo"
 run = "cargo nextest run --workspace --no-fail-fast"
-
-[tasks."test:cargo"]
-description = "Run the Rust workspace test suite"
-# ONE ARGV (CLOUD-843, CLOUD-1990). The cargo statement was always the task; the
-# shell around it did three jobs that belong elsewhere, and all three moved:
-#
-# * THE STEP RECEIPT (CLOUD-424, CLOUD-1891). Same sources, same command, same
-#   toolchain => same verdict, so a hit answers from the receipt instead of
-#   rebuilding the workspace. The retired body bracketed the statement with
-#   `step-receipt check` and `step-receipt record`; `batten step run` IS that
-#   bracket — a hit exits 0, a miss runs the command after its `--` and records
-#   only when it passes. That verb and its step table are CLOUD-843's P4 package
-#   (`[[step]] id = "test:cargo"` in `batten.toml`), not `step-receipt`'s shell
-#   `case`, whose `test:cargo` arm this retirement removed with its last caller.
-#   P4 is merged on this branch, so `step run` reads that row. `cargo run`
-#   rather than a bare `batten`, the spelling `deny` and
-#   `lint:clippy` use: this task must run in a clone that has built nothing yet.
-# * NO `batten` RESOLVABLE BY NAME WHILE THE SUITE RUNS (CLOUD-1951). CI's test
-#   job has neither `target/release` nor an installed release on PATH, so a case
-#   or hook spawning a bare `batten` passed here and failed there. The mask is
-#   `common::ambient_path()` — this PATH with every directory holding a `batten`
-#   swapped for a shadow of its other entries — and it now reaches a child
-#   through the doors that hand it over: `common::batten()`, `task_bash()`,
-#   `git_command()` (a fixture's hooks run under git's PATH), and the by-hand
-#   spawns that set PATH from it. NARROWER THAN THE RETIRED BODY, stated rather
-#   than absorbed: that body masked the whole `cargo nextest` process tree, so a
-#   lib unit test, or an `it` case spawning some other program with the ambient
-#   PATH, is no longer covered. Cases reach the tree's own binary through
-#   `CARGO_BIN_EXE_batten`.
-# * THE SUITE LEAVES THE CHECKOUT AS IT FOUND IT (CLOUD-1953). The before/after
-#   comparison of tracked state is `receipt clean`'s predicate, run after the
-#   lap's gates in BOTH places the suite runs as a gate: locally it is
-#   `receipt record`'s refusal of a tree that differs from HEAD, at the end of
-#   `verify:gated`; on CI it is the `mise run tree-clean` step `ci.yml` runs right
-#   after `mise run ci`. Either covers every gate that lap ran rather than this
-#   one suite. STRICTER THAN THE RETIRED BODY, which read `--untracked-files=no`:
-#   a case that leaves a new untracked, unignored file behind now refuses too.
-#   NARROWER IN ITS DIAGNOSTIC: the retired body listed the changed paths, and
-#   `receipt clean` prints a count and never a path (house-style §6), so the
-#   reader runs `git status` to find them. What it no longer catches is a bare `mise run test:cargo` outside either lap,
-#   which no gate reads.
-#
-# THE STATEMENT AFTER THE `--` STAYS BARE, and `ci-local-parity` property 16 is
-# why (CLOUD-662): a foreign CI leg's line must be `mise exec -- ` plus exactly
-# that tail, and `task_cargo` in `policy/ci-parity.rego` lifts it off the
-# `step run test:cargo -- ` wrapper. The fail-fast posture rides
-# `NEXTEST_PROFILE` in `[env]`, which every leg inherits.
-# `--shards <n>` (CLOUD-2843) runs a miss as one `nextest archive` and `n`
-# `hash:k/n` partitions over it, recorded only where they cover the archive's
-# list. On one box it buys nothing, since nextest already fills every core; it is
-# the unit a lap spreads across executors.
-usage = '''
-flag "--shards <n>" default="1" help="run a miss as this many partitions of one archive"
-'''
-run = "{{vars.batten}} step run test:cargo --shards {{usage.shards}}"
-# THE SUITE WRITES NOTHING INTO THE CHECKOUT (CLOUD-2961): insta's default leaves
-# a `.snap.new` beside a drifted snapshot, which moves the run key every case's
-# pass is kept under, so the next run re-ran all 12,016. A drift still fails.
-env = { INSTA_UPDATE = "no" }
 
 [tasks."test:hook-profile"]
 description = "Gate: the hook profile the wiring declares is the one the binary reports (CLOUD-509)"
@@ -2872,14 +2784,6 @@ run = "{{vars.batten}} check --rule 'path measure wrong'"
 # entire twelve releases the pin sat stale, because the two numbers agreed —
 # agreeing on a stale number is exactly what it was built to confirm.
 
-[tasks.deny]
-description = "cargo-deny: licenses, advisories, sources"
-# Receipt-gated (CLOUD-424) on the dependency set and cargo-deny's own version.
-# The advisory DB is a property of the world, and worlds change on a clock, not
-# on this branch: CI still runs the full check on every PR, which is the same
-# split lock-currency already made.
-run = "{{vars.batten}} step run deny"
-
 [tasks."build:debug"]
 #MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
 #MUTANT engine-unpinned|s@^env = { CARGO_TARGET_DIR = .*$@@|the_gate_set_runs_the_engine_it_built_first
@@ -3760,79 +3664,6 @@ run = "{{vars.batten}} check --rule 'lock cover partial'"
 description = "Run the working tree's engine with the given arguments, so a workflow step can select one rule"
 run = "{{vars.batten}}"
 
-[tasks.batten-check]
-description = "Consumer #1: evaluate the committed batten.toml with batten's own engine against this repository"
-# `cargo run` rather than an installed binary, so the gate always judges the
-# working tree's engine and config together — the pair that ships.
-#
-# `enforce`, not `check`, since CLOUD-229: the committed no-conflict-markers rule
-# delegates to hk, and a `command` rule spawns a process. `check` is the
-# read-effect verb, so it refuses the whole ruleset with a usage error naming
-# this verb rather than running it — the CLOUD-170 split working, not a problem
-# to route around. The task keeps its name: it is the consumer-#1 gate, not the
-# verb it happens to call.
-#
-# No longer receipt-gated (CLOUD-843): see the paragraph over `run` below.
-# `provision apply` first, since CLOUD-59: the `no-secrets` row runs a pinned
-# scanner the engine resolves from the provision cache, and an absent binary is
-# exit 1 naming this very verb rather than a silent pass. A warm cache is
-# `AlreadyFresh` — no fetch, no write, and no output — so the ordinary run pays a
-# checksum read and nothing else. Guarded by hand because a task body does not
-# run under `set -e`, and a gate that could not install its own scanner must not
-# go on to report on a tree it never scanned.
-#
-# THE ENGINE'S VERDICT IS PROPAGATED, NEVER REPLACED (CLOUD-1090). This line was
-# `if ! cargo run … enforce; then exit 1; fi`, which collapsed every non-zero code
-# the engine can emit into `1` — so a policy denial (`2`), a config error (`1`) and
-# an internal error (`3`) left this task indistinguishable. `2` is the code the
-# whole contract is numbered around (house style §7, "the policy verdict wherever
-# it appears"), and this is consumer #1's own gate: the one place the contract
-# should be observable is the one place that erased it.
-#
-# CAPTURED AND RE-EXITED, NOT `exec`-ED, and the receipt is why. `enforce` cannot be
-# the terminating command because the receipt below must be written only on a clean
-# run — an `exec` handoff would strand it permanently. Capturing `$?` and exiting
-# with that same value is PROPAGATION, not the verdict reconstruction a runner is
-# forbidden: nothing here reads a finding or re-derives an answer, and the only
-# value this body can exit with on that path is the one the engine chose.
-#
-# `provision apply` keeps its own `exit 1` deliberately. A scanner that could not be
-# installed is a fault of the environment, not a verdict about the tree, and `1` is
-# already what the engine emits for "a `command` rule whose binary cannot run".
-#
-# NO CAPTURE (CLOUD-843). The capture-and-re-exit above existed so a receipt
-# could be written after a zero exit, and a WHOLE-RUN receipt was never sound:
-# `enforce` reads state no pathspec names — the record stores under the git
-# directory (`input.tree.records`), captures, the forge's recorded answers — so
-# a record flipping to a deny value with no tracked change hit a tree-keyed
-# receipt and skipped the gate.
-#
-# SO THE RUN IS SPLIT, AND ONLY THE HALF A KEY CAN COVER IS RECEIPTED (step 13a).
-# `enforce --half tree` judges the rows whose verdict is a function of the
-# indexed tree alone — `rules::Rule::half` decides, and anything it cannot
-# establish is live — under `[[step]] enforce-tree`, which keys index entries,
-# the toolchain, the merge base with `origin/main` (what a `--keyed-base` ratchet
-# counts against), `HEAD^{tree}`, the UTC date (waivers lapse by date) and
-# `enforce --half tree --inputs-digest`, the engine's digest of the out-of-tree
-# state the half still reads — the store baseline and admissions above all. A hit
-# skips the half. `enforce --half live` then judges every other row, and the
-# SAME `--keyed-base`: a row is tree or live by the bases it is keyed on, so a
-# live half without them re-judged every ratchet and base-delta row the tree
-# half had already answered (CLOUD-2329). The
-# ledger, budgets, transcript, judges and sinks, unreceipted, every time. Each
-# half applies the baseline entries of its own rows. Under `CI` the step cache is
-# off, so CI judges both halves in full.
-#
-# Each entry's code stops the chain on a non-zero exit, so a tree-half `2`
-# stops before the live half and is the task's code; `enforce --half live` is
-# the LAST entry, so a clean tree half leaves the task's code to it with nothing
-# after it to replace one. `provision apply` runs first.
-run = [
-  "{{vars.batten}} provision apply",
-  "{{vars.batten}} step run enforce-tree",
-  "{{vars.batten}} enforce --half live --keyed-base origin/main",
-]
-
 [tasks.policy-budget]
 description = "Gate: the always-loaded context (AGENTS.md + anything else declared always-load) fits its token budget"
 # The successor to `mise-tasks/context-budget.sh`, deleted with CLOUD-50. The whole
@@ -4115,114 +3946,6 @@ description = "Effect: ensure one rustup target is installed, behind the per-too
 # unexpected argument. Measured on the first invocation of this task.
 run = "{{vars.batten}} doctor target"
 
-[tasks."darwin-link"]
-description = "Gate: the macOS targets actually LINK from Linux, which is what proves no dependency needs an Apple SDK"
-# AN ARGV SEQUENCE AND A `usage` SPEC, NOT A FUNCTION BODY (CLOUD-1991). The
-# function-called-last shape existed so mise's appended triple became `$1`; the
-# spec binds it by name instead, with the default the body spelled. The triple
-# guard is the spec's `choices`: mise refuses any other value before the body
-# runs, which is stricter than the `*-apple-darwin` glob it replaces — it admits
-# the two Darwin triples `release-artifacts.yml` ships and nothing else.
-#
-# The receipt is `batten step run`'s, keyed on the triple as an `--arg`, so a
-# receipt for one triple never answers for the other (CLOUD-1916). A hit now
-# skips the link and not the target install, which `target-ensure` makes
-# idempotent behind its lock.
-#
-# NO ARGUMENT LINKS BOTH TRIPLES (CLOUD-2789). `verify` runs this bare, and the
-# bare form linked only `aarch64-apple-darwin` while CI links both as matrix
-# legs, so the Intel leg could go red in CI where no local gate looked. A CI leg
-# still passes its one triple; with none, the first two entries link
-# `aarch64-apple-darwin` and the last two `x86_64-apple-darwin`, which render
-# empty when a triple is given. Both triples are named in this body, where
-# `ci-parity`'s leg clause reads them. ONE STEP PER TRIPLE, the receipts a CI
-# leg takes: one zigbuild with two `--target`s also read the root `.gitignore`,
-# outside the step's declared inputs, and the trace refused it.
-usage = '''
-arg "[target]" help="the Darwin triple to link; with none, both" {
-  choices "aarch64-apple-darwin" "x86_64-apple-darwin"
-}
-'''
-run = [
-  "mise run target-ensure {% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %}",
-  "{{vars.batten}} step run darwin-link:{% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %}",
-  "{% if not usage.target %}mise run target-ensure x86_64-apple-darwin{% endif %}",
-  "{% if not usage.target %}{{vars.batten}} step run darwin-link:x86_64-apple-darwin{% endif %}",
-]
-
-[tasks.cross-check]
-#MUTANT-SUITE crates/batten/tests/it/cross_check.rs
-#MUTANT short-format-dropped|s@ --message-format=short",$@",@|the_cross_check_asks_the_compiler_for_one_line_per_diagnostic
-description = "Type-check for other targets from Linux (no macOS runner needed)"
-# The `rustup target add` below is not idempotent against a half-installed
-# component; `batten doctor target` in the loop is what makes it one, and it
-# carries the toolchain lock with it (CLOUD-1753). The `doctor` dependency is
-# gone with the program: this task needed only its target half, and asking for
-# the whole of it is what put a full doctor on this task's critical path.
-# The Darwin triples are NOT here: they get a stronger check — a real link — in
-# `darwin-link`, which runs as its own parallel CI job. Checking them here too
-# would be duplicate work on the critical path.
-#
-# EVERY OTHER SHIPPED TRIPLE IS, AND THAT IS THE WHOLE LIST'S JOB. `release-artifacts.yml`
-# builds seven targets and every one of them is cross-compiled on a Linux runner,
-# so nothing CI executes is ever the artifact a consumer downloads. Until this
-# loop carried them, four of those seven had NO verification of any kind — not a
-# type-check, not a link, not a run — and one of the four is
-# `x86_64-unknown-linux-musl`, which is what `install.sh` resolves for every Linux
-# consumer: 113 downloads of it against 4 of the glibc build on v0.0.159. The
-# binary almost everyone runs was covered by nothing but the fact that it
-# compiled.
-#
-# THE TWO aarch64 TRIPLES ARE A DECLARED GAP, NOT AN OVERSIGHT, and the reason is
-# measured rather than assumed. `cargo check` needs no target LINKER — that is why
-# this gate works at all — but it does run build scripts, and `blake3` shells out
-# to `cc` to compile its NEON path for any aarch64 target:
-#
-#   error occurred in cc-rs: failed to find tool "aarch64-linux-gnu-gcc"
-#   error occurred in cc-rs: failed to find tool "aarch64-linux-musl-gcc"
-#
-# Both triples fail identically, so the constraint is the ARCHITECTURE and not the
-# libc; `x86_64-unknown-linux-musl` checks clean here because the host compiler
-# already serves that arch. Covering the pair needs an aarch64 cross C toolchain
-# this repository pins nowhere — `release-artifacts.yml` builds them under
-# `build-tool: cross`, which supplies one inside a container, so the release path
-# solved this and the verification path never inherited the solution. Pinning one
-# is its own change (CLOUD-364); what must not happen is this list quietly
-# claiming a coverage it does not have.
-# AN ARGV SEQUENCE, NOT A LOOP (CLOUD-1991). The loop's two properties survive as
-# its shape: each triple's install runs first and a failed one stops the task
-# before any check (mise stops an array at its first failing entry), and both
-# triples are type-checked by ONE `cargo check` naming both `--target`s, which
-# cargo supports and which fails if either does. `RUSTFLAGS` rides `env(1)` on
-# the checked command alone, so the engine build the step runs through is not
-# rebuilt under `-D warnings`. The receipt is `batten step run`'s; a hit skips
-# the check, and the installs stay idempotent behind `target-ensure`'s lock.
-#
-# THROUGH `mise run batten`, never a bare `batten` and never `cargo run` spelled
-# here, for the reason the comment above records: this gate asserts about its own
-# body that it names no `cargo build|test|run`.
-#
-# THE FLAGS, whose reasons lived inside the retired body and move here with it:
-#   * `check` does codegen-to-metadata without linking, so it needs no target
-#     linker or SDK — cross-platform compile coverage at Linux-runner cost.
-#   * `--all-targets`, because the default set is lib and bins only, so the ~440
-#     integration tests — the half most likely to reach for a Unix-only API —
-#     were never type-checked against a foreign triple (CLOUD-395).
-#   * `-D warnings` is the sweep for the class invisible on Linux by
-#     construction, such as a helper whose every caller is `#[cfg(unix)]`
-#     (CLOUD-397). Registry dependencies build with `--cap-lints allow`, so only
-#     workspace code is held to it.
-#   * `--message-format=short` is one `path:line:col: error: …` per diagnostic,
-#     so a failure names its line and not a page of context.
-run = [
-  "mise run target-ensure x86_64-pc-windows-gnu",
-  "mise run target-ensure x86_64-unknown-linux-musl",
-  "{{vars.batten}} step run cross-check:facts",
-  "{{vars.batten}} step run cross-check:base",
-  "{{vars.batten}} step run cross-check:core",
-  "{{vars.batten}} step run cross-check",
-]
-
 [tasks."test:musl"]
 description = "Run the workspace suite against x86_64-unknown-linux-musl — the triple install.sh resolves for every Linux consumer (CLOUD-1821)"
 # NO `doctor` DEPENDENCY, for `cross-check`'s reason one row up: the program is
@@ -4393,14 +4116,6 @@ run = "{{vars.batten}} release install"
 [tasks.dist]
 description = "Effect: build the release binary for a target and stage its archive in dist/, printing archive= and binary= pointers"
 run = "cargo run --quiet --locked -p batten -- dist"
-
-[tasks."dist:lap"]
-description = "The dist leg at the lap's cost: `dist` for this host with the dist profile's LTO and codegen overridden (CLOUD-2789)"
-# THE PROFILE IS THIS TASK'S, NOT THE GATE SET'S: only `--profile dist` reads
-# these, so they are scoped to the one leg that builds it rather than exported
-# to every step `verify:gated` runs.
-env = { CARGO_PROFILE_DIST_LTO = "false", CARGO_PROFILE_DIST_CODEGEN_UNITS = "256", CARGO_PROFILE_DIST_OPT_LEVEL = "0", CARGO_PROFILE_DIST_INCREMENTAL = "true", DIST_HOST = "{{vars.dist_host}}" }
-run = "{{vars.batten}} step run dist:lap"
 
 [tasks."tree-clean"]
 #MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
@@ -4685,7 +4400,7 @@ run = "batten task alive --program-root {{env.BATTEN_TASK_PROGRAM_ROOT}}"
 description = "Everything CI runs"
 # fmt-check + lint + test come from the SAME hk.pkl the pre-commit hook runs
 # (via `hooks`), so CI exercises the hook config itself; `deny` rounds it out.
-depends = ["hooks", "deny"]
+depends = ["hooks"]
 
 [tasks.verify]
 #MUTANT-SUITE crates/batten/tests/it/verify_unprovisioned.rs
@@ -4768,6 +4483,7 @@ run = [
   "{{vars.batten}} receipt status claim --or bot --or carry --key branch",
   "mise run linear-check",
   "{{vars.batten}} wiring reclaim -y",
+  "{{vars.batten}} provision apply",
   "mise run verify:gated",
 ]
 
@@ -4984,6 +4700,7 @@ description = "Which declared checks this tree passed — invoked through `verif
 run = "{{vars.batten}} step cover"
 
 [tasks."verify:dist"]
+env = { DIST_HOST = "{{vars.dist_host}}" }
 description = "The dist leg, each step reading the last one's output — invoked through `verify`'s one fan"
 run = [
   # THE DIST LEG, AS `dist.yml` RUNS IT (CLOUD-2789): `rust.yml` calls that
@@ -4997,27 +4714,10 @@ run = [
   # the binary) holds at `opt-level = 0`, so the profile is overridden for this
   # entry alone, through `dist:lap`'s own `env`: 145 s cold, and the same 318
   # packages inventoried.
-  "mise run dist:lap",
+  "{{vars.batten}} step graph run dist",
   "mise run sbom-binary target/{{vars.dist_host}}/dist/batten {{vars.dist_host}}",
   "mise run sbom-binary-check",
 ]
-
-# THE LAP'S COMMIT RANGE, AS DATA (CLOUD-1702). `commit-lint` reads
-# `BASE_SHA`/`HEAD_SHA`, which CI sets from the pull request and this sets from the
-# lap: `BATTEN_SPEC_BASE` when `land` published a speculative base, otherwise
-# `origin/main` — the retired `${BATTEN_SPEC_BASE:-origin/main}`. Refs rather than
-# resolved shas: every gate under `commit-lint` walks `A..B` through the engine,
-# which resolves either spelling identically. `land` removes the variable when no
-# bet is live rather than emptying it, so the default is the only reading of an
-# absent one.
-#
-# A TASK OF ITS OWN, because a task's `env` reaches its `run` steps and the
-# processes they start, and must reach `commit-lint` alone: the retired shell
-# suite read `BASE_SHA` too, and never saw this one.
-[tasks."verify:commit-lint"]
-description = "`commit-lint` over the verify lap's own range — invoked through `verify:gated`"
-env = { BASE_SHA = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", HEAD_SHA = "HEAD" }
-run = "mise run commit-lint"
 
 # THE TRUSTED BASE, AS DATA (CLOUD-236, CLOUD-1702): the same base as the range
 # above, for `config-lint`'s `--config-from`.
@@ -5095,15 +4795,6 @@ description = "Gate: one pending commit message's subject follows the convention
 usage = 'arg "<file>" help="the pending commit message"'
 run = 'batten commit check --message "{{usage.file}}"'
 
-[tasks.commit-attribution]
-description = "Gate: no vendor authorship, branding or session links in BASE_SHA..HEAD_SHA (policy: [attribution] in batten.toml)"
-# `cargo run` for the same reason `batten-check` and `policy-budget` use it: the
-# gate must judge the working tree's engine and config as the pair that ships.
-# The range is assembled by mise's template rather than a shell `:?` expansion
-# (CLOUD-1991): a template variable the environment does not carry refuses to
-# render, naming it, so an unarmed caller still fails before the engine starts.
-run = "{{vars.batten}} step run commit-attribution"
-
 [tasks."commit:precheck"]
 description = "Run both commit-msg gates over a drafted message file BEFORE `git commit`, so a subject or attribution refusal never costs the pre-commit suite"
 # Cheap first, at the commit too: git runs `pre-commit` (the whole gate) and only
@@ -5151,40 +4842,6 @@ description = "Write: set this clone's repo-local git identity when it is unset 
 # `doctor mediator` already names, instead of compiling the engine there.
 run = "batten attribution identity"
 
-[tasks.commit-check]
-description = "Gate: every commit subject in BASE_SHA..HEAD_SHA follows the convention (policy: [commit] in batten.toml)"
-# The range half of the subject convention, split out of `commit-lint`'s body so
-# the pattern can live in `batten.toml` where policy belongs rather than as a
-# `mise.toml [env]` variable (CLOUD-701). It rides `commit-lint`'s env contract
-# for the same reason `commit-attribution` does: both callers
-# already export BASE_SHA/HEAD_SHA, so a dependency lights up the local pre-flight
-# and the CI backstop at once with no second task name in a workflow — which is
-# what keeps `ci-local-parity` satisfied without editing `verify`.
-# The range is assembled by mise's template rather than a shell `:?` expansion
-# (CLOUD-1991): a template variable the environment does not carry refuses to
-# render, naming it, so an unarmed caller still fails before the engine starts.
-run = "{{vars.batten}} step run commit-check"
-
-[tasks.commit-lint]
-description = "Validate every commit in BASE_SHA..HEAD_SHA is Conventional Commits and names the issue it serves"
-# The attribution gate rides this task's env contract rather than getting its own
-# call site in a workflow, and that is deliberate. `ci-local-parity` requires
-# every `mise run <task>` a workflow invokes to be one `verify` invokes; a second
-# name in commit-lint.yml would mean editing `verify` too. Both callers already
-# export BASE_SHA/HEAD_SHA — the exact range the gate needs — so a dependency
-# lights up the local pre-flight and the CI backstop at once, with no second
-# definition of which commits are in scope. It also fails closed for free: mise
-# stops before this body runs, so the no-`set -e` trap does not apply (CLOUD-274).
-# `signing-posture-check` rides the same DEPENDENCY for the same reason, and it
-# is the signature half of what `commit-attribution` does for the identity half
-# (CLOUD-669), so it needs no second call site and `ci-local-parity` stays
-# satisfied without editing a workflow. It does NOT ride the BASE_SHA/HEAD_SHA
-# env contract since CLOUD-843: its range is the static `commits` column on the
-# `commit grade unsafe` row in batten.toml, so that row, not this env, says
-# which commits it judges. It is spelled `-check` since CLOUD-1717 split the
-# gathering from the judging; the entry named the retired program for as long
-# as nothing asked whether a `depends` target still resolves.
-depends = ["commit-attribution", "signing-posture-check", "commit-check"]
 # NO BODY, AND THE CLAIM HALF IS `commit-check`'s NOW (CLOUD-843, CLOUD-1990).
 # This task's shell walked the range and asked, per commit, whether it names the
 # issue it serves — the SERVER-SIDE half of CLOUD-431, since the claim receipt
