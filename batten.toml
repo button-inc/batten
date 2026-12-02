@@ -1438,6 +1438,11 @@ reason = "The last turn ended with work unlanded, and this head exists only in t
 # making anyway. `-` where the authority could not judge, and the row below reads
 # that as could-not-look and allows.
 #
+# `{rulings:description}` IS THE SEVENTH FIELD, APPENDED for the same reason
+# (CLOUD-2966): one blob hash per `> owner (asked <at>): ` marker in the body,
+# over `<at>\n<answer>`, sorted and `,`-joined, `none` with no marker and `-`
+# with no body. `issue edit dropped` compares it with the next `save_issue`.
+#
 # `{digest:description}` and `{slug:status}` are the two OPTIONAL arms, and both
 # record `-` when absent. That direction is load-bearing: `-` reads downstream as
 # "could not look", so sending less makes a later gate LOUDER, never quieter. The
@@ -1451,7 +1456,7 @@ key = "named"
 key_from = "id"
 requires = ["id", "updatedAt"]
 mode = "replace"
-body = "{id} {updatedAt} {now} {digest:description} {slug:status} {authority:ready}"
+body = "{id} {updatedAt} {now} {digest:description} {slug:status} {authority:ready} {rulings:description}"
 
 # `groom.<KEY>`: the `groom` skill dispatched over a row (CLOUD-2294,
 # CLOUD-2965). A skill call's result is the bare `Launching skill: <name>`, so
@@ -8062,6 +8067,18 @@ scope = "mediated_call"
 module = "policy/owner-quote.rego"
 severity = "deny"
 
+# A ROW EDIT THAT DROPS OR ALTERS A RECORDED OWNER RULING (CLOUD-2966). The
+# `issue-read` receipt records a digest per marker; a `save_issue` whose
+# description keeps fewer of them, or that sends a `patch`, is refused, and
+# `admission::OWNER_ONLY` makes the owner's own answer the only admission.
+[[rule]]
+id = "issue edit dropped"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/owner-ruling.rego"
+severity = "deny"
+
 # A COMMIT-CREATING CALL STAMPING A DENIED IDENTITY, IN ANY REPOSITORY
 # (CLOUD-2976). A clone outside the checkout, or one whose setup never ran,
 # takes the container's global identity and signer; `commit-attribution` is a
@@ -12171,6 +12188,7 @@ gates = [
   "admit-ask",
   "script-spawn-opaque",
   "lap-tree-held",
+  "owner-ruling",
   "owner-quote",
   "commit-stamp",
   "install-gate",
@@ -15474,6 +15492,18 @@ id = "call answer unknown"
 gloss = "a quoted owner answer the asked ledger does not hold"
 class = """
 A `send_message`, `create_session`, `save_comment` or `save_issue` call quotes an owner answer as `> owner (asked <at>): <answer>` (continuation lines `> `-prefixed), and no entry on the asked ledger has that `at` and that answer byte for byte (CLOUD-2968). Only the host's question tool writes the ledger, so a quote it does not hold is words the owner did not give. The subject is the count of unfound quotes. Copy the answer and its `at` from `.batten/asked.jsonl` exactly, or ask the owner through the question tool first; never relay an approval the ledger does not record.
+"""
+
+[[verdict.route]]
+id = "rule read first"
+kind = "document"
+target = "rules/policy-modules.md"
+
+[[verdict]]
+id = "issue edit dropped"
+gloss = "a row edit that drops or alters a recorded owner ruling"
+class = """
+A `save_issue` naming its row by key would drop, or change a byte inside, an owner-ruling marker (`> owner (asked <at>): <answer>`, continuation lines `> `-prefixed) present in the row as last read (CLOUD-2966). The `issue-read` receipt holds one digest per marker; the subject is the row key and how many of them the new description no longer carries, or `patch` for a partial description edit, which is refused on such a row because the gate cannot see the body it would produce. Keep every marker byte for byte and send the whole description. A reversal is the owner's: only an answer the owner records after `batten override request` admits it.
 """
 
 [[verdict.route]]
@@ -19346,7 +19376,7 @@ inputs = [
   ".cargo",
   "fuzz/properties.rs",
 ]
-tools = [["cargo", "clippy", "--version"], ["rustc", "--version"]]
+tools = [["batten", "step", "at-commit"], ["cargo", "clippy", "--version"], ["rustc", "--version"]]
 
 # THE FIRST PER-PACKAGE ROW (CLOUD-2789). `batten-facts` reaches nothing in
 # `batten`, so its lint verdict depends on its own sources and `batten-fsio`'s,
@@ -19388,6 +19418,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
   ["rustc", "--version"],
   # WORKSPACE LOADING PROBES (CLOUD-2835): cargo reads every member's manifest
@@ -19512,6 +19543,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
   ["rustc", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -19992,7 +20024,27 @@ run = ["batten", "policy", "test"]
 # top-level entries (the bundles' documents and line sources span the tree).
 # Keyed on six, a receipt answered for edits the suite never judged.
 inputs = ["."]
-tools = [["batten", "step", "config", "--raw"], ["rustc", "--version"], ["cargo", "--version"]]
+tools = [
+  [
+    "batten",
+    "step",
+    "at-commit",
+  ],
+  [
+    "batten",
+    "step",
+    "config",
+    "--raw",
+  ],
+  [
+    "rustc",
+    "--version",
+  ],
+  [
+    "cargo",
+    "--version",
+  ],
+]
 
 [[step]]
 id = "perf-gate"
@@ -20054,23 +20106,13 @@ tools = [
 id = "commit-check"
 group = "commit-lint"
 depends_on = ["config-validator"]
-run = ["batten", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
-# `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
-# `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
+run = ["batten-pin", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
+# THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input.
 # The schema: the receipt's policy digest renders the config through it
 # (CLOUD-2962), and the trace read it undeclared.
-inputs = [
-  "batten.toml",
-  "crates",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  "schema/batten.schema.json",
-]
+inputs = ["batten.toml", "schema/batten.schema.json"]
 tools = [
   ["batten", "step", "config"],
-  ["rustc", "--version"],
-  ["cargo", "--version"],
   ["git", "log", "--format=%an%x00%ae%x00%B", "--raw", "origin/main..HEAD"],
 ]
 
@@ -20078,23 +20120,35 @@ tools = [
 id = "commit-attribution"
 group = "commit-lint"
 depends_on = ["config-validator"]
-run = ["batten", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
-# `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
-# `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
-inputs = ["batten.toml", "crates", "Cargo.toml", "Cargo.lock", ".cargo"]
+run = ["batten-pin", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
+# THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input.
+inputs = ["batten.toml"]
 tools = [
   ["batten", "step", "config"],
-  ["rustc", "--version"],
-  ["cargo", "--version"],
   ["git", "log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", "origin/main..HEAD"],
 ]
+
+# THE CROSS TARGETS ARE ENSURED, AS `darwin-link`'S ARE (CLOUD-2971): a
+# toolchain with neither target installed red-stepped every cross row with
+# `can't find crate for core`, in the checkout and in a lap tree alike.
+[[step]]
+id = "target-ensure:x86_64-pc-windows-gnu"
+group = "cross"
+depends_on = ["tree-clean"]
+run = ["batten", "doctor", "target", "x86_64-pc-windows-gnu"]
+
+[[step]]
+id = "target-ensure:x86_64-unknown-linux-musl"
+group = "cross"
+depends_on = ["tree-clean"]
+run = ["batten", "doctor", "target", "x86_64-unknown-linux-musl"]
 
 #MUTANT-SUITE crates/batten/tests/it/cross_check.rs
 #MUTANT short-format-dropped|s@^  "--message-format=short",$@@|the_cross_check_asks_the_compiler_for_one_line_per_diagnostic
 [[step]]
 id = "cross-check"
 group = "cross"
-depends_on = ["tree-clean"]
+depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
   "env",
   "RUSTFLAGS=-D warnings",
@@ -20127,6 +20181,7 @@ inputs = [
   "fuzz/properties.rs",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["rustc", "--version"],
   ["cargo", "--version"],
 ]
@@ -20136,7 +20191,7 @@ tools = [
 [[step]]
 id = "cross-check:facts"
 group = "cross"
-depends_on = ["tree-clean"]
+depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
   "env",
   "RUSTFLAGS=-D warnings",
@@ -20164,6 +20219,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -20285,6 +20341,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
   ["rustc", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -20370,7 +20427,7 @@ tools = [
 [[step]]
 id = "cross-check:core"
 group = "cross"
-depends_on = ["tree-clean"]
+depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
   "env",
   "RUSTFLAGS=-D warnings",
@@ -20398,6 +20455,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -20485,7 +20543,7 @@ tools = [
 [[step]]
 id = "cross-check:base"
 group = "cross"
-depends_on = ["tree-clean"]
+depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
   "env",
   "RUSTFLAGS=-D warnings",
@@ -20514,6 +20572,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["batten", "step", "at-commit"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -20627,6 +20686,7 @@ run = [
 ]
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
 tools = [
+  ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],
   ["rustc", "--version"],
@@ -20655,6 +20715,7 @@ run = [
 # libraries and binaries, so a config-only edit no longer relinks two triples.
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
 tools = [
+  ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],
   ["rustc", "--version"],
@@ -20812,7 +20873,7 @@ inputs = [
   "zizmor.yml",
   "zizmor.yaml",
 ]
-tools = [["zizmor", "--version"]]
+tools = [["batten", "step", "at-commit"], ["zizmor", "--version"]]
 
 # CLOUD-1891: keyed on BOTH sides of the comparison. This tree's crates are the
 # inputs; the baseline's side is the `step base` line (CLOUD-2787): the content
@@ -20944,7 +21005,7 @@ group = "ci"
 depends_on = ["config-validator"]
 run = ["batten", "modules", "ratchet", "--record", "modules.lock", "--check"]
 inputs = ["crates", "modules.lock", "batten.toml"]
-tools = [["batten", "step", "config"], ["rustc", "--version"]]
+tools = [["batten", "step", "at-commit"], ["batten", "step", "config"], ["rustc", "--version"]]
 
 # THE THREE NARROW `it` TIERS hk reaches by name (CLOUD-1164). Each runs a filter
 # of the one test binary `test:cargo` runs whole, so each is keyed exactly as
@@ -21091,6 +21152,7 @@ run = ["batten", "hk", "drift"]
 # outside the six entries this row used to declare.
 inputs = ["."]
 tools = [
+  ["batten", "step", "at-commit"],
   ["batten", "step", "config"],
   ["hk", "--version"],
   ["rustc", "--version"],
