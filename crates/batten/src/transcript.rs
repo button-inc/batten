@@ -743,7 +743,7 @@ pub struct Tally {
 /// first line (an inode reused for a new session), or any unreadable state is a
 /// full re-read from byte zero.
 #[must_use]
-pub fn tally_appended(path: &Path, shape: RecordShape) -> Option<Tally> {
+pub fn tally_appended(path: &Path, shape: RecordShape) -> Option<(Tally, ReadSessions)> {
     let cache = crate::state::state_root()
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
@@ -753,7 +753,11 @@ pub fn tally_appended(path: &Path, shape: RecordShape) -> Option<Tally> {
 /// [`tally_appended`] with its entry under the cache partition `cache`. No
 /// partition is a whole read, never could-not-look: a cache that cannot be
 /// kept must not cost a readable transcript its answer.
-fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<Tally> {
+fn tally_under(
+    path: &Path,
+    shape: RecordShape,
+    cache: Option<&Path>,
+) -> Option<(Tally, ReadSessions)> {
     use std::io::{Read as _, Seek as _};
     let canonical = std::fs::canonicalize(path).ok()?;
     let label = canonical.to_string_lossy().into_owned();
@@ -787,8 +791,10 @@ fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<
         .and_then(|(at, key)| crate::cache::read(at, key))
         .and_then(|body| serde_json::from_slice::<Tallied>(&body).ok())
         .filter(|saved| saved.head == head && saved.offset <= len);
-    let (mut tally, offset) =
-        saved.map_or((Tally::default(), 0), |saved| (saved.tally, saved.offset));
+    let (mut tally, mut read_sessions, offset) = saved.map_or_else(
+        || (Tally::default(), ReadSessions::new(), 0),
+        |saved| (saved.tally, saved.read_sessions, saved.offset),
+    );
     file.seek(std::io::SeekFrom::Start(u64::try_from(offset).ok()?))
         .ok()?;
     let mut tail = Vec::new();
@@ -803,13 +809,16 @@ fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<
     let whole = tail.len() - unfinished;
     let (complete, partial) = tail.as_slice().split_at(whole);
     let complete = std::str::from_utf8(complete).ok()?;
-    parse(complete, &label, shape).ok()?.fold_into(&mut tally);
+    let parsed = parse(complete, &label, shape).ok()?;
+    parsed.fold_into(&mut tally);
+    parsed.fold_reads_into(&mut read_sessions);
     // `complete` ends at a newline, so its lines are exactly the ones consumed.
     tally.lines += complete.lines().count();
     let advanced = Tallied {
         offset: offset + whole,
         head,
         tally,
+        read_sessions,
     };
     if whole > 0
         && let Some((at, key)) = &entry
@@ -817,19 +826,30 @@ fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<
     {
         crate::cache::write(at, key, &body);
     }
+    let mut read_sessions = advanced.read_sessions;
     if !partial.iter().all(u8::is_ascii_whitespace) {
-        parse(std::str::from_utf8(partial).ok()?, &label, shape)
-            .ok()?
-            .fold_into(&mut tally);
+        let parsed = parse(std::str::from_utf8(partial).ok()?, &label, shape).ok()?;
+        parsed.fold_into(&mut tally);
+        parsed.fold_reads_into(&mut read_sessions);
     }
-    Some(tally)
+    Some((tally, read_sessions))
+}
+
+/// The sessions a turn read since the operator last spoke (CLOUD-2967): the
+/// `session_id` of each `list_events` or `get_session` call. Beside [`Tally`],
+/// never in it, so the tally stays `Copy`.
+pub type ReadSessions = std::collections::BTreeSet<String>;
+
+/// Whether `name` is a tool that reads another session's state.
+fn reads_a_session(name: &str) -> bool {
+    name.ends_with("__list_events") || name.ends_with("__get_session")
 }
 
 /// How much of the file's start is read to find its first line.
 const HEAD_PROBE: u64 = 64 * 1024;
 
 /// Bump on any change to [`Tally`] or [`Tallied`]; every older entry misses.
-const TALLY_FORMAT: &str = "batten-transcript-tally-4";
+const TALLY_FORMAT: &str = "batten-transcript-tally-5";
 
 /// What [`tally_appended`] persists between calls.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -840,6 +860,8 @@ struct Tallied {
     /// the session that was tallied.
     head: String,
     tally: Tally,
+    /// The sessions read since the last authored operator turn (CLOUD-2967).
+    read_sessions: ReadSessions,
 }
 
 /// Device and inode, so a replaced file at the same path is another key.
@@ -1229,6 +1251,24 @@ impl Stream {
             .filter(|record| is_plan_exit(&record.event))
             .count();
         repeats
+    }
+
+    /// Fold every record, in file order, into `reads` (CLOUD-2967): an
+    /// authored operator turn clears it, the marker
+    /// `unanswered_human_calls` counts from, and a session-reading call adds
+    /// its `session_id`.
+    pub fn fold_reads_into(&self, reads: &mut ReadSessions) {
+        for record in &self.records {
+            match &record.event {
+                Event::Turn(Role::User, Origin::Authored) => reads.clear(),
+                Event::ToolCall { name, input, .. } if reads_a_session(name) => {
+                    if let Some(id) = input.get("session_id").and_then(Value::as_str) {
+                        reads.insert(id.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Fold every record, in file order, into `tally` (CLOUD-2315).
@@ -2451,7 +2491,7 @@ mod tests {
             written.push_str(line);
             written.push('\n');
             std::fs::write(&path, &written).expect("append");
-            let tally = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
+            let (tally, _) = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
             let expected = whole(&written);
             assert_eq!(tally.counts(), expected.counts());
             assert_eq!(tally.repeats(), expected.repeats());
@@ -2465,17 +2505,75 @@ mod tests {
         let shorter = format!("{}\n", POOL[5]);
         std::fs::write(&path, &shorter).expect("truncate");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|tally| tally.counts()),
+            tally_appended(&path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
             Some(whole(&shorter).counts()),
             "a file shorter than the tallied offset is read from the start"
         );
         let replaced = format!("{}\n{}\n", POOL[6], POOL[0]);
         std::fs::write(&path, &replaced).expect("replace");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|tally| tally.counts()),
+            tally_appended(&path, RecordShape::Jsonl).map(|(tally, _)| tally.counts()),
             Some(whole(&replaced).counts()),
             "another first line is another session, read from the start"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An operator prompt, then a read of `a`, then one of `b` (CLOUD-2967).
+    const READS: [&str; 3] = [
+        r#"{"type":"user","sessionId":"s-1","message":{"role":"user","content":"status?"}}"#,
+        r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"mcp__remote__list_events","input":{"session_id":"session_a"}}]}}"#,
+        r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r2","name":"mcp__remote__get_session","input":{"session_id":"session_b"}},{"type":"tool_use","id":"r3","name":"Bash","input":{"session_id":"session_c"}}]}}"#,
+    ];
+
+    fn reads_of(text: &str) -> ReadSessions {
+        let mut reads = ReadSessions::new();
+        parse(text, "t", RecordShape::Jsonl)
+            .expect("parses")
+            .fold_reads_into(&mut reads);
+        reads
+    }
+
+    fn set(ids: &[&str]) -> ReadSessions {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_read_set_holds_each_session_a_turn_read() {
+        assert_eq!(
+            reads_of(&READS.join("\n")),
+            set(&["session_a", "session_b"]),
+            "a session-reading call adds its id; any other tool does not"
+        );
+    }
+
+    #[test]
+    fn the_read_set_resets_at_an_authored_turn() {
+        let text = format!("{}\n{}", READS.join("\n"), READS[0]);
+        assert_eq!(
+            reads_of(&text),
+            set(&[]),
+            "the operator spoke after the reads"
+        );
+    }
+
+    #[test]
+    fn the_read_set_folds_forward_over_an_appended_tail() {
+        let dir = crate::scratch::scratch("transcript-reads");
+        crate::testing::contain_state(&dir.join("state"));
+        let path = dir.join("session.jsonl");
+        let mut written = String::new();
+        for line in READS {
+            written.push_str(line);
+            written.push('\n');
+            std::fs::write(&path, &written).expect("append");
+            let (_, reads) = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
+            assert_eq!(
+                reads,
+                reads_of(&written),
+                "the fold answers as a whole parse"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2532,7 +2630,8 @@ mod tests {
                 .expect("parses")
                 .counts()
         };
-        let counted = || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|t| t.counts());
+        let counted =
+            || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts());
         std::fs::write(&path, POOL[0]).expect("an unterminated line");
         assert_eq!(counted(), Some(whole(POOL[0])));
         let label = std::fs::canonicalize(&path).expect("canonical");
@@ -2576,7 +2675,8 @@ mod tests {
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
         let padded = |line: &str| format!("{{\"pad\":\"{}\",{}", "a".repeat(2000), &line[1..]);
-        let counted = || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|t| t.counts());
+        let counted =
+            || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|(t, _)| t.counts());
         std::fs::write(&path, format!("{}\n", padded(POOL[0]))).expect("a session");
         assert!(counted().is_some());
         // Rewritten IN PLACE, so the inode in the entry's key is unchanged and
@@ -2826,7 +2926,7 @@ mod tests {
         let text = format!("{}\n{}\n", POOL[0], POOL[1]);
         std::fs::write(&path, &text).expect("transcript");
         assert_eq!(
-            tally_under(&path, RecordShape::Jsonl, None).map(|tally| tally.counts()),
+            tally_under(&path, RecordShape::Jsonl, None).map(|(tally, _)| tally.counts()),
             Some(
                 parse(&text, "t", RecordShape::Jsonl)
                     .expect("parses")

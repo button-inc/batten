@@ -173,6 +173,13 @@ pub trait HarnessExt: Sized {
     #[must_use]
     fn session_variable(self) -> Option<&'static str>;
 
+    /// This session's id in the spelling a tool call names it by, or `None`
+    /// where the harness exports none (CLOUD-2967). The exemption a final
+    /// message naming its own session needs compares like with like: the
+    /// envelope's `session` is the local transcript id, not this one.
+    #[must_use]
+    fn own_session_id(self) -> Option<String>;
+
     /// The directory, relative to this harness's user config directory, that
     /// its hosted setup run writes into: the second form of
     /// [`Self::host_signal`], read where the variable is not known to be
@@ -475,6 +482,24 @@ impl HarnessExt for Harness {
             // an exit code. There is no file to register in, and inventing one
             // would be claiming something about a host nobody named.
             Harness::ExitCode => None,
+        }
+    }
+
+    fn own_session_id(self) -> Option<String> {
+        match self {
+            // Measured 2 Dec: the variable is `cse_` plus a suffix, and tool
+            // calls name the same session `session_` plus that suffix.
+            Harness::ClaudeCode => std::env::var("CLAUDE_CODE_REMOTE_SESSION_ID")
+                .ok()
+                .and_then(|id| {
+                    id.strip_prefix("cse_")
+                        .map(|rest| format!("session_{rest}"))
+                }),
+            Harness::CodexCli
+            | Harness::CopilotCli
+            | Harness::GeminiCli
+            | Harness::Cursor
+            | Harness::ExitCode => None,
         }
     }
 
@@ -2690,13 +2715,14 @@ pub trait EventExt: Sized {
     /// on `stop` refused every turn, which is the runaway CLOUD-889 removed,
     /// re-entering through the door CLOUD-898 added.
     ///
-    /// **Three native Stop refusals stand outside it, and only three.** None is
+    /// **Four native Stop refusals stand outside it, and only four.** None is
     /// a module or a handler, and each is an engine predicate bounded by a
     /// receipt rather than by `stop_hook_active`: CLOUD-2441's unlanded refusal,
-    /// CLOUD-2370's watchdog over a crashed declared task, and CLOUD-2861's
+    /// CLOUD-2370's watchdog over a crashed declared task, CLOUD-2861's
     /// refusal of a turn that answered an operator message with tool calls
-    /// alone. All three ride `stop_nudges`, never this answer, so a module or
-    /// handler still cannot refuse at `Stop`.
+    /// alone, and CLOUD-2967's refusal of a final message naming a session the
+    /// turn never read. All four ride `stop_nudges`, never this answer, so a
+    /// module or handler still cannot refuse at `Stop`.
     ///
     /// `dispatch_handlers` consults this rather than re-listing the events,
     /// because a second list is a copy that can disagree — and

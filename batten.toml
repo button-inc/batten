@@ -1730,6 +1730,13 @@ body = "{git:HEAD} {now}"
 id = "harness-task-output"
 regex = '(^|/)tasks/[A-Za-z0-9._-]+\.output$'
 
+# A session id in the host's spelling, as a final message names one
+# (CLOUD-2967). The engine's fourth native Stop refusal reads it; the id's shape
+# is the host's, so it lives here rather than in the crate (rule 1).
+[[pattern]]
+id = "session-id"
+regex = '\bsession_[0-9A-Za-z]{20,}\b'
+
 [[pattern]]
 id = "egress-resolver-host"
 regex = 'api\.github\.com'

@@ -26496,7 +26496,7 @@ fn extracted_facts(
     // was parsed on every call — 22 ms at 8.7 MB, growing with the session.
     // `transcript::tally_appended` answers what a whole parse answers, including
     // could-not-look on a line that will not decode.
-    let Some(stream) = transcript::tally_appended(Path::new(path), shape) else {
+    let Some((stream, _)) = transcript::tally_appended(Path::new(path), shape) else {
         return facts::Look::CouldNotLook;
     };
     // PER-EXTRACTION COULD-NOT-LOOK (CLOUD-1344). An extraction this host records
@@ -27484,6 +27484,11 @@ fn stop_nudges(
     if block.is_none() {
         *block = unanswered_operator_block(policy, envelope, root);
     }
+    // A REPORT OF AN UNREAD SESSION (CLOUD-2967), the fourth native Stop
+    // refusal, once more only where the three above decided nothing.
+    if block.is_none() {
+        *block = unread_session_block(policy, envelope, root);
+    }
     // RULE 2 — the consumer's declared `[[hook.handler]] on = "stop"` rows, in
     // declaration order, the first that speaks. This is where a program reading
     // the transcript lives (this repository's stranded-finding check reaches
@@ -28066,7 +28071,9 @@ fn unanswered_operator_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let repeats = transcript::tally_appended(Path::new(source), shape)?.repeats();
+    let repeats = transcript::tally_appended(Path::new(source), shape)?
+        .0
+        .repeats();
     if repeats.unanswered_human_calls == 0 {
         return None;
     }
@@ -28097,6 +28104,76 @@ fn unanswered_operator_block(
         &config.verdicts,
         TURN_ANSWER_MISSING,
         &[verdict::Subject::Line { path, line }],
+        refusal::Fix::None,
+    ))
+}
+
+/// The receipt family recording that a Stop was refused over a final message
+/// naming a session the turn never read (CLOUD-2967), one `<session> <id>` line
+/// per id.
+const REPORT_REFUSED: &str = "report-refused";
+
+/// The `[[pattern]]` a session id is matched by. The id's shape is the host's,
+/// so the expression is consumer data (rule 1); no row, no refusal.
+const SESSION_ID_PATTERN: &str = "session-id";
+
+/// Refuse a Stop whose final message names, by id, a session this turn never
+/// read (CLOUD-2967).
+///
+/// "Read" is a `list_events` or `get_session` call on that id since the last
+/// authored operator turn, folded beside the tally. This session's own id, in
+/// the harness's tool-call spelling, is exempt.
+///
+/// # The bound
+///
+/// One refusal per Stop, listing every unread id no `report-refused` line yet
+/// records; each is recorded before the refusal is issued, so a second Stop
+/// over the same id passes (CLOUD-889). An unwritable receipt refuses nothing.
+fn unread_session_block(
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+    root: &Path,
+) -> Option<refusal::Refusal> {
+    let message = envelope.last_message.as_deref()?;
+    let patterns = policy.compiled_patterns();
+    let matcher = patterns.get(SESSION_ID_PATTERN)?;
+    let own = policy.harness().own_session_id();
+    let named: std::collections::BTreeSet<&str> = matcher
+        .find_iter(message)
+        .map(|found| found.as_str())
+        .filter(|id| own.as_deref() != Some(*id))
+        .collect();
+    if named.is_empty() {
+        return None;
+    }
+    let source = envelope.transcript.as_deref()?;
+    let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
+        return None;
+    };
+    let (_, read) = transcript::tally_appended(Path::new(source), shape)?;
+    let git_dir = git::git_dir(root).ok()?;
+    let session = envelope.session.as_deref().unwrap_or("-");
+    let receipt = recorder::record_path(&git_dir, REPORT_REFUSED, session, None);
+    let unread: Vec<&str> = named
+        .into_iter()
+        .filter(|id| !read.contains(*id))
+        .filter(|id| !already_marked(Some(&receipt), &format!("{session} {id}")))
+        .collect();
+    if unread.is_empty() {
+        return None;
+    }
+    if let Some(parent) = receipt.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // An unwritable receipt would refuse every Stop: a refusal that cannot
+    // record itself is not issued.
+    for id in &unread {
+        crate::durable::append(&receipt, &format!("{session} {id}")).ok()?;
+    }
+    let subjects: Vec<verdict::Subject> = unread.iter().map(|id| verdict::artifact(id)).collect();
+    Some(refusal::Refusal::engine(
+        crate::error::Native::TurnReportUnread,
+        &subjects,
         refusal::Fix::None,
     ))
 }

@@ -501,6 +501,9 @@ pub enum Native by id {
     /// A call reached a repository other than its session's home, where the
     /// home arms the reach gate (CLOUD-2672). Appended last, as above.
     CallReachLoose => "call reach loose",
+    /// A final message named a session by id that the turn never read
+    /// (CLOUD-2967). Appended last, as above.
+    TurnReportUnread => "turn report unread",
 }
 }
 
