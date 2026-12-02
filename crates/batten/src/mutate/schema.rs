@@ -6533,12 +6533,13 @@ fn watch(counts: impl Iterator<Item = usize>, floor: usize, mut seal: impl FnMut
     }
 }
 
-/// The finished counts a watcher is fed: `read` after each `pause`, and once
-/// more when `stopped`, so a suite that ends inside one pause is still read
-/// at its end.
+/// The finished counts a watcher is fed: `read` each time `ended` waits out
+/// `pause`, and once more when the suite ends (its sender dropped), so a
+/// suite that ends inside one pause is still read at its end, and the
+/// watcher wakes on that end rather than sleeping past it.
 fn polled(
     mut read: impl FnMut() -> usize,
-    stopped: impl Fn() -> bool,
+    ended: std::sync::mpsc::Receiver<()>,
     pause: std::time::Duration,
 ) -> impl Iterator<Item = usize> {
     let mut over = false;
@@ -6546,10 +6547,11 @@ fn polled(
         if over {
             return None;
         }
-        if stopped() {
+        if !matches!(
+            ended.recv_timeout(pause),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
             over = true;
-        } else {
-            std::thread::sleep(pause);
         }
         Some(read())
     })
@@ -7899,17 +7901,13 @@ pub fn record_reach(
     let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (suite_over, ended) = std::sync::mpsc::channel::<()>();
         let sealed_at = std::sync::Mutex::new(Vec::new());
         let ran = std::thread::scope(|scope| {
             if let Some(in_flight) = in_flight {
-                let (base, stop, sealed_at) = (&base, &stop, &sealed_at);
+                let (base, sealed_at) = (&base, &sealed_at);
                 scope.spawn(move || {
-                    let counts = polled(
-                        || done_count(base),
-                        || stop.load(std::sync::atomic::Ordering::SeqCst),
-                        WATCH_PAUSE,
-                    );
+                    let counts = polled(|| done_count(base), ended, WATCH_PAUSE);
                     watch(counts, in_flight.floor, |k| {
                         // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the
                         // stage-end seal takes every record regardless.
@@ -7930,7 +7928,7 @@ pub fn record_reach(
                 super::runner_bound(),
                 super::Said::Streamed,
             );
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(suite_over);
             ran
         });
         drop(shown);
@@ -17237,13 +17235,15 @@ mod tests {
     #[test]
     fn a_stopped_poll_reads_once_more() {
         let reads = std::cell::Cell::new(0);
+        let (suite_over, ended) = std::sync::mpsc::channel::<()>();
+        drop(suite_over);
         let counts: Vec<usize> = polled(
             || {
                 reads.set(reads.get() + 1);
                 7
             },
-            || true,
-            std::time::Duration::ZERO,
+            ended,
+            std::time::Duration::from_secs(3600),
         )
         .collect();
         assert_eq!(counts, vec![7]);
