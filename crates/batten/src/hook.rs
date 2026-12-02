@@ -6421,9 +6421,10 @@ pub struct Facts<'a> {
     /// (CLOUD-2832). Presented as `input.call["lap-held"]`.
     pub lap_held: &'a Option<Vec<Value>>,
     /// What each commit-creating `git` program of this call would stamp and
-    /// sign with where it acts, or `None` where its directories could not be
-    /// placed (CLOUD-2976). Presented as `input.call["commit-stamp"]`.
-    pub commit_stamp: &'a Option<Vec<Value>>,
+    /// sign with where it acts (CLOUD-2976). Presented as
+    /// `input.call["commit-stamp"]`, always an array, and
+    /// `input.call["commit-unplaced"]`, always a boolean.
+    pub commit_stamp: &'a CommitStamp,
     /// The commits a `git reset --hard` in this call would leave unreferenced,
     /// as short SHAs, and only those reachable from no remote (CLOUD-462).
     ///
@@ -6536,6 +6537,44 @@ pub struct Facts<'a> {
     pub shell_introduced: &'a ShellIntroducedFacts,
 }
 
+/// The `commit-stamp` fact (CLOUD-2976), typed so the policy input has one
+/// shape whatever was resolved.
+///
+/// It was an `Option<Vec<Value>>` whose `None` meant two things: "this call's
+/// directories could not be placed", which the module refuses, and "nothing was
+/// resolved", which every [`Facts::none`] caller passed. Both projected as
+/// `null`, and a module iterating the key faulted the evaluator on every verb
+/// that loaded it (CLOUD-2999). The arms are now distinct, and the projection
+/// never emits `null`: the entries are always an array and unplaced is its own
+/// boolean.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitStamp {
+    /// Each commit-creating program, placed and judged.
+    Placed(Vec<Value>),
+    /// The call commits, and a directory it acts in could not be placed.
+    Unplaced,
+    /// Nothing judged: another event, no row reads it, no commit, no
+    /// `[attribution]`, or a caller that resolved nothing.
+    NotJudged,
+}
+
+impl CommitStamp {
+    /// The entries, empty for every arm but [`CommitStamp::Placed`].
+    #[must_use]
+    pub fn entries(&self) -> &[Value] {
+        match self {
+            CommitStamp::Placed(entries) => entries,
+            CommitStamp::Unplaced | CommitStamp::NotJudged => &[],
+        }
+    }
+
+    /// Whether the call commits somewhere that could not be placed.
+    #[must_use]
+    pub const fn unplaced(&self) -> bool {
+        matches!(self, CommitStamp::Unplaced)
+    }
+}
+
 impl<'a> Facts<'a> {
     /// The fact set a caller that resolved nothing hands in.
     ///
@@ -6560,7 +6599,7 @@ impl<'a> Facts<'a> {
             session_parent: &None,
             state_repo: &None,
             lap_held: &None,
-            commit_stamp: &None,
+            commit_stamp: &CommitStamp::NotJudged,
             // Could-not-look, never an empty list: "this reset discards nothing"
             // is a claim about a repository's remotes, and a caller that resolved
             // nothing is not making it (CLOUD-462).
@@ -10029,9 +10068,11 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             "lap-held": facts.lap_held,
             // WHAT A COMMIT WOULD STAMP WHERE IT LANDS (CLOUD-2976): per
             // commit-creating git program, its directory and whether a half is
-            // denied or unresolved, or its signer refused. `null` where the
-            // call's directories could not be placed.
-            "commit-stamp": facts.commit_stamp,
+            // denied or unresolved, or its signer refused. Always an array, and
+            // unplaced is its own boolean, so a module never meets `null` here
+            // (CLOUD-2999).
+            "commit-stamp": facts.commit_stamp.entries(),
+            "commit-unplaced": facts.commit_stamp.unplaced(),
             // THE TWO STOP PROJECTIONS (CLOUD-1051). Both are `null` on every
             // other event, because no other event carries them — which is the
             // three-valued read the whole fact model takes: a module asking at
@@ -15236,7 +15277,7 @@ mod tests {
                 session_parent: &None,
                 state_repo: &None,
                 lap_held: &None,
-                commit_stamp: &None,
+                commit_stamp: &CommitStamp::NotJudged,
                 unread_history: &crate::facts::Look::CouldNotLook,
                 commit_subject: &crate::facts::Look::CouldNotLook,
                 reach: &NO_REACH,
