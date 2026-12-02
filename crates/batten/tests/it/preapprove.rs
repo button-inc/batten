@@ -1079,14 +1079,14 @@ fn a_plan_mode_session_dispatches_its_setup() {
         "permission_mode": "plan",
         "cwd": dir,
         "tool_name": "Bash",
-        "tool_input": { "command": "batten startup --session" },
+        "tool_input": { "command": "batten startup --repair" },
     }));
     assert_eq!(decision, "deny", "an inline dispatch is held: {reason}");
     assert!(
         reason.contains("tool install pending"),
         "by the install gate, so setup is prepared here: {reason}"
     );
-    let (decision, reason) = ask(plan("batten startup --session"));
+    let (decision, reason) = ask(plan("batten startup --repair"));
     assert_ne!(
         decision, "deny",
         "the setup dispatch is admitted in plan mode: {reason}"
@@ -1097,7 +1097,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
     let pid = "4194305";
     std::fs::write(setup.join("began"), format!("\t{pid}")).expect("the start");
     std::fs::write(setup.join("done"), format!("\tok\t{pid}")).expect("the finish");
-    let (decision, reason) = ask(plan("batten startup --session"));
+    let (decision, reason) = ask(plan("batten startup --repair"));
     assert_eq!(decision, "deny", "once setup is done: {reason}");
     assert!(
         reason.contains("plan write refused"),

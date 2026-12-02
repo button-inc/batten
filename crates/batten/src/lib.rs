@@ -749,6 +749,13 @@ pub fn run(
             DesignCommand::Audit { json } => run_design_audit(json, &overrides, out),
         },
         Some(Command::Startup { session: true, .. }) => run_session_setup(&overrides),
+        // THE DISPATCH IS `startup --repair` (CLOUD-2840), the spelling every
+        // release parses: where this session's setup is owed, that IS the task.
+        Some(Command::Startup {
+            repair: true,
+            json: false,
+            ..
+        }) if session_setup_owed() => run_session_setup(&overrides),
         Some(Command::Startup { repair, json, .. }) => {
             run_startup(repair, json, &overrides, out, err)
         }
@@ -3591,19 +3598,17 @@ fn run_design_audit(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
 /// order, so the output is byte-stable for a given tree (§6). Silence means
 /// there were no rows to decide — which is not the same as every row passing,
 /// and is why the count is always the last line.
-/// The session's setup task (CLOUD-2840), which the agent dispatches as a
-/// background task when `SessionStart` advises it; the hook spawns nothing.
+/// The checkout this session's setup was prepared for, where the working
+/// directory holds no repository; `None` inside one.
 ///
-/// What it found is recorded for the next call by [`session_setup::run`]. Exit `0` when every step passed,
-/// `1` otherwise, for a person who runs it by hand.
-fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
-    // FROM OUTSIDE ANY REPOSITORY, THE CHECKOUT SETUP WAS PREPARED FOR
-    // (CLOUD-2953): a harness that moved the session's directory to the
-    // checkout's parent left this, the one command the hold admits, failing
-    // `not a git repository`, and the session held for good. The session id the
-    // harness gives its tool shells names the home its hook recorded.
+/// FROM OUTSIDE ANY REPOSITORY, THE CHECKOUT SETUP WAS PREPARED FOR
+/// (CLOUD-2953): a harness that moved the session's directory to the
+/// checkout's parent left the dispatch, the one command the hold admits,
+/// failing `not a git repository`, and the session held for good. The session
+/// id the harness gives its tool shells names the home its hook recorded.
+fn session_setup_home() -> Option<PathBuf> {
     let dot = Path::new(".");
-    let recorded = (session_setup::git_dir_of(dot).is_none() && git::git_dir(dot).is_err())
+    (session_setup::git_dir_of(dot).is_none() && git::git_dir(dot).is_err())
         .then(|| {
             config_model::Harness::ALL
                 .iter()
@@ -3613,7 +3618,28 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
                     state::recorded_session_authority(&session, crate::config_model::CONFIG_FILE)
                 })
         })
-        .flatten();
+        .flatten()
+}
+
+/// Whether `startup --repair`, run here, is this session's setup task
+/// ([`session_setup::owes_task`]), resolved where [`run_session_setup`]
+/// resolves it.
+fn session_setup_owed() -> bool {
+    let recorded = session_setup_home();
+    let here = recorded.as_deref().unwrap_or_else(|| Path::new("."));
+    session_setup::git_dir_of(here)
+        .or_else(|| git::git_dir(here).ok())
+        .is_some_and(|git_dir| session_setup::owes_task(&git_dir))
+}
+
+/// The session's setup task (CLOUD-2840), which the agent dispatches as a
+/// background task when `SessionStart` advises it; the hook spawns nothing.
+///
+/// What it found is recorded for the next call by [`session_setup::run`]. Exit `0` when every step passed,
+/// `1` otherwise, for a person who runs it by hand.
+fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
+    let dot = Path::new(".");
+    let recorded = session_setup_home();
     let here = recorded.as_deref().unwrap_or(dot);
     let resolved = resolve::resolve(here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
