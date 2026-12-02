@@ -1201,7 +1201,6 @@ hooks {
             "crates/batten/src/config_model.rs",
             "crates/batten/src/defects.rs",
             "crates/batten/src/design.rs",
-            "crates/batten/src/land.rs",
             "crates/batten/src/pipeline.rs",
             "crates/batten/src/preset_catalog.rs",
             "schema/*",
