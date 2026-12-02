@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::common::{git_in, scratch};
+use crate::common::{git_in, init_repo, scratch};
 use batten::capture::StreamedChild as _;
 use batten::land::{self, EntryPublish};
 
@@ -109,7 +109,11 @@ fn fixture(case: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&bare).unwrap();
     std::fs::create_dir_all(&work).unwrap();
     git_in(&bare, &["init", "--bare", "-q"]);
-    git_in(&work, &["init", "-q", "-b", BRANCH]);
+    init_repo(&work);
+    git_in(
+        &work,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{BRANCH}")],
+    );
     git_in(&work, &["config", "user.name", "clone"]);
     git_in(&work, &["config", "user.email", "clone@localhost"]);
     std::fs::write(work.join("base.txt"), "c0\n").unwrap();

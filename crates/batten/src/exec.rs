@@ -1979,7 +1979,9 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
                     continue;
                 }
                 let leaf = entry.path();
-                let _ = std::fs::write(leaf.join("cgroup.kill"), "1");
+                // stream: a cgroupfs control write, committed by the kernel on
+                // the write itself; cgroupfs has no temp file to rename.
+                let _ = std::fs::write(leaf.join("cgroup.kill"), "1"); // stream: kernel control
                 // `rmdir` succeeds once the kernel has reaped every member;
                 // bounded, so a member it cannot reap never wedges the start.
                 for _ in 0..10_000 {
@@ -1994,7 +1996,9 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         // ARMED ONLY ONCE THIS PROCESS IS A MEMBER: a leaf it made but could
         // not join holds nothing, so that is still the group kill alone.
         if std::fs::create_dir(&leaf).is_ok()
+            // stream: a cgroupfs control write, committed by the kernel on the write.
             && std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()).is_ok()
+        // stream: kernel control
         {
             return Boundary::Cgroup(leaf);
         }
