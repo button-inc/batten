@@ -602,10 +602,7 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   fail-open on everything else, since it runs inside a Stop hook. Once per HEAD
   sha: the finding holds while the work is unlanded, so an unsuppressed rule
   repeats one pointer every turn until nobody reads it, and a new commit is a new
-  answer to the question. Bypass: `BATTEN_UNLANDED_CHECK_BYPASS=1`, which the
-  engine's own `state record` call at `Stop` rides too — a caller who switched
-  the rule off should not still pay a tree walk per turn for an answer nobody
-  reads.
+  answer to the question. No variable switches it off (CLOUD-2984).
 - **The end of turn is the engine's since CLOUD-1051**, and `stop-guard.sh` is
   **deleted** rather than still runnable. `batten hook` already registers at
   `Stop`; its five rules live there now, ranked and emitting **at most one**,
@@ -633,8 +630,8 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   recursion bound is the payload's `stop_hook_active`, never a state file; the
   channel is `additionalContext`, never exit 2, because CLOUD-97 and CLOUD-219
   each ruled a deny out independently and `Event::carries_a_verdict` is now the
-  one authority both producers ask. Everything fails open. Bypass:
-  `BATTEN_STOP_GUARD_BYPASS=1`, one hatch for the set rather than one per rule.
+  one authority both producers ask. Everything fails open. No variable silences
+  it (CLOUD-2984).
   **The closing question is gone** (CLOUD-888): it was an unconditional fallback,
   so the five rules decided only WHICH nudge fired and never WHETHER one did, and
   a constant has zero mutual information with the thing it is meant to detect. An

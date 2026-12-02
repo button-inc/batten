@@ -3862,9 +3862,8 @@ const RULE_NON_PREDICATE: &[(&str, &str)] = &[
 /// **Declared, never inferred, and the counterexamples are why.** The tempting
 /// structural rule — *an optional key whose absence preserved the prior
 /// behaviour can only narrow* — is false of this repository three times over,
-/// and each one is already written down. [`Rule::bypass_env`] arrives on a row
-/// and makes it SUPPRESSIBLE (`batten.toml:415-430` says the smell is correct
-/// "in its own terms, since the key makes a row suppressible").
+/// and each one is already written down. The per-row hatch column, removed
+/// under CLOUD-2984, arrived on a row and made it SUPPRESSIBLE.
 /// [`Rule::key_shape`] arrives and resolves a non-matching subject to absent,
 /// which its own doc calls could-not-look and therefore allow — "it narrows
 /// what counts as a subject; it never denies", which is a narrower PREDICATE
@@ -5849,13 +5848,13 @@ mod tests {
 
     #[test]
     fn an_arriving_undeclared_key_is_still_charged() {
-        // `bypass_env` is the measured counterexample the ranking is declared
-        // rather than inferred for (`batten.toml:415-430`): optional, absent
-        // before, absence-preserving — and it makes the row SUPPRESSIBLE. An
-        // "added optional key is a narrowing" rule would have admitted it.
+        // An optional key, absent before and absence-preserving, that the
+        // ranking does not declare: it is charged, never inferred a narrowing.
+        // The per-row hatch column was the measured case until CLOUD-2984
+        // removed it.
         let base = config(&receipt_rule("r", ""));
-        let working = config(&receipt_rule("r", "bypass_env = \"BATTEN_X_BYPASS\"\n"));
-        assert_eq!(only(&base, &working).key, "rule[r].bypass_env");
+        let working = config(&receipt_rule("r", "policy_url = \"https://example.com\"\n"));
+        assert_eq!(only(&base, &working).key, "rule[r].policy_url");
     }
 
     #[test]

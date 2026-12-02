@@ -26,7 +26,7 @@
 //! runner could not see.
 //!
 //! That hole was unfixable in place. `shell edit refused` declares one route,
-//! `rule read first`, with no override and no `bypass_env`, so the coverage
+//! `rule read first`, with no override and no hatch, so the coverage
 //! mechanism could only be retired (CLOUD-1111 enumerated the three resolutions
 //! and rejected the two that meant editing the program). This module is that
 //! retirement.

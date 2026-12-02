@@ -2231,9 +2231,17 @@ fn an_added_unused_imports_allow_on_a_use_is_refused() {
     assert!(stdout(&output).contains("symbol skip unused"));
 }
 
-/// The committed row's `(pattern, glob)`, both read from `batten.toml`, so a
+/// The committed row's `(needle, glob)`, both read from `batten.toml`, so a
 /// case drives the shipped row and a wrong committed glob fails it (CLOUD-2984).
+/// The needle is a ratchet's `pattern`, or a `forbid` row's `regex` once its
+/// count reached zero.
 fn committed_rule(id: &str) -> (String, String) {
+    let (needle, glob, _) = committed_row(id);
+    (needle, glob)
+}
+
+/// [`committed_rule`] with the row's `kind`.
+fn committed_row(id: &str) -> (String, String, String) {
     let text =
         std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
     let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
@@ -2250,7 +2258,13 @@ fn committed_rule(id: &str) -> (String, String) {
             .unwrap_or_else(|| panic!("the committed row declares {key}"))
             .to_owned()
     };
-    (field("pattern"), field("glob"))
+    let needle = rule
+        .get("pattern")
+        .or_else(|| rule.get("regex"))
+        .and_then(toml::Value::as_str)
+        .expect("the committed row declares a pattern or a regex")
+        .to_owned();
+    (needle, field("glob"), field("kind"))
 }
 
 /// A path the committed glob matches, for planting one occurrence.
@@ -2265,12 +2279,19 @@ fn planted_path(glob: &str) -> String {
 /// Builds a fixture carrying only the committed row `id`, with the file its
 /// glob names holding `before` at the base commit.
 fn exception_repo(id: &str, before: &str) -> (PathBuf, String, String) {
-    let (pattern, glob) = committed_rule(id);
+    let (pattern, glob, kind) = committed_row(id);
     let quoted = toml::Value::String(pattern.clone()).to_string();
     let quoted_glob = toml::Value::String(glob.clone()).to_string();
     let id_quoted = toml::Value::String(id.to_owned()).to_string();
+    let measure = if kind == "forbid" {
+        format!("kind = \"forbid\"\nglob = {quoted_glob}\nregex = {quoted}\n")
+    } else {
+        format!(
+            "kind = \"ratchet\"\nglob = {quoted_glob}\npattern = {quoted}\ndirection = \"non_increasing\"\nbase = \"main\"\n"
+        )
+    };
     let config = format!(
-        "version = 1\n\n[[rule]]\nid = {id_quoted}\nkind = \"ratchet\"\nglob = {quoted_glob}\npattern = {quoted}\ndirection = \"non_increasing\"\nbase = \"main\"\nseverity = \"deny\"\n"
+        "version = 1\n\n[[rule]]\nid = {id_quoted}\n{measure}severity = \"deny\"\nscope = \"tree\"\n"
     );
     let slug: String = id.chars().map(|c| if c == ' ' { '-' } else { c }).collect();
     let dir = Fixture::new(&format!("exception-{slug}"))
@@ -2437,8 +2458,12 @@ fn no_rule_row_contains_its_own_literal() {
         let own = text
             .lines()
             .skip_while(|line| *line != format!("id = \"{id}\""))
-            .find(|line| line.starts_with("pattern = "))
+            .find(|line| line.starts_with("pattern = ") || line.starts_with("regex = "))
             .expect("the row's pattern line");
+        // A row whose glob does not reach `batten.toml` cannot count itself.
+        if committed_rule(id).1 != "batten.toml" {
+            continue;
+        }
         assert!(!own.contains(&pattern), "{id}: {own}");
     }
 }

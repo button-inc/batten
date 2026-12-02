@@ -104,7 +104,6 @@ const PIPELINE_PERMITS: &[&str] = &[
     "interprets",
     "reason",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
@@ -154,7 +153,6 @@ const SHAPE_PERMITS: &[&str] = &[
     "requires_key",
     "base",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
@@ -199,7 +197,6 @@ const RECEIPT_PERMITS: &[&str] = &[
     "reason",
     "contains",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
@@ -902,14 +899,6 @@ impl RuleKindExt for RuleKind {
                 "identity_key",
                 "reason",
                 "policy_url",
-                // Permitted because this kind takes BOTH scopes: a
-                // `mediated-call` policy row denies through the same channel a
-                // `shape` row does, so it owes the same findable hatch. On a
-                // `tree`-scoped row it names nothing and costs nothing —
-                // `check` is read-only and has no mediation to suppress, which
-                // is the same reason `deny_text` is `hook`'s and not
-                // `Refusal`'s.
-                "bypass_env",
                 // CLOUD-1049's second half. The EXTENSION decides a declared
                 // path's format wherever it can, and this says what to do where
                 // it cannot: a `staged` path whose extension no `Format` owns is

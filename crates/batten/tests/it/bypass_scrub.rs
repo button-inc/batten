@@ -40,64 +40,14 @@ use std::process::Stdio;
 
 use common::{batten, write};
 
-/// The hatches the committed config declares, read the way the helper reads them.
-fn declared_row_hatches() -> Vec<String> {
-    batten::config::load(&common::committed_config_file("bypass_scrub"))
-        .expect("the committed config loads")
-        .rules
-        .iter()
-        .filter_map(|rule| rule.bypass_env.clone())
-        .collect()
-}
-
-/// The variable names `batten()` marks for REMOVAL on the child.
-fn scrubbed() -> Vec<String> {
-    batten()
-        .get_envs()
-        .filter(|(_, value)| value.is_none())
-        .filter_map(|(name, _)| name.to_str().map(str::to_owned))
-        .collect()
-}
-
-/// THE PER-ROW HALF, AND IT IS VACUOUS TODAY — which this case says out loud
-/// rather than hiding behind a passing assertion.
+/// A ROW DECLARING A HATCH IS REFUSED AT LOAD (CLOUD-2984).
 ///
-/// CLOUD-437 gave every `[[rule]]` a `bypass_env` column, and **no committed row
-/// declares one**: `batten.toml:273` records that the four `gh`-lifecycle rows
-/// *"WOULD DECLARE `bypass_env = "BATTEN_GH_GUARD_BYPASS"` AND DO NOT YET"*
-/// (CLOUD-1027). So the loop below runs zero times.
-///
-/// The first draft of this case asserted the set was non-empty, to keep itself
-/// honest. That assertion FAILED, which is the anti-vacuity guard working: the
-/// premise was wrong, and CLOUD-1227's own acceptance overstated it. Corrected on
-/// the row rather than deleted here.
-///
-/// The derivation still earns its place, and that is what the second assertion
-/// pins: the scrub reads the config, so the day a row declares a hatch it is
-/// covered without anyone remembering. A hand-written list would not be — it
-/// would stop covering the next row silently, in the direction that weakens the
-/// suite, which is `Config::protected_readers`' recorded failure one table over.
+/// The per-row hatch column is gone with the engine read behind it: a config
+/// that still names one fails to load, naming the column, rather than loading
+/// a row a variable could switch off.
 #[test]
-fn every_row_declared_hatch_is_scrubbed() {
-    let names = scrubbed();
-    for hatch in declared_row_hatches() {
-        assert!(
-            names.contains(&hatch),
-            "a row-declared hatch must be scrubbed too: {hatch} not in {names:?}"
-        );
-    }
-}
-
-/// THE CHEAP READ IS HELD TO THE FULL LOAD (CLOUD-2106).
-///
-/// `common` reads the hatches through a lenient TOML view rather than the
-/// validated load, because the load was 96% of a spawning case's own CPU. A cheap
-/// read that missed a row would scrub less, silently, so both readers are compared
-/// on a config that DOES declare a hatch — the committed one declares none today,
-/// which would make the comparison vacuous — and on the committed file itself.
-#[test]
-fn the_cheap_bypass_read_names_what_the_full_load_names() {
-    let root = common::scratch_repo("bypass-cheap-read");
+fn a_rule_declaring_bypass_env_is_refused_at_load() {
+    let root = common::scratch_repo("bypass-row-refused");
     write(
         &root,
         "batten.toml",
@@ -105,25 +55,9 @@ fn the_cheap_bypass_read_names_what_the_full_load_names() {
          scope = \"mediated_call\"\nseverity = \"deny\"\npattern = \"touch guarded.txt\"\n\
          reason = \"the fixture declares a hatch\"\nbypass_env = \"BATTEN_FIXTURE_HATCH\"\n",
     );
-    let full = |path: &std::path::Path| -> Vec<String> {
-        let mut names: Vec<String> = batten::config::load(path)
-            .expect("the config loads")
-            .rules
-            .iter()
-            .filter_map(|rule| rule.bypass_env.clone())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    };
-    let fixture = root.join("batten.toml");
-    assert_eq!(
-        common::bypass_env_vars_in(&fixture),
-        vec![String::from("BATTEN_FIXTURE_HATCH")]
-    );
-    assert_eq!(common::bypass_env_vars_in(&fixture), full(&fixture));
-    let committed = common::committed_config_file("bypass_scrub");
-    assert_eq!(common::bypass_env_vars_in(&committed), full(&committed));
+    let err = batten::config::load(&root.join("batten.toml"))
+        .expect_err("a row declaring a hatch does not load");
+    assert!(format!("{err:#}").contains("bypass_env"), "{err:#}");
 }
 
 /// THE REMOVED GLOBAL HATCH OPENS NOTHING, asserted on the compiled binary.
