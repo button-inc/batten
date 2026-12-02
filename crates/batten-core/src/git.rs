@@ -2283,6 +2283,9 @@ pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
     Ok(Some(messages))
 }
 
+/// One commit's `(author name, author email, committer name, committer email)`.
+pub type Identities = (String, String, String, String);
+
 /// Each commit's author and committer over `base..HEAD`, newest first, as
 /// `(author name, author email, committer name, committer email)` (CLOUD-2973):
 /// [`log_messages`]' sibling for what the attribution and commit gates judge
@@ -2295,10 +2298,7 @@ pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
 /// # Errors
 ///
 /// None today; the `Result` matches [`log_messages`] for one call shape.
-pub fn log_identities(
-    dir: &Path,
-    base: &str,
-) -> Result<Option<Vec<(String, String, String, String)>>> {
+pub fn log_identities(dir: &Path, base: &str) -> Result<Option<Vec<Identities>>> {
     let Ok(repo) = open(dir) else {
         return Ok(None);
     };
