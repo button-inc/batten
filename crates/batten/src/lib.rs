@@ -34356,6 +34356,13 @@ fn run_config(
             // unarmed `config lint` reports no weakening to admit, and a run that
             // admitted something it had not computed would be deciding blind.
             let Some(base) = base.as_deref() else {
+                // NO BASE, SO NO CEILING WAS COMPARED (CLOUD-2993): say so once,
+                // as a pointer, and leave the exit exactly as it was.
+                if config::load_shared(&Path::new(".").join(crate::config_model::CONFIG_FILE))
+                    .is_ok_and(|config| !config.lap_ceiling.is_empty())
+                {
+                    writeln!(err, "lap ceiling: no base to compare")?;
+                }
                 return Ok(ExitCode::verdict(!smells.is_empty()));
             };
             // ONE SOURCE, THE SAME AT EVERY SURFACE (CLOUD-1078). The ledger is in

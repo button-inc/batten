@@ -285,6 +285,13 @@
         }
       ]
     },
+    "lap_ceiling": {
+      "description": "What one lap of each change scenario may spend, keyed by scenario\n(CLOUD-2993): `[lap_ceiling.<scenario>]`. Policy, so it has no\nlocal-override arm, and a raise against the base ref is a\n`lap-ceiling-raised` weakening in [`crate::trust`].",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/LapCeiling"
+      }
+    },
     "lease": {
       "description": "The landing mechanism's own paths, for the CI-side staleness read\n(CLOUD-1148 §2).\n\nAbsent is could-not-look and exempts everything, which matches the\nprecondition's whole posture: it fails open at every unknown, because a\nreading it cannot take would stop every job in the fleet where waving one\nmatrix through costs one matrix.",
       "anyOf": [
@@ -3020,6 +3027,40 @@
           "const": "person"
         }
       ]
+    },
+    "LapCeiling": {
+      "description": "One `[lap_ceiling.<scenario>]` table (CLOUD-2993): the counts one lap of\nthat scenario may reach. Each value is optional so that one the base\ndeclared and the head dropped reaches trust's `(Some, None)` arm.",
+      "type": "object",
+      "properties": {
+        "cases": {
+          "description": "Test cases one lap may run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mutants": {
+          "description": "Mutants one lap may run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "steps": {
+          "description": "Steps one lap may run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     },
     "Lease": {
       "description": "The landing lease's own configuration (CLOUD-1148 §2).",
