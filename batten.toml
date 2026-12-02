@@ -20033,8 +20033,10 @@ id = "commit-attribution"
 group = "commit-lint"
 depends_on = ["config-validator"]
 run = ["batten-pin", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
-# THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input.
-inputs = ["batten.toml"]
+# THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input. The
+# config is never an input (CLOUD-2960): alone it resolves to nothing, and a
+# row with no key never answers from a receipt. The schema, as `commit-check`.
+inputs = ["batten.toml", "schema/batten.schema.json"]
 tools = [
   ["batten", "step", "config", "--", "forge", "attribution"],
   ["batten", "step", "base", "--log"],
