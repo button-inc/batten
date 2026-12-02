@@ -60,7 +60,6 @@
 //! deterministic function of the two configs and nothing else.
 
 use crate::rules::RuleExt as _;
-use crate::waiver::WaiverExt as _;
 use std::collections::BTreeSet;
 
 use crate::config_model::{Config, Strictness};
@@ -89,29 +88,6 @@ pub enum WeakeningKind {
     RuleRemoved,
     /// A rule survives at a lower severity rank.
     SeverityLowered,
-    /// A waiver the base did not carry (CLOUD-208) — the one *added*-direction
-    /// weakening, because a waiver suppresses findings the base ref would report.
-    ///
-    /// Reported whether or not it has expired: a lapsed waiver suppresses nothing
-    /// today and the pointer would then depend on the date the comparison ran,
-    /// which §6 forbids. The expiry is what the *run* evaluates; whether the diff
-    /// added a suppression is a property of the two files alone.
-    WaiverAdded,
-    /// A waiver's expiry moved later, extending a suppression the base ref had
-    /// bounded (CLOUD-721).
-    ///
-    /// The identity in [`crate::config_model::Waiver::key`] deliberately omits
-    /// `expires`, so a base waiver lapsed in 2020 and a working one live until
-    /// 2099 are the *same* key and [`added_entries`] sees nothing — while the
-    /// second suppresses every finding of its rule and the first suppresses
-    /// none. Extending a dead waiver is the canonical way to weaken a
-    /// suppression, and this is the key that exists to catch it.
-    ///
-    /// `WaiverAdded`'s note about dates does not reach this: that one is about
-    /// judging one waiver against *today*, where a clock would make the pointer
-    /// depend on the run's date. This compares one file's `expires` against the
-    /// other's, which is date-independent and byte-stable.
-    WaiverExpiryExtended,
     /// A rule's predicate changed while its id and severity stayed put — a glob
     /// narrowed, a pattern rewritten, an exclusion added.
     ///
@@ -219,7 +195,7 @@ pub enum WeakeningKind {
     /// is the whole reason this kind exists.** A mint WRITES the receipt a
     /// `receipt` rule demands. So a branch that adds one does not remove a gate,
     /// it satisfies one automatically: a row that used to require a deliberate act
-    /// now passes on the mere fact that some tool was called. That is `WaiverAdded`
+    /// now passes on the mere fact that some tool was called. That is an added exemption
     /// on a different surface — presence lowers the bar — and reading it in the
     /// usual direction would report the safe move and miss the dangerous one.
     MintAdded,
@@ -439,7 +415,7 @@ pub enum WeakeningKind {
     OfflineFallbackEnabled,
     /// A `protected_readers` entry the base did not carry (CLOUD-1141).
     ///
-    /// The ADDED direction, like `WaiverAdded` and for the same reason: a reader
+    /// The ADDED direction, as an added exemption is: a reader
     /// is an allow, so declaring one turns a refusal into a pass. Every other
     /// path set here weakens by losing an entry; this one weakens by gaining
     /// one, which is why it needs its own kind rather than riding
@@ -472,25 +448,6 @@ pub enum WeakeningKind {
     /// there is no local file that could add one. This comparison is between two
     /// committed refs, where an added row is a tightening like any other.
     StartupRowRemoved,
-    /// A `[[perf.exempt]]` row was ADDED, or an existing one raised its ratio or
-    /// pushed its expiry out, so an invocation path may now get slower without
-    /// the gate refusing it (CLOUD-1163 unit 10).
-    ///
-    /// **The direction is the opposite of every other row in this table, which is
-    /// why it needs saying.** Elsewhere a REMOVED entry is the weakening — a
-    /// dropped `[[verb]]`, a dropped protected path. Here the table is a list of
-    /// EXEMPTIONS, so adding to it is what lowers a bar and removing from it
-    /// tightens. A comparison that reused `removed_entries` would have reported
-    /// the tightening and passed the weakening.
-    ///
-    /// **Appended rather than placed beside `ReadyCutoverRelaxed`**, which is
-    /// where it belongs by subject and not by compatibility: this enum carries no
-    /// `repr`, so a variant inserted among its neighbours shifts every later
-    /// discriminant and `semver` reports the whole tail as moved. Measured on this
-    /// change's first draft — 24 kinds reported shifted, from `ProvisionRemoved`
-    /// to `StartupRowRemoved`. `cli::Command` states the same rule for the same
-    /// reason.
-    PerfExemptionAdded,
     /// A path is gone from `lease.landing_paths`, so the staleness read asks
     /// about less of the landing mechanism than it did (CLOUD-1148 §2).
     ///
@@ -560,8 +517,8 @@ pub enum WeakeningKind {
     /// whose bodies this repository has judged hostile to its own landing
     /// contract, so dropping a row can only return one of them to service.
     ///
-    /// **Appended rather than placed beside its subject**, which this enum's own
-    /// `PerfExemptionAdded` comment explains and this variant obeys: no `repr`,
+    /// **Appended rather than placed beside its subject**: this enum carries no
+    /// `repr`,
     /// so a variant inserted among its neighbours shifts every later discriminant
     /// and `semver` reports the whole tail as moved.
     WiringDisarmRemoved,
@@ -618,7 +575,7 @@ pub enum WeakeningKind {
     /// another is a runtime fact about two programs, not something two parsed
     /// configs can settle (non-negotiable rule 3).
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepGateRemoved,
     /// A `[[board.sweep]]` gate's `abstains` gained an exit the base ref's did
     /// not carry (CLOUD-843).
@@ -633,7 +590,7 @@ pub enum WeakeningKind {
     /// `refuses` is NOT this kind: the exit it drops falls to could-not-look,
     /// which is the stricter lane, so that edit tightens.
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepAbstentionAdded,
     /// A `[[board.sweep]]` gate's `refuses` gained an exit the base ref's row
     /// classified in NEITHER lane (CLOUD-843).
@@ -649,7 +606,7 @@ pub enum WeakeningKind {
     /// An exit the base row ABSTAINED on and the working row refuses is not this
     /// kind: a refusal outranks an abstention, so that move answers louder.
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepRefusalWidened,
     /// `[census.shell]` stopped reaching somewhere it reached, or set apart a
     /// file it did not (CLOUD-1994).
@@ -660,7 +617,7 @@ pub enum WeakeningKind {
     /// command key or unit header removed, or a whole manifest dropped is a home
     /// the ban no longer reads — and an exempt glob ADDED is a file it no longer
     /// refuses. The exempt half is the added direction because that list is
-    /// exemptions, `PerfExemptionAdded`'s reason one table over; the homes and
+    /// exemptions, where adding is what lowers a bar; the homes and
     /// the exempt list are compared only where the base declared a census.
     ///
     /// Two more widen what the ban admits (CLOUD-2628), and both are compared
@@ -721,8 +678,6 @@ impl WeakeningKind {
         WeakeningKind::UnlandedRemoved,
         WeakeningKind::RuleRemoved,
         WeakeningKind::SeverityLowered,
-        WeakeningKind::WaiverAdded,
-        WeakeningKind::WaiverExpiryExtended,
         WeakeningKind::RulePredicateChanged,
         WeakeningKind::MinVersionLowered,
         WeakeningKind::EpochPathRemoved,
@@ -775,7 +730,6 @@ impl WeakeningKind {
         WeakeningKind::OfflineFallbackEnabled,
         WeakeningKind::ProtectedReaderAdded,
         WeakeningKind::VocabularyAbandoned,
-        WeakeningKind::PerfExemptionAdded,
         WeakeningKind::LandingPathRemoved,
         WeakeningKind::VerifiedCheckRemoved,
         WeakeningKind::FastForwardLaneAdded,
@@ -807,8 +761,6 @@ impl WeakeningKind {
             WeakeningKind::UnlandedRemoved => "unlanded-removed",
             WeakeningKind::RuleRemoved => "rule-removed",
             WeakeningKind::SeverityLowered => "severity-lowered",
-            WeakeningKind::WaiverAdded => "waiver-added",
-            WeakeningKind::WaiverExpiryExtended => "waiver-expiry-extended",
             WeakeningKind::RulePredicateChanged => "rule-predicate-changed",
             WeakeningKind::MinVersionLowered => "min-version-lowered",
             WeakeningKind::EpochPathRemoved => "epoch-path-removed",
@@ -828,7 +780,6 @@ impl WeakeningKind {
             WeakeningKind::BoardSweepRefusalWidened => "board-sweep-refusal-widened",
             WeakeningKind::ShellCensusNarrowed => "shell-census-narrowed",
             WeakeningKind::ReadyCutoverRelaxed => "ready-cutover-relaxed",
-            WeakeningKind::PerfExemptionAdded => "perf-exemption-added",
             WeakeningKind::VerbRemoved => "verb-removed",
             WeakeningKind::PatternRemoved => "pattern-removed",
             WeakeningKind::VerdictOverrideAdded => "verdict-override-added",
@@ -902,10 +853,6 @@ impl WeakeningKind {
     const UNLANDED_REMOVED: &'static str = "An `unlanded` entry is gone.";
     const RULE_REMOVED: &'static str = "A whole rule is gone.";
     const SEVERITY_LOWERED: &'static str = "A rule survives at a lower severity rank.";
-    const WAIVER_ADDED: &'static str =
-        "A waiver the base ref did not carry, suppressing findings that ref would report.";
-    const WAIVER_EXPIRY_EXTENDED: &'static str =
-        "A waiver's expiry moved later, extending a suppression the base ref had bounded.";
     const RULE_PREDICATE_CHANGED: &'static str =
         "A rule's predicate changed while its id and severity stayed put.";
     const MIN_VERSION_LOWERED: &'static str =
@@ -944,8 +891,6 @@ impl WeakeningKind {
         "`[census.shell]` stopped reaching somewhere it reached, or set apart a file it did not.";
     const READY_CUTOVER_RELAXED: &'static str = "The prose-dialect cutover moved later, or stopped being declared, so Ready blocks that \
          owed the claims object no longer do.";
-    const PERF_EXEMPTION_ADDED: &'static str = "A `[[perf.exempt]]` row was added, or an existing one raised its ratio or pushed its \
-         expiry out.";
     const VERB_REMOVED: &'static str = "A `[[verb]]` row is gone, so a mutating tool call is no longer mediated at the \
          `PreToolUse` boundary.";
     const PATTERN_REMOVED: &'static str =
@@ -1059,8 +1004,6 @@ impl WeakeningKind {
             WeakeningKind::UnlandedRemoved => Self::UNLANDED_REMOVED,
             WeakeningKind::RuleRemoved => Self::RULE_REMOVED,
             WeakeningKind::SeverityLowered => Self::SEVERITY_LOWERED,
-            WeakeningKind::WaiverAdded => Self::WAIVER_ADDED,
-            WeakeningKind::WaiverExpiryExtended => Self::WAIVER_EXPIRY_EXTENDED,
             WeakeningKind::RulePredicateChanged => Self::RULE_PREDICATE_CHANGED,
             WeakeningKind::MinVersionLowered => Self::MIN_VERSION_LOWERED,
             WeakeningKind::EpochPathRemoved => Self::EPOCH_PATH_REMOVED,
@@ -1080,7 +1023,6 @@ impl WeakeningKind {
             WeakeningKind::BoardSweepRefusalWidened => Self::BOARD_SWEEP_REFUSAL_WIDENED,
             WeakeningKind::ShellCensusNarrowed => Self::SHELL_CENSUS_NARROWED,
             WeakeningKind::ReadyCutoverRelaxed => Self::READY_CUTOVER_RELAXED,
-            WeakeningKind::PerfExemptionAdded => Self::PERF_EXEMPTION_ADDED,
             WeakeningKind::VerbRemoved => Self::VERB_REMOVED,
             WeakeningKind::PatternRemoved => Self::PATTERN_REMOVED,
             WeakeningKind::VerdictOverrideAdded => Self::VERDICT_OVERRIDE_ADDED,
@@ -1272,7 +1214,9 @@ pub const CENSUS: &[FieldCoverage] = &[
     },
     FieldCoverage {
         field: "perf",
-        coverage: Coverage::Compared(&[WeakeningKind::PerfExemptionAdded]),
+        coverage: Coverage::NoMonotoneReading(
+            "CLOUD-2973 removed `[[perf.exempt]]`: the latency budget is compared by `perf latency` itself",
+        ),
     },
     FieldCoverage {
         field: "unlanded",
@@ -1433,10 +1377,9 @@ pub const CENSUS: &[FieldCoverage] = &[
     },
     FieldCoverage {
         field: "waivers",
-        coverage: Coverage::Compared(&[
-            WeakeningKind::WaiverAdded,
-            WeakeningKind::WaiverExpiryExtended,
-        ]),
+        coverage: Coverage::NotPolicyBearing(
+            "CLOUD-2973 removed the waiver table; the field exists only so a load refusal can name it",
+        ),
     },
     FieldCoverage {
         field: "budget",
@@ -1838,25 +1781,6 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     found.extend(rule_weakenings(&base.rules, &working.rules));
 
-    // The added direction (CLOUD-208). A waiver the base does not carry is a
-    // suppression the branch introduced, which is the one shape where "the
-    // working tree has more" means "the bar is lower". Keyed by
-    // `crate::config_model::Waiver::key`, so a whole-rule waiver and a path-narrowed
-    // one are distinct entries rather than one that swallows the other.
-    found.extend(added_entries(
-        WeakeningKind::WaiverAdded,
-        &base
-            .waivers
-            .iter()
-            .map(crate::config_model::Waiver::key)
-            .collect::<Vec<_>>(),
-        &working
-            .waivers
-            .iter()
-            .map(crate::config_model::Waiver::key)
-            .collect::<Vec<_>>(),
-    ));
-
     // Everything below arrived with CLOUD-721, in `Config`'s own declaration
     // order. Which keys are compared at all is no longer a matter of what
     // occurred to an author: `CENSUS` records a verdict for every field and its
@@ -2123,72 +2047,6 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
                     &serde_json::to_value(working_mint).unwrap_or(serde_json::Value::Null),
                 ),
             });
-        }
-    }
-    found
-}
-
-/// The `[ready]` cutovers, compared as one class.
-///
-/// **BOTH CUTOVERS, ONE COMPARISON.** `[ready]` carries two independent ratchets
-/// (CLOUD-472 added the second), and they are the same class of weakening: an
-/// instant moved LATER, or dropped entirely, exempts rows that were owed
-/// something. A per-field block would be this one copied, and the copy is what
-/// goes stale when a third cutover lands — so the FIELD is data here and the
-/// comparison is written once.
-///
-/// Split out of [`entry_weakenings`] rather than inlined because the second
-/// cutover took that function past its declared line budget, which is the budget
-/// working: a function accumulating one self-contained block per config key is
-/// exactly what it exists to interrupt.
-/// The accepted-regression table (CLOUD-1163 unit 10).
-///
-/// **ADDED rather than removed, which is the opposite of every other table
-/// here.** This one is a list of EXEMPTIONS: a new row lets an invocation path
-/// get slower without the gate refusing it, and a row that raised its ratio or
-/// pushed its expiry out does the same thing to a path that already had one.
-/// Removing a row TIGHTENS and is not reported — so [`removed_entries`], which
-/// every neighbour uses, would have reported the tightening and passed the
-/// weakening.
-///
-/// A pushed-out expiry at an unchanged ratio counts, and it is the half that
-/// would otherwise go unnoticed: an acceptance is a ratio AND a date, so renewing
-/// one silently is how a dated decision becomes permanent.
-fn perf_exemption_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
-    let rows = |config: &Config| {
-        config
-            .perf
-            .as_ref()
-            .map_or_default(|perf| perf.exempt.clone())
-    };
-    let was = rows(base);
-    let mut found = Vec::new();
-    for now in rows(working) {
-        let from = match was.iter().find(|row| row.path == now.path) {
-            // A path with no row before: the whole exemption is new.
-            None => Some("-".to_owned()),
-            // A path that had one: only a RAISED ratio or a LATER expiry is a
-            // weakening. The date compares as text, which is exact for
-            // `YYYY-MM-DD`; the ratio needs a parse, and an unparseable one
-            // cannot reach here because `Perf::validate` refuses the table.
-            Some(row) => {
-                let raised = now
-                    .ratio
-                    .parse::<f64>()
-                    .ok()
-                    .zip(row.ratio.parse::<f64>().ok())
-                    .is_some_and(|(now, was)| now > was);
-                (raised || now.expires > row.expires)
-                    .then(|| format!("{} until {}", row.ratio, row.expires))
-            }
-        };
-        if let Some(from) = from {
-            found.push(Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                format!("perf.exempt.{}", now.path),
-                from,
-                format!("{} until {}", now.ratio, now.expires),
-            ));
         }
     }
     found
@@ -2476,7 +2334,6 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // `policy/filed-here.rego` takes of a tracker stamp.
     found.extend(cutover_weakenings(base, working));
 
-    found.extend(perf_exemption_weakenings(base, working));
     found.extend(mutate_gate_weakenings(base, working));
     found.extend(task_weakenings(base, working));
 
@@ -2662,10 +2519,6 @@ fn declared_entries_removed(base: &Config, working: &Config) -> Vec<Weakening> {
 /// there is, and a dropped table means different things to different gates.
 fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let mut found = Vec::new();
-    // The escape hatch's second direction (CLOUD-721): the key pairs the two
-    // files, and the expiry inside it is what the pairing was blind to.
-    found.extend(waiver_expiry_weakenings(&base.waivers, &working.waivers));
-
     found.extend(budget_weakenings(
         base.budget.as_ref(),
         working.budget.as_ref(),
@@ -3319,40 +3172,6 @@ fn min_version_weakening(base: &Config, working: &Config) -> Option<Weakening> {
             _ => None,
         },
     }
-}
-
-/// Waivers whose expiry the working tree pushed further out.
-///
-/// Paired by [`crate::config_model::Waiver::key`], which is the identity two waivers
-/// may not share — and which deliberately omits `expires`, so this comparison is
-/// exactly the blind spot that identity leaves: same rule, same path, a date
-/// moved from lapsed to live suppresses everything the base ref reported and
-/// [`added_entries`] sees no new key at all.
-///
-/// Date-independent, so §6 holds: one file's `expires` against the other's,
-/// never against today. A malformed expiry is refused at load, so a pair that
-/// cannot both be parsed is unreachable through the loader and is skipped rather
-/// than guessed at.
-fn waiver_expiry_weakenings(
-    base: &[crate::config_model::Waiver],
-    working: &[crate::config_model::Waiver],
-) -> Vec<Weakening> {
-    base.iter()
-        .filter_map(|row| {
-            let other = working.iter().find(|other| other.key() == row.key())?;
-            let (Ok(from), Ok(to)) = (row.expiry(), other.expiry()) else {
-                return None;
-            };
-            (to > from).then(|| {
-                Weakening::new(
-                    WeakeningKind::WaiverExpiryExtended,
-                    format!("{}.expires", row.key()),
-                    row.expires.clone(),
-                    other.expires.clone(),
-                )
-            })
-        })
-        .collect()
 }
 
 /// The `[refusal]` ceilings, one comparison per rendering arm (CLOUD-1637).
@@ -4357,72 +4176,6 @@ mod tests {
         assert!(weakenings(&base, &working).is_empty());
     }
 
-    fn waiver_row(rule: &str, path: Option<&str>) -> String {
-        let narrowing = path.map_or_else(String::new, |glob| format!("path = \"{glob}\"\n"));
-        format!(
-            "\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n{narrowing}"
-        )
-    }
-
-    #[test]
-    fn adding_a_waiver_is_a_weakening() {
-        // The first added-direction case in this module: every other comparison
-        // asks what the working tree REMOVED, because for every other key more
-        // entries meant a higher bar. A waiver inverts that.
-        let base = parse("version = 1\n");
-        let working = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        assert_eq!(
-            weakenings(&base, &working),
-            vec![Weakening::new(
-                WeakeningKind::WaiverAdded,
-                "waiver[r]",
-                "absent",
-                "present",
-            )]
-        );
-    }
-
-    #[test]
-    fn removing_a_waiver_is_not_a_weakening() {
-        // The mirror, and the reason the direction has to be per-key rather than
-        // global: deleting a suppression raises the bar.
-        let base = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        let working = parse("version = 1\n");
-        assert!(weakenings(&base, &working).is_empty());
-    }
-
-    #[test]
-    fn a_waiver_kept_unchanged_is_not_a_weakening() {
-        let text = format!("version = 1\n{}", waiver_row("r", None));
-        assert!(weakenings(&parse(&text), &parse(&text)).is_empty());
-    }
-
-    #[test]
-    fn narrowing_a_waiver_reports_the_narrowed_one_as_added() {
-        // A path-narrowed waiver is a different identity from the whole-rule one,
-        // so replacing one with the other reads as an addition rather than as no
-        // change. That is the honest answer: Batten cannot tell that the new row
-        // is narrower than the old across arbitrary globs, and the pointer names
-        // exactly what appeared.
-        let base = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        let working = parse(&format!("version = 1\n{}", waiver_row("r", Some("src/**"))));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].key, "waiver[r][src/**]");
-    }
-
-    #[test]
-    fn two_added_waivers_of_one_rule_are_two_distinct_weakenings() {
-        let base = parse("version = 1\n");
-        let working = parse(&format!(
-            "version = 1\n{}{}",
-            waiver_row("r", Some("src/**")),
-            waiver_row("r", Some("vendor/**"))
-        ));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 2, "neither may swallow the other (CLOUD-233)");
-    }
-
     #[test]
     fn turning_off_promotion_is_a_weakening() {
         let base = parse("version = 1\nfail_on_warning = true\n");
@@ -5418,69 +5171,6 @@ mod tests {
         assert!(weakenings(&config(""), &base).is_empty());
     }
 
-    /// CLOUD-1163 unit 10. The DIRECTION is the whole of it here too, and it runs
-    /// opposite to every other table in this module: these rows are exemptions, so
-    /// adding one lowers a bar and removing one raises it. All four arms are here
-    /// because a comparison that reused `removed_entries` would have reported the
-    /// tightening and passed the weakening.
-    #[test]
-    fn accepting_a_new_perf_regression_is_a_weakening() {
-        let row = |ratio: &str, expires: &str| {
-            format!(
-                "[[perf.exempt]]\npath = \"wired\"\nratio = \"{ratio}\"\n\
-                 expires = \"{expires}\"\nreason = \"a measured acceptance\"\n"
-            )
-        };
-        let none = config("");
-        let accepted = config(&row("1.60", "2026-11-30"));
-
-        // A path that had no row now has one: the whole exemption is new.
-        assert_eq!(
-            only(&none, &accepted),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "-",
-                "1.60 until 2026-11-30",
-            )
-        );
-
-        // A RAISED RATIO on a path that already had a row lets it get slower
-        // still, which is the same move in smaller steps.
-        assert_eq!(
-            only(&accepted, &config(&row("2.00", "2026-11-30"))),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "1.60 until 2026-11-30",
-                "2.00 until 2026-11-30",
-            )
-        );
-
-        // A PUSHED-OUT EXPIRY is the other half, and it is the one that would go
-        // unnoticed: the ratio is unchanged, so a comparison reading only the
-        // number would see a row that had not moved. An acceptance is a ratio AND
-        // a date, and renewing it silently is how a dated decision becomes
-        // permanent.
-        assert_eq!(
-            only(&accepted, &config(&row("1.60", "2027-06-30"))),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "1.60 until 2026-11-30",
-                "1.60 until 2027-06-30",
-            )
-        );
-
-        // REMOVING A ROW TIGHTENS, and an earlier expiry or a lower ratio does
-        // too. None is reported — without these arms the gate would fire on every
-        // branch that lets an acceptance lapse, which is the direction that gets a
-        // gate switched off.
-        assert!(weakenings(&accepted, &none).is_empty());
-        assert!(weakenings(&accepted, &config(&row("1.40", "2026-11-30"))).is_empty());
-        assert!(weakenings(&accepted, &config(&row("1.60", "2026-06-30"))).is_empty());
-    }
-
     #[test]
     fn removing_a_declared_pattern_is_a_weakening() {
         // NOT A LOAD FAILURE, which is the whole reason this is on the table.
@@ -5718,60 +5408,6 @@ mod tests {
             )
         );
         assert!(weakenings(&config(""), &config(row)).is_empty());
-    }
-
-    fn dated_waiver(rule: &str, expires: &str) -> String {
-        format!("\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"{expires}\"\n")
-    }
-
-    #[test]
-    fn extending_a_lapsed_waiver_is_a_weakening() {
-        // CLOUD-721's named case, and it was reported CLEAN before this landed:
-        // `Waiver::key` omits `expires`, so a base waiver lapsed in 2020 and a
-        // working one live until 2099 are the same key and `added_entries` sees
-        // nothing — while the second suppresses every finding of its rule and the
-        // first suppresses none.
-        let base = config(&dated_waiver("r", "2020-01-01"));
-        let working = config(&dated_waiver("r", "2099-01-01"));
-        assert_eq!(
-            only(&base, &working),
-            Weakening::new(
-                WeakeningKind::WaiverExpiryExtended,
-                "waiver[r].expires",
-                "2020-01-01",
-                "2099-01-01",
-            )
-        );
-        // Pulling an expiry IN raises the bar, and the comparison is against the
-        // other file rather than against today, so neither direction depends on
-        // the date the comparison ran (§6).
-        assert!(weakenings(&working, &base).is_empty());
-        assert!(weakenings(&working, &working).is_empty());
-    }
-
-    #[test]
-    fn a_narrowed_waiver_path_keeps_its_own_expiry_key() {
-        // Two waivers of one rule differ by their path, so the expiry pointers do
-        // too — neither may swallow the other (CLOUD-233).
-        let row = |path: &str, expires: &str| {
-            format!(
-                "\n[[waiver]]\nrule = \"r\"\nreason = \"tracked\"\nexpires = \"{expires}\"\npath = \"{path}\"\n"
-            )
-        };
-        let base = config(&format!(
-            "{}{}",
-            row("src/**", "2020-01-01"),
-            row("vendor/**", "2020-01-01")
-        ));
-        let working = config(&format!(
-            "{}{}",
-            row("src/**", "2099-01-01"),
-            row("vendor/**", "2099-01-01")
-        ));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 2, "one pointer per waiver, not one per rule");
-        assert_eq!(found[0].key, "waiver[r][src/**].expires");
-        assert_eq!(found[1].key, "waiver[r][vendor/**].expires");
     }
 
     #[test]

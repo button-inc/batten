@@ -12497,19 +12497,10 @@ fn run_perf(
         cli::PerfCommand::Compare => {
             let mut input = String::new();
             std::io::stdin().read_to_string(&mut input)?;
-            report_comparison(
-                perf::compare(&input, &exempt_rows(overrides)?, &today()?),
-                out,
-                err,
-            )
+            report_comparison(perf::compare(&input), out, err)
         }
         cli::PerfCommand::Gate { null } => {
-            match perf::gate(
-                root,
-                perf::Options { null },
-                &exempt_rows(overrides)?,
-                &today()?,
-            ) {
+            match perf::gate(root, perf::Options { null }) {
                 // A SKIP IS A PASS. `pair` established that the binary cannot
                 // have changed, so there is nothing to compare and nothing to
                 // refuse.
@@ -12601,24 +12592,6 @@ fn run_perf_latency(
     })
 }
 
-/// The accepted regressions the committed authority declares, or none.
-///
-/// Absent is an empty table rather than a refusal: a consumer that accepts no
-/// regression is the ordinary case, and it must not have to say so.
-fn exempt_rows(overrides: &Overrides) -> Result<Vec<crate::config_model::PerfExempt>> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
-    Ok(config.perf.map_or_default(|perf| perf.exempt))
-}
-
-/// Today, as `YYYY-MM-DD`, resolved HERE rather than inside the predicate.
-///
-/// The clock is a boundary read for the reason `config::deprecation_of` already
-/// writes down: a predicate that read the wall clock would answer differently
-/// tomorrow for the same commit, which is the one property a gate must not have.
-fn today() -> Result<String> {
-    Ok(waiver::today()?.text())
-}
-
 /// Render a comparison and map it to the exit contract.
 ///
 /// **The codes are BATTEN's, not the retired shell's, and that is a deliberate
@@ -12640,17 +12613,6 @@ fn report_comparison(
             return Ok(ExitCode::Internal);
         }
     };
-    // A lapsed exemption is reported whether or not the path then regressed: the
-    // row stopped applying, and that is news even on a branch inside the
-    // ordinary threshold.
-    for line in &comparison.lapsed {
-        writeln!(err, "::error:: {line}")?;
-    }
-    // LOUD ON EVERY RUN, on stderr beside the refusals, because this is the line
-    // that stops an accepted regression from becoming invisible.
-    for line in &comparison.accepted {
-        writeln!(err, "::warning:: {line}")?;
-    }
     // Wall time and uncountable bases: printed on every run, deciding nothing
     // (CLOUD-2975).
     for line in &comparison.reported {
@@ -23196,13 +23158,13 @@ fn dispatch_envelope(
     // pass and why every other one still refuses.
     let handoff = adjudicable.then(|| Handoff::new(raw, ran));
     let (loaded, floored) =
-        match config_for_dispatch(handoff, overrides, harness, &envelope, mode, out, err)? {
+        match config_for_dispatch(handoff, overrides, harness, &envelope, out, err)? {
             Ok(loaded) => loaded,
             Err(code) => return Ok(HookDispatch::undenied(code)),
         };
     // BORROWED FROM THE CALL'S ONE LOAD, never cloned out of it: the memo
     // holds the same `Rc` its table readers share.
-    let (policy, waivers, pruning) = (&loaded.0, &loaded.1, &loaded.2);
+    let (policy, pruning) = (&loaded.0, &loaded.1);
     // THE DISK COLLECTOR, BEFORE THE VERDICT (CLOUD-2197): one free-space read
     // above the declared minimum; below it, a bounded collection, then admit.
     collect_before_admitting(&envelope, pruning.as_ref(), &mut advice, err);
@@ -23241,19 +23203,6 @@ fn dispatch_envelope(
     let keys: hook::KeyFacts = policy
         .key_base_for(&envelope)
         .map_or(facts::Look::IsNot, key_facts);
-    // The waiver facts (CLOUD-610), resolved HERE for exactly the reason above:
-    // a waiver lapses on a date, `adjudicate` is contractually pure, and reading
-    // the clock inside it would dissolve the contract rather than satisfy it.
-    // The boundary already reads a clock for `check`'s tree filter, so this is
-    // the one edge where the environment is legible, not a new one.
-    //
-    // Cheap when irrelevant, the same narrowing `required_checks_for` applies:
-    // an empty waiver table skips `today()` entirely, so a repository declaring
-    // no waiver pays no clock read on the hottest path in the binary. `today()`
-    // can fail — a clock before the epoch — and that propagates rather than
-    // defaulting, because a date nobody could read must not silently become a
-    // table where every waiver is live.
-    let waived = live_waivers(waivers)?;
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
     // there is no value here to branch on even by mistake.
@@ -23307,7 +23256,6 @@ fn dispatch_envelope(
         receipts: &receipts,
         keys: &keys,
         stop: &stop,
-        waived: &waived,
         sourced: &agent_sourced,
         prospective: &call.prospective,
         budgeted: &call.budgeted,
@@ -23433,7 +23381,6 @@ fn dispatch_envelope(
         decision,
         (policy, &facts),
         advice,
-        mode,
         out,
         err,
     )
@@ -23447,7 +23394,6 @@ fn answer_decision(
     decision: hook::Decision,
     (policy, facts): (&hook::Policy, &hook::Facts<'_>),
     mut advice: Vec<advisory::Advice>,
-    mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<HookDispatch> {
@@ -23479,7 +23425,7 @@ fn answer_decision(
         hook::Decision::Deny(refusal) => Some(refusal.rule().to_owned()),
         _ => None,
     };
-    let rendered = render(harness, envelope, decision, &rendering, mode, out, err);
+    let rendered = render(harness, envelope, decision, &rendering, out, err);
     Ok(HookDispatch { rendered, deny })
 }
 
@@ -23605,21 +23551,6 @@ fn is_adjudicable(envelope: &hook::Envelope) -> bool {
         || (hook::is_permission_event(envelope.event) && !envelope.raw_tool.is_empty())
         || envelope.event == crate::config_model::Event::Forge
         || envelope.event == crate::config_model::Event::ChildSession
-}
-
-/// The waivers live today, read off the clock only where any is declared: an
-/// empty table skips `today()`, so a repository declaring no waiver pays no
-/// clock read on the hottest path in the binary.
-///
-/// # Errors
-///
-/// When the clock cannot be read: a date nobody could read must not become a
-/// table where every waiver is live.
-fn live_waivers(waivers: &[crate::config_model::Waiver]) -> Result<waiver::Live> {
-    if waivers.is_empty() {
-        return Ok(waiver::Live::new());
-    }
-    Ok(waiver::live(waivers, waiver::today()?))
 }
 
 /// [`dispatch_envelope`]'s answer at a permission event (CLOUD-2768): the grant
@@ -24004,12 +23935,8 @@ fn unadjudicable_remedy() -> Fix {
     ))
 }
 
-/// What a hook call judges with: its policy, its waivers and its disk collector.
-type HookConfig = (
-    hook::Policy,
-    Vec<crate::config_model::Waiver>,
-    Option<crate::config_model::Prune>,
-);
+/// What a hook call judges with: its policy and its disk collector.
+type HookConfig = (hook::Policy, Option<crate::config_model::Prune>);
 
 /// The config one dispatch judges against: loaded (or floored) when the
 /// envelope is adjudicable, which is exactly when a [`Handoff`] was built — the
@@ -24019,14 +23946,11 @@ fn config_for_dispatch(
     overrides: &Overrides,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
-    mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Result<(std::rc::Rc<HookConfig>, bool), ExitCode>> {
     match handoff {
-        Some(handoff) => {
-            hook_config_or_floor(overrides, harness, envelope, handoff, mode, out, err)
-        }
+        Some(handoff) => hook_config_or_floor(overrides, harness, envelope, handoff, out, err),
         None => Ok(Ok((std::rc::Rc::new(nothing_to_judge(harness)), false))),
     }
 }
@@ -24046,7 +23970,6 @@ fn hook_config_or_floor(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     handoff: Handoff<'_>,
-    mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Result<(std::rc::Rc<HookConfig>, bool), ExitCode>> {
@@ -24073,20 +23996,20 @@ fn hook_config_or_floor(
                 // repair write reach the file that is faulting — the
                 // protected gate is not SUPPRESSED here, it has no table.
                 Ok(Ok((
-                    std::rc::Rc::new((hook::Policy::declaring_nothing(harness), Vec::new(), None)),
+                    std::rc::Rc::new((hook::Policy::declaring_nothing(harness), None)),
                     true,
                 )))
             } else {
-                deny_unadjudicable(harness, envelope, &unreadable, mode, out, err).map(Err)
+                deny_unadjudicable(harness, envelope, &unreadable, out, err).map(Err)
             }
         }
     }
 }
 
-/// The config a call nothing could judge runs under: no rules, no waivers, no
+/// The config a call nothing could judge runs under: no rules, no
 /// collector. Not the floor — nothing faulted, there was simply nothing to load.
 fn nothing_to_judge(harness: crate::config_model::Harness) -> HookConfig {
-    (hook::Policy::declaring_nothing(harness), Vec::new(), None)
+    (hook::Policy::declaring_nothing(harness), None)
 }
 
 /// The decision forced before `decide`, if any: the unloadable-write gate,
@@ -24518,7 +24441,6 @@ fn deny_unadjudicable(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     unreadable: &dyn std::fmt::Display,
-    mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -24579,7 +24501,6 @@ fn deny_unadjudicable(
         envelope,
         hook::Decision::Deny(refusal),
         &rendering,
-        mode,
         out,
         err,
     ) {
@@ -30940,7 +30861,7 @@ impl std::ops::Deref for SharedPolicy {
     }
 }
 
-/// The mediated-call policy and its waivers, with the `[prune]` table the same
+/// The mediated-call policy, with the `[prune]` table the same
 /// resolve read, so the disk collector's band costs the pre-tool path nothing
 /// beyond the load it already pays (CLOUD-2197). Shared behind an `Rc` with the
 /// call's other readers, never cloned per reader.
@@ -30969,15 +30890,9 @@ fn load_hook_config(
     if overrides.config_from.is_none() && !here.join(crate::config_model::CONFIG_FILE).exists() {
         return Ok(std::rc::Rc::new((
             hook::Policy::mode_default(harness)?,
-            Vec::new(),
             None,
         )));
     }
-    // The waivers travel beside the policy rather than inside it (CLOUD-610).
-    // `Policy` is what `adjudicate` decides against and is resolved without a
-    // clock; a waiver is only half a fact until a date is applied to it, so
-    // folding the table into `Policy` would put an undecided value in the one
-    // structure whose whole point is that everything in it is decided.
     if let Some(loaded) = HookLoads::recall(here, overrides, harness) {
         return Ok(loaded);
     }
@@ -30989,7 +30904,7 @@ fn load_hook_config(
         overrides.config_from.as_deref(),
         &|server| mcp_answers(&resolved, here, server),
     )?;
-    let loaded = std::rc::Rc::new((policy, resolved.waivers.clone(), resolved.prune.clone()));
+    let loaded = std::rc::Rc::new((policy, resolved.prune.clone()));
     HookLoads::keep(here, overrides, harness, &loaded);
     Ok(loaded)
 }
@@ -31493,7 +31408,6 @@ fn render(
     envelope: &hook::Envelope,
     decision: hook::Decision,
     rendering: &Rendering<'_>,
-    mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -31511,22 +31425,6 @@ fn render(
         // `run_hook` put it on the advisory channel the model reads
         // (CLOUD-2145), so it is an allow here with nothing more to write.
         hook::Decision::Allow | hook::Decision::Repaired(_) => Ok(ExitCode::Success),
-        // A suppressed deny (CLOUD-610) is an allow that owes a record, and this
-        // is where the record is written — on the ERROR channel, at `Normal`, in
-        // the shape the tree side writes at the `waiver::apply` call site. Both
-        // choices are the tree side's, taken again rather than re-decided: stderr
-        // because a decision document on stdout is what a host parses and an
-        // audit line is not part of it, and `Normal` because a policy finding
-        // that was let through is not a detail a default run should have to ask
-        // for.
-        //
-        // Pointer-only (non-negotiable rule 4): `Suppressed` carries a rule and
-        // an expiry and structurally cannot carry the command, so this call site
-        // has nothing to leak even by mistake.
-        hook::Decision::Waived(suppressed) => {
-            output::message(mode, Verbosity::Normal, err, &suppressed.line_text())?;
-            Ok(ExitCode::Success)
-        }
         // One dispatch for every host, because the *shape* of the answer is the
         // adapter's business and the decision is not. A host that reads a body
         // gets one; a host whose channel is the exit code alone gets the §7 `2`
@@ -34525,26 +34423,6 @@ fn run_rules(
     // two spellings in one function and a reader had to prove they agreed.
     let findings = apply_admissions(findings, &scan, &root, base_ref, mode, err)?;
 
-    // The waiver filter (CLOUD-208), applied HERE and nowhere else. This function
-    // is the single funnel `check` and `enforce` share — they differ only in the
-    // `runner` above — so one insertion point covers both verbs, both channels and
-    // the exit code. Inside `rules::run` it would also hide waived findings from
-    // `-J`, and `run` has no access to resolved config beyond `&[Rule]`.
-    //
-    // Before rendering and before `any_blocking`: a waiver is a statement about
-    // whether a finding is *counted*, not a fourth severity (`crate::severity`
-    // says why a fourth rank would be a redesign). An expired waiver simply is not
-    // found here, so the finding survives and the verdict below is the one the
-    // rule always rendered — nobody had to act for the suppression to lapse.
-    let (findings, waived) = waiver::apply(findings, &config.waivers, waiver::today()?);
-    // The audit line every application owes, on the ERROR channel: ladder-gated
-    // chatter that cannot reach a `-J` document even in principle. At `Normal`,
-    // because a suppressed policy finding is not a detail a default run should
-    // have to ask for.
-    for applied in &waived {
-        output::message(mode, Verbosity::Normal, err, &applied.line_text())?;
-    }
-
     let delta = config_delta(config.base.as_ref());
     if json {
         // A data channel emits its document unconditionally — including the
@@ -35368,7 +35246,7 @@ fn run_config(
                 )?;
                 return Ok(ExitCode::Usage);
             }
-            let dropped: Vec<_> = lint::run(Path::new("."), None, waiver::today()?)?
+            let dropped: Vec<_> = lint::run(Path::new("."), None)?
                 .into_iter()
                 .filter(|smell| smell.id == lint::SmellId::RowUnresolved)
                 .collect();
@@ -35386,9 +35264,7 @@ fn run_config(
                 Some(explicit) => Some(explicit.to_owned()),
                 None => claimed_fork_point(Path::new("."), overrides),
             };
-            // The date the expiry smell is computed against, read once at this
-            // boundary and threaded in as data (`waiver`'s module docs say why).
-            let mut smells = lint::run(Path::new("."), base.as_deref(), waiver::today()?)?;
+            let mut smells = lint::run(Path::new("."), base.as_deref())?;
             // The drift half (CLOUD-54), added only when the caller supplied a
             // payload — so lint's behaviour without the flag is byte-identical
             // to what it was.
@@ -36607,13 +36483,12 @@ pub fn land_ready_owes(
         now,
     };
     let receipts = receipt_facts(policy, &envelope, &[], None, &receipted, &recency, true);
-    let waived = waiver::live(&resolved.waivers, waiver::today()?);
     let stop = stop::StopFacts::default();
-    // RECEIPTS AND WAIVERS ARE ALL A RECEIPT ROW READS, so every other fact is
+    // RECEIPTS ARE ALL A RECEIPT ROW READS, so every other fact is
     // the could-not-look a caller that asked nothing else passes.
     let facts = hook::Facts {
         receipts: &receipts,
-        ..hook::Facts::none(&stop, &waived)
+        ..hook::Facts::none(&stop)
     };
     match hook::adjudicate(policy, &envelope, &facts) {
         // AN ASK IS A DENY HERE: a lap runs unattended, so nobody is there to be

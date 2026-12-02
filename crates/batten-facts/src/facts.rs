@@ -427,8 +427,6 @@ pub enum Fact {
     Keys,
     /// The end-of-turn facts, default on every event but `Stop`.
     Stop,
-    /// The rules a live waiver suppresses today, with each claimed expiry.
-    Waived,
     /// A structured document, parsed once and addressed by node path (CLOUD-772).
     Document,
     /// The repository-relative paths the working-tree walk yields — see
@@ -892,12 +890,6 @@ pub const KEYS: Class = Class::new(Cost::Read, Surface::Hook);
 /// the store on disk. A bounded read, on the mediated path.
 pub const STOP: Class = Class::new(Cost::Read, Surface::Hook);
 
-/// [`Fact::Waived`] — the waiver rows rode in with the already-loaded policy, so
-/// the one thing actually resolved here is the date, through `waiver::today`.
-/// A clock reading is bounded and is not free: it is the single boundary read
-/// that keeps *same commit + same date → same bytes* true.
-pub const WAIVED: Class = Class::new(Cost::Read, Surface::Hook);
-
 /// [`Fact::Document`] — a local file read and a parse, and the first fact whose
 /// narrowest surface is NOT the hook (CLOUD-772). It is `read` by price, exactly
 /// like [`RECEIPTS`], and still barred from the mediated path: parsing an
@@ -1120,7 +1112,7 @@ pub const AGENT_SOURCED: Class = Class::new(Cost::Read, Surface::Hook);
 /// content of an* `Edit`, and computing that means reading the file off disk —
 /// the envelope carries `old_string` and `new_string`, never the surrounding
 /// bytes. One bounded file read is exactly [`Cost::Read`], on the same standard
-/// that makes [`WAIVED`] `read` for a clock reading.
+/// that makes [`STOP`] `read` for a bounded store read.
 ///
 /// So the class is the **meet** of the two acquisition paths, which is what
 /// [`Class::meet`] says a composed fact is: at most as cheap as its most
@@ -1695,7 +1687,6 @@ impl Fact {
         Fact::Receipts,
         Fact::Keys,
         Fact::Stop,
-        Fact::Waived,
         Fact::Document,
         Fact::Tracked,
         Fact::Traversals,
@@ -1759,7 +1750,6 @@ impl Fact {
             Fact::Receipts => "receipts",
             Fact::Keys => "keys",
             Fact::Stop => "stop",
-            Fact::Waived => "waived",
             Fact::Document => "document",
             Fact::Tracked => "tracked",
             Fact::Traversals => "traversals",
@@ -1831,7 +1821,6 @@ impl Fact {
             Fact::Receipts => RECEIPTS,
             Fact::Keys => KEYS,
             Fact::Stop => STOP,
-            Fact::Waived => WAIVED,
             Fact::Document => DOCUMENT,
             Fact::Tracked => TRACKED,
             Fact::Traversals => TRAVERSALS,
@@ -1936,7 +1925,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::Document
             | Fact::Tracked
             | Fact::Traversals
@@ -2121,7 +2109,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::AgentSourced
             // Hook-only for CLOUD-856's own reason rather than by default: the
             // record exists so the MEDIATED call need not parse a document, and
@@ -2140,10 +2127,9 @@ impl Fact {
             // absent because the instant is CONSUMED AT THE BOUNDARY and never
             // reaches a module at all.
             //
-            // `Fact::Waived` is the precedent, one fact over: a waiver lapses on
-            // a date, `today()` is handed in rather than taken inside, and what
-            // `adjudicate` receives is already-lapse-checked MEMBERSHIP — never
-            // a date to compare for itself. `receipt.rs` states the same
+            // A date is never compared inside a module: what `adjudicate`
+            // receives is already decided at the boundary (CLOUD-2973 removed
+            // the dated waiver that was the precedent). `receipt.rs` states the same
             // division for `max_age`: *"a clock belongs where the waiver
             // table's does, supplied by the boundary and never taken inside the
             // decision"*, and a module reads the resolved `Validity`.
@@ -2215,7 +2201,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::External
             | Fact::AgentSourced
             | Fact::Prospective
@@ -2365,7 +2350,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::AgentSourced
             | Fact::Prospective
             | Fact::Tasks
@@ -2870,7 +2854,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::Document
             | Fact::Tracked
             | Fact::Traversals
@@ -2943,9 +2926,6 @@ impl Fact {
             }),
             Fact::Stop => serde_json::json!({
                 "description": "Fact::Stop -- the end-of-turn facts.",
-            }),
-            Fact::Waived => serde_json::json!({
-                "description": "Fact::Waived -- the rules a live waiver suppresses, with each claimed expiry.",
             }),
             Fact::AgentSourced => serde_json::json!({
                 "description": "Fact::AgentSourced -- what a command the AGENT ran said (CLOUD-776), or null.",
@@ -3204,7 +3184,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::Document
             | Fact::Tracked
             | Fact::Traversals
@@ -3482,7 +3461,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::Document
             | Fact::Tracked
             | Fact::Traversals
@@ -3554,7 +3532,6 @@ impl Fact {
             Fact::Receipts
             | Fact::Keys
             | Fact::Stop
-            | Fact::Waived
             | Fact::Document
             | Fact::Tracked
             | Fact::Traversals

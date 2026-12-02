@@ -41,7 +41,7 @@ use batten::facts::{
     OWNER_QUOTE, PATHSPEC_STATUS, PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS,
     RECORDS_BLOCKED, RED_HEAD, REVIEW, ROW_RULINGS, SESSION_PARENT, SHELL, SHELL_INTRODUCED,
     STAGED, STATE, STATE_REPO, STOP, SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS,
-    UNITS, USES, WAIVED,
+    UNITS, USES,
 };
 
 #[test]
@@ -117,7 +117,6 @@ fn every_fact_returns_its_stated_const() {
             Fact::Receipts => RECEIPTS,
             Fact::Keys => KEYS,
             Fact::Stop => STOP,
-            Fact::Waived => WAIVED,
             Fact::Document => DOCUMENT,
             Fact::Tracked => TRACKED,
             Fact::Traversals => TRAVERSALS,
@@ -192,7 +191,7 @@ fn every_fact_returns_its_stated_const() {
     // rather than quietly shrinking the census.
     assert_eq!(
         Fact::ALL.len(),
-        58,
+        57,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );

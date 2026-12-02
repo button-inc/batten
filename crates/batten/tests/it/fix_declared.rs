@@ -4,8 +4,6 @@
 //! It reddens a mutant of `crates/batten-base/src/remedy.rs` that admits both a fix
 //! and a reason, or an empty reason.
 
-use batten::waiver::Date;
-
 const COMMAND: &str = "version = 1\n\n[[rule]]\nid = \"r\"\nkind = \"command\"\nglob = \"**/*.rs\"\n\
                        check = \"true\"\nseverity = \"deny\"\nscope = \"tree\"\n";
 const FORBID: &str = "version = 1\n\n[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n\
@@ -16,8 +14,7 @@ fn with(base: &str, extra: &str) -> String {
 }
 
 fn smells(text: &str) -> Vec<&'static str> {
-    let today = Date::parse("2026-09-30").unwrap();
-    batten::lint::smells(text, "test", None, today, &[])
+    batten::lint::smells(text, "test", None, &[])
         .unwrap()
         .into_iter()
         .map(|smell| smell.id.as_str())

@@ -731,106 +731,36 @@ fn the_output_never_carries_the_config_bytes() {
     assert!(!text.contains("version = 1"), "got: {text}");
 }
 
-// --- a waiver that cannot reach its rule (CLOUD-293) -------------------------
+// --- no date decides a verdict (CLOUD-2973) ----------------------------------
 
-/// A config with one `shape` rule — the mediated-call kind, which reads no
-/// `glob` — plus whatever waiver rows the case needs.
-fn shape_config(waivers: &str) -> String {
-    format!(
-        "version = 1\n\n[[rule]]\nid = \"no-merge\"\nkind = \"shape\"\n\
-         scope = \"mediated_call\"\npattern = \"gh pr merge\"\n\
-         reason = \"land by fast-forward\"\nseverity = \"deny\"\n{waivers}"
-    )
-}
-
-fn waiver_row(rule: &str) -> String {
-    format!(
-        "\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked in CLOUD-1\"\nexpires = \"2099-01-01\"\n"
-    )
-}
-
-/// A config declaring one `judge` RULE — the one kind left outside
-/// `waiver::reaches` after CLOUD-610 — plus whatever waiver rows follow.
-///
-/// Not to be confused with `judge_config` further down, which builds a `[judge]`
-/// TABLE: that is the payload-boundary knob, this is a `[[rule]]` row of kind
-/// `judge`. Two different config surfaces that share a word.
-fn judge_rule_config(waivers: &str) -> String {
-    format!(
-        "version = 1\n\n[[rule]]\nid = \"intentional\"\nkind = \"judge\"\n\
-         glob = \"**/*.rs\"\ncriteria = \"does this read as intentional\"\n\
-         tier = \"advisory\"\nno_fix_reason = \"class 3 (a person): answered by a person\"\n{waivers}"
-    )
-}
-
+/// Fails by: a `[[waiver]]` row loading, which would let a dated suppression
+/// silently decide a verdict again.
 #[test]
-fn a_waiver_over_an_unreachable_kind_is_a_violation_naming_the_kind() {
-    // CLOUD-293's headline acceptance, over the compiled binary — now on the one
-    // kind that stayed unreachable. A judge row is refused the `severity` column,
-    // so it mints no finding for `waiver::apply` and renders no `Decision` for
-    // `hook::adjudicate`, and a waiver over it suppresses nothing either way.
+fn a_config_with_a_waiver_row_is_refused_at_load() {
     let dir = repo_with_config(
-        "lint-waiver-judge",
-        &judge_rule_config(&waiver_row("intentional")),
+        "lint-waiver-refused",
+        "version = 1\n\n[[waiver]]\nrule = \"r\"\nreason = \"x\"\nexpires = \"2099-01-01\"\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stdout(&output),
-        "batten.toml:waiver[intentional] judge waiver-unreachable-kind\nconfig-lint: 1 smell(s)\n"
-    );
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("`waiver` is removed (CLOUD-2973)"), "{said}");
 }
 
+/// Fails by: a `[[perf.exempt]]` row loading, which would raise a path's
+/// bar until a date again.
 #[test]
-fn a_waiver_over_a_reachable_kind_exits_zero() {
-    // The half that keeps the smell worth reading: it must not fire on every
-    // waiver in the file. `forbid` mints findings, so its waiver is live.
+fn a_config_with_a_perf_exemption_is_refused_at_load() {
     let dir = repo_with_config(
-        "lint-waiver-forbid",
-        &format!("version = 1\n{}{}", rule("r", "deny"), waiver_row("r")),
+        "lint-perf-exempt-refused",
+        "version = 1\n\n[[perf.exempt]]\npath = \"x\"\nratio = \"2\"\nexpires = \"2099-01-01\"\nreason = \"r\"\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
-}
-
-#[test]
-fn a_waiver_over_a_mediated_kind_exits_zero_since_the_hook_honours_it() {
-    // CLOUD-610's retirement over the compiled binary, and the pairing is the
-    // point: the same `shape` row that produced the smell above now produces
-    // none, because `hook::adjudicate` consults the waiver table this file
-    // declares. A `judge` waiver still smells (above), which is what proves the
-    // set was read from `waiver::reaches` rather than restated in the lint.
-    let dir = repo_with_config("lint-waiver-shape", &shape_config(&waiver_row("no-merge")));
-    let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
-}
-
-#[test]
-fn the_unreachable_smell_reaches_the_machine_channel_unchanged() {
-    // No new field: the pointer splits into the same `at`/`id` pair every other
-    // smell uses, so a consumer needs no second convention for this one.
-    let dir = repo_with_config(
-        "lint-waiver-json",
-        &judge_rule_config(&waiver_row("intentional")),
-    );
-    let output = lint(&dir, &["-J"]);
-    assert_eq!(output.status.code(), Some(2));
-    let text = stdout(&output);
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(
-        text.contains("\"at\": \"waiver[intentional] judge\""),
-        "got: {text}"
-    );
-    assert!(
-        text.contains("\"id\": \"waiver-unreachable-kind\""),
-        "got: {text}"
-    );
-    // Pointer-only: never the justification, never the criteria the rule judges by.
-    assert!(!text.contains("tracked in CLOUD-1"), "got: {text}");
-    assert!(
-        !text.contains("does this read as intentional"),
-        "got: {text}"
+        said.contains("`perf.exempt` is removed (CLOUD-2973)"),
+        "{said}"
     );
 }
 
@@ -936,16 +866,13 @@ fn the_keys_cloud_721_added_reach_the_lint_with_their_own_pointers() {
         "\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2020-01-01\"\n",
     );
-    // Same rule, same severity, same waiver key: the glob is narrowed to match
-    // nothing, the lapsed waiver is extended past the decade, and the mutating
-    // verb row is deleted.
+    // Same rule, same severity: the glob is narrowed to match nothing, and the
+    // mutating verb row is deleted.
     let working = concat!(
         "version = 1\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/here/**\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n",
     );
     let repo = pr_fixture("lint-cloud-721-keys", base, working);
 
@@ -959,13 +886,11 @@ fn the_keys_cloud_721_added_reach_the_lint_with_their_own_pointers() {
         stdout(&output),
         "batten.toml:rule[no-todo].glob rule-predicate-changed\n\
          batten.toml:verb[rm] verb-removed\n\
-         batten.toml:waiver[no-todo].expires waiver-expiry-extended\n\
-         config-lint: 3 smell(s)\n\
+         config-lint: 2 smell(s)\n\
          config-lint: refused rule-predicate-changed rule[no-todo].glob (not-asked)\n\
-         config-lint: refused verb-removed verb[rm] (not-asked)\n\
-         config-lint: refused waiver-expiry-extended waiver[no-todo].expires (not-asked)\n",
-        "each key carries its own pointer, so none of the three can collapse \
-         into another (CLOUD-233)"
+         config-lint: refused verb-removed verb[rm] (not-asked)\n",
+        "each key carries its own pointer, so neither can collapse into the \
+         other (CLOUD-233)"
     );
 
     // Byte-stable across two runs over the same tree (§6), which the digest
@@ -1049,33 +974,27 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
 #[test]
 fn the_reverse_edit_of_those_keys_is_clean() {
     // The direction half, at the same boundary the verdict is taken: a widened
-    // glob, an expiry pulled in, and a verb row ADDED lower no bar.
+    // glob and a verb row ADDED lower no bar.
     let tight = concat!(
         "version = 1\n",
         "\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2020-01-01\"\n",
     );
     let loose = concat!(
         "version = 1\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/here/**\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n",
     );
     let repo = pr_fixture("lint-cloud-721-reverse", loose, tight);
     let output = lint(&repo, &["--config-from", "origin/main"]);
     assert_eq!(
         stdout(&output),
-        // The lapsed waiver in the WORKING tree is a single-tree smell of its
-        // own, and it is there either way — it is what makes the pair honest:
-        // the base-ref class contributes exactly one line, the predicate change,
+        // The base-ref class contributes exactly one line, the predicate change,
         // reported as a CHANGE in both directions because ranking two globs
         // would be a judgement.
-        "batten.toml:16 waiver-expired\n\
-         batten.toml:rule[no-todo].glob rule-predicate-changed\n\
-         config-lint: 2 smell(s)\n\
-         config-lint: refused waiver-expired 16 (not-asked)\n\
+        "batten.toml:rule[no-todo].glob rule-predicate-changed\n\
+         config-lint: 1 smell(s)\n\
          config-lint: refused rule-predicate-changed rule[no-todo].glob (not-asked)\n"
     );
     assert!(
@@ -1083,52 +1002,9 @@ fn the_reverse_edit_of_those_keys_is_clean() {
         "adding a mediated verb row raises the bar: {}",
         stdout(&output)
     );
-    assert!(
-        !stdout(&output).contains("waiver-expiry-extended"),
-        "pulling an expiry IN raises the bar: {}",
-        stdout(&output)
-    );
 }
 
 // --- a dropped row (CLOUD-1428) ----------------------------------------------
-
-#[test]
-fn a_dropped_row_does_not_shift_the_waivers_reported_after_it() {
-    // THE FAIL-OPEN REVIEW REPRODUCED, and it is the exact class this change
-    // exists to close arriving through the change itself. `smells` pairs the
-    // located view (raw text, every row) against the parsed config (pruned) BY
-    // POSITION, so one dropped row shifted every later waiver and truncated the
-    // last: the same file went from `waiver-expired` at exit 2 to `0 smell(s)`
-    // at exit 0 once an unrelated row carried a key this build cannot resolve.
-    //
-    // The discriminating shape is a dropped row BEFORE the expired one. With
-    // the order reversed the positional pairing still happens to line up, so
-    // the case would pass against the defect.
-    let dir = repo_with_config(
-        "lint-dropped-row-shift",
-        concat!(
-            "version = 1\n",
-            "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
-            "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"first\"\nexpires = \"2099-01-01\"\n",
-            "from_a_newer_schema = true\n",
-            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"lapsed\"\nexpires = \"2020-01-01\"\n",
-        ),
-    );
-    let output = lint(&dir, &[]);
-    let said = stdout(&output);
-    assert!(
-        said.contains("waiver-expired"),
-        "the expired waiver after a dropped row must still be reported: {said}"
-    );
-    // AND THE DROP IS ITSELF A SMELL, because `config show` naming it reaches
-    // nobody in a pipeline: this is the verb CI runs.
-    assert!(
-        said.contains("config-row-unresolved"),
-        "a row this build could not resolve is a gate that is OFF: {said}"
-    );
-    assert_eq!(output.status.code(), Some(2), "smells are exit 2: {said}");
-}
 
 /// `--unresolved` is the push's question alone (CLOUD-2999).
 ///
@@ -1142,7 +1018,7 @@ fn the_unresolved_flag_judges_only_dropped_rows() {
             "version = 1\n",
             "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
             "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"first\"\nexpires = \"2099-01-01\"\n",
+            "\n[[redirect]]\nglob = \"x/**\"\nmutation = \"m\"\n",
             "from_a_newer_schema = true\n",
         ),
     );
@@ -1978,8 +1854,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     )
     .unwrap();
     common::git_in(&dir, &["commit", "-q", "-am", "move x into b"]);
-    let today = batten::waiver::Date::parse("2026-08-10").unwrap();
-    let found: Vec<String> = batten::lint::run(&dir, Some("origin/main"), today)
+    let found: Vec<String> = batten::lint::run(&dir, Some("origin/main"))
         .unwrap()
         .iter()
         .map(batten::lint::Smell::line_text)
@@ -2008,7 +1883,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     fs::write(unmoved.join("crates/b/src/y.rs"), "pub fn y() {}\n").unwrap();
     common::git_in(&unmoved, &["add", "-A"]);
     common::git_in(&unmoved, &["commit", "-q", "-m", "add y in b"]);
-    let found: Vec<String> = batten::lint::run(&unmoved, Some("origin/main"), today)
+    let found: Vec<String> = batten::lint::run(&unmoved, Some("origin/main"))
         .unwrap()
         .iter()
         .map(batten::lint::Smell::line_text)
