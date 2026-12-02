@@ -2290,7 +2290,9 @@ fn pointer_row(body: &str, extra: &serde_json::Value) -> String {
 }
 
 #[test]
-fn a_pointer_to_an_absent_path_fails() {
+fn a_pointer_to_an_absent_path_is_noted_not_refused() {
+    // The owner's ruling (2 Dec): a line pointer is not a requirement, so a row
+    // is never held on one. The author is told, at the body line.
     let dir = pointer_repo("ready-pointer-absent", false);
     let output = lint(
         &dir,
@@ -2299,40 +2301,41 @@ fn a_pointer_to_an_absent_path_fails() {
             &serde_json::json!({}),
         ),
     );
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("pointer-unresolved"),
+        stdout(&output).contains("pointer-unresolved 1"),
         "{}",
-        stderr(&output)
+        stdout(&output)
     );
     assert!(
-        !stderr(&output).contains("replay.rs"),
-        "the path never reaches the finding"
+        !stdout(&output).contains("replay.rs") && !stderr(&output).contains("replay.rs"),
+        "the path never reaches the note"
     );
 }
 
 #[test]
-fn a_pointer_past_the_end_of_its_file_fails() {
+fn a_pointer_past_the_end_of_its_file_is_noted() {
     let dir = pointer_repo("ready-pointer-past-end", false);
     let fine = lint(
         &dir,
         &pointer_row("See `crates/demo/src/lib.rs:2-3`.", &serde_json::json!({})),
     );
     assert_eq!(code(&fine), 0, "{}", stderr(&fine));
+    assert!(!stdout(&fine).contains("pointer-"), "{}", stdout(&fine));
     let output = lint(
         &dir,
         &pointer_row("See `crates/demo/src/lib.rs:2-4`.", &serde_json::json!({})),
     );
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("pointer-line-past-end"),
+        stdout(&output).contains("pointer-line-past-end 1"),
         "{}",
-        stderr(&output)
+        stdout(&output)
     );
 }
 
 #[test]
-fn a_path_the_row_creates_passes() {
+fn a_path_the_row_creates_is_not_noted() {
     let dir = pointer_repo("ready-pointer-creates", false);
     let output = lint(
         &dir,
@@ -2342,10 +2345,11 @@ fn a_path_the_row_creates_passes() {
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
 }
 
 #[test]
-fn a_tests_file_that_does_not_exist_yet_passes() {
+fn a_tests_file_that_does_not_exist_yet_is_not_noted() {
     let dir = pointer_repo("ready-pointer-tests-file", false);
     let output = lint(
         &dir,
@@ -2355,48 +2359,62 @@ fn a_tests_file_that_does_not_exist_yet_passes() {
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
 }
 
 #[test]
-fn a_row_with_no_ref_is_judged_at_head_not_origin_main() {
-    // The checkout that will build the row is the tree it is judged against: a
-    // branch's own code is not on the trunk yet, and must not need a pinned ref.
+fn a_pointer_is_read_at_head_not_origin_main() {
+    // The checkout that will build the row is the tree it is read against: a
+    // branch's own code is not on the trunk yet.
     let dir = pointer_repo("ready-pointer-ahead-of-main", true);
     let branch = lint(
         &dir,
         &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
     );
     assert_eq!(code(&branch), 0, "{}", stderr(&branch));
+    assert!(!stdout(&branch).contains("pointer-"), "{}", stdout(&branch));
     let nowhere = lint(
         &dir,
         &payload(&block("* See `crates/demo/src/nowhere.rs:1`."), &[]),
     );
-    assert_eq!(code(&nowhere), 2, "{}", stderr(&nowhere));
+    assert_eq!(code(&nowhere), 0, "{}", stderr(&nowhere));
     assert!(
-        stderr(&nowhere).contains("pointer-unresolved"),
+        stdout(&nowhere).contains("pointer-unresolved"),
         "{}",
-        stderr(&nowhere)
+        stdout(&nowhere)
     );
 }
 
 #[test]
-fn a_row_with_no_origin_main_is_judged_at_head() {
+fn a_row_with_no_origin_main_is_read_at_head() {
     let dir = pointer_repo("ready-pointer-head", false);
     let present = lint(
         &dir,
         &payload(&block("* See `crates/demo/src/lib.rs:3`."), &[]),
     );
     assert_eq!(code(&present), 0, "{}", stderr(&present));
+    assert!(
+        !stdout(&present).contains("pointer-"),
+        "{}",
+        stdout(&present)
+    );
     let absent = lint(
         &dir,
         &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
     );
-    assert_eq!(code(&absent), 2, "{}", stderr(&absent));
+    assert_eq!(code(&absent), 0, "{}", stderr(&absent));
+    assert!(
+        stdout(&absent).contains("pointer-unresolved"),
+        "{}",
+        stdout(&absent)
+    );
 }
 
 #[test]
-fn a_declared_unreachable_ref_is_unjudgeable_not_a_pass() {
-    let dir = pointer_repo("ready-pointer-unreachable", false);
+fn a_declared_ref_is_not_read() {
+    // The claims `ref` key is retired: a pinned commit is the tree state the
+    // ruling keeps out of a ticket. A bogus one changes nothing.
+    let dir = pointer_repo("ready-pointer-ref-ignored", false);
     let output = lint(
         &dir,
         &pointer_row(
@@ -2404,7 +2422,8 @@ fn a_declared_unreachable_ref_is_unjudgeable_not_a_pass() {
             &serde_json::json!({"ref": "0123456789abcdef0123456789abcdef01234567"}),
         ),
     );
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
 }
 
 #[test]
