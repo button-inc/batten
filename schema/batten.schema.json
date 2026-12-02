@@ -219,6 +219,17 @@
         "null"
       ]
     },
+    "filed_rows": {
+      "description": "The isolated review of the rows a claim filed (CLOUD-3003). Absent, the\nStop rung lists nothing and says nothing.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FiledRowsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "forge": {
       "description": "Which forge this repository is hosted on, in the two places the engine\notherwise assumed one (CLOUD-1622).\n\n**A SEPARATE TABLE FROM `[credential]` ABOVE, and that separation is\nmeasured rather than tidy.** `[credential] names` answers \"which variables\nhold a credential WE hold\", and its own doc is explicit that the forge's\nconventional names are deliberately excluded — a host may inject a\nsubstitutable placeholder under them, so probing those would measure the\nhost's credential rather than ours. [`Forge::credential_names`] answers the\nopposite question: which variables hold a token to AUTHENTICATE WITH,\nhost-injected job tokens emphatically included. Folding the two would have\nstopped every REST read using the CI-provided token — a live regression,\nand the reason the row's suggestion to reuse the existing key does not\nsurvive contact with what that key declares.\n\nAbsent is could-not-look rather than a default. The engine's own\nspellings are gone rather than kept as a fallback, because a fallback is\nhow the seam stayed invisible: it worked here, on this forge, and returned\na safe-looking nothing everywhere else.",
       "anyOf": [
@@ -2570,6 +2581,21 @@
         "is"
       ]
     },
+    "FiledRowsConfig": {
+      "description": "The configured transcript, as `batten.toml` declares it: where it is, and\nwhose dialect it is in.\n\n**It used to say \"a path, not a format selector\", and that was the bug**\n(CLOUD-1624). Which host wrote the file was left to the fixtures, so the\nengine read every transcript through one host's grammar and reported the zero\nevents that produces on any other as a clean session. The dialect is a fact\nabout this consumer's setup, and non-negotiable rule 1 puts a consumer fact\nin the consumer's own `batten.toml` rather than in the core.\n\nHost-specific, never consumer-specific, so rule 1 holds in the other\ndirection too — no consumer's directory layout appears in the engine.\n`[filed_rows]` (CLOUD-3003): the switch and the brief for the Stop rung that\nasks one isolated reviewer to label each row a claim filed.\n\nThe engine names no path of its own: the consumer's brief is what the\nreviewer reads, and setting it is what turns the rung on.",
+      "type": "object",
+      "properties": {
+        "review_brief": {
+          "description": "Repo-relative path to the reviewer's brief.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        }
+      },
+      "additionalProperties": false
+    },
     "Forge": {
       "description": "Which forge this repository is hosted on, in the parts the engine cannot\nderive (CLOUD-1622).\n\n**Only what a consumer can actually answer.** The REST base stays the constant\nabove: pointing this tier at another host asks for a different CLIENT, not a\ndifferent value, and that reasoning is unchanged by this table. What a\nconsumer genuinely knows, and what the engine had no way to be told, is which\nenvironment variables carry the token.\n\n**IT IS NOT THE FORGE'S CONVENTIONAL NAMES, and the first revision of this\ntype said it was.** That revision argued a CI provider injects a job token\nunder its own name and so those names are what a REST read should present.\nMeasured, the opposite holds on this class of host: the injected value is a\nsubstitutable PLACEHOLDER — batten's own provisioning carries a\n`reject_prefix` to refuse it — and the credential the consumer holds lives\nunder a name only they can state. Reading a conventional spelling as a\ncredential is the same rule-1 defect as hard-coding it, one level of\nindirection along.",
       "type": "object",
@@ -3967,7 +3993,7 @@
           "const": "lease-held"
         },
         {
-          "description": "Is a speculation still outstanding on the head we are about to publish?\n\n**THE INVARIANT THIS FILE ALREADY QUOTES AND DID NOT HOLD** (CLOUD-1681).\n`mise-tasks/land.sh`, verbatim above: *\"there is no path from a losing bet\nto a push, which is what makes speculating safe rather than merely fast.\"*\n[`Settle::Lost`] has no such path — [`Self::BetSettled`] unwinds it at the\ntop of the lap. [`Settle::Pending`] does, because that precheck\ndeliberately KEEPS a pending bet, and this row carried no precheck at all.\n\n# A PENDING BET IS EXACTLY AS UNPUBLISHABLE AS A LOST ONE\n\nA bet names the holder's SHAS, and the holder lands by rebase — which\nmints new ones for the same patches. So a published pending head does not\nmerely risk going stale: the moment the holder lands it is DIVERGENT, and\nthe fast-forward is impossible by construction rather than by race. The\nbet is unwinnable at the instant it is placed, so publishing it guarantees\na wasted matrix rather than risking one.\n\nMeasured twice — four commits of another branch published under this one\non 2026-09-08, eight on 2026-09-10, the second costing a full matrix on a\nhead that could not merge when it was graded.\n\n**It answers `Lap`, never `Stop`, and that is the design.** `Stop` strands\nthe waiter behind CLOUD-1306's poisoned base indefinitely, trading a\nwasted matrix for an unbounded stall. `Lap` drops the borrowed range and\nre-enters: replay onto real trunk, verify the UNSPECULATED tree, publish\nthis branch's own commits alone — one extra local verify and zero CI.\n\n**Speculation keeps its whole value.** A holder that lands during `verify`\nsettles [`Settle::Landed`], the bet is forgotten, nothing unwinds, and the\nlap publishes the pre-linearized head exactly as before. This fires only\nwhere the bet failed to pay off — precisely where carrying the borrowed\nrange is worthless AND harmful.\n\n**AND THE SECOND REASON A HEAD IS NOT FIT TO PUBLISH** (CLOUD-2436): a\npush that buys a run on a ready pull request owes the review receipts\nits ready would — [`crate::land_push_owes`] says which pushes buy one.\nOne row, one slot, one question with two reasons; moving this variant\noff the Push row drops both.\n\n[`Settle::Lost`]: crate::speculation::Settle::Lost\n[`Settle::Pending`]: crate::speculation::Settle::Pending\n[`Settle::Landed`]: crate::speculation::Settle::Landed",
+          "description": "Is a speculation still outstanding on the head we are about to publish?\n\n**THE INVARIANT THIS FILE ALREADY QUOTES AND DID NOT HOLD** (CLOUD-1681).\n`mise-tasks/land.sh`, verbatim above: *\"there is no path from a losing bet\nto a push, which is what makes speculating safe rather than merely fast.\"*\n[`Settle::Lost`] has no such path — [`Self::BetSettled`] unwinds it at the\ntop of the lap. [`Settle::Pending`] does, because that precheck\ndeliberately KEEPS a pending bet, and this row carried no precheck at all.\n\n# A PENDING BET IS EXACTLY AS UNPUBLISHABLE AS A LOST ONE\n\nA bet names the holder's SHAS, and the holder lands by rebase — which\nmints new ones for the same patches. So a published pending head does not\nmerely risk going stale: the moment the holder lands it is DIVERGENT, and\nthe fast-forward is impossible by construction rather than by race. The\nbet is unwinnable at the instant it is placed, so publishing it guarantees\na wasted matrix rather than risking one.\n\nMeasured twice — four commits of another branch published under this one\non 2026-09-08, eight on 2026-09-10, the second costing a full matrix on a\nhead that could not merge when it was graded.\n\n**It answers `Lap`, never `Stop`, and that is the design.** `Stop` strands\nthe waiter behind CLOUD-1306's poisoned base indefinitely, trading a\nwasted matrix for an unbounded stall. `Lap` drops the borrowed range and\nre-enters: replay onto real trunk, verify the UNSPECULATED tree, publish\nthis branch's own commits alone — one extra local verify and zero CI.\n\n**Speculation keeps its whole value.** A holder that lands during `verify`\nsettles [`Settle::Landed`], the bet is forgotten, nothing unwinds, and the\nlap publishes the pre-linearized head exactly as before. This fires only\nwhere the bet failed to pay off — precisely where carrying the borrowed\nrange is worthless AND harmful.\n\n**AND THE SECOND REASON A HEAD IS NOT FIT TO PUBLISH** (CLOUD-2436): a\npush that buys a run on a ready pull request owes the review receipts\nits ready would — [`crate::land_push_gate`] redrafts it first.\nOne row, one slot, one question with two reasons; moving this variant\noff the Push row drops both.\n\n[`Settle::Lost`]: crate::speculation::Settle::Lost\n[`Settle::Pending`]: crate::speculation::Settle::Pending\n[`Settle::Landed`]: crate::speculation::Settle::Landed",
           "type": "string",
           "const": "bet-live"
         }
@@ -6655,12 +6681,12 @@
           "const": "fast-forward"
         },
         {
-          "description": "**STOP-ONLY** (CLOUD-2996): cancel the forge's CI runs on the head the\nlap is leaving. Skipped on a `Red` or `Unread` verdict\n([`abandons_the_runs`]). Appears only in a row's `on_stop`.",
+          "description": "**STOP-ONLY** (CLOUD-2996): cancel the forge's CI runs on the head the\nlap is leaving. Skipped on a `Red` or `Unread` verdict\n([`crate::land::abandons_the_runs`]). Appears only in a row's `on_stop`.",
           "type": "string",
           "const": "cancel-runs"
         },
         {
-          "description": "**STOP-ONLY**: put the pull request back to draft, where\n[`closes_the_tap`] answers yes — CI skips drafts, so the next push buys\nno runner while the failure is fixed locally.",
+          "description": "**STOP-ONLY**: put the pull request back to draft, where\n[`crate::land::closes_the_tap`] answers yes — CI skips drafts, so the next push buys\nno runner while the failure is fixed locally.",
           "type": "string",
           "const": "redraft"
         },
@@ -6901,7 +6927,6 @@
       ]
     },
     "TranscriptConfig": {
-      "description": "The configured transcript, as `batten.toml` declares it: where it is, and\nwhose dialect it is in.\n\n**It used to say \"a path, not a format selector\", and that was the bug**\n(CLOUD-1624). Which host wrote the file was left to the fixtures, so the\nengine read every transcript through one host's grammar and reported the zero\nevents that produces on any other as a clean session. The dialect is a fact\nabout this consumer's setup, and non-negotiable rule 1 puts a consumer fact\nin the consumer's own `batten.toml` rather than in the core.\n\nHost-specific, never consumer-specific, so rule 1 holds in the other\ndirection too — no consumer's directory layout appears in the engine.",
       "type": "object",
       "properties": {
         "harness": {
