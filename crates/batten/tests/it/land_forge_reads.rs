@@ -200,6 +200,7 @@ fn a_lap_killed_in_the_fast_forward_poll_resumes_the_poll() {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Wait, on inotify and never a clock, until the fixture at `dir` has
 /// recorded a request containing `needle`; `false` if `child` exits first.
 fn await_request(dir: &std::path::Path, needle: &str, child: &mut std::process::Child) -> bool {
@@ -230,6 +231,7 @@ fn await_request(dir: &std::path::Path, needle: &str, child: &mut std::process::
     }
 }
 
+#[cfg(target_os = "linux")]
 /// **A LAP KILLED IN THE CI WAIT RESUMES THE WAIT** (CLOUD-2970 part 9).
 /// The wait is entered, its check-runs read while the required check is
 /// still running, and the process killed with `SIGKILL`; the next start
