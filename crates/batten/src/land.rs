@@ -2357,7 +2357,9 @@ pub fn classify(
         return Scenario::P;
     }
     let comments = changed.iter().all(|(path, before, after)| {
-        path.ends_with(".rs")
+        std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
             && matches!((before, after), (Some(b), Some(a)) if comments_only(b, a))
     });
     if comments {
@@ -4073,9 +4075,6 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
             Success,
         ) => Progress::Proceed,
         (Step::FastForward, Success) => Progress::Landed,
-        // STOP-ONLY STEPS ARE NEVER WALKED: `Pipeline::validate` refuses one in
-        // `steps`, so no lap reaches these cells. Stop, should one ever be.
-        (Step::CancelRuns | Step::Redraft | Step::HandBackLease, _) => Progress::Stop,
 
         // LAPS. A raced push is the first place the base can move under a lap
         // that had already replayed — receive-pack's CAS is what noticed, and the
@@ -4141,9 +4140,12 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
         // `Verify`'s VIOLATION stops and its could-not-look laps, which is the
         // split the arm above explains: a refused tree is a decision no rebase
         // clears, and a raced base is one a replay fixes.
+        // STOP-ONLY STEPS ARE NEVER WALKED: `Pipeline::validate` refuses one in
+        // `steps`, so no lap reaches these cells. Stop, should one ever be.
         (Step::Replay, Violation | Internal)
         | (Step::Verify | Step::Ready, Violation)
         | (Step::Push | Step::Lease, Internal)
+        | (Step::CancelRuns | Step::Redraft | Step::HandBackLease, _)
         | (_, Usage) => Progress::Stop,
     }
 }
@@ -8531,16 +8533,21 @@ mod lap_scenario_tests {
         }
     }
 
-    fn ran(steps: u64) -> Option<Counts> {
-        Some(Counts {
+    fn ran(steps: u64) -> Counts {
+        Counts {
             steps,
             ..Counts::default()
-        })
+        }
     }
 
     #[test]
     fn a_clean_verdict_over_its_ceiling_is_refused() {
-        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(1), ran(2));
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(1),
+            Some(ran(2)),
+        );
         assert_eq!(
             held,
             Verified::Refused {
@@ -8611,9 +8618,19 @@ mod lap_scenario_tests {
 
     #[test]
     fn a_clean_verdict_at_its_ceiling_stays_clean() {
-        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(2), ran(2));
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(2),
+            Some(ran(2)),
+        );
         assert_eq!(held, Verified::Clean("h".into()));
-        let under = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(2), ran(1));
+        let under = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(2),
+            Some(ran(1)),
+        );
         assert_eq!(under, Verified::Clean("h".into()));
     }
 
@@ -8623,7 +8640,7 @@ mod lap_scenario_tests {
             sha: "h".into(),
             cause: Refusal::Tree,
         };
-        let held = held_to_ceiling(refused.clone(), Scenario::C, &steps(0), ran(9));
+        let held = held_to_ceiling(refused.clone(), Scenario::C, &steps(0), Some(ran(9)));
         assert_eq!(held, refused);
         let stalled = Verified::Stalled {
             sha: "h".into(),
@@ -8641,7 +8658,7 @@ mod lap_scenario_tests {
             Verified::Clean("h".into()),
             Scenario::B,
             &LapCeiling::default(),
-            ran(1000),
+            Some(ran(1000)),
         );
         assert_eq!(held, Verified::Clean("h".into()));
         for scenario in [Scenario::Cold, Scenario::B2, Scenario::Other] {

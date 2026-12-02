@@ -95,10 +95,6 @@ use crate::hook::EventExt as _;
 use regex::Regex;
 use std::io::Read;
 use std::path::Path;
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a handler IS a program the operator declared in `[[hook.handler]]`, so there is no in-process form of it to prefer — the same standing `action` has (CLOUD-320)"
-)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

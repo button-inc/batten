@@ -418,12 +418,12 @@ fn raw_args(args: &[String], env: impl Fn(&str) -> Option<String>) -> RawArgs {
 /// A follow that failed off the hook path. On the hook path a failed follow is
 /// said on `err` and this build judges the call (CLOUD-2376).
 pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered> {
-    let args: Option<Vec<String>> = argv
+    let words: Option<Vec<String>> = argv
         .iter()
         .skip(1)
         .map(|arg| arg.to_str().map(str::to_owned))
         .collect();
-    let raw = args
+    let raw = words
         .as_deref()
         .map_or_default(|args| raw_args(args, |name| std::env::var(name).ok()));
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
@@ -478,7 +478,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // This binary judges it instead, and says so: a pin that could not be
     // followed must not read like a pin that is current (CLOUD-43, loud and
     // never silent). A verb still reports the error.
-    let followed = match args
+    let followed = match words
         .as_deref()
         .filter(|_| may_follow)
         .map(|args| follow_pin(hook_path, &overrides, args))
@@ -1458,8 +1458,8 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
         .clone()
         .or_else(|| pin.source.as_ref().map(|digest| format!("source {digest}")))
         .unwrap_or_default();
-    let mut argv: Vec<String> = vec![engine.to_string_lossy().into_owned()];
-    argv.extend(args.iter().cloned());
+    let mut command: Vec<String> = vec![engine.to_string_lossy().into_owned()];
+    command.extend(args.iter().cloned());
     // ON THE HOOK VERB THE CHILD IS JUDGED BEFORE IT IS HEARD (CLOUD-2376).
     // Teeing writes as the child writes, so a build that printed a line and
     // then died put that line on the harness's stdout and its own raw code —
@@ -1486,11 +1486,11 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
         // instead, and a crash then leaves the fall-through nothing to judge.
         return Ok(Followed::Pinned(FollowTarget {
             root,
-            argv,
+            argv: command,
             pinned: pin_name,
         }));
     }
-    run_followed(&root, &argv, &pin_name).map(Followed::Answered)
+    run_followed(&root, &command, &pin_name).map(Followed::Answered)
 }
 
 /// Run the pinned engine `argv` names as this invocation, teed, with stdin
@@ -16785,17 +16785,6 @@ fn run_land_verify_gate(
     }
 }
 
-/// The refused gate as `check run red`, with the cause's own advice as its
-/// remedy (CLOUD-2078).
-///
-/// - **Environment**: not this branch's doing, so none of the tree advice
-///   applies; the remedy is the consumer's own words from the row that matched.
-/// - **Speculative tree**: a SUSPICION, never a verdict, and the wording is
-///   load-bearing. It says how to FIND OUT rather than deciding, with both
-///   recoveries. The base ref is the lap's and a hand-driven verify has none,
-///   so it is `Option` rather than a guess that would reach the wrong ref in a
-///   repository whose trunk is spelled differently (non-negotiable rule 1).
-/// - **Tree**: fix the cause the gate log names, then run the lap again.
 /// The ceiling a lap of `scenario` is held to (CLOUD-2982): `None` for a
 /// scenario with no ceiling, or one whose `[lap_ceiling.<scenario>]` is not
 /// declared. An authority that will not load, or no store to read counts
@@ -16822,6 +16811,17 @@ fn lap_ceiling(
     })
 }
 
+/// The refused gate as `check run red`, with the cause's own advice as its
+/// remedy (CLOUD-2078).
+///
+/// - **Environment**: not this branch's doing, so none of the tree advice
+///   applies; the remedy is the consumer's own words from the row that matched.
+/// - **Speculative tree**: a SUSPICION, never a verdict, and the wording is
+///   load-bearing. It says how to FIND OUT rather than deciding, with both
+///   recoveries. The base ref is the lap's and a hand-driven verify has none,
+///   so it is `Option` rather than a guess that would reach the wrong ref in a
+///   repository whose trunk is spelled differently (non-negotiable rule 1).
+/// - **Tree**: fix the cause the gate log names, then run the lap again.
 fn verify_refusal(
     sha: &str,
     cause: &land::Refusal,
