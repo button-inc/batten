@@ -296,7 +296,8 @@ fn processes() -> Option<Vec<Process>> {
     #[cfg(windows)]
     {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-        let mut system = System::new();
+        // A SYSTEM THAT COULD NOT BE OPENED WAS NOT READ: could-not-look, `None`.
+        let mut system = System::new().ok()?;
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
