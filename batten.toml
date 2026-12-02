@@ -19316,6 +19316,7 @@ repair = ["batten", "engine", "install"]
 [[step]]
 id = "lint:clippy"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates",
@@ -19341,6 +19342,7 @@ tools = [["cargo", "clippy", "--version"], ["rustc", "--version"]]
 [[step]]
 id = "lint:clippy:facts"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-facts", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-facts",
@@ -19451,6 +19453,7 @@ tools = [
 [[step]]
 id = "lint:clippy:base"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-base", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-base",
@@ -19557,6 +19560,7 @@ tools = [
 [[step]]
 id = "test:cargo"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "--workspace"]
 # KEEPS `.` (CLOUD-2784): its cases read across the tree (fixtures, policy,
 # rules, tasks), more than half the top-level entries; it narrows when plan
@@ -19623,6 +19627,7 @@ journal = "nextest"
 [[step]]
 id = "test:traced"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "ci_tools::", "land::", "mutate::", "mutate_schema::", "prune_watch::", "receipt_publish::", "step_cover::", "step_graph::", "step_journal::", "step_receipt::"]
 # KEEPS `.` (CLOUD-2784): its traced run is red here (3 of 375 cases), so the
 # lint cannot judge a narrower set, and `this_repositorys_own_census_is_closed`
@@ -19675,6 +19680,7 @@ tools = [
 [[step]]
 id = "test:traced:lib"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--lib", "mutate::trace::tests::"]
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
@@ -19792,6 +19798,7 @@ tools = [
 [[step]]
 id = "dist:lap"
 group = "dist"
+depends_on = ["tree-clean"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
 run = ["env", "CARGO_PROFILE_DIST_LTO=false", "CARGO_PROFILE_DIST_CODEGEN_UNITS=256", "CARGO_PROFILE_DIST_OPT_LEVEL=0", "CARGO_PROFILE_DIST_INCREMENTAL=true", "mise", "run", "dist", "${DIST_HOST}", "--build-tool", "cargo-dist"]
 inputs = ["."]
@@ -19852,6 +19859,7 @@ tools = [
 [[step]]
 id = "enforce-tree"
 group = "batten-check"
+depends_on = ["tree-clean"]
 run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 # KEEPS `.` (CLOUD-2784): every tree rule globs the whole tracked tree.
 inputs = ["."]
@@ -19887,6 +19895,7 @@ tools = [["batten", "step", "config"], ["rustc", "--version"], ["cargo", "--vers
 [[step]]
 id = "perf-gate"
 group = "perf"
+depends_on = ["tree-clean"]
 run = ["batten", "perf", "gate"]
 # `.`, as `policy-test` keeps it (CLOUD-2784), and the trace is why: a traced
 # miss on CLOUD-2840's branch read 940 paths outside the seven entries this row
@@ -19981,6 +19990,7 @@ tools = [
 [[step]]
 id = "cross-check"
 group = "cross"
+depends_on = ["tree-clean"]
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 # `.cargo` and `fuzz/properties.rs` for `lint:clippy`'s reason (CLOUD-2835):
 # with cargo's traces read whole, the lint refused both as undeclared reads.
@@ -20004,6 +20014,7 @@ tools = [
 [[step]]
 id = "cross-check:facts"
 group = "cross"
+depends_on = ["tree-clean"]
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-facts", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-facts",
@@ -20106,6 +20117,7 @@ tools = [
 [[step]]
 id = "lint:clippy:core"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-core",
@@ -20211,6 +20223,7 @@ tools = [
 [[step]]
 id = "cross-check:core"
 group = "cross"
+depends_on = ["tree-clean"]
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-core",
@@ -20312,6 +20325,7 @@ tools = [
 [[step]]
 id = "cross-check:base"
 group = "cross"
+depends_on = ["tree-clean"]
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-base", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-base",
@@ -20416,11 +20430,13 @@ tools = [
 [[step]]
 id = "target-ensure:aarch64-apple-darwin"
 group = "darwin-link"
+depends_on = ["tree-clean"]
 run = ["batten", "doctor", "target", "aarch64-apple-darwin"]
 
 [[step]]
 id = "target-ensure:x86_64-apple-darwin"
 group = "darwin-link"
+depends_on = ["tree-clean"]
 run = ["batten", "doctor", "target", "x86_64-apple-darwin"]
 
 [[step]]
@@ -20608,6 +20624,7 @@ tools = [["zizmor", "--version"]]
 [[step]]
 id = "semver"
 group = "semver"
+depends_on = ["tree-clean"]
 run = ["batten", "semver", "check"]
 # TRACED (CLOUD-2784): the bytes read are `crates/` and the workspace's
 # manifests, locks and ignore files; the rest of the 481 reads the old `.` was
@@ -20648,6 +20665,7 @@ tools = [
 [[step]]
 id = "test-replay"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed
 # from the checkout, reading what they read; it narrows when plan step 6 keys
@@ -20736,6 +20754,7 @@ tools = [["batten", "step", "config"], ["rustc", "--version"]]
 [[step]]
 id = "test:reference-coverage"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "reference_coverage::"]
 # `.cargo`: cargo probes `.cargo/config{,.toml}` on every run (CLOUD-2835).
 # `policy`, `fuzz/properties.rs` and `bench/rust-suites/RESULTS.md`: the `it`
@@ -20764,6 +20783,7 @@ tools = [
 [[step]]
 id = "test:skill-contract"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "skill_contract::"]
 inputs = [
   "crates",
@@ -20797,6 +20817,7 @@ tools = [
 [[step]]
 id = "test:config-schema"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "config_schema::"]
 inputs = [
   "crates",
@@ -20832,6 +20853,7 @@ tools = [
 [[step]]
 id = "hk-drift"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "hk", "drift"]
 # KEEPS `.` (CLOUD-2835): the projection walks the whole tree, as `enforce-tree`
 # does. Once cargo's traces read whole, a held lap's lint counted 753 reads
@@ -20870,7 +20892,11 @@ tools = [
 [[step]]
 id = "mutant-changed"
 group = "mutant"
-run = ["mise", "run", "mutant:changed"]
+depends_on = ["tree-clean"]
+# THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
+# with its task's env, and the row is red if either is. Bare `$NAME` in the
+# script, because `run` expands every `${NAME}` before the shell sees it.
+run = ["sh", "-c", "mise run pkl-package || exit $?; since=$MUTANT_CHANGED_SINCE; [ -n \"$since\" ] || since=origin/main; if [ -z \"$MUTANT_WHOLE_TREE\" ]; then rust_since=$since; else rust_since=$MUTANT_CHANGED_SINCE; fi; env MUTANT_CHANGED_SINCE=\"$since\" MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY MUTANT_OVERLAY_FEATURES=preset-overlay MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library batten mutate sweep; declared=$?; env MUTANT_CHANGED_SINCE=\"$rust_since\" NEXTEST_PROFILE=mutants MUTANT_JOB_DISK_MB=6200 MUTANT_JOB_MEMORY_MB=4000 MUTANT_JUDGE_MEMORY_MB=3500 batten mutate cargo; rust=$?; [ \"$declared\" -eq 0 ] && [ \"$rust\" -eq 0 ]"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
@@ -21132,6 +21158,7 @@ no_fix_reason = "class 3 (a design choice): CLOUD-2996 took this count to zero b
 [[step]]
 id = "mcp-timeout-budget"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "bound guard missing"]
 inputs = [".claude/settings.json", "policy/mcp-timeout-budget.rego"]
 tools = [["batten", "step", "config"]]
@@ -21139,6 +21166,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "hook-profile-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "hook declare other"]
 inputs = ["hk.pkl", ".claude/hooks/git-hook.sh"]
 tools = [["batten", "step", "config"]]
@@ -21154,6 +21182,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "sbom-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "sbom", "--record"]
 inputs = ["Cargo.lock", ".github/workflows"]
 tools = [["batten", "step", "config"]]
@@ -21161,6 +21190,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "cfg-gated-test-pinned"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--staged", "--rule", "test cover missing"]
 inputs = ["*.rs"]
 tools = [["batten", "step", "config"]]
@@ -21168,6 +21198,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "merge-conflict-markers"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "enforce", "--rule", "source carry broken"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
@@ -21175,6 +21206,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "shfmt"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["sh", "-c", "f=$(shfmt -l --apply-ignore \"$@\"); [ -z \"$f\" ] || { echo \"$f\"; exit 1; }", "sh", "${FILES}"]
 inputs = ["*.sh"]
 exclude = ["completions/"]
@@ -21183,6 +21215,7 @@ tools = [["shfmt", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "shellcheck"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["shellcheck", "--severity=style", "--external-sources", "${FILES}"]
 inputs = ["*.sh"]
 exclude = ["completions/"]
@@ -21191,6 +21224,7 @@ tools = [["shellcheck", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "taplo"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["taplo", "lint", "${FILES}"]
 inputs = ["*.toml"]
 exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
@@ -21199,6 +21233,7 @@ tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "taplo-schema"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["taplo", "lint", "${FILES}"]
 inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
 tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
@@ -21206,6 +21241,7 @@ tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "taplo-format"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["taplo", "format", "--check", "--diff", "${FILES}"]
 inputs = ["*.toml"]
 exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
@@ -21214,6 +21250,7 @@ tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "taplo-format-schema"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["taplo", "format", "--check", "--diff", "${FILES}"]
 inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
 tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
@@ -21221,6 +21258,7 @@ tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "pkl-format"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["pkl", "format", "--diff-name-only", "${FILES}"]
 inputs = ["*.pkl", "PklProject"]
 tools = [["pkl", "--version"], ["batten", "step", "untraced"]]
@@ -21228,6 +21266,7 @@ tools = [["pkl", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "prettier"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["prettier", "--check", "${FILES}"]
 inputs = ["*.md", "action.yml"]
 tools = [["prettier", "--version"], ["batten", "step", "untraced"]]
@@ -21235,6 +21274,7 @@ tools = [["prettier", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "actionlint"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["actionlint", "${FILES}"]
 # `.github` whole and `-`: actionlint probes `.github/actionlint.yaml`, a
 # `.github/.github/workflows`, and a literal `-` (the trace, CLOUD-2974).
@@ -21244,6 +21284,7 @@ tools = [["actionlint", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "cargo-fmt"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
 inputs = ["*.rs"]
 # UNTRACED: rustfmt walks every directory above each file for a config, and
@@ -21254,6 +21295,7 @@ tools = [["rustfmt", "--version"], ["batten", "step", "untraced"]]
 [[step]]
 id = "hk-version"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "tool pin other"]
 inputs = ["hk.pkl", "mise.toml"]
 tools = [["batten", "step", "config"]]
@@ -21261,6 +21303,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "no-docs-tree"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "prose place refused"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
@@ -21268,6 +21311,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "no-armed-ripcord"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "path ship refused"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
@@ -21275,6 +21319,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "mutant-census"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "mutate", "census"]
 inputs = ["mise-tasks", "policy", "mise.toml"]
 tools = [["batten", "step", "config"]]
@@ -21282,6 +21327,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "rules-drift"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "rule watch other"]
 inputs = [".claude/rules", ".serena/memories", ".claude/settings.json", "mise-tasks"]
 tools = [["batten", "step", "config"]]
@@ -21289,6 +21335,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "hooks-wiring-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["sh", "-c", "batten doctor hooks && batten check --rule 'hook wire missing'"]
 inputs = ["crates/batten/src/hook.rs", "crates/batten/src/doctor.rs", "crates/batten/src/surface.rs", ".claude/settings.json", "batten.toml", "policy/harness-wiring.rego"]
 tools = [["batten", "step", "config"]]
@@ -21296,6 +21343,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "token-bench-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "bench", "tokens", "--check"]
 inputs = ["bench/tokens", "mise-tasks/token-bench.sh", "mise-tasks/token-bench-check.sh", "crates/batten/src/output.rs", "crates/batten/src/findings.rs", "crates/batten/src/outputs.rs", "crates/batten/src/exec.rs"]
 tools = [["batten", "step", "config"]]
@@ -21303,6 +21351,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "install-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "release", "install"]
 inputs = ["install.sh", "crates/batten/src/dist.rs", "crates/batten/Cargo.toml", "Cargo.toml", ".github/workflows/release-artifacts.yml", ".github/workflows/dist.yml"]
 tools = [["batten", "step", "config"]]
@@ -21310,6 +21359,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "release-tracking-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "release wire other"]
 inputs = [".github/workflows/release-plz.yml", ".github/workflows/linear-release-backfill.yml", "policy/release-tracking.rego"]
 tools = [["batten", "step", "config"]]
@@ -21317,6 +21367,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "lock-complete"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "lock cover partial"]
 inputs = ["mise.lock", "mise.toml", ".github/workflows"]
 tools = [["batten", "step", "config"]]
@@ -21324,6 +21375,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "macos-link-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["sh", "-c", "batten record derive macos-link --input framework=sdk-framework-crate --input vendored=vendored-links-crate --input resolve=aarch64-apple-darwin && batten check --rule 'workspace carry unsafe'"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
 tools = [["batten", "step", "config"]]
@@ -21331,6 +21383,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "ntia-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["sh", "-c", "batten sbom --conformance && batten check --rule 'manifest cover other' && batten receipt record sbom-ntia"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "mise.toml", "batten.toml", "crates/batten/src/sbom.rs", "policy/ntia.rego"]
 tools = [["batten", "step", "config"]]
@@ -21338,6 +21391,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "memories-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "memory point missing"]
 inputs = ["*.md"]
 tools = [["batten", "step", "config"]]
@@ -21345,6 +21399,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "policy-budget"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "policy", "budget"]
 inputs = ["AGENTS.md", ".serena/project.yml", "batten.toml"]
 tools = [["batten", "step", "config"]]
@@ -21352,6 +21407,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "lint:deno"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "exec", "--tee", "--tracked", "*.json", "--tracked", "*.jsonc", "--tracked", "*.yaml", "--tracked", "*.yml", "--except", ".github/workflows/*", "--except", "schema/*.json", "--except", "contracts/*.json", "--except", "crates/batten/tests/fixtures/*", "--except", "fuzz/corpus/*", "--except", "tests/fixtures/*", "--", "deno", "fmt", "--check", "--prose-wrap=preserve"]
 inputs = ["*.json", "*.jsonc", "*.yaml", "*.yml"]
 tools = [["deno", "--version"], ["batten", "step", "config"]]
@@ -21359,6 +21415,7 @@ tools = [["deno", "--version"], ["batten", "step", "config"]]
 [[step]]
 id = "lint:rego"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["env", "MISE_LOCKED_SCOPES=project", "sh", "-c", "batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l && batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l --fail && mise exec -- opa check -s schema/ policy/ crates/batten/src/policy/presets/shell-hygiene/ crates/batten/src/policy/library/"]
 inputs = ["*.rego", "schema"]
 tools = [["opa", "version"], ["batten", "step", "config"]]
@@ -21366,6 +21423,7 @@ tools = [["opa", "version"], ["batten", "step", "config"]]
 [[step]]
 id = "engine-pin:check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "engine", "pin", "--check"]
 inputs = ["crates", "Cargo.toml", "Cargo.lock", "batten.toml"]
 tools = [["batten", "step", "config"]]
@@ -21373,6 +21431,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "engine-pin-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "engine", "gate", "--lane", ".github/workflows/auto-bot-land.yml", "--lane", ".github/workflows/auto-release-land.yml", "--lane", ".github/workflows/fast-forward.yml"]
 inputs = [".github/workflows", "batten.toml", "mise.toml"]
 tools = [["batten", "step", "config"]]
@@ -21380,6 +21439,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "prose-only-check"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "diff ship early"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
@@ -21387,6 +21447,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "test-cover-never"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "test cover never"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
@@ -21394,6 +21455,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "config-lint"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "config", "lint"]
 inputs = ["batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs"]
 tools = [["batten", "step", "config"]]
@@ -21401,6 +21463,7 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "config-lint:base"
 group = "ci"
+depends_on = ["tree-clean"]
 run = ["batten", "config", "lint", "--config-from", "${CONFIG_LINT_BASE}"]
 inputs = ["batten.toml", ".batten/asked.jsonl"]
 tools = [["batten", "step", "config"]]
@@ -21441,4 +21504,5 @@ run = ["batten", "record", "forge", "HEAD", "--fetch", "--answered", "${CI_ANSWE
 [[step]]
 id = "signing-posture-check"
 group = "commit-lint"
+depends_on = ["tree-clean"]
 run = ["sh", "-c", "batten record derive signing-posture && batten check --rule 'commit grade unsafe'"]
