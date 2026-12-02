@@ -883,6 +883,97 @@ pub fn stamp_of(binary: &Path) -> Option<String> {
     (!digest.is_empty()).then(|| digest.to_owned())
 }
 
+/// What `mise outdated --bump --local --json` says about `[tools]`, the held
+/// list already taken out of both sets (CLOUD-2980).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolsReading {
+    /// Tools a newer release exists for, spelled as `[tools]` spells them.
+    pub behind: std::collections::BTreeSet<String>,
+    /// Tools mise could not look up, which it leaves out of the JSON silently.
+    pub unlooked: std::collections::BTreeSet<String>,
+}
+
+/// The stderr phrase mise writes for a tool it could not look up.
+const UNLOOKED: &str = "Error getting latest version for ";
+
+/// `--held`'s names: comma-separated, each trimmed, empty names dropped, so
+/// `''` holds nothing rather than one empty name.
+#[must_use]
+pub fn held_names(held: &str) -> std::collections::BTreeSet<String> {
+    held.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Read mise's stdout object, then its stderr, from one string where stdout
+/// comes first ([`crate::exec::Diagnostics::Keep`]'s order).
+///
+/// Every key of the object is a tool that is behind. A stderr line naming a
+/// failed lookup is a tool nobody looked at: mise exits 0 and drops it from the
+/// JSON, so without this a blocked lookup reads as current. `None` when stdout
+/// is not a JSON object.
+#[must_use]
+pub fn tools_reading(output: &str, held: &str) -> Option<ToolsReading> {
+    let mut values = serde_json::Deserializer::from_str(output).into_iter::<serde_json::Value>();
+    let first = values.next()?.ok()?;
+    let behind_keys = first.as_object()?;
+    let stderr = output.get(values.byte_offset()..).unwrap_or_default();
+    let held = held_names(held);
+    let behind = behind_keys
+        .keys()
+        .filter(|name| !held.contains(name.as_str()))
+        .cloned()
+        .collect();
+    let unlooked = stderr
+        .lines()
+        .filter_map(|line| line.split_once(UNLOOKED).map(|(_, rest)| rest))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(|name| name.trim_end_matches(':').to_owned())
+        .filter(|name| !name.is_empty() && !held.contains(name))
+        .collect();
+    Some(ToolsReading { behind, unlooked })
+}
+
+impl ToolsReading {
+    /// The one pointer line: counts, and the names when there are any — never
+    /// a version or the payload (house-style §6).
+    #[must_use]
+    pub fn line(&self) -> String {
+        let field = |key: &str, names: &std::collections::BTreeSet<String>| {
+            if names.is_empty() {
+                format!("{key}=0")
+            } else {
+                let joined = names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{key}={} {joined}", names.len())
+            }
+        };
+        format!(
+            "{} {}",
+            field("behind", &self.behind),
+            field("unlooked", &self.unlooked)
+        )
+    }
+
+    /// Behind outranks unlooked: a tool known to be behind is a verdict, and a
+    /// lookup that failed is only a could-not-look.
+    #[must_use]
+    pub fn code(&self) -> crate::ExitCode {
+        if !self.behind.is_empty() {
+            crate::ExitCode::Violation
+        } else if !self.unlooked.is_empty() {
+            crate::ExitCode::Internal
+        } else {
+            crate::ExitCode::Success
+        }
+    }
+}
+
 /// The pin, when one is declared and this engine does not satisfy it.
 ///
 /// [`check`]'s question without its refusal, for the caller that would rather

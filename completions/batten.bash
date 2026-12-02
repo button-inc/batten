@@ -550,6 +550,9 @@ _batten() {
             batten__subcmd__engine,stamp)
                 cmd="batten__subcmd__engine__subcmd__stamp"
                 ;;
+            batten__subcmd__engine,tools-outdated)
+                cmd="batten__subcmd__engine__subcmd__tools__subcmd__outdated"
+                ;;
             batten__subcmd__engine,update)
                 cmd="batten__subcmd__engine__subcmd__update"
                 ;;
@@ -576,6 +579,9 @@ _batten() {
                 ;;
             batten__subcmd__engine__subcmd__help,stamp)
                 cmd="batten__subcmd__engine__subcmd__help__subcmd__stamp"
+                ;;
+            batten__subcmd__engine__subcmd__help,tools-outdated)
+                cmd="batten__subcmd__engine__subcmd__help__subcmd__tools__subcmd__outdated"
                 ;;
             batten__subcmd__engine__subcmd__help,update)
                 cmd="batten__subcmd__engine__subcmd__help__subcmd__update"
@@ -957,6 +963,9 @@ _batten() {
                 ;;
             batten__subcmd__help__subcmd__engine,stamp)
                 cmd="batten__subcmd__help__subcmd__engine__subcmd__stamp"
+                ;;
+            batten__subcmd__help__subcmd__engine,tools-outdated)
+                cmd="batten__subcmd__help__subcmd__engine__subcmd__tools__subcmd__outdated"
                 ;;
             batten__subcmd__help__subcmd__engine,update)
                 cmd="batten__subcmd__help__subcmd__engine__subcmd__update"
@@ -5480,7 +5489,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help digest stamp update pin install path outdated gate help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help digest stamp update pin install path outdated tools-outdated gate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5574,7 +5583,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine__subcmd__help)
-            opts="digest stamp update pin install path outdated gate help"
+            opts="digest stamp update pin install path outdated tools-outdated gate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5686,6 +5695,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine__subcmd__help__subcmd__stamp)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__engine__subcmd__help__subcmd__tools__subcmd__outdated)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -5852,6 +5875,40 @@ _batten() {
                 return 0
             fi
             case "${prev}" in
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__engine__subcmd__tools__subcmd__outdated)
+            opts="-q -v -y -h --held --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --held)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --strictness)
                     COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
                     return 0
@@ -7274,7 +7331,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__engine)
-            opts="digest stamp update pin install path outdated gate"
+            opts="digest stamp update pin install path outdated tools-outdated gate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7372,6 +7429,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__engine__subcmd__stamp)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__engine__subcmd__tools__subcmd__outdated)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

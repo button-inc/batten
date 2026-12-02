@@ -10022,6 +10022,36 @@ trace\:"Add everything"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(tools-outdated)
+_arguments "${_arguments_options[@]}" : \
+'--held=[Comma-separated \`\[tools\]\` names held back on purpose, left out of both counts]:held:_default' \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (gate)
 _arguments "${_arguments_options[@]}" : \
 '*--lane=[A workflow that runs the released binary; every verb its command lines invoke must exist in the pinned release (repeatable)]:lane:_default' \
@@ -10090,6 +10120,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (outdated)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(tools-outdated)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -12003,6 +12037,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(tools-outdated)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (gate)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -12947,6 +12985,7 @@ _batten__subcmd__engine_commands() {
 'install:Install the engine the batten.toml pin names, from its release or from this tree' \
 'path:Print the release pin'\''s cached binary, fetching and verifying it on a miss' \
 'outdated:Compare the config'\''s release pin with the latest published release' \
+'tools-outdated:Compare \`\[tools\]\` with each tool'\''s latest release, through \`mise outdated\`' \
 'gate:Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -12972,6 +13011,7 @@ _batten__subcmd__engine__subcmd__help_commands() {
 'install:Install the engine the batten.toml pin names, from its release or from this tree' \
 'path:Print the release pin'\''s cached binary, fetching and verifying it on a miss' \
 'outdated:Compare the config'\''s release pin with the latest published release' \
+'tools-outdated:Compare \`\[tools\]\` with each tool'\''s latest release, through \`mise outdated\`' \
 'gate:Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -13017,6 +13057,11 @@ _batten__subcmd__engine__subcmd__help__subcmd__stamp_commands() {
     local commands; commands=()
     _describe -t commands 'batten engine help stamp commands' commands "$@"
 }
+(( $+functions[_batten__subcmd__engine__subcmd__help__subcmd__tools-outdated_commands] )) ||
+_batten__subcmd__engine__subcmd__help__subcmd__tools-outdated_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten engine help tools-outdated commands' commands "$@"
+}
 (( $+functions[_batten__subcmd__engine__subcmd__help__subcmd__update_commands] )) ||
 _batten__subcmd__engine__subcmd__help__subcmd__update_commands() {
     local commands; commands=()
@@ -13046,6 +13091,11 @@ _batten__subcmd__engine__subcmd__pin_commands() {
 _batten__subcmd__engine__subcmd__stamp_commands() {
     local commands; commands=()
     _describe -t commands 'batten engine stamp commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__engine__subcmd__tools-outdated_commands] )) ||
+_batten__subcmd__engine__subcmd__tools-outdated_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten engine tools-outdated commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__engine__subcmd__update_commands] )) ||
 _batten__subcmd__engine__subcmd__update_commands() {
@@ -13610,6 +13660,7 @@ _batten__subcmd__help__subcmd__engine_commands() {
 'install:Install the engine the batten.toml pin names, from its release or from this tree' \
 'path:Print the release pin'\''s cached binary, fetching and verifying it on a miss' \
 'outdated:Compare the config'\''s release pin with the latest published release' \
+'tools-outdated:Compare \`\[tools\]\` with each tool'\''s latest release, through \`mise outdated\`' \
 'gate:Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call' \
     )
     _describe -t commands 'batten help engine commands' commands "$@"
@@ -13648,6 +13699,11 @@ _batten__subcmd__help__subcmd__engine__subcmd__pin_commands() {
 _batten__subcmd__help__subcmd__engine__subcmd__stamp_commands() {
     local commands; commands=()
     _describe -t commands 'batten help engine stamp commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__engine__subcmd__tools-outdated_commands] )) ||
+_batten__subcmd__help__subcmd__engine__subcmd__tools-outdated_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help engine tools-outdated commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__engine__subcmd__update_commands] )) ||
 _batten__subcmd__help__subcmd__engine__subcmd__update_commands() {

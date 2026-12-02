@@ -2738,6 +2738,7 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
             max_releases,
             max_days,
         } => return run_outdated(notice, record, max_releases, max_days, out),
+        cli::EngineCommand::ToolsOutdated { held } => return engine_tools_outdated(&held, out),
         _ => {}
     }
     let root = git::worktree_root(Path::new("."))?;
@@ -2776,8 +2777,30 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
             max_releases,
             max_days,
         } => return run_outdated(notice, record, max_releases, max_days, out),
+        cli::EngineCommand::ToolsOutdated { held } => return engine_tools_outdated(&held, out),
     }
     Ok(ExitCode::Success)
+}
+
+/// `engine tools-outdated` (CLOUD-2980): `mise outdated --bump --local --json`
+/// through the placed spawn boundary, read by [`engine::tools_reading`].
+///
+/// Exit 3 when mise will not spawn, exits non-zero, or prints stdout that is not
+/// a JSON object — each a could-not-look, never a pass.
+fn engine_tools_outdated(held: &str, out: &mut dyn Write) -> Result<ExitCode> {
+    let argv: Vec<String> = ["mise", "outdated", "--bump", "--local", "--json"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let answered = exec::piped_argv(Path::new("."), &argv, "", exec::Diagnostics::Keep, &[]);
+    let Some(reading) = answered
+        .filter(|(code, _)| *code == 0)
+        .and_then(|(_, output)| engine::tools_reading(&output, held))
+    else {
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{}", reading.line())?;
+    Ok(reading.code())
 }
 
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and

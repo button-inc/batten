@@ -856,6 +856,12 @@ no_proxy = "{% set ours = get_env(name='GITHUB_PERSONAL_ACCESS_TOKEN', default=g
 # by walking up, which is not the engine being tested (CLOUD-843).
 [vars]
 batten = "{{ get_env(name='BATTEN_BIN', default='cargo run --quiet -p batten --') }}"
+# The `[tools]` pins `tools-current` excuses from "at latest" (CLOUD-2980), one
+# line each: name, held version, reason, the row that lifts it.
+# hk: held at 1.56.1; 2.0.0 breaks hk.pkl, hk.rs's plan parser and the hk contracts; CLOUD-3009.
+# http:samply: held at 0.13.1; the `http:` backend has no version list, so mise can never report a latest; CLOUD-2980.
+# http:sccache: held at 0.20.1; the `http:` backend has no version list, so mise can never report a latest; CLOUD-2980.
+tools_held = "hk,http:samply,http:sccache"
 # THE DIST LEG THIS HOST BUILDS (CLOUD-2789): `dist.yml`'s matrix names each
 # triple, and `verify` builds the one whose host it runs on, so a contributor's
 # Linux or macOS machine runs a leg CI runs. Not Windows, where `verify` runs no
@@ -3793,6 +3799,14 @@ description = "Currency only: is any pinned action the subject of a published ad
 # bad". Never added to `verify`; `ci-local-parity` would (correctly) then demand
 # CI run it too, which is exactly the coupling this split removes.
 run = "zizmor --min-severity high .github/ action.yml"
+
+[tasks.tools-current]
+description = "Currency: is every [tools] pin at its latest release or on vars.tools_held? Scheduled in lock-currency.yml, never on the landing path"
+# A one-line task over an engine verb that reads `mise outdated --bump --local
+# --json` and sets the exit, `lock-complete`'s shape (CLOUD-2980): mise exits 0
+# when a lookup fails and drops that tool from the JSON, so the verb reads
+# stderr too, and a pin it could not look up exits 3, never reads current.
+run = "{{vars.batten}} engine tools-outdated --held '{{vars.tools_held}}'"
 
 [tasks.lock-check]
 description = "Currency only: would regenerating mise.lock change it? Runs on a schedule, never on the landing path — it fetches and it writes"
