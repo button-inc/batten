@@ -393,3 +393,50 @@ fn the_lock_is_a_directory_rather_than_a_flock_file() {
 // WITHDRAWN — one case the port cannot express, and it is the environment's.
 //
 // withdrawn: "THE PROPERTY: a killed holder does not block the next run indefinitely" crates/batten/tests/it/singleton.rs the shell drove this by SIGKILLing a real holder it had spawned. `clippy::disallowed_types` makes this crate's spawn an inventory row, and a test that spawns a process only to kill it buys nothing the reclaim case above does not already prove over an unassignable pid — which is a genuine "no such process" rather than a race. The property is the reclaim case's; what is withdrawn is the spawn-and-kill route to it
+
+/// **A LAP KILLED WAITING ON THE SINGLETON LEAVES THE HOLDER UNTOUCHED**
+/// (CLOUD-2970 part 9). A waiter killed with `SIGKILL` at whatever instant —
+/// before its first sighting, between two, or after its refusal — must leave
+/// the live holder's lock as it found it, and the next waiter must still be
+/// refused by it.
+///
+/// Fails by: a waiter that writes its own pid before the second sighting, so
+/// a kill between the two leaves the lock naming a dead waiter.
+#[test]
+fn a_lap_killed_waiting_on_the_singleton_leaves_the_holder_untouched() {
+    let repo = lock_repo("singleton-killed-waiter");
+    let live = std::process::id().to_string();
+    singleton(&repo, &["acquire", "land", &live]);
+
+    let mut waiter = batten();
+    let mut waiting = waiter
+        .args([
+            "singleton",
+            "acquire",
+            "land",
+            "4242",
+            "--recheck-ms",
+            "60000",
+        ])
+        .current_dir(&repo)
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the waiter");
+    waiting.kill().expect("SIGKILL the waiter");
+    let _ = waiting.wait();
+
+    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    assert_eq!(
+        held.trim(),
+        live,
+        "the killed waiter touched the holder's lock"
+    );
+    let next = singleton(&repo, &["acquire", "land", "4343", "--recheck-ms", "1"]);
+    assert_eq!(
+        next.status.code(),
+        Some(2),
+        "the holder still refuses the next waiter"
+    );
+}

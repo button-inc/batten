@@ -688,6 +688,80 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
     fired(&(out.status.code(), String::new(), both), 1);
 }
 
+/// **A DECIDE KILLED WAITING ON ITS LOCK LEAVES THE LOCK TO ITS HOLDER**
+/// (CLOUD-2970 part 9). Killed while parked on a held lock, the decide must
+/// neither take it nor break it; once the holder lets go, the next decide
+/// resumes from its entry and fires.
+///
+/// Fails by: a kill that frees or steals the holder's lock, or a killed wait
+/// leaving state that stops the next decide.
+#[test]
+fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
+    let turns = Turns::new("killed-decide").prompt().say(CITED);
+    turns.write();
+    let path = turns.repo.join(".git/batten-record-decide.lock");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .expect("the decide lock")
+    };
+    let lock = open();
+    lock.try_lock().expect("hold it; free in a fresh fixture");
+    let mut child = common::batten()
+        .args(committed_argv())
+        .current_dir(&turns.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the decide");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(turns.transcript().display().to_string().as_bytes())
+        .expect("hand it the transcript");
+    let mut said = BufReader::new(child.stderr.take().expect("stderr")).lines();
+    let waited = said
+        .by_ref()
+        .map_while(Result::ok)
+        .any(|line| line.contains("waiting on a concurrent decide"));
+    assert!(waited, "the decide never parked on the held lock");
+    child.kill().expect("SIGKILL the parked decide");
+    let _ = child.wait();
+    assert!(
+        open().try_lock().is_err(),
+        "the holder still holds the lock after the waiter's kill"
+    );
+    drop(lock);
+    let mut again = common::batten()
+        .args(committed_argv())
+        .current_dir(&turns.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the next decide");
+    again
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(turns.transcript().display().to_string().as_bytes())
+        .expect("hand it the transcript");
+    let out = again.streamed_wait().expect("the next decide finishes");
+    fired(
+        &(
+            out.status.code(),
+            String::new(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ),
+        1,
+    );
+}
+
 /// The declared door the engine's end-of-turn ladder runs.
 #[test]
 fn the_stop_handler_row_runs_this_task() {
