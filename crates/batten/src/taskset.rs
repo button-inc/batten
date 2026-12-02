@@ -128,7 +128,7 @@ struct Record {
 
 /// Where the record lives for `root`'s checkout.
 fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::store_root::store_git_dir(root)
+    crate::git::store_git_dir(root)
         .ok()
         .map(|dir| dir.join(crate::pinned::STORE).join(RECORD))
 }

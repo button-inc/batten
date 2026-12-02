@@ -331,7 +331,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
 
 /// Where the record lives for `root`'s checkout.
 fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::store_root::store_git_dir(root)
+    crate::git::store_git_dir(root)
         .ok()
         .map(|dir| dir.join(STORE).join(RECORD))
 }

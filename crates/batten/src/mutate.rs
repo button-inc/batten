@@ -4710,7 +4710,7 @@ const CAUGHT_RECORD: &str = "rows.tsv";
 /// again. The state directory is what the schema's own verdict journal already
 /// uses. Falls back to the build root only where no state directory resolves.
 fn record_dir(root: &Path) -> PathBuf {
-    crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+    crate::state::repo_state_dir(&crate::git::state_checkout(root))
         .map_or_else(|_| target_dir(root), |state| state.join("mutate"))
 }
 

@@ -13085,7 +13085,7 @@ pub struct Swept {
 /// The repository state directory cannot be resolved.
 fn mirror_state(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
     Ok(
-        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?
+        crate::state::repo_state_dir(&crate::git::state_checkout(root))?
             .join("mutate")
             .join("schema"),
     )

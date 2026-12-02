@@ -2321,7 +2321,7 @@ pub fn adjudicate(asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> 
             Some((0, format!("{next}\n")))
         }
         Asked::Status => {
-            let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+            let Ok(git_dir) = crate::git::store_git_dir(root) else {
                 return unknown;
             };
             let Ok(holder) = Local::under(&git_dir).holder() else {
@@ -4171,7 +4171,7 @@ pub fn carries(repo: &str, trunk: &str, head: &str, paths: &[String]) -> Carries
 ///
 /// The repository cannot be read, or no holder id can be minted.
 pub fn identity(root: &Path) -> std::result::Result<(Local, String), String> {
-    let git_dir = crate::store_root::store_git_dir(root)
+    let git_dir = crate::git::store_git_dir(root)
         .map_err(|err| format!("cannot read this repository: {err}"))?;
     let local = Local::under(&git_dir);
     let holder = local

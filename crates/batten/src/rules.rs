@@ -2362,7 +2362,7 @@ fn run(
     // the branch — for a question no rule in the set had asked. A run whose rules
     // declare no sink now does exactly what it did before this row landed.
     let produced = if !tree_half && crate::sink::any_declared(declared_sinks(rules)) {
-        match crate::store_root::store_git_dir(root) {
+        match crate::git::store_git_dir(root) {
             Err(_) => BTreeMap::new(),
             Ok(git_dir) => {
                 // The branch is a second read, so it is resolved only when a sink is
@@ -4962,7 +4962,7 @@ fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<
     // sha. The anti-forgery property is unchanged: a record written against a
     // different commit lives under a different filename and does not answer.
     let resolved = crate::git::ref_facts(root, &declared).unwrap_or_default();
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let mut found = BTreeMap::new();
     for token in &declared {
         let sha = resolved.get(token).unwrap_or(token);
@@ -5045,7 +5045,7 @@ fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<S
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     Some(crate::tools::verdicts(&git_dir, root, &declared))
 }
 
@@ -5079,7 +5079,7 @@ fn minted_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     // `0` where nobody supplied an instant: every reading then looks ancient and
     // the bound refuses rather than admits, which is the fail-closed direction
     // for a fact whose job is to stop a stale answer being trusted.

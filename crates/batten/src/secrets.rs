@@ -146,7 +146,7 @@ const KEY_BYTES: usize = 32;
 /// out-of-tree state directory.
 pub fn key_path(repo_root: &Path) -> Result<PathBuf> {
     Ok(
-        crate::state::repo_state_dir(&crate::store_root::state_checkout(repo_root))?
+        crate::state::repo_state_dir(&crate::git::state_checkout(repo_root))?
             .join(KEY_DIR)
             .join(KEY_FILE),
     )

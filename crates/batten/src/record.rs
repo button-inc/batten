@@ -278,7 +278,7 @@ pub(crate) fn store_tool(id: &str, text: &str, overrides: &Overrides) -> Result<
     };
 
     let key = tools::record_key(&row, &tools::digest(&bytes));
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&tools::record_path(&git_dir, &key), validated(text)?)
 }
 
@@ -328,7 +328,7 @@ pub fn run_validate(id: &str, overrides: &Overrides, err: &mut dyn Write) -> Res
         )));
     };
     let key = tools::record_key(&row, &tools::digest(&bytes));
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);
     let asked = tools::digest(row.run.join("\0").as_bytes());
@@ -520,7 +520,7 @@ pub fn run_forge(
         )));
     };
 
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&forge::record_path(&git_dir, &sha), validated(&text)?)?;
     Ok(ExitCode::Success)
 }
@@ -657,7 +657,7 @@ fn run_forge_fetch(reference: &str, fetch: &Fetch, err: &mut dyn Write) -> Resul
     if let Some(note) = dropped_note(dropped) {
         writeln!(err, "{note}")?;
     }
-    let git_dir = crate::store_root::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(root)?;
     store(&forge::record_path(&git_dir, &sha), &body)?;
     Ok(ExitCode::Success)
 }
@@ -884,7 +884,7 @@ pub fn run_closes(overrides: &Overrides) -> Result<ExitCode> {
     };
 
     let root = Path::new(".");
-    let git_dir = crate::store_root::store_git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record closes: not a git repository, so there is nothing to key on".to_owned(),
         )
@@ -952,7 +952,7 @@ pub fn run_plan(replace: bool, out: &mut dyn Write) -> Result<ExitCode> {
     plan_validated(&raw)?;
 
     let root = Path::new(".");
-    let git_dir = crate::store_root::store_git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record plan: not a git repository, so there is nothing to key on".to_owned(),
         )
@@ -1508,7 +1508,7 @@ pub fn decide_record(family: &str, inputs: &[String], overrides: &Overrides) -> 
     // OUTSIDE A CHECKOUT THERE IS NO STORE TO DECIDE OVER, and a `stop` handler
     // runs wherever the session stands: could-not-look, which the handler door
     // reads as a pass, never a usage error said on every turn.
-    if crate::store_root::store_git_dir(Path::new(".")).is_err() {
+    if crate::git::store_git_dir(Path::new(".")).is_err() {
         return Ok(Decision::Abstained(
             "not a git repository, so no record store",
         ));
@@ -1615,7 +1615,7 @@ fn turn_reading(
     let crate::turn::Reading::Read(turn) = crate::turn::read(&body, &vocabulary) else {
         return Ok(None);
     };
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let rendered = crate::turn::render(&turn, &|row: &str| {
         crate::turn::column(git_dir.as_deref(), &receipt, field, row)
     });
@@ -1939,7 +1939,7 @@ fn macos_link_reading(
 /// no branch to key on; an internal error when the store cannot be written.
 fn store_derived(family: &str, derived: &str) -> Result<()> {
     let root = Path::new(".");
-    let git_dir = crate::store_root::store_git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record derive: not a git repository, so there is nothing to key on".to_owned(),
         )
@@ -2029,7 +2029,7 @@ pub fn run_named(family: &str) -> Result<ExitCode> {
 /// resolves to no commit, so there is nothing to key on.
 fn named_path(verb: &str, family: &str) -> Result<PathBuf> {
     let root = Path::new(".");
-    let git_dir = crate::store_root::store_git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(format!(
             "{verb}: not a git repository, so there is nothing to key on"
         ))
@@ -2162,7 +2162,7 @@ pub(crate) fn hold_decide(
 ) -> Result<Option<batten_facts::lock_wait::Held>> {
     use batten_facts::lock_wait::{Mode, Taken};
 
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return Ok(None);
     };
     let path = git_dir.join(DECIDE_LOCK);
@@ -2343,7 +2343,7 @@ pub(crate) fn keyed_group_remove(
 pub fn run_keyed(family: &str, key: &str) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let value = verdict_lines()?;
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&keyed_path(&git_dir, &family, key), &value)?;
     Ok(ExitCode::Success)
 }
@@ -2379,7 +2379,7 @@ pub fn run_journal(family: &str) -> Result<ExitCode> {
             "a record is one line; a multi-line append would fold back as several records",
         )));
     }
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let store_dir = journal_store(&git_dir, &family);
     let shard = crate::journal::shard_id(Path::new("."));
     crate::journal::append_line(&store_dir, &shard, record)?;
@@ -2400,7 +2400,7 @@ pub fn run_journal(family: &str) -> Result<ExitCode> {
 /// internal error when the git directory cannot be resolved.
 pub fn run_keyed_show(family: &str, key: &str, out: &mut dyn std::io::Write) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     match crate::fsio::read_to_string(keyed_path(&git_dir, &family, key)) {
         Ok(value) => {
             writeln!(out, "hit")?;
@@ -2422,7 +2422,7 @@ pub fn run_keyed_show(family: &str, key: &str, out: &mut dyn std::io::Write) -> 
 /// error when the git directory cannot be resolved.
 pub fn run_journal_show(family: &str, out: &mut dyn std::io::Write) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = crate::store_root::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let store_dir = journal_store(&git_dir, &family);
     match crate::journal::fold_lines(&store_dir) {
         crate::journal::Fold::Nothing => writeln!(out, "nothing")?,

@@ -1492,8 +1492,16 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
             String::from("-c"),
             String::from("exit 1"),
         ];
-        let verified =
-            land::verify(at, "work", &red, &[], &[], &batten::exec::Boundary::Group, None).expect("gate");
+        let verified = land::verify(
+            at,
+            "work",
+            &red,
+            &[],
+            &[],
+            &batten::exec::Boundary::Group,
+            None,
+        )
+        .expect("gate");
         assert!(
             matches!(verified, land::Verified::Refused { .. }),
             "{verified:?}"
@@ -1536,8 +1544,16 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
             out.display()
         ),
     ];
-    let verified =
-        land::verify(&at, "work", &gate, &[], &[], &batten::exec::Boundary::Group, None).expect("gate");
+    let verified = land::verify(
+        &at,
+        "work",
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
     assert!(matches!(verified, land::Verified::Clean(_)), "{verified:?}");
     let saw = std::fs::read_to_string(&out).expect("the gate wrote what it saw");
     let lines: Vec<&str> = saw.lines().collect();
@@ -1574,8 +1590,16 @@ fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
             checkout = dir.display()
         ),
     ];
-    let verified =
-        land::verify(&at, "work", &gate, &[], &[], &batten::exec::Boundary::Group, None).expect("gate");
+    let verified = land::verify(
+        &at,
+        "work",
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
     assert!(
         matches!(verified, land::Verified::Clean(ref sha) if *sha == tip),
         "{verified:?}"
@@ -1608,9 +1632,18 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     let green = vec![String::from("true")];
-    land::verify(&at, "work", &green, &[], &[], &batten::exec::Boundary::Group, None).expect("gate");
+    land::verify(
+        &at,
+        "work",
+        &green,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
     assert_eq!(
-        batten::store_root::store_git_dir(&at).expect("resolve"),
+        batten::git::store_git_dir(&at).expect("resolve"),
         batten::git::git_dir(&dir).expect("git dir")
     );
     drop(abandon);
