@@ -522,8 +522,9 @@ fn the_committed_workflows_and_manifest_agree() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the committed install lists and manifest disagree: {}",
-        stdout(&output)
+        "the committed install lists and manifest disagree: {}{}",
+        stdout(&output),
+        common::stderr(&output)
     );
 }
 
@@ -537,7 +538,7 @@ fn the_committed_workflows_and_manifest_agree() {
 /// where an under-required one is what CI discovers. So: any test-runner run,
 /// filtered or not (`cargo [flags] test|t|nextest run|llvm-cov` other than
 /// `llvm-cov report`, not `--no-run`); `hk check|run` outside the `!slow`
-/// profile (hk's `test` step is `mise run test:cargo`); `mutate sweep`; whatever
+/// profile (hk's `test` step is the `test:cargo` row); `mutate sweep`; whatever
 /// a script in the tree runs; and text the parse cannot read.
 fn suite_facts(run: &str) -> (bool, Vec<String>) {
     // A text that is only comments parses to nothing, which is not unreadable.
@@ -1379,14 +1380,7 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
     let suite = suite_tasks(&manifest);
-    for task in [
-        "ci",
-        "test:musl",
-        "coverage",
-        "hooks",
-        "mutant",
-        "verify:test-replay",
-    ] {
+    for task in ["ci", "test:musl", "coverage", "hooks", "mutant"] {
         assert!(suite.contains(task), "{task} runs the suite: {suite:?}");
     }
     // hk's own test step is what makes `hk check --all` a suite run.
@@ -1396,7 +1390,8 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise run ci",
         "mise run -q ci",
         "mise run test:musl",
-        "mise run test:cargo --",
+        "mise run batten -- step run test:cargo",
+        "mise run batten -- step graph run ci=3 cross=2",
         "mise run batten -- ci step --summary x -- mise run coverage",
         "mise exec -- cargo nextest run --workspace",
         "mise exec -- cargo test --workspace",
@@ -1424,7 +1419,7 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise -C crates run ci",
         "cargo --manifest-path Cargo.toml test",
         "cargo --config net.retry=5 nextest run",
-        "{% if usage.f %}cargo fuzz run x{% else %}mise run test:cargo{% endif %}",
+        "{% if usage.f %}cargo fuzz run x{% else %}mise run ci{% endif %}",
         "{{vars.batten}} mutate sweep",
         "mise run ${{ matrix.task }}",
         "cargo run --quiet --package=batten -- mutate sweep",
