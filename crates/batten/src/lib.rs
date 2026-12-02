@@ -21928,6 +21928,7 @@ struct CallFacts {
     unread_history: facts::Look<Vec<String>>,
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
+    dispatch_row: facts::Look<serde_json::Value>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
     red_head: facts::Look<serde_json::Value>,
     commit_subject: facts::Look<String>,
@@ -21959,6 +21960,7 @@ fn call_facts(
         unread_history: unread_history(envelope),
         dispatch: dispatch_facts(envelope),
         owner_quote: owner_quote_facts(envelope),
+        dispatch_row: dispatch_row_for(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
@@ -22589,6 +22591,7 @@ fn dispatch_envelope(
         extracted: &extracted,
         dispatch: &call.dispatch,
         owner_quote: &call.owner_quote,
+        dispatch_row: &call.dispatch_row,
         red_head: &call.red_head,
         pathspec_status: &call.pathspec_status,
         shell_introduced: &call.shell_introduced,
@@ -26939,6 +26942,75 @@ fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
     facts::Look::Is((found.len(), asked::unfound(&found, &ledger).len()))
 }
 
+/// The row a dispatch hands its builder, and whether that row may be built
+/// (CLOUD-2965).
+///
+/// `IsNot` for any call that is not a pre-tool session-management method or
+/// whose message carries no `row:` line, so only a dispatch naming its row is
+/// judged. Otherwise `{"key", "state"}`, the state read from two receipts this
+/// session's store already holds:
+///
+/// * `unread` — no `issue-read.<KEY>` (also any key that is not a safe receipt
+///   subject, such as a UUID, which can have no receipt);
+/// * `unready` — its field 6, the compiled Ready verdict, is not `ready`;
+/// * `ungroomed` — no `groom.<KEY>`;
+/// * `stale` — the groom's field 2 is not the read's field 4 (the description
+///   digest), or either is `-`;
+/// * `ready`.
+///
+/// No age is asked: the digest comparison catches every edit to the body, and
+/// a state-only edit such as the promotion itself changes nothing judged.
+fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+    if envelope.event != crate::config_model::Event::PreTool {
+        return facts::Look::IsNot;
+    }
+    let Some(key) =
+        dispatch::prompt_of(&envelope.raw_tool, &envelope.input).and_then(brief::row_of)
+    else {
+        return facts::Look::IsNot;
+    };
+    let state = git::git_dir(hook_authority_root()).map_or("unread", |git_dir| {
+        dispatch_row_state(&git_dir.join("batten-receipts"), key)
+    });
+    facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
+}
+
+/// One receipt's last non-empty line, split into its fields.
+fn receipt_fields(path: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    Some(line.split_whitespace().map(str::to_owned).collect())
+}
+
+/// The [`dispatch_row_for`] state token for `key` against the receipt `store`.
+fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
+    // A SAFE SUBJECT ONLY: a tracker key's shape, so no message byte can name a
+    // path outside the store.
+    let (prefix, number) = key.split_once('-').unwrap_or(("", ""));
+    let safe = prefix.starts_with(|c: char| c.is_ascii_uppercase())
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit());
+    if !safe {
+        return "unread";
+    }
+    let Some(read) = receipt_fields(&store.join(format!("issue-read.{key}"))) else {
+        return "unread";
+    };
+    if read.get(5).map(String::as_str) != Some("ready") {
+        return "unready";
+    }
+    let Some(groom) = receipt_fields(&store.join(format!("groom.{key}"))) else {
+        return "ungroomed";
+    };
+    match (groom.get(1), read.get(3)) {
+        (Some(groomed), Some(digest)) if groomed == digest && digest != "-" => "ready",
+        _ => "stale",
+    }
+}
+
 /// Everything the post-tool event records, in the order it must happen.
 ///
 /// Extracted from [`run_hook`] because the workspace's function-length lint asked
@@ -28898,7 +28970,18 @@ fn mint_receipts(
         // `{authority:…}` piece reads the workspace version from it, and reading
         // that from wherever the agent happens to be standing is the same defect
         // this function's own header records for every other git question here.
-        let Some(record) = crate::mint::render(mint, result, now, &resolve, grammar, root) else {
+        // `{field:<mint>:<n>}` reads THIS SUBJECT's receipt from the same store
+        // this row is about to write into: the last line, field `n`, 1-based.
+        let resolve_field = |source: &str, index: usize| -> Option<String> {
+            let text = std::fs::read_to_string(store.join(format!("{source}.{suffix}"))).ok()?;
+            let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+            line.split_whitespace()
+                .nth(index.checked_sub(1)?)
+                .map(str::to_owned)
+        };
+        let Some(record) =
+            crate::mint::render(mint, result, now, &resolve, &resolve_field, grammar, root)
+        else {
             continue;
         };
         let filename = format!("{}.{suffix}", mint.name);

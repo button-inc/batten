@@ -424,6 +424,10 @@ the gate is right to refuse.
 `input.facts["dispatch-cleared"]` is a boolean for a session-management call
 whose prompt carries both dispatch receipts (CLOUD-1978), `null` when the
 receipt store could not be located.
+`input.facts["dispatch-row"]` is `{key, state}` for a session-management call
+whose message names its row on a `row:` line — `state` one of `unread`,
+`unready`, `ungroomed`, `stale` or `ready`, read from the `issue-read` and
+`groom` receipts — and `null` for any other call (CLOUD-2965).
 `input.facts["red-head"]` is the current branch's red-head record a red landing
 stop wrote — each failed run with whether its log was read, and each check still
 running — or `null` when the branch has none (CLOUD-2270).

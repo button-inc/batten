@@ -1631,3 +1631,184 @@ fn a_plan_mode_substitute_on_a_repo_path_is_routed_not_plan_refused() {
         assert!(!reason.contains("plan write refused"), "{line}: {reason}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A DISPATCH NAMING ITS ROW IS REFUSED UNLESS THE ROW IS READY AND GROOMED
+// OVER THE DESCRIPTION LAST READ (CLOUD-2965).
+// ---------------------------------------------------------------------------
+
+/// The `groom` mint, bound to the description digest, and the row enabling
+/// `claude-code-dispatch-ready`, as they will be committed once the pin
+/// carries `{field:…}`: the pinned engine refuses a piece it predates.
+const DISPATCH_READY_ROWS: &str = r#"
+[[mint]]
+name = "groom"
+tool = "Skill"
+selects_at = "skill"
+selects = "groom"
+key = "named"
+key_from_input = "args"
+key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
+requires = []
+mode = "replace"
+body = "{now} {field:issue-read:4}"
+
+[[rule]]
+id = "dispatch row unready"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs"
+kind = "policy"
+scope = "mediated_call"
+preset = "claude-code-dispatch-ready"
+severity = "deny"
+"#;
+
+/// Groomed, in the canonical notation: the compiled authority reads it `ready`.
+const READY_DESCRIPTION: &str =
+    "**Refinement — Ready**\n\n* **Authority boundary (§1).** The crate owns it.";
+
+/// The same block with no clause: read `unready`.
+const UNREADY_DESCRIPTION: &str = "**Refinement — Ready**\n\nSomething will go here.";
+
+/// A committed fixture of its own, the rows above appended: each case writes
+/// its own receipts, so none shares a store.
+fn dispatch_ready_root(name: &str) -> PathBuf {
+    let dir = common::committed_fixture_with_substitution(&format!(
+        "dispatch-ready-{name}-{}",
+        std::process::id()
+    ));
+    let config = dir.join("batten.toml");
+    let mut text = std::fs::read_to_string(&config).expect("read the fixture config");
+    text.push_str(DISPATCH_READY_ROWS);
+    std::fs::write(&config, text).expect("write the fixture config");
+    common::git_in(
+        &dir,
+        &["commit", "-qam", "enable the dispatch-ready preset"],
+    );
+    dir
+}
+
+/// A `get_issue` of `key` returning `description` and `status`, as the host
+/// answers it.
+fn read_row(dir: &std::path::Path, key: &str, description: &str, status: &str) {
+    common::post_tool(
+        dir,
+        "mcp__Linear__get_issue",
+        &serde_json::json!({ "id": key }),
+        &serde_json::json!({
+            "id": key,
+            "updatedAt": format!("2026-12-02T00:00:0{}Z", status.len() % 10),
+            "description": description,
+            "status": status,
+        }),
+    );
+}
+
+/// The verdict on a dispatch whose message names `key` on its `row:` line.
+fn dispatch_of_row(dir: &std::path::Path, key: &str) -> (String, String) {
+    let message = format!("row: {key}\n\n{}", linted_brief("row-c2965"));
+    let outcome = common::stdin_run(
+        &mut common::batten(),
+        dir,
+        &["adjudicate", "--harness", "claude-code"],
+        &dispatch_at("PreToolUse", "default", &message),
+    );
+    parsed(&outcome)
+        .iter()
+        .find_map(|document| {
+            let inner = document.get("hookSpecificOutput")?;
+            Some((
+                inner.get("permissionDecision")?.as_str()?.to_owned(),
+                inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
+            ))
+        })
+        .unwrap_or_default()
+}
+
+fn assert_refused_as(dir: &std::path::Path, key: &str, state: &str) {
+    let (decision, reason) = dispatch_of_row(dir, key);
+    assert_eq!(decision, "deny", "must be refused: {reason}");
+    assert!(reason.contains("dispatch row unready"), "{reason}");
+    assert!(reason.contains(&format!("{key}:{state}")), "{reason}");
+}
+
+/// Fails by: the module absent (no fact to read, nothing refuses).
+#[test]
+fn a_dispatch_of_an_unread_row_is_refused() {
+    let dir = dispatch_ready_root("unread");
+    assert_refused_as(&dir, "CLOUD-1", "unread");
+}
+
+/// Fails by: the state left unchecked (`dispatch-row-state-unchecked`).
+#[test]
+fn a_dispatch_of_an_unready_row_is_refused() {
+    let dir = dispatch_ready_root("unready");
+    read_row(&dir, "CLOUD-1", UNREADY_DESCRIPTION, "Todo");
+    common::dispatch_skill_with(&dir, "groom", Some("CLOUD-1"));
+    assert_refused_as(&dir, "CLOUD-1", "unready");
+}
+
+#[test]
+fn a_dispatch_of_an_ungroomed_row_is_refused() {
+    let dir = dispatch_ready_root("ungroomed");
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
+    assert_refused_as(&dir, "CLOUD-1", "ungroomed");
+}
+
+/// Groomed, then the body edited and read again: the groom is not over it.
+#[test]
+fn a_dispatch_of_a_row_edited_after_its_groom_is_refused() {
+    let dir = dispatch_ready_root("stale");
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
+    common::dispatch_skill_with(&dir, "groom", Some("CLOUD-1"));
+    let edited = format!("{READY_DESCRIPTION}\n\n* **Effect (§3).** One more clause.");
+    read_row(&dir, "CLOUD-1", &edited, "Todo");
+    assert_refused_as(&dir, "CLOUD-1", "stale");
+}
+
+#[test]
+fn a_groom_of_another_key_does_not_cover_this_one() {
+    let dir = dispatch_ready_root("other-key");
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
+    read_row(&dir, "CLOUD-2", READY_DESCRIPTION, "Todo");
+    common::dispatch_skill_with(&dir, "groom", Some("CLOUD-2"));
+    assert_refused_as(&dir, "CLOUD-1", "ungroomed");
+}
+
+#[test]
+fn a_dispatch_of_a_groomed_ready_row_passes() {
+    let dir = dispatch_ready_root("ready");
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
+    common::dispatch_skill_with(&dir, "groom", Some("CLOUD-1"));
+    let (decision, reason) = dispatch_of_row(&dir, "CLOUD-1");
+    assert_eq!(
+        decision, "allow",
+        "a groomed ready row is dispatched: {reason}"
+    );
+}
+
+/// Promotion edits the status and `updatedAt`, never the body: still current.
+#[test]
+fn a_groomed_row_promoted_then_dispatched_passes() {
+    let dir = dispatch_ready_root("promoted");
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Backlog");
+    common::dispatch_skill_with(&dir, "groom", Some("CLOUD-1"));
+    read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
+    let (decision, reason) = dispatch_of_row(&dir, "CLOUD-1");
+    assert_eq!(
+        decision, "allow",
+        "promotion does not stale a groom: {reason}"
+    );
+}
+
+#[test]
+fn a_dispatch_with_no_row_line_is_not_judged() {
+    let dir = dispatch_ready_root("no-row");
+    let outcome = common::stdin_run(
+        &mut common::batten(),
+        &dir,
+        &["adjudicate", "--harness", "claude-code"],
+        &dispatch_at("PreToolUse", "default", &linted_brief("no-row-c2965")),
+    );
+    let text = format!("{:?}", parsed(&outcome));
+    assert!(!text.contains("dispatch row unready"), "{text}");
+}

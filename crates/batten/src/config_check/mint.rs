@@ -27,7 +27,7 @@ impl Authority {
 
 /// One element of a body template.
 ///
-/// A **closed** vocabulary: seven forms, each an engine primitive over a
+/// A **closed** vocabulary: eight forms, each an engine primitive over a
 /// consumer-supplied path. Closed rather than open for the reason every other
 /// axis in this crate is — an unrecognised placeholder is a load error, never a
 /// value that silently renders as itself and writes a receipt nobody can read.
@@ -56,6 +56,14 @@ pub(crate) enum Piece {
     /// naming one field of it would hand the predicate a payload it could not
     /// judge while looking exactly like one it could.
     Authority(Authority),
+    /// `{field:mint:n}` — field `n` (1-based, whitespace-separated) of the
+    /// SAME SUBJECT's `mint` receipt, or `-` when there is none.
+    ///
+    /// It reads a receipt this boundary already holds, not the call's result,
+    /// which is what lets a row whose result carries nothing to hash (a skill
+    /// call's bare `Launching skill: <name>`) record what was last read about
+    /// its subject.
+    Field(String, usize),
 }
 
 impl Piece {
@@ -71,7 +79,9 @@ impl Piece {
             | Piece::Slug(_)
             | Piece::Join(_)
             | Piece::Authority(_) => true,
-            Piece::Literal(_) | Piece::Now | Piece::Git(_) => false,
+            // `{field:…}` reads a receipt, not the result, so a non-JSON result
+            // still mints a row whose body is only receipts and the clock.
+            Piece::Literal(_) | Piece::Now | Piece::Git(_) | Piece::Field(..) => false,
         }
     }
 }
@@ -124,14 +134,25 @@ pub(crate) fn piece_for(token: &str) -> Result<Piece, String> {
         "slug" => Ok(Piece::Slug(argument.to_owned())),
         "join" => Ok(Piece::Join(argument.to_owned())),
         "git" => Ok(Piece::Git(argument.to_owned())),
+        "field" => argument
+            .rsplit_once(':')
+            .and_then(|(mint, index)| {
+                let index = index.parse::<usize>().ok().filter(|n| *n > 0)?;
+                (!mint.is_empty()).then(|| Piece::Field(mint.to_owned(), index))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "`{{{token}}}` must name a mint and a positive field, as `field:<mint>:<n>`"
+                )
+            }),
         "authority" => Authority::named(argument)
             .map(Piece::Authority)
             .ok_or_else(|| {
                 format!("`{{{token}}}` names `{argument}`, which is not a compiled authority")
             }),
         other => Err(format!(
-            "`{{{token}}}` names `{other}`, which is not one of `digest`, `slug`, `join`, `git` or \
-             `authority`"
+            "`{{{token}}}` names `{other}`, which is not one of `digest`, `slug`, `join`, `git`, \
+             `field` or `authority`"
         )),
     }
 }
@@ -308,6 +329,38 @@ pub fn validate(mints: &[Declared]) -> anyhow::Result<()> {
 /// Each is a row that loads clean and does nothing, the inert-coverage shape
 /// [`validate`] exists to refuse.
 pub(crate) fn validate_across(mints: &[Declared]) -> anyhow::Result<()> {
+    // A `{field:<mint>:<n>}` READS A RECEIPT SOME ROW MUST WRITE, at a field that
+    // row's body has; otherwise it renders `-` forever and every gate reading it
+    // judges an absence nobody can see.
+    for mint in mints {
+        for piece in parse(&mint.body).unwrap_or_default() {
+            let Piece::Field(source, index) = piece else {
+                continue;
+            };
+            let width = mints
+                .iter()
+                .filter(|writer| writer.mode != MintMode::Clear && writer.name == source)
+                .map(|writer| writer.body.split_whitespace().count())
+                .max();
+            match width {
+                None => {
+                    return Err(crate::error::UsageError::raise(format!(
+                        "`[[mint]]` `{}` reads `{{field:{source}:{index}}}` and no row writes \
+                         a `{source}` receipt",
+                        mint.name
+                    )));
+                }
+                Some(width) if index > width => {
+                    return Err(crate::error::UsageError::raise(format!(
+                        "`[[mint]]` `{}` reads field {index} of `{source}`, whose body has \
+                         {width} fields",
+                        mint.name
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+    }
     // A CLEAR WITH NO WRITER removes a record nothing makes.
     if let Some(orphan) = mints.iter().find(|clear| {
         clear.mode == MintMode::Clear

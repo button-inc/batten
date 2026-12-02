@@ -327,12 +327,67 @@ pub fn problems(text: &str) -> Report {
     }
 }
 
+/// The one tracker key a brief's `row:` line says the dispatch builds.
+///
+/// A brief cites many rows but builds one, so the row it builds is declared on
+/// its own label line rather than guessed from the keys it mentions. The label
+/// is recognized exactly as a `SCHEMA` section's is (`label_of`), but `row` is
+/// not a `SCHEMA` entry: `SCHEMA` lists required sections and this one is
+/// optional — a brief with no `row` line is simply not judged.
+///
+/// The value is the text after the line's first `:`, stripped of the same
+/// marker characters and whitespace as the label, so `**row:** CLOUD-1` names
+/// `CLOUD-1`. It is taken only when it is one whitespace-free token; a line
+/// inside a fence is never a label. The first `row` line wins.
+#[must_use]
+pub fn row_of(text: &str) -> Option<&str> {
+    let mut inside = false;
+    for line in text.lines() {
+        if is_fence(line) {
+            inside = !inside;
+            continue;
+        }
+        if inside || label_of(line).as_deref() != Some("row") {
+            continue;
+        }
+        let (_, value) = line.split_once(':')?;
+        let value = value.trim_matches(|c: char| MARKERS.contains(&c) || c.is_whitespace());
+        return (!value.is_empty() && !value.contains(char::is_whitespace)).then_some(value);
+    }
+    None
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn a_row_line_names_one_key() {
+        assert_eq!(
+            row_of("Identifiers: CLOUD-1, CLOUD-2\nrow: CLOUD-2\n"),
+            Some("CLOUD-2")
+        );
+    }
+
+    #[test]
+    fn a_bold_row_label_names_its_key() {
+        assert_eq!(row_of("**row:** CLOUD-1\n"), Some("CLOUD-1"));
+    }
+
+    #[test]
+    fn a_brief_without_a_row_line_names_none() {
+        assert_eq!(row_of(&complete()), None);
+        assert_eq!(row_of("```\nrow: CLOUD-1\n```\n"), None);
+    }
+
+    #[test]
+    fn a_row_line_holding_two_words_names_none() {
+        assert_eq!(row_of("row: CLOUD-1 CLOUD-2\n"), None);
+        assert_eq!(row_of("row:\n"), None);
+    }
 
     /// A brief satisfying every row of `SCHEMA`, built *from* the schema so the
     /// fixture cannot drift from the requirement it is meant to satisfy.

@@ -6587,6 +6587,9 @@ pub struct Facts<'a> {
     /// no recorded answer, `(markers, unfound)` (CLOUD-2968): `IsNot` for a
     /// call that is not judged.
     pub owner_quote: &'a crate::facts::Look<(usize, usize)>,
+    /// The row a dispatch names on its `row:` line and that row's readiness
+    /// (CLOUD-2965), already projected. Anything but `Is` projects `null`.
+    pub dispatch_row: &'a crate::facts::Look<serde_json::Value>,
     /// The current branch's red-head record, already projected to its policy
     /// shape (CLOUD-2270). Anything but `Is` projects `null`, which a module
     /// reads as "no push over this head owes a read".
@@ -6656,6 +6659,7 @@ impl<'a> Facts<'a> {
             // not established that a prompt is uncleared.
             dispatch: &crate::facts::Look::CouldNotLook,
             owner_quote: &crate::facts::Look::CouldNotLook,
+            dispatch_row: &crate::facts::Look::CouldNotLook,
             // Could-not-look, never "no red head": a caller that resolved
             // nothing has not read the branch's record.
             red_head: &crate::facts::Look::CouldNotLook,
@@ -9694,6 +9698,14 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
                     "markers": markers,
                     "unfound": unfound,
                 }),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                    serde_json::Value::Null
+                }
+            }),
+            // THE KEY AND A FIXED TOKEN, never a byte of the message beyond the
+            // key its `row:` line names (CLOUD-2965).
+            crate::facts::Fact::DispatchRow => Some(match facts.dispatch_row {
+                crate::facts::Look::Is(row) => row.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                     serde_json::Value::Null
                 }
@@ -15299,6 +15311,7 @@ mod tests {
                 pinned: &crate::facts::Look::CouldNotLook,
                 dispatch: &crate::facts::Look::CouldNotLook,
                 owner_quote: &crate::facts::Look::CouldNotLook,
+                dispatch_row: &crate::facts::Look::CouldNotLook,
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,
                 shell_introduced: &crate::facts::Look::CouldNotLook,
