@@ -828,6 +828,15 @@ pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
     if remote == crate::lease::ZERO || contains(root, head, remote) {
         return true;
     }
+    // A REWIND IS NEVER ADMITTED (CLOUD-2971). A head the remote already
+    // carries, behind it, adds nothing and removes every commit past it — the
+    // frozen lap that moved the shared branch back to 3f59075ae and dropped four
+    // siblings' commits. No record below can admit it: a `push landed` line or a
+    // replay chain only says this clone saw the remote, never that losing what
+    // is past the head is wanted. The remote moved; the lap laps again.
+    if contains(root, remote, head) {
+        return false;
+    }
     let lines = branch_lap_lines(root, branch);
     let last_pushed = lines.iter().rev().find_map(|line| {
         let columns: Vec<&str> = line.split(' ').collect();
@@ -7012,16 +7021,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Fails by: a frozen head behind the remote admitted by a record, so the
+    /// lap push moves the shared branch back and drops every commit past it
+    /// (CLOUD-2971: `force_push f78c9f264 -> 3f59075ae`).
+    #[test]
+    fn a_head_behind_the_remote_is_never_admitted() {
+        let root = crate::scratch::scratch("land-rewind");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        let frozen = tip();
+        std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("sibling.txt")], "sibling").unwrap();
+        let remote = tip();
+        for (n, lines) in [
+            vec![],
+            vec![format!("push landed {remote} -")],
+            vec![format!("rebase replayed {frozen} {remote}")],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let branch = format!("rewind-{n}");
+            super::record_disk(&root, &branch, &lines).unwrap();
+            assert!(
+                !super::admitted(&root, &branch, &remote, &frozen),
+                "{lines:?}"
+            );
+        }
+        assert!(super::admitted(&root, "rewind-forward", &frozen, &remote));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
         let root = crate::scratch::scratch("land-admit");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        let head = tip();
+        let base = tip();
         std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("sibling.txt")], "sibling").unwrap();
         let remote = tip();
+        // DIVERGED, NOT BEHIND (CLOUD-2971): a record admits a remote this
+        // clone saw only when the head is not an ancestor of it; a rewind is
+        // refused by every record, which the case below pins.
+        crate::gitwrite::reset_hard(&root, "refs/heads/main", &base).unwrap();
+        std::fs::write(root.join("ours.txt"), "ours\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("ours.txt")], "ours").unwrap();
+        let head = tip();
+        crate::gitwrite::reset_hard(&root, "refs/heads/main", &remote).unwrap();
         let made = std::cell::Cell::new(0);
         let admitted = |lines: &[String]| {
             made.set(made.get() + 1);
