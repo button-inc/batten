@@ -824,6 +824,11 @@ fn a_commit_in_a_clone_with_a_denied_identity_is_refused() {
     let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
     let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
     assert!(said.contains("commit name wrong"), "{said}");
+    // The refusal names the half, never the identity's text.
+    assert!(
+        !said.contains(DENIED_NAME) && !said.contains(DENIED_EMAIL),
+        "{said}"
+    );
 }
 
 #[test]
@@ -883,18 +888,6 @@ fn a_commit_with_signing_on_and_a_refused_signer_is_refused() {
     git_in(&clone, &["config", "gpg.ssh.program", "/tmp/code-sign"]);
     let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
     assert!(said.contains("commit key unsafe"), "{said}");
-}
-
-#[test]
-fn the_refusal_is_made_and_prints_no_identity() {
-    let bench = stamp_bench("stamp-no-identity");
-    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
-    let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
-    assert!(said.contains("commit name wrong"), "{said}");
-    assert!(
-        !said.contains(DENIED_NAME) && !said.contains(DENIED_EMAIL),
-        "{said}"
-    );
 }
 
 #[test]
