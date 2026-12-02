@@ -2933,7 +2933,9 @@ fn with_bytecode(
         // THE RETIRED LOCATION GOES ON A MISS (CLOUD-2315): format 1 wrote
         // beside the state rather than under `cache/`, and nothing reads it now.
         // Here, never on a hit, so the warm path pays nothing for the move.
-        if let Ok(dir) = crate::state::repo_state_dir(&crate::git::canonical(root)) {
+        if let Ok(dir) = crate::state::repo_state_dir(&crate::store_root::state_checkout(
+            &crate::git::canonical(root),
+        )) {
             let _ = std::fs::remove_dir_all(dir.join("policy"));
         }
     }
@@ -3278,10 +3280,12 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
         }
         // Canonical first: the hook hands `.`, and the state directory is named
         // from the repository's own directory, which `.` does not carry.
-        let dir = crate::state::repo_state_dir(&crate::git::canonical(root))
-            .ok()
-            .and_then(|dir| crate::cache::root_under(&dir))
-            .map(|cache| cache.join("policy"));
+        let dir = crate::state::repo_state_dir(&crate::store_root::state_checkout(
+            &crate::git::canonical(root),
+        ))
+        .ok()
+        .and_then(|dir| crate::cache::root_under(&dir))
+        .map(|cache| cache.join("policy"));
         *held = Some((asked, dir.clone()));
         dir
     })?;

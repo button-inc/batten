@@ -694,9 +694,11 @@ pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
     let anchored = repo_root
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", repo_root.display()))?;
-    Ok(crate::state::repo_state_dir(&anchored)?
-        .join("receipts")
-        .join("overrides"))
+    Ok(
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(&anchored))?
+            .join("receipts")
+            .join("overrides"),
+    )
 }
 
 /// Where one admission's record lives.

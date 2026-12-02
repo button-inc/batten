@@ -773,7 +773,10 @@ fn day_before(now: u64) -> Option<(String, i64)> {
 /// The repository slug and git directory, or the could-not-look a missing remote is.
 fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
     let root = Path::new(".");
-    Ok((crate::race::repo_slug(root), crate::git::git_dir(root)?))
+    Ok((
+        crate::race::repo_slug(root),
+        crate::store_root::store_git_dir(root)?,
+    ))
 }
 
 /// `batten record divergence`: measure the window and write `land-divergence`.

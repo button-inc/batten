@@ -512,7 +512,7 @@ struct RepoFacts {
 }
 
 fn repo_facts() -> Result<RepoFacts> {
-    let git_dir = git::git_dir(Path::new("."))
+    let git_dir = crate::store_root::store_git_dir(Path::new("."))
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
         })?
@@ -562,9 +562,11 @@ fn repo_facts() -> Result<RepoFacts> {
 /// The canonical receipt path for a check: `<state>/receipts/<fingerprint>.json`.
 fn receipt_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipts")
-        .join(format!("{}.json", fingerprint.to_hex())))
+    Ok(
+        state::repo_state_dir(&crate::store_root::state_checkout(Path::new(repo_root)))?
+            .join("receipts")
+            .join(format!("{}.json", fingerprint.to_hex())),
+    )
 }
 
 /// How many (head, base) slots a check keeps beside its canonical receipt, the
@@ -577,9 +579,11 @@ const KEPT_SLOTS: usize = 32;
 /// updated in place, and its readers list it as exactly that.
 fn slot_dir(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipt-slots")
-        .join(fingerprint.to_hex()))
+    Ok(
+        state::repo_state_dir(&crate::store_root::state_checkout(Path::new(repo_root)))?
+            .join("receipt-slots")
+            .join(fingerprint.to_hex()),
+    )
 }
 
 /// The slot one (head, base) pair is filed under.
@@ -612,10 +616,12 @@ pub const PUBLISHED_DIR: &str = "published";
 /// Where a published receipt for `check` is materialised.
 fn published_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipts")
-        .join(PUBLISHED_DIR)
-        .join(format!("{}.json", fingerprint.to_hex())))
+    Ok(
+        state::repo_state_dir(&crate::store_root::state_checkout(Path::new(repo_root)))?
+            .join("receipts")
+            .join(PUBLISHED_DIR)
+            .join(format!("{}.json", fingerprint.to_hex())),
+    )
 }
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
@@ -833,7 +839,7 @@ fn sourced_store_in(
             subjects: BTreeMap::new(),
         });
     }
-    let git_dir = git::git_dir(here).ok()?;
+    let git_dir = crate::store_root::store_git_dir(here).ok()?;
     // Resolved once, and only where a row asked — a head-keyed caller must not
     // pay a branch lookup for a question it never asks. `current_branch` rather
     // than `branch_facts`: that one also counts this branch's own commits, which
@@ -940,7 +946,7 @@ fn record_sourced_in(
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    let git_dir = git::git_dir(here).map_err(|_| {
+    let git_dir = crate::store_root::store_git_dir(here).map_err(|_| {
         UsageError::raise(
             "not a git repository, so there is nowhere an agent-sourced fact could be recorded",
         )
@@ -2005,9 +2011,11 @@ fn record_agent_context(
 /// extension, so the pair sits together and neither can overwrite the other.
 fn agent_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipts")
-        .join(format!("{}.agent-context.json", fingerprint.to_hex())))
+    Ok(
+        state::repo_state_dir(&crate::store_root::state_checkout(Path::new(repo_root)))?
+            .join("receipts")
+            .join(format!("{}.agent-context.json", fingerprint.to_hex())),
+    )
 }
 
 /// The `receipt status -J` document: the pointer line's tokens, named.

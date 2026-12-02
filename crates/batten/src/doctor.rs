@@ -800,7 +800,10 @@ pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
     if !refusal.is_counted() {
         return;
     }
-    let (Ok(git_dir), Ok(today)) = (git::git_dir(root), crate::waiver::today()) else {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::store_root::store_git_dir(root),
+        crate::waiver::today(),
+    ) else {
         return;
     };
     let line = serde_json::json!({
@@ -820,7 +823,10 @@ pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
 /// in a name, never an argument or the host's `reason`. Silent on every
 /// failure, as [`record_gap`] is.
 pub fn record_permission_event(root: &Path, event: &str, subject: &str) {
-    let (Ok(git_dir), Ok(today)) = (git::git_dir(root), crate::waiver::today()) else {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::store_root::store_git_dir(root),
+        crate::waiver::today(),
+    ) else {
         return;
     };
     let line = serde_json::json!({
@@ -863,7 +869,7 @@ struct GapRecord<'a> {
 /// When the git directory cannot be resolved, the store cannot be read (exit
 /// `3`, could-not-look, never an empty list), or a line cannot be written.
 pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let git_dir = git::git_dir(root)?;
+    let git_dir = crate::store_root::store_git_dir(root)?;
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
     let records = match crate::journal::fold_lines(&store) {
         crate::journal::Fold::Nothing => Vec::new(),
