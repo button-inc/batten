@@ -1949,15 +1949,20 @@ pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 ///
 /// BEST-EFFORT, never a refusal: a host with no writable cgroup2 (no root, no
 /// delegation, not Linux) keeps the group kill as its only recovery.
-pub fn enter_lap_cgroup(root: &Path) {
+///
+/// CALLED ONCE PER PROCESS (CLOUD-2991), and the answer is the [`Boundary`]
+/// it armed: a second call cannot answer, since `create_dir` fails on this
+/// process's own existing leaf and it would report [`Boundary::Group`].
+///
+/// [`Boundary`]: crate::land::Boundary
+/// [`Boundary::Group`]: crate::land::Boundary::Group
+pub fn enter_lap_cgroup(root: &Path) -> crate::land::Boundary {
     #[cfg(target_os = "linux")]
     {
         let Some(mount) = cgroup2_mount() else {
-            return;
+            return crate::land::Boundary::Group;
         };
-        let Ok(canonical) = root.canonicalize() else {
-            return;
-        };
+        let canonical = crate::git::canonical(root);
         let clone = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
         let prefix = format!("batten-lap-{}-", &clone[..16]);
         if let Ok(entries) = std::fs::read_dir(&mount) {
@@ -1989,12 +1994,20 @@ pub fn enter_lap_cgroup(root: &Path) {
             }
         }
         let leaf = mount.join(format!("{prefix}{}", std::process::id()));
-        if std::fs::create_dir(&leaf).is_ok() {
-            let _ = std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string());
+        // ARMED ONLY ONCE THIS PROCESS IS A MEMBER: a leaf it made but could
+        // not join holds nothing, so that is still the group kill alone.
+        if std::fs::create_dir(&leaf).is_ok()
+            && std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()).is_ok()
+        {
+            return crate::land::Boundary::Cgroup(leaf);
         }
+        crate::land::Boundary::Group
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = root;
+    {
+        let _ = root;
+        crate::land::Boundary::Group
+    }
 }
 
 /// Where a writable cgroup2 hierarchy is mounted: the unified mount of a

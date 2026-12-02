@@ -4992,8 +4992,10 @@ mod tests {
         let dir = crate::scratch::scratch("config-read-once");
         let path = dir.join(CONFIG_FILE);
         fs::write(&path, "version = 1\n").unwrap();
-        // Read an hour on, clear of the racy window a file just written is in.
-        let later = std::time::SystemTime::now() + std::time::Duration::from_hours(1);
+        // Read at a fixed instant far past any write, clear of the racy window a
+        // file just written is in, and never the clock: an assertion over a
+        // value derived from `now` asserts on the clock (CLOUD-2991).
+        let later = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 33);
         let text = read_at(&path, later);
         assert!(
             std::sync::Arc::ptr_eq(&read_at(&path, later), &text),

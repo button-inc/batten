@@ -859,7 +859,7 @@ fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
     // BOTH ENDS ARE EVENTS (CLOUD-2789): the sweep, no child of this case, by
     // its pidfd, and the suite by the `alive` fifo's end. A parent watch that
     // never fires leaves the sweep and its suite running, and this case hangs.
-    await_gone(sweep);
+    common::await_gone(sweep);
     hung.ended();
 }
 
@@ -919,8 +919,8 @@ struct Hung {
 impl Hung {
     /// Make both fifos and start reading them, before the toy can run.
     fn watch(note: &Path, alive: &Path) -> Self {
-        fifo(note);
-        fifo(alive);
+        common::fifo(note);
+        common::fifo(alive);
         let (named, pids) = std::sync::mpsc::channel();
         let note = note.to_path_buf();
         std::thread::spawn(move || {
@@ -952,35 +952,6 @@ impl Hung {
     fn ended(&self) {
         self.gone.recv().expect("the alive fifo's reader answers");
     }
-}
-
-/// A fifo at `path`.
-#[cfg(unix)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
-)]
-fn fifo(path: &Path) {
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("run mkfifo");
-    assert!(made.success(), "mkfifo {}", path.display());
-}
-
-/// Block until `pid`, no child of this case, has exited: its pidfd reads ready
-/// then, a zombie included. One already reaped has no pidfd and is gone.
-#[cfg(target_os = "linux")]
-fn await_gone(pid: u32) {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
-    let Ok(pidfd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else {
-        return;
-    };
-    let mut fds = [rustix::event::PollFd::new(
-        &pidfd,
-        rustix::event::PollFlags::IN,
-    )];
-    while let Err(rustix::io::Errno::INTR) = rustix::event::poll(&mut fds, None) {}
 }
 
 /// Send `signal` to `pid`, by name, best effort: the pid may already be gone.
