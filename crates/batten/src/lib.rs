@@ -1739,11 +1739,13 @@ fn source_never_lands(config_path: &Path, out: &mut dyn Write) -> Result<ExitCod
 }
 
 /// The landing refusal a source pin and a dev pin share (CLOUD-2903): `kind`
-/// names which, and the words after it are the same for both.
+/// names which, and the words after it are the same for both. The tail is the
+/// order of work at that moment (CLOUD-3000): nothing is reverted, the keys the
+/// release cannot read are commented out until it ships, then uncommented.
 fn never_lands(config_path: &Path, kind: &str, out: &mut dyn Write) -> Result<ExitCode> {
     writeln!(
         out,
-        "{} engine pin {kind} never lands: pin a release with `batten engine pin <tag>`",
+        "{} engine pin {kind} never lands: pin a release with `batten engine pin <tag>`; revert nothing: comment out the `batten.toml` keys that release cannot read, land and release, then uncomment them in a follow-up",
         config_path.display()
     )?;
     Ok(ExitCode::Violation)
