@@ -1369,8 +1369,9 @@ fn named_validity(git_dir: &str, check: &str, subject: &str) -> Validity {
 /// A receipt carrying no `base` line is void rather than valid, so receipts
 /// predating this change do not grandfather themselves in.
 ///
-/// Read from `--git-dir`, so it resolves per worktree and one worktree's claim
-/// cannot vouch for another's.
+/// Read from `--git-dir` first, so a worktree's own claim answers for it; on a
+/// miss, from the common git dir, where the checkout holding the branch minted
+/// it (CLOUD-3013).
 fn branch_validity(
     root: &Path,
     git_dir: &str,
@@ -1379,9 +1380,24 @@ fn branch_validity(
     head: &str,
     own: usize,
 ) -> Validity {
-    branch_validity_with(git_dir, check, branch, head, own, |base, head| {
+    let judged = branch_validity_with(git_dir, check, branch, head, own, |base, head| {
         moved_forward(root, base, head)
-    })
+    });
+    // A BRANCH IS THE REPOSITORY'S, NOT THE WORKTREE'S (CLOUD-3013): a claim
+    // minted in the checkout that holds the branch lives in the common git dir,
+    // and a lap worktree's own git dir never carries it. Asked only on a miss,
+    // so a worktree's own claim still answers first.
+    if judged != Validity::Missing {
+        return judged;
+    }
+    match crate::git::common_dir(root) {
+        Ok(common) if common != git_dir => {
+            branch_validity_with(&common, check, branch, head, own, |base, head| {
+                moved_forward(root, base, head)
+            })
+        }
+        _ => judged,
+    }
 }
 
 /// How many commits `head` carries that `base` does not, or `None` for "could
@@ -3124,6 +3140,36 @@ mod tests {
             own,
             |_, _| ahead,
         )
+    }
+
+    /// Fails by: a lap worktree reading a branch claim from its own git dir,
+    /// which never holds it, so verify stops at `missing` (CLOUD-3013).
+    #[test]
+    fn a_linked_worktree_reads_the_branch_claim_from_the_common_dir() {
+        let top = crate::scratch::scratch("receipt-common-claim");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        std::fs::write(top.join("plain"), "one\n").expect("write");
+        crate::gitwrite::commit_paths(&top, &["plain".to_owned()], "seed").expect("commit");
+        let head = crate::git::head_commit(&top).expect("head");
+        let common = crate::git::git_dir(&top).expect("git dir");
+        let lap = top.with_extension("lap");
+        crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").expect("link");
+        let receipts = common.join("batten-receipts");
+        std::fs::create_dir_all(&receipts).expect("create the store");
+        std::fs::write(receipts.join("claim.branch"), minted(Some(&head))).expect("mint");
+        let own = crate::git::git_dir(&lap).expect("own git dir");
+        assert_ne!(own, common);
+        assert_eq!(
+            branch_validity(
+                &lap,
+                own.to_str().expect("utf-8"),
+                "claim",
+                "branch",
+                &head,
+                0
+            ),
+            Validity::Valid
+        );
     }
 
     fn judge(case: &str, body: &str, head: &str, own: usize) -> Validity {
