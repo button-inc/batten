@@ -800,6 +800,9 @@ syn = { version = "3", default-features = false, features = [
 # constant. Already vendored beneath `syn`; this enables the feature and takes a
 # direct edge. Same license family, same allow-list.
 proc-macro2 = { version = "1", features = ["span-locations"] }
+# A release arm's loaded sections, read for `step::artefact_digest` (CLOUD-2784):
+# the smallest read-only ELF reader, the one the toolchain's backtrace stack uses.
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 # Finding-identity fingerprints (CLOUD-123): SHA-256 preimages, and NFC
 # canonicalization so macOS NFD checkouts fingerprint identically to Linux.
 #
