@@ -21185,3 +21185,106 @@ regex = "compensate: Compensation:\u003A"
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a design choice): CLOUD-2996 took this count to zero by declaring each row's on_stop; keep it there"
+
+# THE HOOK'S OWN COMMANDS, AS ROWS (CLOUD-2974). Each hk step below calls
+# `batten step run <id>`, with `-- {{files}}` where the row's `run` spells
+# `${FILES}`: hk still chooses the file list, and the row owns the command.
+[[step]]
+id = "mcp-timeout-budget"
+run = ["batten", "check", "--rule", "bound guard missing"]
+inputs = [".claude/settings.json", "policy/mcp-timeout-budget.rego"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "hook-profile-check"
+run = ["batten", "check", "--rule", "hook declare other"]
+inputs = ["hk.pkl", ".claude/hooks/git-hook.sh"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "renovate-config-validator"
+run = ["batten", "record", "validate", "renovate-config"]
+inputs = ["renovate.json5"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "sbom-check"
+run = ["batten", "sbom", "--record"]
+inputs = ["Cargo.lock", ".github/workflows"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "cfg-gated-test-pinned"
+run = ["batten", "check", "--staged", "--rule", "test cover missing"]
+inputs = ["*.rs"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "merge-conflict-markers"
+run = ["batten", "enforce", "--rule", "source carry broken"]
+inputs = ["."]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "shfmt"
+run = ["sh", "-c", "f=$(shfmt -l --apply-ignore \"$@\"); [ -z \"$f\" ] || { echo \"$f\"; exit 1; }", "sh", "${FILES}"]
+inputs = ["*.sh"]
+exclude = ["completions/"]
+tools = [["shfmt", "--version"]]
+
+[[step]]
+id = "shellcheck"
+run = ["shellcheck", "--severity=style", "--external-sources", "${FILES}"]
+inputs = ["*.sh"]
+exclude = ["completions/"]
+tools = [["shellcheck", "--version"]]
+
+[[step]]
+id = "taplo"
+run = ["taplo", "lint", "${FILES}"]
+inputs = ["*.toml"]
+exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
+tools = [["taplo", "--version"]]
+
+[[step]]
+id = "taplo-schema"
+run = ["taplo", "lint", "${FILES}"]
+inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
+tools = [["taplo", "--version"]]
+
+[[step]]
+id = "taplo-format"
+run = ["taplo", "format", "--check", "--diff", "${FILES}"]
+inputs = ["*.toml"]
+exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
+tools = [["taplo", "--version"]]
+
+[[step]]
+id = "taplo-format-schema"
+run = ["taplo", "format", "--check", "--diff", "${FILES}"]
+inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
+tools = [["taplo", "--version"]]
+
+[[step]]
+id = "pkl-format"
+run = ["pkl", "format", "--diff-name-only", "${FILES}"]
+inputs = ["*.pkl", "PklProject"]
+tools = [["pkl", "--version"]]
+
+[[step]]
+id = "prettier"
+run = ["prettier", "--check", "${FILES}"]
+inputs = ["*.md", "action.yml"]
+tools = [["prettier", "--version"]]
+
+[[step]]
+id = "actionlint"
+run = ["actionlint", "${FILES}"]
+inputs = [".github/workflows"]
+tools = [["actionlint", "--version"]]
+
+[[step]]
+id = "cargo-fmt"
+run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
+inputs = ["*.rs"]
+tools = [["rustfmt", "--version"]]
