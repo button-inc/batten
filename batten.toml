@@ -7106,7 +7106,7 @@ no_fix_reason = "class 3 (review disposition): a test that no longer discriminat
 
 [[record]]
 record = "evaluator-io-probe"
-writer = "mise run evaluator-io-record"
+writer = "batten step run evaluator-io-record"
 
 # CLOUD-669, ported under CLOUD-1717. The stand-in for a blind spot the
 # attribution gate structurally has: `Attribution` carries `identity_deny`,
@@ -7186,7 +7186,7 @@ and says so here when it saw something else.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run evaluator-io-record"
+target = "batten step run evaluator-io-record"
 
 [[verdict]]
 id = "prose measure partial"
@@ -10067,7 +10067,7 @@ required = ["batten-check", "test", "policy-test"]
 id = "gate table other"
 kind = "command"
 glob = "hk.pkl"
-check = "mise run hk-drift"
+check = "batten step run hk-drift"
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (review disposition): regenerate the projection with `mise run hk-contract` and read the diff: which of an added, removed, reordered or regrouped step is intended is a decision, and a gate that applied it would be absorbing the change nobody reviewed"
@@ -15628,7 +15628,7 @@ the whole of CLOUD-364's rule that a cap is never silent.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run cross-check"
+target = "batten step run cross-check"
 
 [[verdict]]
 id = "release watch late"
