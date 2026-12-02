@@ -313,7 +313,7 @@ pub fn entry_dir(cache_root: &Path, entry: &Provision) -> PathBuf {
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failures.
 pub fn cache_root(repo_root: &Path) -> Result<PathBuf> {
-    crate::state::repo_state_dir(repo_root)
+    crate::state::repo_state_dir(&crate::store_root::state_checkout(repo_root))
 }
 
 /// Judge every entry against the cache under `cache_root`.

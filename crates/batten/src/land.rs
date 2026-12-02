@@ -471,7 +471,7 @@ pub fn replay_onto_proposing(
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let into = crate::git::git_dir(root)
+    let into = crate::store_root::store_git_dir(root)
         .context("land: the git dir holding proposals will not resolve")?
         .join("batten-propose");
     let from = pre_replay_head(root, branch);
@@ -714,7 +714,7 @@ pub fn record_line(root: &Path, branch: &str, line: &str) -> Result<()> {
 /// The one public door is [`record_disk`]: the watcher's lines reach the record
 /// through it as each collection ends, so the record keeps one writer.
 fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return Ok(());
     };
     let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
@@ -755,7 +755,7 @@ fn pre_replay_head(root: &Path, branch: &str) -> String {
 /// an exact sha this clone pushed, so an older partition can only admit this
 /// clone's own work.
 fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return Vec::new();
     };
     let unpartitioned = crate::recorder::record_path(&git_dir, LAP_RECORD, branch, None);
@@ -1649,7 +1649,7 @@ fn red_head_file(store: &Path, branch: &str) -> std::path::PathBuf {
 
 /// Where a branch's red-head record lives, or `None` with no git dir.
 fn red_head_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::git_dir(root).ok()?;
+    let git_dir = crate::store_root::store_git_dir(root).ok()?;
     Some(red_head_file(&crate::minted::store_path(&git_dir), branch))
 }
 
@@ -4076,7 +4076,7 @@ pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
     // not need to know which claim was live when each record was written, and
     // asking would be a second authority over a name `record_path` already owns.
     let slug = branch.replace('/', "-");
-    let store = crate::git::git_dir(root).map(|dir| dir.join("batten-receipts"));
+    let store = crate::store_root::store_git_dir(root).map(|dir| dir.join("batten-receipts"));
     let receipts = store.map_or(0, |dir| {
         let Ok(listing) = std::fs::read_dir(&dir) else {
             return 0;

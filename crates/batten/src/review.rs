@@ -268,7 +268,7 @@ pub fn resolve(
     if declared.is_empty() {
         return Look::IsNot;
     }
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return Look::CouldNotLook;
     };
     let mut found = BTreeMap::new();
@@ -500,7 +500,7 @@ pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Loo
     let Some((_, prompt_digest)) = prompt(&row.prompt) else {
         return Look::CouldNotLook;
     };
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return Look::CouldNotLook;
     };
     let subject = digest(body.as_bytes());

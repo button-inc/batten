@@ -1442,7 +1442,7 @@ const SPAWN_LEDGER: &str = "batten-mcp-spawns";
 /// of the path would be free to drift from the one [`record_spawn`] writes.
 #[must_use]
 pub fn spawn_ledger(root: &Path) -> Option<std::path::PathBuf> {
-    crate::git::git_dir(root)
+    crate::store_root::store_git_dir(root)
         .ok()
         .map(|dir| dir.join(SPAWN_LEDGER))
 }
@@ -1475,7 +1475,7 @@ fn spawn_record(
     // Outside a checkout there is nowhere per-clone to keep the ledger, and
     // inventing a path under the temp directory would put it somewhere no gate
     // reads. So this is a launch that records nothing and still launches.
-    let git_dir = crate::git::git_dir(root).ok()?;
+    let git_dir = crate::store_root::store_git_dir(root).ok()?;
     let ledger = git_dir.join(SPAWN_LEDGER);
     let load = crate::fsio::read_to_string("/proc/loadavg")
         .ok()

@@ -230,7 +230,7 @@ fn cache_key(tracked: &[String], stamps: &[crate::cache::Stamp]) -> String {
 /// it is a feature that reports success and does nothing.
 fn state_dir(dir: &Path) -> Option<PathBuf> {
     let absolute = std::fs::canonicalize(dir).ok()?;
-    crate::state::repo_state_dir(&absolute).ok()
+    crate::state::repo_state_dir(&crate::store_root::state_checkout(&absolute)).ok()
 }
 
 /// The entry under the repository's state directory `state`.
