@@ -262,6 +262,7 @@ mod junit_wired;
 mod land;
 mod land_divergence;
 mod land_entry_gates;
+mod land_entry_publish;
 mod land_forge_reads;
 mod land_hand_stepping;
 mod land_lap;

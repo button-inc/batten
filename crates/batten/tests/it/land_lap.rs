@@ -1322,3 +1322,74 @@ fn a_live_lap_holds_exactly_its_own_checkout() {
     }
     batten::task::singleton_release(&git_dir, "land");
 }
+
+/// A forge read naming one pull request, `draft` or ready, at `head`.
+fn entry_found(draft: bool, head: &str) -> batten::PushRead {
+    batten::PushRead::Found {
+        pr: String::from("1"),
+        readiness: land::Readiness {
+            draft,
+            node: String::from("node"),
+            head: head.to_owned(),
+        },
+    }
+}
+
+/// **EVERY COMMIT IS ON THE REMOTE BEFORE ANY LAP VERIFIES** (CLOUD-1353).
+///
+/// Through `land_entry_push`, the decision a landing takes at entry: the push
+/// needs a smart-HTTP remote for a whole lap, which this tier does not stand up,
+/// so the forge read is handed in. A missing call in `run_land_lap` passes this.
+///
+/// Fails by: `entry-push-skips-a-draft`, which skips a draft at another head.
+#[test]
+fn a_landing_pushes_its_own_commits_before_any_lap_verifies() {
+    use batten::{EntryPush, PushRead, land_entry_push};
+    let local = Some("local-head");
+    let decide = |read: &PushRead| land_entry_push(false, local, read, || false);
+
+    assert_eq!(
+        decide(&entry_found(true, "an-older-head")),
+        EntryPush::Push,
+        "a draft behind this clone is pushed: its jobs are draft-gated"
+    );
+    assert_eq!(
+        decide(&PushRead::NoPullRequest),
+        EntryPush::Push,
+        "no pull request, no run"
+    );
+    for (read, why) in [
+        (
+            entry_found(true, "local-head"),
+            "a draft already at this head",
+        ),
+        (
+            entry_found(false, "an-older-head"),
+            "a ready pull request would buy a run",
+        ),
+        (
+            entry_found(false, "local-head"),
+            "a ready pull request already at this head",
+        ),
+        (PushRead::Unreadable, "a forge that could not say"),
+    ] {
+        assert!(
+            matches!(decide(&read), EntryPush::Skip(_)),
+            "{why} is not pushed at entry"
+        );
+    }
+    assert!(
+        matches!(
+            land_entry_push(true, local, &entry_found(true, "an-older-head"), || false),
+            EntryPush::Skip(_)
+        ),
+        "a recorded speculation may carry another branch's commits"
+    );
+    assert!(
+        matches!(
+            land_entry_push(false, local, &entry_found(true, "an-older-head"), || true),
+            EntryPush::Skip(_)
+        ),
+        "another clone landing this branch keeps its head"
+    );
+}
