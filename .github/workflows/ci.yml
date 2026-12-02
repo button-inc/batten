@@ -529,7 +529,7 @@ jobs:
   # unconditional for the reason the `ci` job's quick branch used to state —
   # this is the repository's only secrets scan.
   #
-  # THE `ci` JOB MUST NOT ALSO RUN IT. `HK_SKIP_STEPS: batten-check`
+  # THE `ci` JOB MUST NOT ALSO RUN IT. a step-skip carve
   # carves it out there, and `ci-suite-lane` refuses the silent direction of that
   # pairing — a step skipped in `ci` and run by no job in this workflow.
   #
@@ -554,7 +554,7 @@ jobs:
     # `no-source-built-tool` forbids compiling one. So this job is x64 for as
     # long as that holds, and every OTHER job in the family stays arm64: nothing
     # else in this workflow runs `enforce`, and the `ci` job carves this step out
-    # with `HK_SKIP_STEPS`.
+    # with hk's step-skip variable.
     #
     # WHY THE GAP EXISTED TO BE FOUND HERE. CLOUD-1416 asked whether every tool
     # resolves on arm64 and answered from `lock-complete`, which requires each
@@ -1021,7 +1021,7 @@ jobs:
   # on top of each shard's warm build. The #1132 matrix this replaces in spirit
   # was removed because it ran where `verify` never did; this one runs the task
   # `verify` runs, which is `ci-local-parity` property 3, and the `ci` job's
-  # `HK_SKIP_STEPS` carve is answered here for `ci-suite-lane`.
+  # hk's step-skip variable carve is answered here for `ci-suite-lane`.
   #
   # The pinned cargo-mutants comes from `batten.toml`'s `[[provision]]` row,
   # which the sweep applies itself (CLOUD-2345), so no install step names it.
