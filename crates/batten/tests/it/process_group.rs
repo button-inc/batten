@@ -27,10 +27,6 @@ use batten::capture::StreamedChild as _;
 use std::fs;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is a negotiated process-group protocol with mise's supervisor (CLOUD-427), which is only observable across real processes"
-)]
 use std::process::{Child, Command, Stdio};
 
 use common::{Fixture, StateHome as _, scratch};

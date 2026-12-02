@@ -1646,12 +1646,15 @@ fn a_second_repository_laps_with_its_own_table() {
     let (code, out, err) = held_lap(&clone);
     assert_eq!(code, 0, "{out}{err}");
     let record = lap_record(&clone, "feature");
-    let held = record
+    let held_line = record
         .lines()
         .find(|line| line.starts_with(&format!("held {head}")))
         .unwrap_or_else(|| panic!("a held line for {head}: {record}"));
-    assert!(held.contains("verify-ms="), "{held}");
-    assert!(!held.contains("replay-ms="), "no replay ran: {held}");
+    assert!(held_line.contains("verify-ms="), "{held_line}");
+    assert!(
+        !held_line.contains("replay-ms="),
+        "no replay ran: {held_line}"
+    );
     assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
 }
 

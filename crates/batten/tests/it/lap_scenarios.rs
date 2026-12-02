@@ -216,7 +216,7 @@ fn a_cold_lap_stores_a_result_for_every_unit() {
     let second = lap(&dir);
     green(&second);
     let (steps, _, _, answered, _) = counts(&second);
-    assert!(steps <= CEILING_B, "{}", closing(&second));
+    assert!(steps == CEILING_B, "{}", closing(&second));
     assert!(steps < 4 && answered > 0, "{}", closing(&second));
     // THE MIRROR: with the lap's stores gone, nothing is answered.
     for store in ["batten-receipts", "batten-keyed"] {
@@ -236,7 +236,7 @@ fn the_same_commit_again_stays_within_its_ceiling() {
     let again = lap(&dir);
     green(&again);
     let (steps, _, _, answered, red) = counts(&again);
-    assert!(steps <= CEILING_B, "{}", closing(&again));
+    assert!(steps == CEILING_B, "{}", closing(&again));
     assert_eq!((answered, red), (4, 0), "{}", closing(&again));
 }
 
@@ -294,7 +294,7 @@ fn the_pin_flip_stays_within_its_ceiling() {
     let out = lap(&dir);
     green(&out);
     let (steps, _, _, _, _) = counts(&out);
-    assert!(steps <= CEILING_P, "{}", closing(&out));
+    assert!(steps == CEILING_P, "{}", closing(&out));
 }
 
 /// Fails by: a path that returns without the closing line.

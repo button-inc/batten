@@ -103,9 +103,9 @@ fn stand_up(bare: PathBuf, rival: impl Fn(u32) + 'static) -> Rc<Counts> {
 
 /// A bare remote with `feat` at C0, and a clone on `feat` with C1 on C0.
 fn fixture(case: &str) -> (PathBuf, PathBuf) {
-    let base = scratch(case);
-    let bare = base.join("remote.git");
-    let work = base.join("work");
+    let dir = scratch(case);
+    let bare = dir.join("remote.git");
+    let work = dir.join("work");
     std::fs::create_dir_all(&bare).unwrap();
     std::fs::create_dir_all(&work).unwrap();
     git_in(&bare, &["init", "--bare", "-q"]);

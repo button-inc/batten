@@ -709,7 +709,7 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
     fs::create_dir_all(binary.parent().expect("a parent")).expect("the binary's directory");
     fs::copy(env!("CARGO_BIN_EXE_batten"), &binary).expect("copy the binary into the checkout");
     let in_tree = |args: &[&str]| {
-        std::process::Command::new(&binary)
+        common::batten_as(&binary)
             .args(args)
             .current_dir(&root)
             .env_remove("BATTEN_ENGINE")

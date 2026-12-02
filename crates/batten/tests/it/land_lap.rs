@@ -1714,11 +1714,18 @@ fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
             .and_then(|meta| meta.modified())
             .expect("mtime")
     };
-    let before = mtime(&tree);
+    // BACKDATED rather than slept past: a rewrite on reuse stamps now, which
+    // can never equal this.
+    let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(tree.dir.join("tracked.txt"))
+        .and_then(|file| file.set_modified(before))
+        .expect("backdate");
+    assert_eq!(mtime(&tree), before);
     batten::lap_tree::Abandon::new(tree)
         .green(&base)
         .expect("green");
-    std::thread::sleep(std::time::Duration::from_millis(20));
     let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Reused);
     assert_eq!(mtime(&tree), before);
