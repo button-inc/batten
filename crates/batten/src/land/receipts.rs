@@ -1285,24 +1285,49 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
 ///
 /// A file that cannot be read, or a root outside `dir`.
 fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
-    let mut paths = Vec::new();
+    let store = dir.join(batten_facts::unit_store::REACH_FILE);
+    let mut entries: BTreeMap<std::path::PathBuf, Vec<u8>> = BTreeMap::new();
     let mut pending = roots.to_vec();
     while let Some(next) = pending.pop() {
-        for entry in std::fs::read_dir(&next)?.filter_map(std::result::Result::ok) {
+        let Ok(listing) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in listing.filter_map(std::result::Result::ok) {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 pending.push(entry.path());
-            } else if kind.is_file() {
-                paths.push(entry.path());
+            } else if kind.is_file() && entry.path() != store {
+                let path = entry.path();
+                entries.insert(path.strip_prefix(dir)?.to_path_buf(), std::fs::read(&path)?);
             }
         }
     }
-    paths.sort();
+    // EACH FINISHED CASE IS A ROW (CLOUD-2979), archived as the files it was,
+    // so a pull unpacks the same record either way.
+    if store.is_file()
+        && let Ok(units) = batten_facts::unit_store::open(&store)
+    {
+        for row in units
+            .scan(batten_facts::unit_store::REACH)
+            .unwrap_or_default()
+        {
+            let Ok(name) = std::str::from_utf8(&row.key) else {
+                continue;
+            };
+            let record = dir.join(name);
+            if !roots.iter().any(|root| root == dir || *root == record) || record.is_dir() {
+                continue;
+            }
+            for (file, bytes) in
+                batten_facts::unit_store::unpack_files(&row.value).unwrap_or_default()
+            {
+                entries.insert(std::path::Path::new(name).join(file), bytes);
+            }
+        }
+    }
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut tarred = tar::Builder::new(gz);
-    for path in &paths {
-        let relative = path.strip_prefix(dir)?;
-        let bytes = std::fs::read(path)?;
+    for (relative, bytes) in &entries {
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o644);
