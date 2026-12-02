@@ -1489,17 +1489,18 @@ pub fn run_step(
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
     // capture store dies with the job. A failing `test:cargo` then said only
     // `ERROR task failed`, with no case named anywhere a person could read it.
-    let mut settings = crate::config_model::ExecConfig::DEFAULT;
-    settings.tee = true;
+    let settings = crate::config_model::ExecConfig {
+        tee: true,
+        ..crate::config_model::ExecConfig::DEFAULT
+    };
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
     // keyed on the test binaries it executes, so they exist before the key is
     // taken, and every run, sharded or not, executes this one archive.
     let archived = match archive_suite(command, (&settings, &published, &mut report), err) {
-        Archived::Not => None,
-        Archived::Built(archive, artefacts) => Some((archive, artefacts)),
-        Archived::Stopped(code) => return code,
+        Ok(archived) => archived,
+        Err(code) => return code,
     };
     let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
     let answer = check(step, args, Some(command), artefacts);
@@ -1568,29 +1569,12 @@ pub fn run_step(
         };
         after_failure(step, args, command, answer.recording().is_some(), &run, err);
     }
-    // EVERY TRACE IS LINTED, one per shard where the run was sharded, and the
-    // gravest answer stands: one shard's undeclared read refuses the receipt.
-    let stops: Vec<LintStop> = trace_files
-        .iter()
-        .filter(|_| passed)
-        .map(|file| lint_stop(step, lint_trace(step, file), err))
-        .collect();
-    // THE TRACE IS READ ONCE, THEN REMOVED, pass or fail (lap 16): a whole
-    // test run traces to gigabytes, so one kept per step filled the disk. The
-    // listing beside it is what a reader needs, and it stays.
-    for file in &trace_files {
-        let _ = std::fs::remove_file(file);
-    }
     // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
     // hazard's own code, an unread trace leaves the step's verdict standing.
-    if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
-        return Ok(ExitCode::Violation);
-    }
-    if stops
-        .iter()
-        .any(|stop| matches!(stop, LintStop::Unrecorded))
-    {
-        return ran;
+    match lint_traces(step, &trace_files, passed, err) {
+        LintStop::Fail => return Ok(ExitCode::Violation),
+        LintStop::Unrecorded => return ran,
+        LintStop::Go => {}
     }
     if passed && answer.recording().is_some() {
         // A record that refuses or fails here — the inputs moved while the
@@ -1793,20 +1777,14 @@ fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<S
     argv
 }
 
-/// What [`archive_suite`] did ahead of a step's check.
-enum Archived {
-    /// The command is no `cargo nextest run`: nothing archived, nothing keyed.
-    Not,
-    /// The archive, and each binary in it by file name with its digest.
-    Built(std::path::PathBuf, Artefacts),
-    /// The step's answer without a run: the archive build's own failure, or
-    /// could-not-look where it cannot be archived or read.
-    Stopped(Result<ExitCode>),
-}
+/// An archived suite: the archive, and each binary in it by file name with
+/// its digest.
+type Archived = (std::path::PathBuf, Artefacts);
 
 /// Archive the suite `command`, a `cargo nextest run`, would run (CLOUD-2995),
-/// into the test-run state, and digest each binary it packs. Any other
-/// command is [`Archived::Not`].
+/// into the test-run state, and digest each binary it packs. `Ok(None)` for
+/// any other command; `Err` holds the step's answer without a run: the archive
+/// build's own failure, or could-not-look where it cannot be archived or read.
 fn archive_suite(
     command: &[String],
     (settings, published, report): (
@@ -1815,9 +1793,9 @@ fn archive_suite(
         &mut Vec<u8>,
     ),
     err: &mut dyn Write,
-) -> Archived {
+) -> Result<Option<Archived>, Result<ExitCode>> {
     if archive_argv(command, Path::new("")).is_none() {
-        return Archived::Not;
+        return Ok(None);
     }
     let planned = crate::git::repo_root(Path::new(".")).ok().and_then(|root| {
         let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
@@ -1830,20 +1808,20 @@ fn archive_suite(
     });
     let Some((root, archive, archiving)) = planned else {
         let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
-        return Archived::Stopped(Ok(ExitCode::Internal));
+        return Err(Ok(ExitCode::Internal));
     };
     let built = run_published(&archiving, settings, published, report);
     if !matches!(built, Ok(ExitCode::Success)) {
-        return Archived::Stopped(built);
+        return Err(built);
     }
     let Some(artefacts) = archived_binaries(&root, command) else {
         let _ = writeln!(
             err,
             "step run: the archive's binaries cannot be read; not recording"
         );
-        return Archived::Stopped(Ok(ExitCode::Internal));
+        return Err(Ok(ExitCode::Internal));
     };
-    Archived::Built(archive, artefacts)
+    Ok(Some((archive, artefacts)))
 }
 
 /// Each test binary `command` builds, by file name, with its
@@ -2316,6 +2294,40 @@ enum LintStop {
     Unrecorded,
     /// Nothing the lint can see: on to the record.
     Go,
+}
+
+/// The gravest answer over a run's traces, each removed once read.
+///
+/// EVERY TRACE IS LINTED, one per shard where the run was sharded, and the
+/// gravest answer stands: one shard's undeclared read refuses the receipt.
+/// Only a passed run's traces are linted. THE TRACE IS READ ONCE, THEN
+/// REMOVED, pass or fail (lap 16): a whole test run traces to gigabytes, so one
+/// kept per step filled the disk. The listing beside it is what a reader
+/// needs, and it stays.
+fn lint_traces(
+    step: &str,
+    trace_files: &[std::path::PathBuf],
+    passed: bool,
+    err: &mut dyn Write,
+) -> LintStop {
+    let stops: Vec<LintStop> = trace_files
+        .iter()
+        .filter(|_| passed)
+        .map(|file| lint_stop(step, lint_trace(step, file), err))
+        .collect();
+    for file in trace_files {
+        let _ = std::fs::remove_file(file);
+    }
+    if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
+        LintStop::Fail
+    } else if stops
+        .iter()
+        .any(|stop| matches!(stop, LintStop::Unrecorded))
+    {
+        LintStop::Unrecorded
+    } else {
+        LintStop::Go
+    }
 }
 
 /// What a traced pass's lint ends the step with, saying why on `err`.

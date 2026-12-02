@@ -340,7 +340,10 @@ fn a_recorded_case_reruns_only_when_a_function_it_ran_moved() {
     common::write(
         &repo,
         "src/lib.rs",
-        &SELECTED.replace("pub fn beta() -> u8 { 2 }", "pub fn beta() -> u8 { 1 + 1 }"),
+        &SELECTED.replace(
+            "pub fn beta() -> u8 { 2 }",
+            "pub fn beta() -> u8 { std::hint::black_box(2) }",
+        ),
     );
     let (passed, err) = selected_step(&repo, &log);
     assert!(passed, "{err}");
@@ -536,7 +539,7 @@ fn a_flaky_suspect_failure_re_runs_and_a_pass_replaces_it() {
     assert_eq!(counts(&log)[0], 3, "{err}");
     let (passed, err) = suite_step(&repo, &log, true);
     assert!(passed, "the pass replaced the failure receipt\n{err}");
-    assert_eq!(err.split_whitespace().next(), Some("hit"), "{err}");
+    assert_eq!(answer(&err), Some("hit"), "{err}");
     assert_eq!(counts(&log)[0], 3, "a hit runs nothing\n{err}");
 }
 
@@ -571,7 +574,7 @@ fn a_failing_suite_names_its_cases_and_a_focused_command() {
     assert!(err.lines().any(|line| line == expected), "{err}");
     let (passed, again) = suite_step(&repo, &log, true);
     assert!(!passed, "{again}");
-    assert_eq!(again.split_whitespace().next(), Some("red"), "{again}");
+    assert_eq!(answer(&again), Some("red"), "{again}");
     assert!(again.lines().any(|line| line == expected), "{again}");
     assert_eq!(
         counts(&log),
@@ -774,7 +777,10 @@ fn a_step_run_with_no_sweep_seeds_the_next_heads_selection() {
     common::write(
         &repo,
         "src/lib.rs",
-        &SELECTED.replace("pub fn beta() -> u8 { 2 }", "pub fn beta() -> u8 { 1 + 1 }"),
+        &SELECTED.replace(
+            "pub fn beta() -> u8 { 2 }",
+            "pub fn beta() -> u8 { std::hint::black_box(2) }",
+        ),
     );
     let (passed, err) = seeding_step(&repo, &log, false);
     assert!(passed, "{err}");
@@ -868,7 +874,10 @@ fn a_laps_own_sweep_keys_the_next_heads_selection() {
                 "pub fn gamma() -> u8 { helper::three() }",
                 "pub fn gamma() -> u8 { helper::three() + 0 }",
             )
-            .replace("pub fn beta() -> u8 { 2 }", "pub fn beta() -> u8 { 1 + 1 }"),
+            .replace(
+                "pub fn beta() -> u8 { 2 }",
+                "pub fn beta() -> u8 { std::hint::black_box(2) }",
+            ),
     );
     let (passed, err) = seeding_step(&repo, &log, false);
     assert!(passed, "{err}");
@@ -924,7 +933,10 @@ fn a_globbing_case_reruns_only_when_its_directory_listing_moves() {
     common::write(
         &repo,
         "src/lib.rs",
-        &source.replace("pub fn beta() -> u8 { 2 }", "pub fn beta() -> u8 { 1 + 1 }"),
+        &source.replace(
+            "pub fn beta() -> u8 { 2 }",
+            "pub fn beta() -> u8 { std::hint::black_box(2) }",
+        ),
     );
     let traced = common::traced();
     let (passed, err) = seeding_step(&repo, &log, false);
@@ -943,6 +955,14 @@ fn a_globbing_case_reruns_only_when_its_directory_listing_moves() {
         added,
         "a file added to its directory reruns it (traced: {traced})\n{err}"
     );
+}
+
+/// The check's answer word in a step's stderr: the first line that opens with
+/// one. The suite's archive build (CLOUD-2995) prints ahead of it.
+fn answer(err: &str) -> Option<&str> {
+    err.lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .find(|word| matches!(*word, "hit" | "red" | "miss" | "suspect"))
 }
 
 /// The integration test of [`two_binary_fixture`]: a second test binary, one
