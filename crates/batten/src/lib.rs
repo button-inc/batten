@@ -14648,6 +14648,59 @@ fn lap_or_refuse(
     Ok(None)
 }
 
+/// Refuse a lap the disk cannot hold, before it starts (CLOUD-3018).
+///
+/// A LAP THAT FILLS ITS DISK DIES MID-STAGE AS EXIT 3, after its build has
+/// spent the time: measured, 40 minutes and `No space left on device` writing a
+/// capture watermark. Below the `[prune]` band's minimum (the default band where
+/// none is declared) one collection runs first; if the disk is still below it,
+/// the lap does not start, and the refusal names both numbers.
+fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
+    use crate::prune::PruneExt as _;
+    let prune = resolve::resolve(owner, &Overrides::default())
+        .ok()
+        .and_then(|resolved| resolved.prune);
+    let (min, _) = prune
+        .as_ref()
+        .and_then(crate::config_model::Prune::free_band)
+        .unwrap_or(crate::prune::DEFAULT_FREE_BAND);
+    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf()) else {
+        return Ok(());
+    };
+    let Ok(before) = free() else {
+        return Ok(());
+    };
+    if before >= min {
+        return Ok(());
+    }
+    if let Some(prune) = prune.as_ref() {
+        if let Some(done) =
+            collect::collect_if_pressed(owner, prune, collect::engine_kept, &mut free, None, true)
+        {
+            writeln!(
+                out,
+                "land: collected before the lap, {} MB free",
+                done.free_after_mb
+            )?;
+        }
+    }
+    let after = free().unwrap_or(before);
+    match lap_room_refusal(after, min) {
+        Some(refusal) => anyhow::bail!(refusal),
+        None => Ok(()),
+    }
+}
+
+/// The refusal [`room_for_a_lap`] raises at `free` MiB against a minimum of
+/// `min` MiB, or `None` where the lap has room.
+fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
+    (free < min).then(|| {
+        format!(
+            "land: {free} MB free, below the {min} MB a lap's build needs (`[prune] min_free_mb`); a lap started here fills the disk and dies mid-stage, so it does not start: free space, then run it again"
+        )
+    })
+}
+
 /// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
 /// when a push moved it, else the checkout's own head.
 fn provision_the_lap(
@@ -14659,6 +14712,7 @@ fn provision_the_lap(
         Some(head) => head.to_owned(),
         None => git::head_commit(owner)?,
     };
+    room_for_a_lap(owner, out)?;
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
         out,
@@ -37053,6 +37107,20 @@ mod tests {
             super::pathspec_status_for(&policy, &envelope),
             crate::facts::Look::CouldNotLook
         );
+    }
+
+    /// A lap refuses to start below the band's minimum and names both numbers
+    /// (CLOUD-3018); at or above it, it starts.
+    ///
+    /// Fails by: no room check, so a lap starts on a disk it then fills.
+    #[test]
+    fn a_lap_with_no_room_refuses_to_start_naming_the_numbers() {
+        let refused = super::lap_room_refusal(1200, 4096).expect("below the minimum refuses");
+        assert!(
+            refused.contains("1200 MB free") && refused.contains("4096 MB"),
+            "{refused}"
+        );
+        assert_eq!(super::lap_room_refusal(4096, 4096), None);
     }
 
     /// A live lap is read only where a policy reads it: a pre-call write into
