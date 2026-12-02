@@ -28,6 +28,10 @@ pub const TREE_VAR: &str = "BATTEN_LAP_TREE";
 pub const RUNNING: &str = "running";
 /// A marker state: the lap's landing retired the branch.
 pub const GREEN: &str = "green";
+/// The file in a lap worktree's admin directory naming the branch it laps for
+/// (CLOUD-3013): the worktree is detached, because the branch is checked out in
+/// the owner, so its `HEAD` cannot say which branch a stage keys by.
+pub const BRANCH_FILE: &str = "batten-lap-branch";
 
 /// The lap worktree of one checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +130,36 @@ impl LapTree {
 /// A worktree that will not prune, remove, move or link, or a marker that will
 /// not write.
 pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
+    let branch = crate::git::current_branch(owner).ok().flatten();
+    let provisioned = provision_detached(owner, commit)?;
+    if let Some(branch) = branch {
+        crate::durable::replace(
+            provisioned.0.admin().join(BRANCH_FILE),
+            format!("{branch}\n"),
+        )
+        .with_context(|| {
+            format!(
+                "land: the lap branch for {} will not write",
+                provisioned.0.id
+            )
+        })?;
+    }
+    Ok(provisioned)
+}
+
+/// The branch the lap worktree holding `root` laps for, or `None` outside one
+/// (CLOUD-3013).
+#[must_use]
+pub fn lap_branch(root: &Path) -> Option<String> {
+    let own = crate::git::git_dir(root).ok()?;
+    crate::store_root::marker_in(&own)?;
+    crate::fsio::read_to_string(own.join(BRANCH_FILE))
+        .ok()
+        .map(|line| line.trim().to_owned())
+        .filter(|branch| !branch.is_empty())
+}
+
+fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
     let tree = of(owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let reusable = tree.marker().is_some_and(|marker| marker.state == GREEN)
@@ -232,5 +266,40 @@ impl Drop for Abandon {
         if !self.green.get() {
             let _ = self.tree.remove();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails by: a lap worktree, detached by design, naming no branch, so
+    /// `land` in it dies at "a detached HEAD has no branch to key" (CLOUD-3013).
+    #[test]
+    fn a_lap_worktree_names_the_branch_it_laps_for() {
+        let top = crate::scratch::scratch("lap-branch");
+        gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let lap = top.with_extension("lap");
+        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let admin = common.join("worktrees").join("batten-lap-0");
+        assert_eq!(lap_branch(&lap), None);
+        let marker = Marker {
+            state: RUNNING.to_owned(),
+            commit: head,
+            owner: top.clone(),
+        };
+        crate::durable::replace(admin.join(MARKER), marker.line())
+            .unwrap_or_else(|err| panic!("{err}"));
+        crate::durable::replace(admin.join(BRANCH_FILE), "main\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(crate::git::current_branch(&lap).ok().flatten(), None);
+        assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
+        assert_eq!(lap_branch(&top), None);
     }
 }
