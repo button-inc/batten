@@ -13805,11 +13805,22 @@ fn gate_copy_attested(
     Some(copy)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A case that hands the lap a binary which cannot answer `--version` (this
+    /// test process) answers its attestation here instead; only this thread's.
+    static ATTESTED_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether `binary` says it was built from the tree whose source digest is
 /// `digest` (CLOUD-2971): its `--version` identity carries a build digest that
 /// prefixes `digest`, as [`engine::stamp_refusal`] asks before any stamp. A
 /// binary that will not answer attests nothing.
 fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
+    #[cfg(test)]
+    if ATTESTED_FOR_TEST.with(std::cell::Cell::get) {
+        return true;
+    }
     exec::piped(root, binary, &[String::from("--version")], "")
         .filter(|(code, _)| *code == 0)
         .is_some_and(|(_, out)| version_attests(&out, digest))
@@ -37640,7 +37651,8 @@ mod tests {
         let exe = root.join("target/debug/batten");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "built from a\n").unwrap();
-        let copy = super::gate_copy(&root, &exe, "a").expect("a copy");
+        let attested = |_: &std::path::Path| true;
+        let copy = super::gate_copy_attested(&root, &exe, "a", &attested).expect("a copy");
         assert!(
             !copy.starts_with(root.join("target")),
             "outside cargo's dir"
@@ -37656,7 +37668,7 @@ mod tests {
             "the copy's stamp is still trusted"
         );
         assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some("a"));
-        let next = super::gate_copy(&root, &exe, "b").expect("a second copy");
+        let next = super::gate_copy_attested(&root, &exe, "b", &attested).expect("a second copy");
         assert!(!copy.exists(), "one engine kept");
         assert_eq!(std::fs::read_to_string(&next).unwrap(), "relinked\n");
     }
@@ -37805,6 +37817,7 @@ mod tests {
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = Some((exe.clone(), digest));
         }
+        super::ATTESTED_FOR_TEST.with(|cell| cell.set(true));
         assert_eq!(
             super::lap_engine(root),
             Some((handed.clone(), super::EngineUse::Reused))
@@ -37821,6 +37834,7 @@ mod tests {
             super::gate_engine(root).is_empty(),
             "no lap engine publishes nothing, so an inherited one stands"
         );
+        super::ATTESTED_FOR_TEST.with(|cell| cell.set(false));
     }
 
     /// THE BOT'S ANSWER ENDS THE POLL, NEVER A COUNT (CLOUD-2253 A2): a bot
