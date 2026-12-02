@@ -1219,7 +1219,7 @@ fn loaded_digest(bytes: &[u8]) -> String {
 ///
 /// A receipt is `<timestamp> <key>` and a pending value is `<key>`, so one
 /// reading serves both. A blank value reads as none.
-fn stored_key(value: &str) -> Option<String> {
+pub(crate) fn stored_key(value: &str) -> Option<String> {
     value
         .lines()
         .next()?
