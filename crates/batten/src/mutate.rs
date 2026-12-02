@@ -4879,22 +4879,46 @@ fn recorded_caught(record: &Path) -> std::collections::HashSet<String> {
 /// Every row verdict recorded, the latest per key: `caught`, or `survived`
 /// with the case it wanted. A bare key is a caught one.
 fn recorded_rows(record: &Path) -> std::collections::HashMap<String, Verdict> {
-    crate::fsio::read_to_string(record).map_or_default(|text| {
-        text.lines()
-            .filter_map(|line| {
-                let mut columns = line.split('\t');
-                let key = columns.next().filter(|key| !key.is_empty())?;
-                let verdict = match (columns.next(), columns.next()) {
-                    (None | Some("caught"), _) => Verdict::Caught,
-                    (Some("survived"), Some(want)) => Verdict::Survived {
-                        want: want.to_owned(),
-                    },
-                    _ => return None,
-                };
-                Some((key.to_owned(), verdict))
-            })
-            .collect()
-    })
+    let text: String = row_store(record, false)
+        .and_then(|units| units.scan(batten_facts::unit_store::MUTATE_ROW).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| String::from_utf8_lossy(&row.value).into_owned())
+        .collect();
+    parsed_rows(&text)
+}
+
+/// The unit store the row record `record` names lives in (CLOUD-2979): the
+/// `mutate_row` table of the store in its directory, one row per row key, so
+/// a later verdict for a key replaces the earlier as its later line did. A
+/// read never makes one.
+fn row_store(
+    record: &Path,
+    create: bool,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    let store = record.parent()?.join(batten_facts::unit_store::REACH_FILE);
+    if !create && !store.is_file() {
+        return None;
+    }
+    batten_facts::unit_store::open_shared(&store).ok()
+}
+
+/// The row verdicts a record's text holds, one `<key>\t<verdict>` line each.
+fn parsed_rows(text: &str) -> std::collections::HashMap<String, Verdict> {
+    text.lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t');
+            let key = columns.next().filter(|key| !key.is_empty())?;
+            let verdict = match (columns.next(), columns.next()) {
+                (None | Some("caught"), _) => Verdict::Caught,
+                (Some("survived"), Some(want)) => Verdict::Survived {
+                    want: want.to_owned(),
+                },
+                _ => return None,
+            };
+            Some((key.to_owned(), verdict))
+        })
+        .collect()
 }
 
 /// The row verdicts a sweep reads: the state directory's record, over the one a
@@ -4902,7 +4926,8 @@ fn recorded_rows(record: &Path) -> std::collections::HashMap<String, Verdict> {
 /// read once more rather than judged again. A key in both answers as the state
 /// directory has it.
 fn rows_recorded_for(record: &Path, work: &Path) -> std::collections::HashMap<String, Verdict> {
-    let mut rows = recorded_rows(&work.join(CAUGHT_RECORD));
+    let mut rows =
+        parsed_rows(&crate::fsio::read_to_string(work.join(CAUGHT_RECORD)).unwrap_or_default());
     rows.extend(recorded_rows(record));
     rows
 }
@@ -4934,10 +4959,14 @@ fn record_row(record: &Path, key: &str, verdict: &Verdict) {
         }
         _ => return,
     };
-    if let Some(parent) = record.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(units) = row_store(record, true) {
+        let _ = units.put(
+            batten_facts::unit_store::MUTATE_ROW,
+            key.as_bytes(),
+            line.as_bytes(),
+            "-",
+        );
     }
-    let _ = crate::durable::append_whole_lines(record, &line);
 }
 
 /// Where a sweep records a change it saw pass whole: `target/mutate-passed.tsv`,
@@ -8935,7 +8964,6 @@ mod tests {
             dir.display()
         );
         let record = fixture("row-record-file").join(CAUGHT_RECORD);
-        fs::write(&record, "old-bare-key\n").expect("a pre-#1276 record");
         record_row(&record, "k-caught", &Verdict::Caught);
         record_row(
             &record,
@@ -8946,7 +8974,7 @@ mod tests {
         );
         record_row(&record, "k-timeout", &Verdict::SuiteTimedOut { seconds: 9 });
         let rows = recorded_rows(&record);
-        assert_eq!(rows.get("old-bare-key"), Some(&Verdict::Caught));
+        assert!(!record.exists(), "a row per key, no record file");
         assert_eq!(rows.get("k-caught"), Some(&Verdict::Caught));
         assert_eq!(
             rows.get("k-survived"),
@@ -8957,10 +8985,7 @@ mod tests {
         assert!(!rows.contains_key("k-timeout"), "a timeout is judged again");
         assert_eq!(
             recorded_caught(&record),
-            ["old-bare-key", "k-caught"]
-                .map(String::from)
-                .into_iter()
-                .collect()
+            ["k-caught"].map(String::from).into_iter().collect()
         );
     }
 
