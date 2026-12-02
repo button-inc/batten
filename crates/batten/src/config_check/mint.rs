@@ -323,15 +323,11 @@ pub fn validate(mints: &[Declared]) -> anyhow::Result<()> {
     validate_across(mints)
 }
 
-/// The refusals that read more than one row: a `clear` with no writer, and an
-/// `after` naming no writer keyed the same way.
-///
-/// Each is a row that loads clean and does nothing, the inert-coverage shape
-/// [`validate`] exists to refuse.
-pub(crate) fn validate_across(mints: &[Declared]) -> anyhow::Result<()> {
-    // A `{field:<mint>:<n>}` READS A RECEIPT SOME ROW MUST WRITE, at a field that
-    // row's body has; otherwise it renders `-` forever and every gate reading it
-    // judges an absence nobody can see.
+/// A `{field:<mint>:<n>}` READS A RECEIPT SOME ROW MUST WRITE, at a field that
+/// row's body has; otherwise it renders `-` forever and every gate reading it
+/// judges an absence nobody can see. Out of [`validate_across`] so that
+/// function stays under `too_many_lines` (CLOUD-2980).
+fn validate_field_reads(mints: &[Declared]) -> anyhow::Result<()> {
     for mint in mints {
         for piece in parse(&mint.body).unwrap_or_default() {
             let Piece::Field(source, index) = piece else {
@@ -361,6 +357,16 @@ pub(crate) fn validate_across(mints: &[Declared]) -> anyhow::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// The refusals that read more than one row: a `clear` with no writer, and an
+/// `after` naming no writer keyed the same way.
+///
+/// Each is a row that loads clean and does nothing, the inert-coverage shape
+/// [`validate`] exists to refuse.
+pub(crate) fn validate_across(mints: &[Declared]) -> anyhow::Result<()> {
+    validate_field_reads(mints)?;
     // A CLEAR WITH NO WRITER removes a record nothing makes.
     if let Some(orphan) = mints.iter().find(|clear| {
         clear.mode == MintMode::Clear
