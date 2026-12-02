@@ -13,7 +13,7 @@ edition = "2024"
 # resolution, keeping the graph inside what we actually build with — self-
 # protection, and the honest value for that is the compiler we actually use.
 # `msrv-pin-agreement` holds it equal to the pin; raise the pin, not this.
-rust-version = "1.98"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/button-inc/batten"
 homepage = "https://github.com/button-inc/batten"
