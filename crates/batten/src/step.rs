@@ -1567,10 +1567,15 @@ pub fn run_step(
     // not covered by this watcher, and told only "watched" it skipped its own
     // collection and its own watcher, and every disk case under `test:cargo`
     // went red or hung.
-    let published: Vec<(String, String)> = watched
+    let mut published: Vec<(String, String)> = watched
         .map(|root| (DISK_WATCHED.to_owned(), root.to_string_lossy().into_owned()))
         .into_iter()
         .collect();
+    // THE STEP NAMES ITSELF TO ITS COMMAND (CLOUD-2982), so a child that
+    // counts cases or mutants writes under its own step and shard.
+    let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
+    published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
+    published.push((crate::lap_counts::SHARD.to_owned(), shard));
     let (ran, trace_files) = run_miss(
         (command, running),
         (journaled.as_ref(), shards),
@@ -1578,6 +1583,7 @@ pub fn run_step(
         (&settings, &published, &mut report, held.as_ref()),
         err,
     );
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
     // the whole of it; an economy either way, so its failure is swallowed.
     if let Some((_, root)) = &journaled {
@@ -1661,6 +1667,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
         .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
         .and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);
     ExitCode::Success
 }
@@ -2165,6 +2172,7 @@ fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> 
         .and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(step);
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
     Err(crate::error::Passthrough::raise(failure.code))
 }
 
