@@ -1,0 +1,723 @@
+//! ONE EMBEDDED STORE, ONE RECORD SHAPE (CLOUD-2979).
+//!
+//! Every result the lap reuses — a step's receipt, a mutant's verdict, a
+//! reach record, a facts-cache entry — is the same thing: a unit of work with
+//! known inputs produced a result that can be reused. So every record is one
+//! row of one shape, `(kind, unit id, input digest) → (value, commit written
+//! at, sealed, exported)`, in one table per kind of one redb file.
+//!
+//! The file is opened in `ConcurrencyMode::MultiWriter`: every `batten step
+//! run`, hook call and sweep worker is its own process, and they write the same
+//! file at once, one write transaction at a time. Every commit is
+//! `Durability::Immediate`, the facts table included: a `Durability::None`
+//! commit is silently rolled back on the next open after an unclean close, so a
+//! killed writer would lose records it had reported as written.
+//!
+//! The module takes a path and never resolves one, and holds no git and no
+//! policy: which rows to keep is `record::prune_landed`'s decision in `batten`,
+//! handed in as a predicate over the `commit` column.
+
+use std::path::Path;
+
+use redb::{
+    Builder, ConcurrencyMode, Database, DatabaseError, Durability, ReadableDatabase, ReadableTable,
+    TableDefinition,
+};
+
+/// Step receipts, passes and the pending slot, keyed `<step id> 0x00 <content key>`.
+pub const STEP: &str = "step";
+/// A step's answer at a commit: a pointer at a `step` row (CLOUD-2972).
+pub const STEP_AT_COMMIT: &str = "step_at_commit";
+/// The commit and attribution ledgers.
+pub const COMMIT_CHECK: &str = "commit_check";
+/// A check's receipt slot, keyed by check, head and base.
+pub const CHECK_SLOT: &str = "check_slot";
+/// The facts cache: compiled policy, validated config, git roots.
+pub const FACTS: &str = "facts";
+/// The schema mutant verdict journal.
+pub const VERDICT: &str = "verdict";
+/// The reach store, one row per case.
+pub const REACH: &str = "reach";
+/// A reach case's witnessed function digests.
+pub const REACH_WITNESS: &str = "reach_witness";
+/// The per-case test journal.
+pub const TEST_CASE: &str = "test_case";
+/// The replay journal, one row per modified test.
+pub const REPLAY: &str = "replay";
+/// The mutate row record.
+pub const MUTATE_ROW: &str = "mutate_row";
+
+/// Every table. Export and import iterate this, so a listed table needs no
+/// other registration.
+pub const TABLES: &[&str] = &[
+    STEP,
+    STEP_AT_COMMIT,
+    COMMIT_CHECK,
+    CHECK_SLOT,
+    FACTS,
+    VERDICT,
+    REACH,
+    REACH_WITNESS,
+    TEST_CASE,
+    REPLAY,
+    MUTATE_ROW,
+];
+
+/// The durability every write transaction commits with. One constant, so the
+/// mutation `unit_store_commit_durability` has one site to flip.
+//MUTANT unit_store_commit_durability|s@Durability::Immediate;@Durability::None;@|a_record_committed_before_a_kill_is_read_back_whole
+const COMMIT_DURABILITY: Durability = Durability::Immediate;
+
+/// The concurrency mode the store opens in. One constant, so the mutation
+/// `unit_store_concurrency_mode` has one site to flip.
+//MUTANT unit_store_concurrency_mode|s@ConcurrencyMode::MultiWriter;@ConcurrencyMode::ExclusiveWriter;@|two_processes_write_the_store_at_once
+const CONCURRENCY: ConcurrencyMode = ConcurrencyMode::MultiWriter;
+
+const SEALED: u8 = 1;
+const EXPORTED: u8 = 2;
+
+/// One stored record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The record's key within its table.
+    pub key: Vec<u8>,
+    /// The verdict or value.
+    pub value: Vec<u8>,
+    /// `HEAD` when the record was written; `-` for the facts table.
+    pub commit: String,
+    /// Set in the transaction that completes the record.
+    pub sealed: bool,
+    /// Set once the record is on the shared ref.
+    pub exported: bool,
+}
+
+/// The rows of one table written at one commit, ready to publish or just pulled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chunk {
+    /// The commit every row in the chunk was written at.
+    pub commit: String,
+    /// The keys the chunk carries, in order.
+    pub keys: Vec<Vec<u8>>,
+    /// The chunk's encoded rows, as `import` reads them.
+    pub bytes: Vec<u8>,
+}
+
+/// The store could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another process holds the file in `ExclusiveWriter` mode. Never retried.
+    AlreadyOpen,
+    /// Any other open failure.
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyOpen => f.write_str("the unit store is held open by another process"),
+            Self::Other(why) => write!(f, "the unit store could not be opened: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// A read or write against an open store failed.
+#[derive(Debug)]
+pub struct StoreError(String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unit store: {}", self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+fn fail(why: impl std::fmt::Display) -> StoreError {
+    StoreError(why.to_string())
+}
+
+/// An open unit store.
+pub struct Units {
+    db: Database,
+}
+
+impl std::fmt::Debug for Units {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Units").finish_non_exhaustive()
+    }
+}
+
+/// Opens or creates the store at `path`, in `MultiWriter` mode. Never retried:
+/// a file another process holds exclusively is `OpenError::AlreadyOpen` at once.
+pub fn open(path: &Path) -> Result<Units, OpenError> {
+    open_in(path, CONCURRENCY)
+}
+
+fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| OpenError::Other(e.to_string()))?;
+    }
+    let mut builder = Builder::new();
+    builder.set_concurrency_mode(mode);
+    match builder.create(path) {
+        Ok(db) => Ok(Units { db }),
+        //MUTANT unit_store_open_retry|s@=> Err(OpenError::AlreadyOpen),@=> open_in(path, mode),@|an_exclusively_held_file_is_refused_at_once
+        Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
+        Err(other) => Err(OpenError::Other(other.to_string())),
+    }
+}
+
+fn definition(table: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> {
+    TableDefinition::new(table)
+}
+
+/// A stored value: one flags byte, the commit's length as two bytes, the
+/// commit, then the value.
+fn encode(value: &[u8], commit: &str, flags: u8) -> Vec<u8> {
+    let commit = commit.as_bytes();
+    let len = u16::try_from(commit.len()).unwrap_or(u16::MAX);
+    let mut out = Vec::with_capacity(3 + commit.len() + value.len());
+    out.push(flags);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&commit[..usize::from(len)]);
+    out.extend_from_slice(value);
+    out
+}
+
+fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
+    let [flags, a, b, rest @ ..] = stored else {
+        return Err(fail("a stored row is shorter than its header"));
+    };
+    let len = usize::from(u16::from_le_bytes([*a, *b]));
+    if rest.len() < len {
+        return Err(fail("a stored row's commit runs past its end"));
+    }
+    let (commit, value) = rest.split_at(len);
+    Ok(Row {
+        key: key.to_vec(),
+        value: value.to_vec(),
+        commit: String::from_utf8_lossy(commit).into_owned(),
+        sealed: flags & SEALED != 0,
+        exported: flags & EXPORTED != 0,
+    })
+}
+
+impl Units {
+    fn write<T>(
+        &self,
+        table: &str,
+        body: impl FnOnce(&mut redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        let out = {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            body(&mut handle)?
+        };
+        txn.commit().map_err(fail)?;
+        Ok(out)
+    }
+
+    fn rows(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.iter().map_err(fail)? {
+            let (key, value) = entry.map_err(fail)?;
+            out.push(decode(key.value(), value.value())?);
+        }
+        Ok(out)
+    }
+
+    /// One row's value, or `None` when the table has no such key.
+    pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.row(table, key)?.map(|row| row.value))
+    }
+
+    /// One whole row, or `None` when the table has no such key.
+    pub fn row(&self, table: &str, key: &[u8]) -> Result<Option<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(other) => return Err(fail(other)),
+        };
+        match handle.get(key).map_err(fail)? {
+            Some(stored) => Ok(Some(decode(key, stored.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Writes one row in one durable transaction, unsealed and unexported.
+    pub fn put(
+        &self,
+        table: &str,
+        key: &[u8],
+        value: &[u8],
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        let stored = encode(value, commit, 0);
+        self.write(table, |handle| {
+            handle.insert(key, stored.as_slice()).map_err(fail)?;
+            Ok(())
+        })
+    }
+
+    /// Every row of a table, in key order.
+    pub fn scan(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        self.rows(table)
+    }
+
+    /// Marks these rows sealed, in one transaction. A key with no row is skipped.
+    pub fn seal(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
+        self.set_flag(table, keys, SEALED)
+    }
+
+    /// Records that these rows are on the shared ref, after a successful swap.
+    pub fn mark_exported(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
+        self.set_flag(table, keys, EXPORTED)
+    }
+
+    fn set_flag(&self, table: &str, keys: &[&[u8]], flag: u8) -> Result<(), StoreError> {
+        self.write(table, |handle| {
+            for key in keys {
+                let stored = match handle.get(*key).map_err(fail)? {
+                    Some(stored) => stored.value().to_vec(),
+                    None => continue,
+                };
+                let mut updated = stored;
+                if let Some(flags) = updated.first_mut() {
+                    *flags |= flag;
+                }
+                handle.insert(*key, updated.as_slice()).map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes one row. Deleting an absent key is not an error.
+    pub fn delete(&self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.write(table, |handle| {
+            handle.remove(key).map_err(fail)?;
+            Ok(())
+        })
+    }
+
+    /// Deletes, in one transaction, every row whose `commit` fails `keep`.
+    pub fn retain(&self, table: &str, keep: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
+        let doomed: Vec<Vec<u8>> = self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| !keep(&row.commit))
+            .map(|row| row.key)
+            .collect();
+        if doomed.is_empty() {
+            return Ok(());
+        }
+        self.write(table, |handle| {
+            for key in &doomed {
+                handle.remove(key.as_slice()).map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The rows not yet exported, as one chunk per commit, in commit order.
+    pub fn export(&self, table: &str) -> Result<Vec<Chunk>, StoreError> {
+        let mut by_commit: std::collections::BTreeMap<String, Vec<Row>> = Default::default();
+        for row in self.rows(table)?.into_iter().filter(|row| !row.exported) {
+            by_commit.entry(row.commit.clone()).or_default().push(row);
+        }
+        Ok(by_commit
+            .into_iter()
+            .map(|(commit, rows)| Chunk {
+                keys: rows.iter().map(|row| row.key.clone()).collect(),
+                bytes: encode_chunk(&rows),
+                commit,
+            })
+            .collect())
+    }
+
+    /// Writes a pulled chunk's rows, already marked exported, keeping their
+    /// commit and sealed flag.
+    pub fn import(&self, table: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let rows = decode_chunk(bytes)?;
+        self.write(table, |handle| {
+            for row in &rows {
+                let flags = EXPORTED | if row.sealed { SEALED } else { 0 };
+                let stored = encode(&row.value, &row.commit, flags);
+                handle
+                    .insert(row.key.as_slice(), stored.as_slice())
+                    .map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A chunk is a sequence of `u32 key length, key, u32 stored length, stored`,
+/// all little-endian, where `stored` is the row's encoded value.
+fn encode_chunk(rows: &[Row]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in rows {
+        let flags = if row.sealed { SEALED } else { 0 };
+        let stored = encode(&row.value, &row.commit, flags);
+        for part in [row.key.as_slice(), stored.as_slice()] {
+            let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(part);
+        }
+    }
+    out
+}
+
+fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
+    fn take<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
+        let Some((len, rest)) = bytes.split_first_chunk::<4>() else {
+            return Err(fail("a chunk ends inside a length"));
+        };
+        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(fail)?;
+        if rest.len() < len {
+            return Err(fail("a chunk ends inside a record"));
+        }
+        let (part, rest) = rest.split_at(len);
+        *bytes = rest;
+        Ok(part)
+    }
+    let mut rows = Vec::new();
+    while !bytes.is_empty() {
+        let key = take(&mut bytes)?;
+        let stored = take(&mut bytes)?;
+        rows.push(decode(key, stored)?);
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, Command, Stdio};
+
+    /// Marks a re-executed test binary as a child writer, naming its file.
+    const CHILD: &str = "BATTEN_UNIT_STORE_CHILD";
+
+    fn child(case: &str, path: &Path) -> Child {
+        let case = format!(
+            "{}::{case}",
+            module_path!().trim_start_matches("batten_facts::")
+        );
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                case.as_str(),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Reads lines until `n` lines naming a committed transaction have arrived.
+    fn read_committed(out: &mut impl BufRead, n: usize) -> usize {
+        let mut seen = 0;
+        let mut line = String::new();
+        while seen < n {
+            line.clear();
+            if out.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            if line.contains("committed ") {
+                seen += 1;
+            }
+        }
+        seen
+    }
+
+    fn child_path() -> Option<std::path::PathBuf> {
+        std::env::var_os(CHILD).map(Into::into)
+    }
+
+    fn key(n: usize) -> Vec<u8> {
+        format!("k{n:06}").into_bytes()
+    }
+
+    /// The child side of the kill cases: writes `big` or small values without
+    /// pause, printing one line per committed transaction.
+    fn write_forever(path: &Path, big: bool) {
+        let units = open(path).unwrap();
+        let mut out = std::io::stdout();
+        for n in 0.. {
+            let value = if big {
+                vec![u8::try_from(n % 251).unwrap(); 1 << 20]
+            } else {
+                format!("value {n}").into_bytes()
+            };
+            units.put(STEP, &key(n), &value, "c0ffee").unwrap();
+            writeln!(out, "committed {n}").unwrap();
+            out.flush().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "child writer for a_record_committed_before_a_kill_is_read_back_whole"]
+    fn child_writes_small_records() {
+        if let Some(path) = child_path() {
+            write_forever(&path, false);
+        }
+    }
+
+    #[test]
+    #[ignore = "child writer for a_kill_mid_write_leaves_no_partial_record"]
+    fn child_writes_large_records() {
+        if let Some(path) = child_path() {
+            write_forever(&path, true);
+        }
+    }
+
+    #[test]
+    fn a_record_committed_before_a_kill_is_read_back_whole() {
+        let dir = crate::scratch::scratch(
+            "unit-store-a_record_committed_before_a_kill_is_read_back_whole",
+        );
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_small_records", &path);
+        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        assert_eq!(read_committed(&mut out, 50), 50);
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let units = open(&path).unwrap();
+        for n in 0..50 {
+            assert_eq!(
+                units.get(STEP, &key(n)).unwrap().as_deref(),
+                Some(format!("value {n}").as_bytes()),
+                "record {n} reported committed did not read back whole",
+            );
+        }
+    }
+
+    #[test]
+    fn a_kill_mid_write_leaves_no_partial_record() {
+        let dir = crate::scratch::scratch("unit-store-a_kill_mid_write_leaves_no_partial_record");
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_large_records", &path);
+        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let n = read_committed(&mut out, 5);
+        assert_eq!(n, 5);
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let units = open(&path).unwrap();
+        let rows = units.scan(STEP).unwrap();
+        assert!(
+            rows.len() == n || rows.len() == n + 1,
+            "{} records after {n} reported commits",
+            rows.len(),
+        );
+        for row in rows {
+            assert_eq!(row.value.len(), 1 << 20, "a partial record read back");
+            assert!(
+                row.value.iter().all(|b| *b == row.value[0]),
+                "a torn record read back"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "child writer for two_processes_write_the_store_at_once"]
+    fn child_writes_alongside() {
+        let Some(path) = child_path() else { return };
+        let units = open(&path).unwrap();
+        let mut out = std::io::stdout();
+        writeln!(out, "opened").unwrap();
+        out.flush().unwrap();
+        let mut go = String::new();
+        std::io::stdin().read_line(&mut go).unwrap();
+        for n in 0..100 {
+            units
+                .put(STEP, format!("child {n}").as_bytes(), b"c", "c0ffee")
+                .unwrap();
+        }
+        writeln!(out, "done").unwrap();
+    }
+
+    #[test]
+    fn two_processes_write_the_store_at_once() {
+        let dir = crate::scratch::scratch("unit-store-two_processes_write_the_store_at_once");
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_alongside", &path);
+        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("opened") {
+            line.clear();
+            assert_ne!(
+                out.read_line(&mut line).unwrap(),
+                0,
+                "the child never opened the store"
+            );
+        }
+        let units = open(&path).expect("a second process opens the store while the first holds it");
+        writeln!(writer.stdin.as_mut().unwrap(), "go").unwrap();
+        for n in 0..100 {
+            units
+                .put(STEP, format!("parent {n}").as_bytes(), b"p", "c0ffee")
+                .unwrap();
+        }
+        assert!(writer.wait().unwrap().success(), "the child writer failed");
+        assert_eq!(units.scan(STEP).unwrap().len(), 200);
+    }
+
+    #[test]
+    #[ignore = "child holder for an_exclusively_held_file_is_refused_at_once"]
+    fn child_holds_exclusively() {
+        let Some(path) = child_path() else { return };
+        let _held = open_in(&path, ConcurrencyMode::ExclusiveWriter).unwrap();
+        let mut out = std::io::stdout();
+        writeln!(out, "opened").unwrap();
+        out.flush().unwrap();
+        let mut rest = String::new();
+        let _ = std::io::stdin().read_line(&mut rest);
+    }
+
+    #[test]
+    fn an_exclusively_held_file_is_refused_at_once() {
+        let dir = crate::scratch::scratch("unit-store-an_exclusively_held_file_is_refused_at_once");
+        let path = dir.join("units.redb");
+        let mut holder = child("child_holds_exclusively", &path);
+        let mut out = BufReader::new(holder.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("opened") {
+            line.clear();
+            assert_ne!(
+                out.read_line(&mut line).unwrap(),
+                0,
+                "the holder never opened the store"
+            );
+        }
+        let refused = open(&path);
+        drop(holder.stdin.take());
+        holder.wait().unwrap();
+        assert!(
+            matches!(refused, Err(OpenError::AlreadyOpen)),
+            "got {refused:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "child writer for a_facts_entry_written_by_one_process_is_a_hit_in_another"]
+    fn child_writes_a_facts_entry() {
+        let Some(path) = child_path() else { return };
+        let units = open(&path).unwrap();
+        units.put(FACTS, b"policy", b"compiled", "-").unwrap();
+        let mut out = std::io::stdout();
+        writeln!(out, "committed facts").unwrap();
+        out.flush().unwrap();
+        let mut rest = String::new();
+        let _ = std::io::stdin().read_line(&mut rest);
+    }
+
+    #[test]
+    fn a_facts_entry_written_by_one_process_is_a_hit_in_another() {
+        let dir = crate::scratch::scratch(
+            "unit-store-a_facts_entry_written_by_one_process_is_a_hit_in_another",
+        );
+        let path = dir.join("facts.redb");
+        let mut writer = child("child_writes_a_facts_entry", &path);
+        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        assert_eq!(read_committed(&mut out, 1), 1);
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let units = open(&path).unwrap();
+        assert_eq!(
+            units.get(FACTS, b"policy").unwrap().as_deref(),
+            Some(&b"compiled"[..])
+        );
+    }
+
+    #[test]
+    fn retain_deletes_exactly_the_rows_its_predicate_refuses() {
+        let dir = crate::scratch::scratch(
+            "unit-store-retain_deletes_exactly_the_rows_its_predicate_refuses",
+        );
+        let units = open(&dir.join("units.redb")).unwrap();
+        for commit in ["aaa", "bbb", "ccc"] {
+            units.put(REACH, commit.as_bytes(), b"v", commit).unwrap();
+        }
+        units.retain(REACH, &|commit| commit != "bbb").unwrap();
+        let left: Vec<String> = units
+            .scan(REACH)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.commit)
+            .collect();
+        assert_eq!(left, ["aaa", "ccc"]);
+    }
+
+    #[test]
+    fn a_sealed_row_reads_back_sealed() {
+        let dir = crate::scratch::scratch("unit-store-a_sealed_row_reads_back_sealed");
+        let units = open(&dir.join("units.redb")).unwrap();
+        units.put(REACH, b"one", b"v", "c").unwrap();
+        units.put(REACH, b"two", b"v", "c").unwrap();
+        units.seal(REACH, &[b"one"]).unwrap();
+        assert!(units.row(REACH, b"one").unwrap().unwrap().sealed);
+        assert!(!units.row(REACH, b"two").unwrap().unwrap().sealed);
+    }
+
+    #[test]
+    fn an_exported_chunk_imports_whole_into_another_store() {
+        let dir = crate::scratch::scratch(
+            "unit-store-an_exported_chunk_imports_whole_into_another_store",
+        );
+        let one = open(&dir.join("one.redb")).unwrap();
+        one.put(VERDICT, b"a", b"killed", "c1").unwrap();
+        one.put(VERDICT, b"b", b"survived", "c2").unwrap();
+        one.seal(VERDICT, &[b"a"]).unwrap();
+        let chunks = one.export(VERDICT).unwrap();
+        assert_eq!(
+            chunks.iter().map(|c| c.commit.as_str()).collect::<Vec<_>>(),
+            ["c1", "c2"]
+        );
+        let keys: Vec<&[u8]> = chunks
+            .iter()
+            .flat_map(|c| c.keys.iter().map(Vec::as_slice))
+            .collect();
+        one.mark_exported(VERDICT, &keys).unwrap();
+        assert!(
+            one.export(VERDICT).unwrap().is_empty(),
+            "an exported row exported twice"
+        );
+
+        let two = open(&dir.join("two.redb")).unwrap();
+        for chunk in &chunks {
+            two.import(VERDICT, &chunk.bytes).unwrap();
+        }
+        let a = two.row(VERDICT, b"a").unwrap().unwrap();
+        assert_eq!(
+            (a.value.as_slice(), a.commit.as_str(), a.sealed, a.exported),
+            (&b"killed"[..], "c1", true, true)
+        );
+        assert!(
+            two.export(VERDICT).unwrap().is_empty(),
+            "an imported row exported again"
+        );
+    }
+
+    #[test]
+    fn an_unwritten_table_reads_as_empty() {
+        let dir = crate::scratch::scratch("unit-store-an_unwritten_table_reads_as_empty");
+        let units = open(&dir.join("units.redb")).unwrap();
+        assert_eq!(units.get(REPLAY, b"x").unwrap(), None);
+        assert!(units.scan(REPLAY).unwrap().is_empty());
+    }
+}
