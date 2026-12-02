@@ -310,9 +310,17 @@ pub struct Entry {
     /// The hook call's repository opens, one scope from the follow through
     /// `run_hook` (CLOUD-2840's perf-gate).
     opens: Option<git::OpenScope>,
+    /// The proof [`cli::try_parse`] takes, made here and nowhere else.
+    followed: cli::Followed,
 }
 
 impl Entry {
+    /// The proof the parse takes that this entry's follow was decided.
+    #[must_use]
+    pub const fn followed(&self) -> &cli::Followed {
+        &self.followed
+    }
+
     /// When this build refused the argv — an argument, a subcommand, `--help`
     /// or `--version` it answers itself — and a pinned engine is pending, run
     /// that engine over the same argv and take its code.
@@ -504,10 +512,12 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         Followed::Pinned(target) => Entered::Parse(Entry {
             pinned: Some(target),
             opens,
+            followed: cli::Followed::decided(),
         }),
         Followed::Nothing => Entered::Parse(Entry {
             pinned: None,
             opens,
+            followed: cli::Followed::decided(),
         }),
     })
 }
@@ -583,6 +593,7 @@ pub fn run(
     let Entry {
         pinned,
         opens: _opens,
+        followed: _,
     } = entry;
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
