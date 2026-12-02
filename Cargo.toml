@@ -117,7 +117,7 @@ redb = "5.0.0"
 # by a word in its text output, and every caught mutant whose output carried a
 # compiler snippet naming `TIMEOUT_MULTIPLIER` was filed a timeout. Read-only,
 # no dependencies of its own.
-roxmltree = "0.20"
+roxmltree = "0.21"
 # The local cache's integrity check (`cache::read`), which guards a body against
 # a torn or corrupted write and is never an identity: the KEY line, a BLAKE3 over
 # the inputs, decides what an entry answers. A hook call checked ~600 KB of
@@ -268,7 +268,7 @@ schemars = "1"
 # straight into `serde_json::Value`, which is already vendored, so the document
 # tree gains no second value type.
 json5 = "1.0"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 # Snapshot testing (CLOUD-106). `default-features = false` drops insta's own
 # colour and glob machinery: the suite compares bytes and reports through
 # nextest, so a diff renderer is weight for a reader who never sees it.
@@ -287,7 +287,7 @@ tiktoken-rs = "0.12"
 # `next_string_reader` is an `io::Read` over ONE string value, so a tool result
 # leaf streams in chunks instead of being held whole, which serde's data model
 # cannot do (a visitor receives each string whole).
-struson = "0.7"
+struson = "0.8"
 # Candidate o200k counter for the hook path (CLOUD-2224): GitHub's prebuilt
 # encoders, measured against tiktoken-rs's 120-150 ms / 53 MB table load in
 # `examples/hook-read-bench.rs` before either is chosen.
@@ -674,7 +674,7 @@ rustix = { version = "1.1", features = ["event", "fs", "param", "process", "use-
 # `fanotify_init` and `fanotify_mark` `not_implemented!`, and `unsafe_code` is
 # forbidden, so the safe wrapper is nix's; 0.31.3 was already in the lock
 # through `zip`.
-nix = { version = "0.31", default-features = false, features = ["fanotify"] }
+nix = { version = "0.32", default-features = false, features = ["fanotify"] }
 # `signal-hook` receives. Installing a disposition is `sigaction(2)`, which
 # `unsafe_code = "forbid"` puts out of reach, and rustix's own spelling lives
 # behind its private `runtime` feature — so a safe registry is not a convenience
@@ -709,7 +709,7 @@ winapi-util = "0.1"
 # time. It replaces a `powershell -Command` listing, which was engine source
 # spawning a shell; the Win32 calls themselves are FFI that `unsafe_code =
 # "forbid"` puts out of reach. Only the `system` feature, Windows only.
-sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # The tree walk (CLOUD-214), adopted rather than rebuilt. ripgrep's own walker,
 # so gitignore semantics are the ones every contributor already has in their
 # head — and, measured on this repository after one `cargo build`, 8891 of the
