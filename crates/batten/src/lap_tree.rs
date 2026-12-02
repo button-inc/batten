@@ -159,6 +159,16 @@ pub fn lap_branch(root: &Path) -> Option<String> {
         .filter(|branch| !branch.is_empty())
 }
 
+/// The branch a store under `root` is keyed by (CLOUD-2971): `HEAD`'s branch,
+/// else, in a lap worktree detached by design, the branch it laps for.
+///
+/// # Errors
+///
+/// As [`crate::git::current_branch`].
+pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
+    Ok(crate::git::current_branch(root)?.or_else(|| lap_branch(root)))
+}
+
 fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
     let tree = of(owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
@@ -301,5 +311,9 @@ mod tests {
         assert_eq!(crate::git::current_branch(&lap).ok().flatten(), None);
         assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
         assert_eq!(lap_branch(&top), None);
+        // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
+        // which a detached lap cannot answer (CLOUD-2971).
+        assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
+        assert_eq!(keyed_branch(&top).ok().flatten().as_deref(), Some("main"));
     }
 }
