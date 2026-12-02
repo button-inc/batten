@@ -1106,6 +1106,56 @@ jobs:
         shell: bash
         run: git --no-pager diff --stat --exit-code -- mise.lock
 
+  # THE `dist` GROUP, HELD TO THE TABLE (CLOUD-2974). The release job below is
+  # release steps (target install, guard, upload, packaging, attestation) and
+  # stays exempt by name; this job is the check: the lap's `dist` rows, on the
+  # host target, so the group runs on both sides and leaves `LAP_ONLY_GROUPS`.
+  dist-check:
+    name: dist-check
+    if: ${{ github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # budget: grandfathered measured=2026-12-02
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Landing lease precondition
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LEASE_HEAD_REF: ${{ github.head_ref }}
+          LEASE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LEASE_RUN_ID: ${{ github.run_id }}
+        run: |
+          installer=$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GH_REPO/contents/install.sh?ref=main") || exit 0
+          printf '%s\n' "$installer" | \
+            BATTEN_VERSION_FROM_REF=main BATTEN_INSTALL_DIR="$RUNNER_TEMP/batten-bin" \
+            BATTEN_ALLOW_OFF_PATH=1 BATTEN_REQUIRE="lease guard" sh || exit 0
+          mkdir -p "$RUNNER_TEMP/batten-config" || exit 0
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GH_REPO/contents/batten.toml?ref=main" \
+            >"$RUNNER_TEMP/batten-config/batten.toml" || exit 0
+          "$RUNNER_TEMP/batten-bin/batten" --config-in "$RUNNER_TEMP/batten-config" \
+            lease guard \
+            "$LEASE_HEAD_SHA" "$LEASE_HEAD_REF" "$LEASE_RUN_ID" || exit 0
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+        env:
+          MISE_LOCKFILE: "true"
+        with:
+          version: 2026.9.1
+          install_args: rust aqua:axodotdev/cargo-dist github:rust-secure-code/cargo-auditable aqua:anchore/syft
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: dist-check-
+      - env:
+          DIST_HOST: x86_64-unknown-linux-gnu
+        run: mise run batten -- step graph run dist
+
   # THE RELEASE BUILD, ON EVERY PULL REQUEST (CLOUD-2554). `dist.yml` is the one
   # definition of every release leg, and `release-artifacts.yml` calls it with
   # uploads on; here it runs without them, so a release only ever takes steps,
