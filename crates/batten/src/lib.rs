@@ -14186,7 +14186,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     // the next lap owing nothing and the deferring path starts it owing what it
     // deferred. `pipeline::unwind` already dedupes, so a step entered twice
     // across two laps is still compensated once.
-    let mut entered: Vec<land::Step> = Vec::new();
+    let mut last: Option<land::Step> = None;
     // Who asked this holder to stand down, latched across laps — see
     // `honour_the_notice` for why it is a latch and why it is read here.
     let mut stood_down: Option<String> = None;
@@ -14196,7 +14196,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         lap = lap.saturating_add(1);
         // Checked BEFORE `attempt`, so a lap that will not run is not charged.
         if let Some(from) = stood_down.take() {
-            return honour_the_notice(&from, root, branch, &pipeline, &mut entered, out, err);
+            return honour_the_notice(&from, root, branch, &pipeline, &mut last, out, err);
         }
         ledger.attempt();
         writeln!(out, "land: lap {lap} — {} of {laps} charged", ledger.laps)?;
@@ -14225,11 +14225,11 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // somebody else's commits.
             let asked = asks_before_the_step(*row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
             if let Answered::Stop(code) = asked {
-                unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                 return Ok(code);
             }
             if asked == Answered::Lap {
-                unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                 continue 'laps;
             }
             // THE PHASE, PUSHED BEFORE THE STEP RUNS RATHER THAN AFTER IT. A step
@@ -14255,14 +14255,14 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // keeps it off this loop, where a `step == Wait` arm would be the
             // `step == Verify` exception `pipeline` exists to have removed.
             if row.entered(code == ExitCode::Success) {
-                entered.push(step);
+                last = Some(step);
             }
             let basis = after_the_step(step, code, seen, this_lap, &mut bet, out, err)?;
             // THE HOLD (CLOUD-2783): a final verify ends a held lap before the
             // lease, the push and the ready. Replay and verify compensate
             // nothing, so the unwind owes nothing; it runs as every exit's does.
             if let Some(held) = hold.after(step, code) {
-                unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                 return stop_held(root, branch, &hold, held, err);
             }
             match land::lap_progress(step, code, stalled, seen, basis) {
@@ -14271,11 +14271,17 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                 // a lap rather than a retirement — see `landed_for_real`.
                 land::Progress::Landed => match landed_for_real(root, url, reference, branch, out)?
                 {
-                    Landing::Retired(code) => return Ok(code),
+                    // A RETIREMENT SPENDS EVERY CARRY AND RUNS NONE OF IT
+                    // (CLOUD-2996 (c)): the merge happened, so this head is
+                    // trunk and `landed_for_real` handed the lease back.
+                    Landing::Retired(code) => {
+                        spend_the_carries(root, branch, &land::carries(root, branch))?;
+                        return Ok(code);
+                    }
                     // The forge says it did NOT merge, so this head is not trunk
                     // and the lap's own effects are still this lap's to undo.
                     Landing::NotMerged => {
-                        unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                        run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                         continue 'laps;
                     }
                     // **NOBODY COULD SAY, SO NOTHING IS CANCELLED** (review of
@@ -14292,14 +14298,17 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     // NEXT unwind owes. `entered` outlives the lap and only
                     // `unwind_lap` drains it, so nothing is forgotten — only
                     // deferred.
-                    Landing::Unconfirmed => continue 'laps,
+                    Landing::Unconfirmed => {
+                        carry_the_stop(root, branch, &pipeline, &mut last, seen, out)?;
+                        continue 'laps;
+                    }
                 },
                 land::Progress::Lap => {
                     // `refusal` rather than shadowing `code`: the STEP's code is
                     // what tells a reclaimed gate from a lease wait, so the
                     // charge needs it and a shadow would hide it (CLOUD-1586).
                     if let Some(refusal) = charge_or_refuse(step, code, basis, &mut ledger, err)? {
-                        unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                        run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                         return Ok(refusal);
                     }
                     writeln!(
@@ -14313,7 +14322,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     // `Progress::Compensate` variant would have done: a lap that
                     // readied, spent and then laps has a ready pull request and a
                     // live matrix for a SHA about to be replaced.
-                    unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                    run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                     continue 'laps;
                 }
                 // CARRYING THE STEP'S OWN CODE rather than a code of the loop's.
@@ -14322,7 +14331,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                 // answer it would have got running that step by hand, which is
                 // what keeps the loop from becoming a second exit vocabulary.
                 land::Progress::Stop => {
-                    unwind_lap(root, branch, &pipeline, &mut entered, seen, out, err)?;
+                    run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                     return Ok(code);
                 }
             }
@@ -14339,7 +14348,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     // Unconditional rather than guarded on that arm: every other exit already
     // drained `entered`, so this is a no-op for them and the guard would be a
     // second statement of which paths compensate.
-    unwind_lap(root, branch, &pipeline, &mut entered, None, out, err)?;
+    run_on_stop(root, branch, &pipeline, &mut last, None, out, err)?;
     // AND THE BORROWED RANGE COMES OFF THE BRANCH (CLOUD-2076). A bet is settled
     // by the NEXT lap's precheck, and on the last lap there is none — so a run
     // that spent its budget over a holder left this branch carrying the holder's
@@ -14389,141 +14398,131 @@ fn say_the_laps_are_spent(laps: u32, ledger: &land::Ledger, err: &mut dyn Write)
     Ok(())
 }
 
-/// Run the undos this lap owes, newest first.
+/// Run the stop this lap owes: the last entered row's `on_stop`, merged with
+/// any stop an unconfirmed landing carried (CLOUD-2996).
 ///
-/// # This is where the compensation cluster gets its entry point
+/// # Ordered forward steps, declared as data
 ///
-/// `redraft`, `abandon` and the lease tombstone were all built and none of them
-/// were reached: a lap that readied — *"the one site that buys a matrix"* — and
-/// then stopped at `push`, `wait` or `fast-forward` returned with the pull
-/// request ready and CI still spending, while the tap sat uncalled in the same
-/// file. PR #848's review found that; this function is the answer to it.
+/// The steps and their order are the row's `on_stop` list, never a computation
+/// here: [`land::stop_plan`] decides each act under its guard and this performs
+/// them. Every act lands on the forge or on a remote ref — an in-process
+/// rollback does not run in the one case a stop exists for (`land.sh:353`: *"a
+/// trap runs on the container kill too"*).
 ///
-/// # Every arm is a DURABLE EXTERNAL WRITE, which is why none of them is a trap
+/// # A CARRY IS RUN ONLY ON A MERGE STATE THAT READ "NOT MERGED" (Q1)
 ///
-/// [`crate::pipeline::Compensation`]'s header carries the argument and
-/// `land.sh:353` carries the measurement — *"a trap runs on the container kill
-/// too"* — so an in-process rollback does not run in the one case compensation
-/// exists for. Each arm here lands on the forge or on a remote ref.
+/// A carried `CancelRuns` cancels the carrying lap's head, which after an
+/// unconfirmed merge may be trunk's tip. So the merge is re-read first: merged
+/// spends every carry and runs none of it, unreadable runs none of it and keeps
+/// it carried, and only "not merged" runs it.
 ///
 /// # Nothing here is fatal, in either direction
 ///
-/// The caller is already leaving: it is lapping or stopping with an answer, and
-/// an undo that could not be performed must not replace that answer with its own.
-/// So every arm reports what it could not do and carries on to the next — which
-/// also means the LATER undos still run when an earlier one cannot, and reversing
-/// that would let one unreadable pull request strand a live matrix.
-fn unwind_lap(
+/// The caller is already leaving, so every act reports what it could not do and
+/// the later acts still run — one unreadable pull request must not strand a
+/// live matrix.
+fn run_on_stop(
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
-    entered: &mut Vec<land::Step>,
+    last: &mut Option<land::Step>,
     seen: Option<land::TapVerdict>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<()> {
-    // **DRAINED HERE RATHER THAN AT EACH CALL SITE**, because there are five of
-    // them and the one that must NOT drain is the arm that does not call this at
-    // all. Clearing where the compensation happens is what keeps the two facts —
-    // "these were undone" and "these are still owed" — from drifting apart.
-    let owed = pipeline.unwind(entered);
-    entered.clear();
-    if owed.is_empty() {
+    // TAKEN HERE RATHER THAN AT EACH CALL SITE: clearing where the stop runs is
+    // what keeps "this was run" and "this is still owed" from drifting apart.
+    let own = pipeline.on_stop(last.take());
+    let open = land::carries(root, branch);
+    let repo = repo_or_placeholder(root);
+    let carried = if open.is_empty() {
+        Vec::new()
+    } else {
+        match land::carry_fate(&merge_state(&repo, branch)) {
+            land::CarryFate::Retire => {
+                writeln!(
+                    out,
+                    "land: the pull request merged, so the carried stop is spent and none of it runs"
+                )?;
+                spend_the_carries(root, branch, &open)?;
+                Vec::new()
+            }
+            land::CarryFate::Keep => {
+                writeln!(
+                    out,
+                    "land: could not read whether the pull request merged, so the carried stop stays carried and none of it runs"
+                )?;
+                Vec::new()
+            }
+            land::CarryFate::Run => open,
+        }
+    };
+    if own.is_empty() && carried.is_empty() {
         return Ok(());
     }
-    let repo = repo_or_placeholder(root);
     // ONE OBSERVATION FOR TWO QUESTIONS. Whether this clone owns the pull request
-    // and whether it owes the lease back are the same fact, and asking twice
-    // invites the two answers to disagree across the gap between them.
+    // and whether it owes the lease back are the same fact.
     let holder = lease_identity(root).ok().map(|(_, holder)| holder);
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
     let mine = match (&holder, lease::terms(root)) {
-        // THROUGH `lease::holds_now`, WHICH IS THE ONE READING OF "IS IT STILL
-        // MINE" (review of #848). This compared `body.holder` alone, so a lease
-        // this clone once held but has RELEASED or let EXPIRE still answered
-        // yes — and `closes_the_tap` would then re-draft a pull request another
-        // lander now owns. The two clauses it dropped are exactly the ones that
-        // change over time, which a bare comparison never can.
+        // THROUGH `lease::holds_now`, the one reading of "is it still mine": a
+        // released or expired lease is not held (review of #848).
         (Some(holder), Ok(terms)) => {
             lease::observe(&terms).is_ok_and(|observed| lease::holds_now(&observed, holder, now))
         }
-        // COULD NOT LOOK IS NOT HELD. A clone that cannot read the lease has not
-        // shown it owns the pull request, and `closes_the_tap` refusing to draft
-        // somebody else's work is the property that keeps a refused second land
-        // from touching the live one's.
+        // COULD NOT LOOK IS NOT HELD: `closes_the_tap` must not draft somebody
+        // else's work.
         _ => false,
     };
-
-    for compensation in owed {
-        match compensation {
-            // Filtered out by `Pipeline::unwind`, and matched rather than
-            // wildcarded so a new arm is a compile error here.
-            pipeline::Compensation::Nothing => {}
-            pipeline::Compensation::Abandon if !land::abandons_the_runs(seen) => {
-                // THE TWO KEEPERS SAY DIFFERENT THINGS (CLOUD-1215): a red head's
-                // runs report, an unread wait's were never read.
-                if seen == Some(land::TapVerdict::Unread) {
-                    let sha = git::head_commit(root).unwrap_or_default();
-                    writeln!(
-                        out,
-                        "land: undo skipped — no CI reading was taken, so {sha} stays ready and its runs are left alone"
-                    )?;
-                } else {
-                    writeln!(
-                        out,
-                        "land: undo — the head is red, so its other runs are not cancelled; a ready push to this branch would supersede them"
-                    )?;
-                }
+    let redrafts = own.contains(&land::Step::Redraft)
+        || carried
+            .iter()
+            .any(|carry| carry.steps.contains(&land::Step::Redraft));
+    let pr = if redrafts {
+        let pr = fast_forward::open_pull_request(&repo, branch);
+        if pr.is_none() {
+            writeln!(
+                err,
+                "::error:: land: no open pull request could be read for {branch}, so the tap stays open"
+            )?;
+        }
+        pr
+    } else {
+        None
+    };
+    let read = pr.as_ref().and_then(|pr| land::draft_state(&repo, pr));
+    let facts = land::StopFacts {
+        seen,
+        live_head: git::head_commit(root).ok(),
+        tap: land::Tap {
+            // A merge closes nothing, and every site reaching here laps or stops.
+            landed: false,
+            singleton_held: mine,
+            is_draft: read.as_ref().map(|state| state.draft),
+            verdict: seen,
+        },
+    };
+    for act in land::stop_plan(own, &carried, &facts) {
+        if let Some(line) = act.line() {
+            writeln!(out, "{line}")?;
+            continue;
+        }
+        match act {
+            land::StopAct::Cancel(sha) if sha.is_empty() => {
+                writeln!(
+                    err,
+                    "::error:: land: this clone's HEAD will not read, so the runs on it keep spending"
+                )?;
             }
-            pipeline::Compensation::Abandon => {
-                let Ok(sha) = git::head_commit(root) else {
-                    writeln!(
-                        err,
-                        "::error:: land: this clone's HEAD will not read, so the runs on it keep spending"
-                    )?;
+            land::StopAct::Cancel(sha) => abandon_runs(&repo, &sha, "stop", out)?,
+            land::StopAct::Redraft => {
+                let (Some(pr), Some(land::Readiness { node, .. })) = (&pr, &read) else {
                     continue;
                 };
-                abandon_runs(&repo, &sha, "undo", out)?;
-            }
-            pipeline::Compensation::ReleaseLease => match (&holder, lease::terms(root)) {
-                (Some(holder), Ok(terms)) => {
-                    lease_hand_back(root, &terms, holder, now);
-                    writeln!(out, "land: undo — the landing lease is handed back")?;
-                }
-                // Not an error: a lap that never took the lease owes nothing, and
-                // a clone with no remote had nowhere to take one from.
-                _ => {
-                    writeln!(out, "land: undo — no lease of this clone's to hand back")?;
-                }
-            },
-            pipeline::Compensation::Redraft => {
-                let Some(pr) = fast_forward::open_pull_request(&repo, branch) else {
-                    writeln!(
-                        err,
-                        "::error:: land: no open pull request could be read for {branch}, so the tap stays open"
-                    )?;
-                    continue;
-                };
-                let read = land::draft_state(&repo, &pr);
-                let state = land::Tap {
-                    // NOT A CLAIM THIS FUNCTION MAKES UP: every site that reaches
-                    // here is a lap that laps or stops, and the one that lands
-                    // returns before the undo. A merge closes nothing.
-                    landed: false,
-                    singleton_held: mine,
-                    is_draft: read.as_ref().map(|state| state.draft),
-                    verdict: seen,
-                };
-                if !land::closes_the_tap(&state) {
-                    continue;
-                }
-                let Some(land::Readiness { node, .. }) = read else {
-                    continue;
-                };
-                if land::redraft(&repo, &pr, &node) {
+                if land::redraft(&repo, pr, node) {
                     writeln!(
                         out,
-                        "land: undo — the pull request is a draft again; the next push buys no runner"
+                        "land: the pull request is a draft again; the next push buys no runner"
                     )?;
                 } else {
                     writeln!(
@@ -14532,9 +14531,72 @@ fn unwind_lap(
                     )?;
                 }
             }
+            land::StopAct::HandBackLease => match (&holder, lease::terms(root)) {
+                (Some(holder), Ok(terms)) => {
+                    lease_hand_back(root, &terms, holder, now);
+                    writeln!(out, "land: the landing lease is handed back")?;
+                }
+                // Not an error: a lap that never took the lease owes nothing.
+                _ => writeln!(out, "land: no lease of this clone's to hand back")?,
+            },
+            land::StopAct::RedraftDeclined
+            | land::StopAct::CancelSkippedRed
+            | land::StopAct::CancelSkippedUnread(_) => {}
         }
     }
+    spend_the_carries(root, branch, &carried)
+}
+
+/// Carry the stop this lap owes into the lap record, because nobody could say
+/// whether its landing merged (CLOUD-2996).
+///
+/// **ON DISK, NOT IN MEMORY**: a kill between this lap and the next lost the
+/// ready pull request and the live runs when `entered` was a binding. The line
+/// records the head `CancelRuns` needs and the verdict that guards it.
+fn carry_the_stop(
+    root: &Path,
+    branch: &str,
+    pipeline: &pipeline::Pipeline,
+    last: &mut Option<land::Step>,
+    seen: Option<land::TapVerdict>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let steps = pipeline.on_stop(last.take()).to_vec();
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let carry = land::Carry {
+        sha: git::head_commit(root).unwrap_or_default(),
+        verdict: seen,
+        steps,
+    };
+    land::record_line(root, branch, &carry.line())?;
+    writeln!(
+        out,
+        "land: the stop this lap owes is carried in the lap record for the next stop"
+    )?;
     Ok(())
+}
+
+/// Mark each carry spent in the lap record.
+fn spend_the_carries(root: &Path, branch: &str, carries: &[land::Carry]) -> Result<()> {
+    for carry in carries {
+        land::record_line(root, branch, &carry.spent_line())?;
+    }
+    Ok(())
+}
+
+/// Whether the branch's pull request merged — the reads `landed_for_real` makes.
+fn merge_state(repo: &str, branch: &str) -> fast_forward::Merged {
+    // ANY STATE, because a merged pull request is CLOSED and the open-only
+    // lookup can therefore never confirm one — see `pull_request_in_any_state`.
+    match fast_forward::pull_request_in_any_state(repo, branch) {
+        fast_forward::Lookup::Found(pr) => fast_forward::merged(repo, &pr),
+        // The pull request cannot be found now. That is a could-not-look about
+        // the merge, never evidence of one.
+        fast_forward::Lookup::None => fast_forward::Merged::Unreadable(0),
+        fast_forward::Lookup::Unreadable(status) => fast_forward::Merged::Unreadable(status),
+    }
 }
 
 /// Settle an outstanding speculation, unwinding one that cannot come true.
@@ -14842,6 +14904,9 @@ fn run_the_step(
                 .map(|(code, seen, asked)| (code, seen, asked, false));
         }
         land::Step::FastForward => run_land_fast_forward(root, branch, out, err)?,
+        // STOP-ONLY, never walked: `Pipeline::validate` refuses one in `steps`.
+        // A composition that reached here anyway is the caller's usage error.
+        land::Step::CancelRuns | land::Step::Redraft | land::Step::HandBackLease => ExitCode::Usage,
     };
     Ok((code, None, None, false))
 }
@@ -14874,7 +14939,7 @@ fn honour_the_notice(
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
-    entered: &mut Vec<land::Step>,
+    last: &mut Option<land::Step>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -14882,7 +14947,7 @@ fn honour_the_notice(
         out,
         "land: {from} asked this holder to stand down; releasing at the lap boundary rather than mid-matrix"
     )?;
-    unwind_lap(root, branch, pipeline, entered, None, out, err)?;
+    run_on_stop(root, branch, pipeline, last, None, out, err)?;
     Ok(ExitCode::Internal)
 }
 
@@ -15459,16 +15524,7 @@ fn landed_for_real(
     out: &mut dyn Write,
 ) -> Result<Landing> {
     let repo = repo_or_placeholder(root);
-    // ANY STATE, because a merged pull request is CLOSED and the open-only
-    // lookup can therefore never confirm one — see `pull_request_in_any_state`.
-    let merged = match fast_forward::pull_request_in_any_state(&repo, branch) {
-        fast_forward::Lookup::Found(pr) => fast_forward::merged(&repo, &pr),
-        // The pull request the bot was asked about cannot be found now. That is a
-        // could-not-look about the merge, never evidence of one.
-        fast_forward::Lookup::None => fast_forward::Merged::Unreadable(0),
-        fast_forward::Lookup::Unreadable(status) => fast_forward::Merged::Unreadable(status),
-    };
-    match merged {
+    match merge_state(&repo, branch) {
         fast_forward::Merged::Yes => {
             writeln!(out, "land: landed")?;
             // **THE LEASE IS HANDED BACK ON THE WAY OUT, and the successful path

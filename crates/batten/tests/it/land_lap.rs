@@ -1393,3 +1393,135 @@ fn a_landing_pushes_its_own_commits_before_any_lap_verifies() {
         "another clone landing this branch keeps its head"
     );
 }
+
+
+/// The live facts a stop reads, for a lap that holds the lease on a ready pull
+/// request.
+fn held_ready(seen: Option<TapVerdict>, head: &str) -> land::StopFacts {
+    land::StopFacts {
+        seen,
+        live_head: Some(head.to_owned()),
+        tap: land::Tap {
+            landed: false,
+            singleton_held: true,
+            is_draft: Some(false),
+            verdict: seen,
+        },
+    }
+}
+
+/// **A RED WAIT CANCELS NOTHING, THEN RE-DRAFTS, THEN HANDS THE LEASE BACK**
+/// (CLOUD-2996), the three acts in the order the `Wait` row's `on_stop`
+/// declares: the cancel skipped with its reason printed, the re-draft, the
+/// hand-back last.
+#[test]
+fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
+    let own = Pipeline::default().on_stop(Some(Step::Wait));
+    let acts = land::stop_plan(own, &[], &held_ready(Some(TapVerdict::Red), "a1"));
+    assert_eq!(
+        acts,
+        vec![
+            land::StopAct::CancelSkippedRed,
+            land::StopAct::Redraft,
+            land::StopAct::HandBackLease,
+        ]
+    );
+    assert!(
+        acts[0]
+            .line()
+            .is_some_and(|line| line.starts_with("land: cancel skipped — the head is red")),
+        "the skip says why: {:?}",
+        acts[0].line()
+    );
+    assert!(
+        acts.iter()
+            .filter_map(land::StopAct::line)
+            .all(|line| !line.contains("undo")),
+        "the stop's lines lose the word undo"
+    );
+}
+
+/// **AN UNCONFIRMED LANDING CARRIES ITS OWED STEPS INTO THE NEXT LEASE-ONLY
+/// STOP** (CLOUD-2996). The first lap's landing was answered `Unconfirmed`
+/// after a green wait, so it carried the `FastForward` row's stop under its
+/// head and verdict. The next lap stops after `Lease`, and the merge re-read
+/// says not merged: the stop cancels the FIRST lap's head from the record,
+/// prints no re-draft (the carried verdict is `Green`; this lap took no
+/// reading), and hands the lease back once.
+#[test]
+fn an_unconfirmed_landing_carries_its_owed_steps_into_the_next_lease_only_stop() {
+    let pipeline = Pipeline::default();
+    let carry = land::Carry {
+        sha: String::from("f1rst"),
+        verdict: Some(TapVerdict::Green),
+        steps: pipeline.on_stop(Some(COMMIT_POINT)).to_vec(),
+    };
+    let record = vec![String::from("push landed f1rst x"), carry.line()];
+    let open = land::open_carries(&record);
+    assert_eq!(
+        open,
+        vec![carry.clone()],
+        "the record round-trips the carry"
+    );
+
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::No),
+        land::CarryFate::Run,
+        "not merged runs the carried stop"
+    );
+    let own = pipeline.on_stop(Some(Step::Lease));
+    let acts = land::stop_plan(own, &open, &held_ready(None, "s3cond"));
+    assert_eq!(
+        acts,
+        vec![
+            land::StopAct::Cancel(String::from("f1rst")),
+            land::StopAct::RedraftDeclined,
+            land::StopAct::HandBackLease,
+        ],
+        "the first lap's head is cancelled, nothing re-drafts, the lease goes back once"
+    );
+
+    let mut spent = record;
+    spent.push(carry.spent_line());
+    assert!(
+        land::open_carries(&spent).is_empty(),
+        "and the carry is spent once run"
+    );
+}
+
+/// **AN UNREAD MERGE STATE RUNS NO CARRIED STEP** (CLOUD-2996 Q1): a carried
+/// cancel aimed at a head that may already be trunk's tip is not run on a
+/// could-not-look, and the carry stays open for the next stop. A merge that
+/// did happen retires it instead.
+#[test]
+fn an_unread_merge_state_runs_no_carried_step() {
+    let carry = land::Carry {
+        sha: String::from("f1rst"),
+        verdict: Some(TapVerdict::Green),
+        steps: vec![Step::CancelRuns, Step::Redraft, Step::HandBackLease],
+    };
+    let record = vec![carry.line()];
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::Unreadable(502)),
+        land::CarryFate::Keep
+    );
+    // KEEP means the stop runs its own list alone: no cancel line for the
+    // carried head.
+    let own = Pipeline::default().on_stop(Some(Step::Lease));
+    let acts = land::stop_plan(own, &[], &held_ready(None, "s3cond"));
+    assert!(
+        !acts
+            .iter()
+            .any(|act| matches!(act, land::StopAct::Cancel(_))),
+        "{acts:?}"
+    );
+    assert_eq!(
+        land::open_carries(&record),
+        vec![carry],
+        "and the carry is still open"
+    );
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::Yes),
+        land::CarryFate::Retire
+    );
+}

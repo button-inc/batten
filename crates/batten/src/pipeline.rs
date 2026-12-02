@@ -1,5 +1,5 @@
-//! The landing pipeline as a DECLARED list, with a compensation per step
-//! (CLOUD-1338, PR #848's review).
+//! The landing pipeline as a DECLARED list, with the steps a stop runs declared
+//! per row (CLOUD-1338, PR #848's review; CLOUD-2996).
 //!
 //! # What this replaces, and why a list rather than an array literal
 //!
@@ -11,43 +11,34 @@
 //! whole retirement exists to falsify. A shell script can at least be forked
 //! where a `match` arm needs a release.
 //!
-//! # Compensation is per STEP, which is what forced the list
+//! # A stop runs ORDERED FORWARD STEPS, declared as data (CLOUD-2996)
 //!
-//! Readying is undone by re-drafting; a held lease by a tombstone; a speculative
-//! bet by an abandon. `Progress` is one global table, so there was nowhere to say
-//! *what unwinds*. Giving each step its own undo IS a declared list — the two
-//! changes are one change, which is why they land together.
+//! A lap that leaves without landing still has effects on the forge: a ready
+//! pull request, live runs, a held lease. What it does about them used to be a
+//! per-step "undo" unwound newest-first and deduplicated at run time, so the
+//! order a stop actually ran was a computation over the entered set rather than
+//! anything a reader could see. Each row now names, as [`StepRow::on_stop`], the
+//! steps a lap runs when that row is the LAST one it entered — in order, each
+//! once, the lease handed back last. [`Pipeline::validate`] holds the lists to
+//! that at load.
 //!
-//! The shortage was already visible before anyone asked for this: a
-//! `Progress::Proceed if step == Step::Verify` staleness probe sat in the driver
-//! sixteen lines below a comment promising that policy *"cannot land in four
-//! `if`s out of five"*. `(step, code) → progress` had no per-step room, so the
-//! first thing that needed it leaked into the loop. [`StepRow::precheck`] is
-//! where it goes instead.
+//! # EVERY STOP STEP IS A DURABLE EXTERNAL WRITE, NEVER AN IN-PROCESS UNWIND
 //!
-//! # A COMPENSATION IS A DURABLE EXTERNAL WRITE, NEVER AN IN-PROCESS UNWIND
+//! A saga-style stack unwound in the same process does not run when the
+//! container is killed — `mise-tasks/land.sh:353` records exactly that: *"a
+//! trap runs on the container kill too."* The steps that survive are the ones
+//! landing OUTSIDE the process: a pull request re-drafted on the forge, a lease
+//! tombstone, a cancelled run. And where a stop is DEFERRED — a landing nobody
+//! could confirm — what it owes is appended to the branch's lap record rather
+//! than held in memory, so a kill between the two laps does not lose it.
 //!
-//! This is the part that had to be settled before the code existed, because the
-//! obvious implementation is wrong here. A saga-style compensation stack unwound
-//! in the same process does not run when the container is killed —
-//! `mise-tasks/land.sh:353` records exactly that: *"a trap runs on the container
-//! kill too."* The compensations that survive are the ones landing OUTSIDE the
-//! process: a pull request re-drafted on the forge, a lease tombstone, a
-//! cancelled run.
+//! # The invariants the schema carries
 //!
-//! The lease's own `expires` is the same idea already done right — a
-//! compensation that needs no live process to perform it, because the passage of
-//! time performs it. Every arm of [`Compensation`] is held to that standard, and
-//! [`Compensation::owed_on_attempt`]'s exhaustive match is where a future arm
-//! gets asked: it cannot compile until its author has read this.
-//!
-//! # The invariant the schema carries
-//!
-//! **An effectful step positioned before the commit point must declare a
-//! compensation**, and [`crate::land::Step::FastForward`] is the commit point —
-//! irreversible by definition, which is exactly why everything before it needs
-//! one. [`Pipeline::validate`] refuses a composition that spends and then
-//! abandons, so it fails to LOAD rather than failing in production.
+//! [`crate::land::Step::FastForward`] is the commit point — irreversible by
+//! definition — and the lease is the resource every later effect is taken
+//! under. So a row at or after `Lease` must end its stop by handing the lease
+//! back, exactly once; and a stop-only step is never a row a lap walks forward.
+//! A composition breaking either fails to LOAD rather than in production.
 //!
 //! That is raise-only in the same spirit as the deny-only Rego surface: a
 //! consumer may compose any pipeline, but not one that leaks spend.
@@ -57,78 +48,14 @@
 
 use crate::land::Step;
 
-/// A step's declared undo, run when a lap leaves without landing.
+/// The order every stop runs its steps in, whatever lists they came from.
 ///
-/// **Every arm names a write that outlives this process.** An arm that named an
-/// in-process rollback would be unable to run in the one case compensation is
-/// for — see this module's header, and `land.sh:353`'s measured note that a trap
-/// runs on the container kill too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Compensation {
-    /// Nothing this step did outlives the process, so there is nothing to undo.
-    ///
-    /// **Declared rather than defaulted.** A step reaching this arm has said so;
-    /// a step that simply omitted the field would be indistinguishable from one
-    /// nobody thought about, which is the whole failure [`Pipeline::validate`]
-    /// exists to refuse.
-    Nothing,
-    /// Put the pull request back to draft.
-    ///
-    /// CI skips drafts, so this is what stops the NEXT push — from any source —
-    /// spending another runner on a failure nobody has fixed yet.
-    Redraft,
-    /// Cancel the runs still spending on this head, sparing the fan-in's.
-    Abandon,
-    /// Hand the landing lease back, so the next branch does not wait out a TTL.
-    ReleaseLease,
-}
-
-impl Compensation {
-    /// Whether this step actually undoes something.
-    #[must_use]
-    pub const fn undoes_something(self) -> bool {
-        !matches!(self, Self::Nothing)
-    }
-
-    /// Whether this undo is owed as soon as its step is ATTEMPTED, rather than
-    /// once the step has succeeded.
-    ///
-    /// # A step's SUCCESS is not always what creates the effect
-    ///
-    /// The driver records an effectful row as entered on [`ExitCode::Success`]
-    /// alone, and for `Ready` that is exactly right: a refused ready bought no
-    /// matrix, so re-drafting over it would draft a pull request the lap never
-    /// made ready. Applied to the step that WAITS, the same rule inverts the arm
-    /// it exists for (PR #848's review). A wait comes back `Success` only when it
-    /// is GREEN; red, stale and unanswered are the three outcomes where runs are
-    /// still billing against a head nothing will land — and those were the three
-    /// that recorded nothing. [`Self::Abandon`] therefore ran only after a green
-    /// wait whose fast-forward then lapped, which is CLOUD-900's *"runs on a
-    /// superseded head keep spending"* backwards: it cancelled a green head's
-    /// runs and never a red one's.
-    ///
-    /// # Why it hangs off the COMPENSATION rather than off the step
-    ///
-    /// A `step == Wait` arm in the driver is the `step == Verify` exception this
-    /// module exists to have removed, reintroduced one field later. And the
-    /// discrimination is not really the step's: what makes this undo attempt-owed
-    /// is that it cancels runs the steps BEFORE it bought, so it is owed from the
-    /// moment those runs can exist. A consumer who hangs `Abandon` off a
-    /// different step inherits the same reading without declaring anything.
-    ///
-    /// A `match` rather than a comparison, EVERY VARIANT NAMED: an arm nobody
-    /// has written yet is a compile error HERE rather than a default, and its
-    /// author is asked this module header's question — does the undo land
-    /// outside the process performing it?
-    #[must_use]
-    pub const fn owed_on_attempt(self) -> bool {
-        match self {
-            Self::Abandon => true,
-            Self::Nothing | Self::Redraft | Self::ReleaseLease => false,
-        }
-    }
-}
+/// **The lease last**, because releasing a resource is safe only once every
+/// effect taken UNDER it is undone: handing it back before the re-draft gives
+/// the next branch a landing slot while this pull request is still ready and
+/// still spending. Runs are cancelled before the re-draft, so the draft is not
+/// raced by a run the stop meant to end.
+pub const STOP_ORDER: [Step; 3] = [Step::CancelRuns, Step::Redraft, Step::HandBackLease];
 
 /// One step of a declared pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,15 +63,31 @@ impl Compensation {
 pub struct StepRow {
     /// Which primitive this row dispatches.
     pub step: Step,
-    /// Whether reaching this step leaves something behind that a later stop
-    /// would have to undo.
+    /// Whether reaching this step leaves something behind on the forge that a
+    /// later stop must act on.
     ///
     /// **Not derivable from the step's name**, which is why it is declared: the
     /// same primitive is effectful for a consumer whose gate posts a comment and
     /// free for one whose gate only reads.
     pub effectful: bool,
-    /// What undoes this step, where a lap leaves without landing.
-    pub compensate: Compensation,
+    /// Whether this row is entered as soon as it is ATTEMPTED, rather than once
+    /// it has succeeded.
+    ///
+    /// # A step's SUCCESS is not always what creates the effect
+    ///
+    /// A refused ready bought no matrix, so re-drafting over it would draft a
+    /// pull request the lap never made ready — `Ready` is entered on success. A
+    /// wait comes back `Success` only when it is GREEN; red, stale and
+    /// unanswered are the outcomes where runs are still billing against a head
+    /// nothing will land (PR #848's review). So `Wait` is entered on the attempt.
+    pub owed_on_attempt: bool,
+    /// The steps a lap runs, in order and each once, when it stops without
+    /// landing and this is the last row it entered.
+    ///
+    /// Stop-only steps ([`Step::is_stop_only`]) and nothing else, ending in
+    /// [`Step::HandBackLease`] on any row at or after `Lease` — see
+    /// [`Pipeline::validate`].
+    pub on_stop: &'static [Step],
     /// Whether this row asks a question of its own before dispatching.
     ///
     /// This is where the driver's `step == Verify` exception goes: a per-step
@@ -153,20 +96,15 @@ pub struct StepRow {
 }
 
 impl StepRow {
-    /// Whether this row owes its undo, given how its primitive finished.
+    /// Whether this row counts as entered, given how its primitive finished.
     ///
-    /// **THE DRIVER'S RULE, HERE RATHER THAN IN THE LOOP**, for the reason
-    /// [`StepRow::precheck`] exists: a `step == Wait` arm in `run_land_lap` is
-    /// the `step == Verify` exception this module was written to remove,
-    /// reintroduced one conjunction later. It is also what makes the rule
-    /// testable without driving a whole lap against a forge.
-    ///
-    /// `succeeded` is the primitive's own answer, which is right for `Ready` and
-    /// wrong on its own for `Wait` — see [`Compensation::owed_on_attempt`], which
-    /// carries the measurement.
+    /// **THE DRIVER'S RULE, HERE RATHER THAN IN THE LOOP**: a `step == Wait` arm
+    /// in `run_land_lap` is the `step == Verify` exception this module was
+    /// written to remove, reintroduced one conjunction later. A refused `Ready`
+    /// and a failed `Lease` are not entered.
     #[must_use]
     pub const fn entered(&self, succeeded: bool) -> bool {
-        self.effectful && (succeeded || self.compensate.owed_on_attempt())
+        self.effectful && (succeeded || self.owed_on_attempt)
     }
 }
 
@@ -283,37 +221,35 @@ pub struct Pipeline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Invalid {
-    /// An effectful step before the commit point declares no undo.
+    /// A stop-only step declared as a row the lap walks forward, or a forward
+    /// step inside an `on_stop` list. Pointer-only: the step, never a rendering
+    /// of the whole list.
     ///
-    /// The finding a consumer sees when their composition would spend and then
-    /// abandon. Pointer-only: the step, never a rendering of the whole list.
-    Uncompensated(Step),
+    /// The forward loop would otherwise RUN a stop-only row on every lap, and a
+    /// forward step in a stop would push, ready or land on the way out.
+    StepOutOfPlace(Step),
+    /// A row at or after `Lease` whose stop does not end in handing the lease
+    /// back, or names the hand-back more than once. Names the row.
+    LeaseNotHandedBackOnce(Step),
     /// The commit point is missing, so nothing can ever land.
     NoCommitPoint,
     /// The commit point is not last, so a step would run after the irreversible
     /// one.
     CommitPointNotLast(Step),
-    /// One step declared twice. Which of the two an undo belongs to is then
+    /// One step declared twice. Which of the two a stop belongs to is then
     /// unanswerable.
     Duplicate(Step),
 }
 
 /// The step that commits, after which nothing is reversible.
 ///
-/// Named once rather than compared inline: [`Pipeline::validate`] asks three
-/// separate questions about it, and three spellings of "which one is the commit
-/// point" is three places for them to disagree.
+/// Named once rather than compared inline: [`Pipeline::validate`] asks several
+/// separate questions about it, and several spellings of "which one is the
+/// commit point" is several places for them to disagree.
 pub const COMMIT_POINT: Step = Step::FastForward;
 
 impl Pipeline {
-    /// Refuse a composition that would spend and then abandon.
-    ///
-    /// # The invariant, and why it is checked at LOAD
-    ///
-    /// An effectful step positioned before [`COMMIT_POINT`] must declare a
-    /// compensation. A composition that violates it does not fail here and
-    /// succeed in production — it never loads, which is the difference between a
-    /// schema and a convention.
+    /// Refuse a composition that would leak spend on a stop.
     ///
     /// # Errors
     ///
@@ -330,6 +266,29 @@ impl Pipeline {
                 found.push(Invalid::Duplicate(row.step));
             }
             seen.push(row.step);
+            if row.step.is_stop_only() {
+                found.push(Invalid::StepOutOfPlace(row.step));
+            }
+            for step in row.on_stop {
+                if !step.is_stop_only() {
+                    found.push(Invalid::StepOutOfPlace(*step));
+                }
+            }
+        }
+
+        // FROM THE LEASE ON, every stop hands it back exactly once and last. A
+        // composition with no `Lease` row holds nothing to hand back.
+        if let Some(lease_at) = self.steps.iter().position(|row| row.step == Step::Lease) {
+            for row in &self.steps[lease_at..] {
+                let hand_backs = row
+                    .on_stop
+                    .iter()
+                    .filter(|step| **step == Step::HandBackLease)
+                    .count();
+                if row.on_stop.last() != Some(&Step::HandBackLease) || hand_backs != 1 {
+                    found.push(Invalid::LeaseNotHandedBackOnce(row.step));
+                }
+            }
         }
 
         let Some(commit_at) = self.steps.iter().position(|row| row.step == COMMIT_POINT) else {
@@ -341,71 +300,33 @@ impl Pipeline {
         if let Some(row) = self.steps.get(commit_at + 1) {
             found.push(Invalid::CommitPointNotLast(row.step));
         }
-
-        for row in &self.steps[..commit_at] {
-            if row.effectful && !row.compensate.undoes_something() {
-                found.push(Invalid::Uncompensated(row.step));
-            }
-        }
         found
     }
 
-    /// The undos a lap owes, for the steps it actually entered, newest first.
+    /// The steps a stop runs, given the last row the lap entered.
     ///
-    /// **REVERSE ORDER, and it is the same reason a stack unwinds that way**: a
-    /// later step's effect sits on top of an earlier one's, so undoing the
-    /// earlier one first can leave the later effect pointing at something that no
-    /// longer exists.
-    ///
-    /// Takes what was ENTERED rather than reading the whole list: a lap that
-    /// stopped at `Verify` never readied, so it owes no re-draft, and computing
-    /// the owed set from the composition alone would compensate effects nobody
-    /// caused.
-    /// **AT MOST ONCE EACH, because two steps may owe the SAME undo** (review of
-    /// #848). `Lease` and `Push` both declare [`Compensation::ReleaseLease`] —
-    /// one because it took the lease and one because it pushed under it — so a
-    /// lap entering both owed the hand-back twice and `lease_hand_back` ran, and
-    /// reported, twice per unwind. A compensation is a statement about what is
-    /// owed, not a count of who owes it.
-    ///
-    /// Deduped on the way out rather than by forbidding a shared compensation at
-    /// load: two steps owing one undo is a legitimate composition, and the
-    /// alternative would make an adopter's pipeline unloadable for describing its
-    /// effects accurately.
-    ///
-    /// **A SHARED UNDO IS OWED AT THE EARLIEST OWER'S POSITION, and getting that
-    /// backwards inverted the invariant this function's own header states**
-    /// (review of #848). Deduping newest-first keeps the NEWEST occurrence, so
-    /// `[Lease, Ready, Push, Wait]` released the lease at `Push`'s slot — before
-    /// the re-draft — which is precisely what
-    /// `the_unwind_runs_newest_first`'s rationale says must never happen: the
-    /// next branch gets a landing slot while this one's pull request is still
-    /// ready and still spending. The shipped test asserted the inversion, because
-    /// its entered set predates the `Lease` row and could not see it.
-    ///
-    /// Releasing a resource is safe only once every effect taken UNDER it is
-    /// undone, which is the same stack discipline read one level out: the lease
-    /// is acquired first, so it is released last.
+    /// `None` — nothing entered — owes nothing, as does a step the composition
+    /// does not declare: an entered step naming one is a driver bug, and a stop
+    /// is the wrong place to discover it loudly.
     #[must_use]
-    pub fn unwind(&self, entered: &[Step]) -> Vec<Compensation> {
-        // Forward, so the first sighting of a compensation is its earliest ower.
-        let mut owed: Vec<(usize, Compensation)> = Vec::new();
-        for (index, step) in entered.iter().enumerate() {
-            let Some(row) = self.steps.iter().find(|row| row.step == *step) else {
-                continue;
-            };
-            if !row.compensate.undoes_something()
-                || owed.iter().any(|(_, seen)| *seen == row.compensate)
-            {
-                continue;
-            }
-            owed.push((index, row.compensate));
-        }
-        owed.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
-        owed.into_iter()
-            .map(|(_, compensation)| compensation)
-            .collect()
+    pub fn on_stop(&self, last: Option<Step>) -> &'static [Step] {
+        last.and_then(|last| self.steps.iter().find(|row| row.step == last))
+            .map_or(&[], |row| row.on_stop)
     }
+}
+
+/// The union of a carried stop list and this stop's own, in [`STOP_ORDER`],
+/// each step once.
+///
+/// **ONCE, because two lists may owe the same step**: an unconfirmed landing
+/// carries a hand-back and the next lap's stop owes its own, and handing a
+/// lease back twice reports twice and races the next holder's acquire.
+#[must_use]
+pub fn merge_on_stop(carried: &[Step], own: &[Step]) -> Vec<Step> {
+    STOP_ORDER
+        .into_iter()
+        .filter(|step| carried.contains(step) || own.contains(step))
+        .collect()
 }
 
 impl Default for Pipeline {
@@ -413,19 +334,22 @@ impl Default for Pipeline {
     ///
     /// **`Ready` is the one that buys the matrix**, which its own primitive's
     /// header says: *"readying is what starts CI, so it is the one site that buys
-    /// a matrix."* That makes it the effectful step whose compensation the whole
-    /// invariant exists for, and [`Compensation::Redraft`] is it.
-    ///
-    /// `Push` is effectful too and its undo is the lease: a push that landed on a
-    /// remote ref cannot be un-pushed, but the lease it holds can be handed back
-    /// so the next branch does not wait out a TTL.
+    /// a matrix."* So from `Ready` on, a stop re-drafts; from `Wait` on, it also
+    /// cancels the runs the ready bought; and from `Lease` on, it hands the lease
+    /// back, last.
     fn default() -> Self {
+        // The lists, derived from the newest-first unwind they replace: each
+        // entered row's undo, the shared hand-back at its earliest ower's place.
+        const LEASED: &[Step] = &[Step::HandBackLease];
+        const READIED: &[Step] = &[Step::Redraft, Step::HandBackLease];
+        const SPENDING: &[Step] = &[Step::CancelRuns, Step::Redraft, Step::HandBackLease];
         Self {
             steps: vec![
                 StepRow {
                     step: Step::Replay,
                     effectful: false,
-                    compensate: Compensation::Nothing,
+                    owed_on_attempt: false,
+                    on_stop: &[],
                     // SETTLED BEFORE THE REPLAY, never after: the replay is what
                     // re-linearizes this branch, so a bet unwound here needs no
                     // second rebase — and a bet left un-settled would have the
@@ -435,41 +359,28 @@ impl Default for Pipeline {
                 StepRow {
                     step: Step::Verify,
                     effectful: false,
-                    compensate: Compensation::Nothing,
+                    owed_on_attempt: false,
+                    on_stop: &[],
                     precheck: None,
                 },
-                // THE LEASE IS TAKEN BEFORE THE MATRIX IS BOUGHT, and the row
-                // exists because nothing took it at all until review of #848.
-                // `Push` below already declared `ReleaseLease`, so this
-                // composition asserted a lease was held that no step acquired —
-                // the compensation cluster was complete and its precondition was
-                // not. Effectful, because acquiring publishes a claim other
-                // clones read; its compensation is handing that claim back.
+                // THE LEASE IS TAKEN BEFORE THE MATRIX IS BOUGHT (review of
+                // #848). Effectful, because acquiring publishes a claim other
+                // clones read; its stop hands that claim back.
                 StepRow {
                     step: Step::Lease,
                     effectful: true,
-                    compensate: Compensation::ReleaseLease,
+                    owed_on_attempt: false,
+                    on_stop: LEASED,
                     precheck: None,
                 },
                 // **THE PUSH PUBLISHES THE HEAD THE READY THEN BUYS A MATRIX
-                // FOR, AND THESE TWO WERE THE OTHER WAY ROUND** (review of
-                // #848). `Ready` ran first, so on any lap that replayed, the
-                // forge still held the SUPERSEDED head when `mark_ready` fired:
-                // the forge emitted `ready_for_review` on that sha and started a
-                // full matrix there, `Push` then moved the remote and started a
-                // second, and `Wait` polled only the second. The first was
-                // unreachable by `Compensation::Abandon`, which reads
-                // `git::head_commit` — so it billed to completion with nothing
-                // able to cancel it.
-                //
-                // Reading the forge's head instead of this clone's made the
-                // DECISION agree with the forge and left the ACT firing on the
-                // stale sha; the order is what fixes the act. With the push
-                // first there is one head, one matrix, and `Abandon` reaches it.
+                // FOR** (review of #848): with the push first there is one head,
+                // one matrix, and `CancelRuns` reaches it.
                 StepRow {
                     step: Step::Push,
                     effectful: true,
-                    compensate: Compensation::ReleaseLease,
+                    owed_on_attempt: false,
+                    on_stop: LEASED,
                     // THE ROW THAT PUBLISHES IS THE ROW THAT ASKS (CLOUD-1681).
                     // `Replay` asks whether the bet is worth KEEPING; this asks
                     // whether it is fit to PUBLISH, and the two answers differ
@@ -479,23 +390,26 @@ impl Default for Pipeline {
                 StepRow {
                     step: Step::Ready,
                     effectful: true,
-                    compensate: Compensation::Redraft,
-                    // THE DRIVER'S OLD EXCEPTION, as a row column. It ran after
-                    // `Verify` answered and before `Ready` dispatched, and it
-                    // still does — closer to the spend it guards, now that the
-                    // push no longer sits between them.
+                    owed_on_attempt: false,
+                    on_stop: READIED,
+                    // THE DRIVER'S OLD EXCEPTION, as a row column. It runs after
+                    // `Verify` answered and before `Ready` dispatches.
                     precheck: Some(Precheck::BaseMoved),
                 },
                 StepRow {
                     step: Step::Wait,
                     effectful: true,
-                    compensate: Compensation::Abandon,
+                    owed_on_attempt: true,
+                    on_stop: SPENDING,
                     precheck: None,
                 },
                 StepRow {
                     step: COMMIT_POINT,
                     effectful: true,
-                    compensate: Compensation::Nothing,
+                    owed_on_attempt: false,
+                    // Reached only where the forge says it did NOT merge: after
+                    // a landing nothing runs.
+                    on_stop: SPENDING,
                     // THE LAST MOMENT THE LEASE STILL MEANS ANYTHING. Every other
                     // row can be re-run; this one writes `main`, so the authority
                     // granted at `Step::Lease` is re-read here rather than assumed
@@ -510,26 +424,120 @@ impl Default for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(test)]
-    /// **A WAIT THAT DID NOT SUCCEED STILL OWES ITS ABANDON, AND A READY THAT
-    /// DID NOT SUCCEED OWES NOTHING.**
-    ///
-    /// The driver's rule was `effectful && succeeded`, which is right for the
-    /// second half and inverts the first: `land wait` answers success only when
-    /// the head is GREEN, so red, stale and unanswered — the three outcomes where
-    /// runs are billing against a head nothing will land — recorded no entry and
-    /// `Compensation::Abandon` never ran for them.
-    ///
-    /// Four assertions rather than one, because each half of the conjunction can
-    /// be got wrong on its own: a rule that always returned `true` passes the
-    /// wait cases, a rule that kept `&& succeeded` passes the ready cases, and a
-    /// rule ignoring `effectful` passes both.
+
+    fn row(step: Step, effectful: bool, on_stop: &'static [Step]) -> StepRow {
+        StepRow {
+            step,
+            effectful,
+            owed_on_attempt: false,
+            on_stop,
+            precheck: None,
+        }
+    }
+
+    /// **EACH STOPPING ROW RUNS TODAY'S UNWIND ORDER** (CLOUD-2996): one
+    /// assertion per row of the row's `on_stop` table, so a list edited out of
+    /// the order the newest-first unwind produced names its row.
     #[test]
-    fn a_wait_owes_its_undo_on_the_attempt_and_a_ready_owes_its_undo_on_success() {
+    fn each_stopping_row_runs_todays_unwind_order() {
         let shipped = Pipeline::default();
-        // `is_some_and` rather than an unwrap: the crate's lints refuse a panic
-        // on a reachable path even here, and a step the composition does not
-        // declare should read as *did not enter* rather than end the run.
+        let stop = |step| shipped.on_stop(Some(step)).to_vec();
+        assert!(stop(Step::Replay).is_empty());
+        assert!(stop(Step::Verify).is_empty());
+        assert_eq!(stop(Step::Lease), vec![Step::HandBackLease]);
+        assert_eq!(stop(Step::Push), vec![Step::HandBackLease]);
+        assert_eq!(stop(Step::Ready), vec![Step::Redraft, Step::HandBackLease]);
+        assert_eq!(
+            stop(Step::Wait),
+            vec![Step::CancelRuns, Step::Redraft, Step::HandBackLease]
+        );
+        assert_eq!(
+            stop(Step::FastForward),
+            vec![Step::CancelRuns, Step::Redraft, Step::HandBackLease]
+        );
+        assert!(
+            shipped.on_stop(None).is_empty(),
+            "a lap that entered nothing owes nothing"
+        );
+    }
+
+    /// **A STOP AFTER THE LEASE THAT DOES NOT HAND IT BACK ONCE IS REFUSED**,
+    /// in each of its three shapes — missing, not last, twice — and the mirror
+    /// is a row BEFORE the lease, which holds nothing to hand back.
+    #[test]
+    fn a_stop_after_the_lease_that_does_not_hand_it_back_once_is_refused() {
+        for bad in [
+            &[][..],
+            &[Step::HandBackLease, Step::Redraft][..],
+            &[Step::HandBackLease, Step::HandBackLease][..],
+        ] {
+            let leaks = Pipeline {
+                steps: vec![
+                    row(Step::Verify, false, &[]),
+                    row(Step::Lease, true, &[Step::HandBackLease]),
+                    row(Step::Ready, true, bad),
+                    row(COMMIT_POINT, true, &[Step::HandBackLease]),
+                ],
+            };
+            assert_eq!(
+                leaks.validate(),
+                vec![Invalid::LeaseNotHandedBackOnce(Step::Ready)],
+                "{bad:?} on a row after the lease must not load"
+            );
+        }
+        assert!(
+            Pipeline::default().validate().is_empty(),
+            "the shipped composition loads: {:?}",
+            Pipeline::default().validate()
+        );
+    }
+
+    /// **A STOP-ONLY STEP IN `steps`, OR A FORWARD STEP IN `on_stop`, IS
+    /// REFUSED**: the first would run on every lap, the second would push or
+    /// land on the way out.
+    #[test]
+    fn a_stop_only_step_in_steps_or_a_forward_step_in_on_stop_is_refused() {
+        let walked = Pipeline {
+            steps: vec![row(Step::Redraft, true, &[]), row(COMMIT_POINT, true, &[])],
+        };
+        assert_eq!(
+            walked.validate(),
+            vec![Invalid::StepOutOfPlace(Step::Redraft)]
+        );
+        let pushes_on_stop = Pipeline {
+            steps: vec![
+                row(Step::Ready, true, &[Step::Push]),
+                row(COMMIT_POINT, true, &[]),
+            ],
+        };
+        assert_eq!(
+            pushes_on_stop.validate(),
+            vec![Invalid::StepOutOfPlace(Step::Push)]
+        );
+        for step in STOP_ORDER {
+            assert!(step.is_stop_only(), "{step:?} is stop-only");
+        }
+        for step in [
+            Step::Replay,
+            Step::Verify,
+            Step::Lease,
+            Step::Ready,
+            Step::Push,
+            Step::Wait,
+            Step::FastForward,
+        ] {
+            assert!(!step.is_stop_only(), "{step:?} is a forward step");
+        }
+    }
+
+    /// **A REFUSED READY AND A FAILED LEASE ARE NOT ENTERED**, while a wait is
+    /// entered on its attempt. Each half of the conjunction can be got wrong on
+    /// its own: a rule always returning `true` passes the wait cases, one that
+    /// kept `&& succeeded` passes the ready ones, one ignoring `effectful`
+    /// passes both.
+    #[test]
+    fn a_refused_ready_and_a_failed_lease_are_not_entered() {
+        let shipped = Pipeline::default();
         let entered = |step: Step, succeeded: bool| {
             shipped
                 .steps
@@ -537,35 +545,44 @@ mod tests {
                 .find(|row| row.step == step)
                 .is_some_and(|row| row.entered(succeeded))
         };
-
-        assert!(
-            entered(Step::Wait, false),
-            "a red, stale or unanswered wait leaves runs live and owes the abandon"
-        );
-        assert!(entered(Step::Wait, true), "a green wait owes it too");
         assert!(
             !entered(Step::Ready, false),
-            "a refused ready bought no matrix, so there is no draft to undo"
+            "a refused ready bought no matrix"
         );
+        assert!(!entered(Step::Lease, false), "a failed lease holds nothing");
         assert!(entered(Step::Ready, true));
+        assert!(entered(Step::Lease, true));
+        assert!(
+            entered(Step::Wait, false),
+            "a red or stale wait leaves runs live"
+        );
+        assert!(entered(Step::Wait, true));
         assert!(
             !entered(Step::Verify, true),
-            "a step that is not effectful never owes an undo, however it ended"
+            "a step that is not effectful is never entered, however it ended"
         );
     }
 
-    /// **THE PUBLISHING ROW ASKS BEFORE IT PUBLISHES** (CLOUD-1681).
-    ///
-    /// `mise-tasks/land.sh`'s invariant, quoted in this file's own header, is
-    /// *"there is no path from a losing bet to a push"* — and for the whole of
-    /// this table's life the `Push` row carried `precheck: None` while `Replay`,
-    /// `Ready` and the commit point each carried one. A pending bet reached the
-    /// publish, twice measured.
-    ///
-    /// **The mirror is the half that discriminates.** Asserting only that `Push`
-    /// has a precheck passes over a table where every row has one, which would be
-    /// its own defect — `Verify` spends the gate and must not be gated on the bet,
-    /// or a speculating lap could never verify the tree it speculated.
+    /// The union of a carried list and a stop's own: canonical order, each once.
+    #[test]
+    fn a_carried_list_and_a_stops_own_merge_in_order_each_once() {
+        assert_eq!(
+            merge_on_stop(
+                &[Step::CancelRuns, Step::Redraft, Step::HandBackLease],
+                &[Step::HandBackLease]
+            ),
+            vec![Step::CancelRuns, Step::Redraft, Step::HandBackLease]
+        );
+        assert_eq!(
+            merge_on_stop(&[], &[Step::Redraft, Step::HandBackLease]),
+            vec![Step::Redraft, Step::HandBackLease]
+        );
+        assert!(merge_on_stop(&[], &[]).is_empty());
+    }
+
+    /// **THE PUBLISHING ROW ASKS BEFORE IT PUBLISHES** (CLOUD-1681), and the
+    /// gate does not: gating the gate on the bet would stop a speculating lap
+    /// verifying at all.
     #[test]
     fn the_push_row_asks_about_the_bet_and_the_verify_row_does_not() {
         let shipped = Pipeline::default();
@@ -576,116 +593,13 @@ mod tests {
                 .find(|row| row.step == step)
                 .and_then(|row| row.precheck)
         };
-
-        assert_eq!(
-            precheck(Step::Push),
-            Some(Precheck::BetLive),
-            "the row that publishes must ask whether the head is publishable"
-        );
-        assert_eq!(
-            precheck(Step::Verify),
-            None,
-            "gating the gate on the bet would stop a speculating lap verifying at all"
-        );
-        assert_eq!(
-            precheck(Step::Replay),
-            Some(Precheck::BetSettled),
-            "and the settle stays where it was — the two ask different questions"
-        );
-    }
-
-    /// **`Abandon` IS THE ONLY ATTEMPT-OWED UNDO, and the mirror is what makes
-    /// this case discriminate.** Without the second half, a predicate returning
-    /// `true` for everything would satisfy the first — and that predicate would
-    /// re-draft over a ready that never fired.
-    #[test]
-    fn only_the_undo_that_cancels_runs_is_owed_before_its_step_succeeds() {
-        assert!(Compensation::Abandon.owed_on_attempt());
-        for compensation in [
-            Compensation::Nothing,
-            Compensation::Redraft,
-            Compensation::ReleaseLease,
-        ] {
-            assert!(
-                !compensation.owed_on_attempt(),
-                "{compensation:?} undoes an effect its own step's success creates"
-            );
-        }
-    }
-
-    /// **THE INVARIANT, AND THE PAIR THAT SHOWS IT DISCRIMINATES.**
-    ///
-    /// An effectful step before the commit point with no undo fails to load; the
-    /// same step with one loads. Without the second half, a validator that
-    /// refused everything would satisfy the first.
-    #[test]
-    fn an_effectful_step_before_the_commit_point_must_declare_an_undo() {
-        let leaks = Pipeline {
-            steps: vec![
-                StepRow {
-                    step: Step::Ready,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-            ],
-        };
-        assert_eq!(
-            leaks.validate(),
-            vec![Invalid::Uncompensated(Step::Ready)],
-            "a composition that spends and then abandons must not load"
-        );
-
-        let compensated = Pipeline {
-            steps: vec![
-                StepRow {
-                    step: Step::Ready,
-                    effectful: true,
-                    compensate: Compensation::Redraft,
-                    precheck: None,
-                },
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-            ],
-        };
-        assert!(
-            compensated.validate().is_empty(),
-            "and one that declares its undo loads: {:?}",
-            compensated.validate()
-        );
-    }
-
-    /// **THE COMMIT POINT ITSELF NEEDS NO UNDO, which is not an oversight.**
-    ///
-    /// It is irreversible by definition — that is what makes it the commit point,
-    /// and what makes everything before it need one. A validator demanding a
-    /// compensation for it would be demanding the impossible and would refuse
-    /// every honest composition.
-    #[test]
-    fn the_commit_point_needs_no_compensation() {
-        assert!(Pipeline::default().validate().is_empty());
+        assert_eq!(precheck(Step::Push), Some(Precheck::BetLive));
+        assert_eq!(precheck(Step::Verify), None);
+        assert_eq!(precheck(Step::Replay), Some(Precheck::BetSettled));
     }
 
     /// **THE BET IS SETTLED BEFORE ANYTHING IS SPENT**, and the position is the
     /// property rather than the presence.
-    ///
-    /// `mise-tasks/land.sh` states the invariant in as many words: *"there is no
-    /// path from a losing bet to a push."* A [`Precheck::BetSettled`] positioned
-    /// after any effectful row would give it one — the lap would spend a matrix,
-    /// or push, on a tree still carrying another branch's commits, and only then
-    /// discover the bet was lost. So this asserts the ORDER, which a row-presence
-    /// case would not: moving the declaration one row down leaves it present and
-    /// leaves the invariant broken.
     #[test]
     fn the_bet_settles_before_the_first_effectful_step() {
         let shipped = Pipeline::default();
@@ -693,10 +607,7 @@ mod tests {
             .steps
             .iter()
             .position(|row| row.precheck == Some(Precheck::BetSettled));
-        assert!(
-            settles.is_some(),
-            "the shipped composition settles an outstanding bet"
-        );
+        assert!(settles.is_some());
         let first_spend = shipped.steps.iter().position(|row| row.effectful);
         assert!(
             settles.is_some_and(|at| first_spend.is_none_or(|spend| at <= spend)),
@@ -704,197 +615,63 @@ mod tests {
         );
     }
 
-    /// A step after the commit point is refused: it would run after the
-    /// irreversible one, so its own undo could never help.
+    /// A step after the commit point is refused, and the finding names the
+    /// trailing row rather than the commit point.
     #[test]
     fn nothing_may_be_positioned_after_the_commit_point() {
         let trailing = Pipeline {
-            steps: vec![
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: Step::Push,
-                    effectful: true,
-                    compensate: Compensation::ReleaseLease,
-                    precheck: None,
-                },
-            ],
+            steps: vec![row(COMMIT_POINT, true, &[]), row(Step::Ready, true, &[])],
         };
         assert_eq!(
             trailing.validate(),
-            vec![Invalid::CommitPointNotLast(Step::Push)],
-            "and the finding names the trailing row rather than the commit point"
+            vec![Invalid::CommitPointNotLast(Step::Ready)]
         );
     }
 
-    /// **A COMPOSITION WITH NO COMMIT POINT CAN NEVER LAND**, which is a
-    /// different failure from an uncompensated one and must not be reported as a
-    /// clean list.
+    /// **A COMPOSITION WITH NO COMMIT POINT CAN NEVER LAND.**
     #[test]
     fn a_composition_that_can_never_land_is_refused() {
         let never = Pipeline {
-            steps: vec![StepRow {
-                step: Step::Verify,
-                effectful: false,
-                compensate: Compensation::Nothing,
-                precheck: None,
-            }],
+            steps: vec![row(Step::Verify, false, &[])],
         };
         assert_eq!(never.validate(), vec![Invalid::NoCommitPoint]);
     }
 
-    /// One step declared twice makes "which row's undo is this" unanswerable.
+    /// One step declared twice makes "which row's stop is this" unanswerable.
     #[test]
     fn a_step_declared_twice_is_refused() {
         let twice = Pipeline {
             steps: vec![
-                StepRow {
-                    step: Step::Verify,
-                    effectful: false,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: Step::Verify,
-                    effectful: false,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
+                row(Step::Verify, false, &[]),
+                row(Step::Verify, false, &[]),
+                row(COMMIT_POINT, true, &[]),
             ],
         };
-        assert!(twice.validate().contains(&Invalid::Duplicate(Step::Verify)));
+        assert_eq!(twice.validate(), vec![Invalid::Duplicate(Step::Verify)]);
     }
 
-    /// **EVERY FINDING IS RETURNED, not just the first**, because an author
-    /// fixing one at a time pays a load cycle each.
+    /// **EVERY FINDING IS RETURNED, not just the first.**
     #[test]
     fn a_composition_with_two_faults_reports_both() {
         let two = Pipeline {
-            steps: vec![
-                StepRow {
-                    step: Step::Ready,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: Step::Push,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    compensate: Compensation::Nothing,
-                    precheck: None,
-                },
-            ],
+            steps: vec![row(Step::Redraft, true, &[]), row(Step::Verify, false, &[])],
         };
-        assert_eq!(two.validate().len(), 2, "{:?}", two.validate());
-    }
-
-    /// **THE UNWIND IS OVER WHAT WAS ENTERED, never over the whole list.**
-    ///
-    /// A lap that stopped at `Verify` never readied, so it owes no re-draft.
-    /// Computing the owed set from the composition alone would compensate
-    /// effects nobody caused — which on this pipeline means re-drafting a pull
-    /// request that was never made ready.
-    #[test]
-    fn a_lap_owes_undos_only_for_the_steps_it_entered() {
-        let pipeline = Pipeline::default();
-        assert!(
-            pipeline.unwind(&[Step::Replay, Step::Verify]).is_empty(),
-            "nothing effectful was entered"
-        );
         assert_eq!(
-            pipeline.unwind(&[Step::Replay, Step::Verify, Step::Ready]),
-            vec![Compensation::Redraft],
-            "readying bought the matrix, so the tap is what closes"
-        );
-    }
-
-    /// **NEWEST FIRST, because a later effect sits on top of an earlier one.**
-    ///
-    /// Releasing the lease before re-drafting would hand the next branch a
-    /// landing slot while this one's pull request is still ready and still
-    /// spending.
-    #[test]
-    fn the_unwind_runs_newest_first() {
-        let pipeline = Pipeline::default();
-        assert_eq!(
-            pipeline.unwind(&[Step::Ready, Step::Push, Step::Wait]),
+            two.validate(),
             vec![
-                Compensation::Abandon,
-                Compensation::ReleaseLease,
-                Compensation::Redraft,
-            ],
-            "the reverse of the order they took effect in"
+                Invalid::StepOutOfPlace(Step::Redraft),
+                Invalid::NoCommitPoint
+            ]
         );
     }
 
-    /// **THE LEASE IS RELEASED LAST WHEN THE LAP ACTUALLY TOOK IT**, which is the
-    /// case the one above cannot see: its entered set predates the `Lease` row.
-    ///
-    /// `Lease` and `Push` share [`Compensation::ReleaseLease`], and deduping
-    /// newest-first kept `Push`'s slot — so a full lap released the lease BEFORE
-    /// re-drafting, the exact ordering the case above says must not happen. This
-    /// is the mirror that makes that rationale enforced rather than merely
-    /// written down.
+    /// A step the composition does not declare owes no stop rather than
+    /// panicking.
     #[test]
-    fn a_shared_undo_is_owed_at_the_earliest_owers_position() {
-        let pipeline = Pipeline::default();
-        assert_eq!(
-            pipeline.unwind(&[Step::Lease, Step::Ready, Step::Push, Step::Wait]),
-            vec![
-                Compensation::Abandon,
-                Compensation::Redraft,
-                Compensation::ReleaseLease,
-            ],
-            "the lease is acquired first, so it is handed back last — after the \
-             re-draft that stops this pull request spending under it"
-        );
-    }
-
-    /// AND IT IS STILL OWED ONCE. Without this the case above is satisfied by a
-    /// walk that emitted the hand-back at both slots and happened to end on the
-    /// right one.
-    #[test]
-    fn a_shared_undo_is_owed_exactly_once() {
-        let pipeline = Pipeline::default();
-        let owed = pipeline.unwind(&[Step::Lease, Step::Ready, Step::Push, Step::Wait]);
-        assert_eq!(
-            owed.iter()
-                .filter(|compensation| **compensation == Compensation::ReleaseLease)
-                .count(),
-            1,
-            "a compensation is what is owed, never a count of who owes it"
-        );
-    }
-
-    /// A step the composition does not declare contributes no undo rather than
-    /// panicking — an entered set naming one is a driver bug, and a compensation
-    /// pass is the wrong place to discover it loudly.
-    #[test]
-    fn an_entered_step_the_pipeline_does_not_declare_is_skipped() {
+    fn a_last_step_the_pipeline_does_not_declare_owes_nothing() {
         let pipeline = Pipeline {
-            steps: vec![StepRow {
-                step: COMMIT_POINT,
-                effectful: true,
-                compensate: Compensation::Nothing,
-                precheck: None,
-            }],
+            steps: vec![row(COMMIT_POINT, true, &[Step::HandBackLease])],
         };
-        assert!(pipeline.unwind(&[Step::Ready]).is_empty());
+        assert!(pipeline.on_stop(Some(Step::Ready)).is_empty());
     }
 }
