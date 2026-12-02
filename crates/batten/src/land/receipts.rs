@@ -1039,6 +1039,12 @@ pub fn pull(
 // `<sealed-digest>.<archive-digest>.at` holding the second it was sealed. Two
 // producers sealing one tree mint two archives under two names, so their parts
 // never mix. The newest [`KEPT_REACH`] archives stay.
+//
+// AN IN-FLIGHT PARTIAL CARRIES ONLY SEALED RECORDS (CLOUD-2994): a stage still
+// running publishes the records it has sealed as
+// `<tree-digest>.partial-<k>.<archive-digest>.<i>-of-<n>`, `k` the finished
+// count at the seal. A digest keeps its newest partial only until its whole
+// archive lands, which deletes them all.
 // ---------------------------------------------------------------------------
 
 /// The ref namespace a branch's mutate state lives under.
@@ -1081,19 +1087,32 @@ fn verdict_chunk(name: &str, bytes: &[u8]) -> bool {
         .is_some_and(|stem| is_hex(stem, 32) && crate::tools::digest(bytes) == stem)
 }
 
-/// A reach entry's `(sealed, archive, part)`, where `part` is `Some((i, n))`
-/// for a part and `None` for the `.at` stamp.
-type ReachName<'n> = (&'n str, &'n str, Option<(usize, usize)>);
+/// A reach entry's `(sealed, archive, part, partial)`, where `part` is
+/// `Some((i, n))` for a part and `None` for the `.at` stamp, and `partial` is
+/// `Some(k)` for an in-flight archive sealed at `k` finished records.
+type ReachName<'n> = (&'n str, &'n str, Option<(usize, usize)>, Option<usize>);
 
 /// The [`ReachName`] of a reach entry's file `name`, or `None` where it names none.
 fn reach_name(name: &str) -> Option<ReachName<'_>> {
-    let mut halves = name.splitn(3, '.');
-    let (sealed, archive, rest) = (halves.next()?, halves.next()?, halves.next()?);
+    let (sealed, rest) = name.split_once('.')?;
+    let (partial, rest) = match rest.strip_prefix("partial-") {
+        Some(rest) => {
+            let (k, rest) = rest.split_once('.')?;
+            let count: usize = k.parse().ok()?;
+            // ONE SPELLING PER COUNT, as per part below.
+            if count.to_string() != k {
+                return None;
+            }
+            (Some(count), rest)
+        }
+        None => (None, rest),
+    };
+    let (archive, rest) = rest.split_once('.')?;
     if !is_hex(sealed, 64) || !is_hex(archive, 32) {
         return None;
     }
     if rest == "at" {
-        return Some((sealed, archive, None));
+        return Some((sealed, archive, None, partial));
     }
     let (first, last) = rest.split_once("-of-")?;
     let (i, n): (usize, usize) = (first.parse().ok()?, last.parse().ok()?);
@@ -1103,7 +1122,16 @@ fn reach_name(name: &str) -> Option<ReachName<'_>> {
         sealed,
         archive,
         Some((i, n)),
+        partial,
     ))
+}
+
+/// The stem every file of one reach archive shares under `reach/`.
+fn reach_stem(sealed: &str, id: &str, partial: Option<usize>) -> String {
+    match partial {
+        Some(k) => format!("{sealed}.partial-{k}.{id}"),
+        None => format!("{sealed}.{id}"),
+    }
 }
 
 /// Whether a mutate entry is admissible, judged as [`admissible`] judges a
@@ -1114,7 +1142,7 @@ fn admissible_mutate(path: &str, bytes: &[u8]) -> bool {
     };
     match kind {
         VERDICTS => verdict_chunk(name, bytes),
-        REACH => reach_name(name).is_some_and(|(_, _, part)| {
+        REACH => reach_name(name).is_some_and(|(_, _, part, _)| {
             part.is_some()
                 || std::str::from_utf8(bytes).is_ok_and(|at| at.trim().parse::<i64>().is_ok())
         }),
@@ -1174,8 +1202,22 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
     if !is_hex(&sealed, 64) {
         return Ok(None);
     }
+    let archive = tarred(&dir, std::slice::from_ref(&dir))?;
+    // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
+    // archive. Left for the next step end, which reads it whole.
+    let after = std::fs::read_to_string(dir.join(SEALED)).unwrap_or_default();
+    Ok((after.trim() == sealed).then_some((sealed, archive)))
+}
+
+/// Every file under each of `roots`, as one deterministic gzipped tar named
+/// relative to `dir`: sorted paths, mtime 0, mode 0644.
+///
+/// # Errors
+///
+/// A file that cannot be read, or a root outside `dir`.
+fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
     let mut paths = Vec::new();
-    let mut pending = vec![dir.clone()];
+    let mut pending = roots.to_vec();
     while let Some(next) = pending.pop() {
         for entry in std::fs::read_dir(&next)?.filter_map(std::result::Result::ok) {
             let kind = entry.file_type()?;
@@ -1190,7 +1232,7 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut tarred = tar::Builder::new(gz);
     for path in &paths {
-        let relative = path.strip_prefix(&dir)?;
+        let relative = path.strip_prefix(dir)?;
         let bytes = std::fs::read(path)?;
         let mut header = tar::Header::new_gnu();
         header.set_size(bytes.len() as u64);
@@ -1199,11 +1241,99 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
         header.set_cksum();
         tarred.append_data(&mut header, relative, bytes.as_slice())?;
     }
-    let archive = tarred.into_inner()?.finish()?;
-    // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
-    // archive. Left for the next step end, which reads it whole.
-    let after = std::fs::read_to_string(dir.join(SEALED)).unwrap_or_default();
-    Ok((after.trim() == sealed).then_some((sealed, archive)))
+    Ok(tarred.into_inner()?.finish()?)
+}
+
+/// The in-flight archive of `records`, record directories under the reach
+/// directory `reach` (CLOUD-2994): the same deterministic tar as a whole one,
+/// holding only the records named, so no `sealed`, `tree`, `listed` or context
+/// file travels and no `sealed` file is needed.
+///
+/// # Errors
+///
+/// A record that will not archive.
+fn partial_archive(reach: &Path, records: &[std::path::PathBuf]) -> Result<Vec<u8>> {
+    tarred(reach, records)
+}
+
+/// Write one archive's parts and `.at` stamp into `added`.
+fn add_archive(
+    added: &mut BTreeMap<String, Vec<u8>>,
+    (sealed, partial): (&str, Option<usize>),
+    archive: &[u8],
+    seconds: i64,
+) {
+    let id = crate::tools::digest(archive);
+    let stem = reach_stem(sealed, &id, partial);
+    let parts: Vec<&[u8]> = archive.chunks(PART_BYTES).collect();
+    let n = parts.len();
+    for (i, part) in parts.into_iter().enumerate() {
+        added.insert(format!("{REACH}/{stem}.{}-of-{n}", i + 1), part.to_vec());
+    }
+    added.insert(
+        format!("{REACH}/{stem}.at"),
+        format!("{seconds}\n").into_bytes(),
+    );
+}
+
+/// What the mutate ref gains from an unfinished stage (CLOUD-2994): the
+/// in-flight archive of `records`, sealed under the reach directory `reach`
+/// over `tree` at `k` finished records. Nothing where there are no records or
+/// `tree`'s whole archive is already held: it supersedes every partial.
+///
+/// # Errors
+///
+/// No accountable producer, or a record that will not archive.
+fn in_flight_additions(
+    reach: &Path,
+    theirs: &BTreeMap<String, Vec<u8>>,
+    (tree, k, records): (&str, usize, &[std::path::PathBuf]),
+    producer: &str,
+    seconds: i64,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut added = BTreeMap::new();
+    let whole = theirs.keys().any(|path| {
+        path.strip_prefix("reach/")
+            .and_then(reach_name)
+            .is_some_and(|(held, _, _, partial)| held == tree && partial.is_none())
+    });
+    if is_hex(tree, 64) && !whole && !records.is_empty() {
+        let archive = partial_archive(reach, records)?;
+        add_archive(&mut added, (tree, Some(k)), &archive, seconds);
+    }
+    produced_by(&added, producer)
+}
+
+/// Publish the sealed records of an unfinished reach stage to `name` on
+/// `remote` (CLOUD-2994), bounded by [`mutate_prune`]. `reach` is the reach
+/// directory, whose `tree` file names the digest the stage runs over; `k` the
+/// finished count at the seal; `records` the sealed record directories.
+///
+/// # Errors
+///
+/// As [`publish`].
+pub fn publish_reach_in_flight(
+    (remote, repo, name): (&str, &Path, &str),
+    reach: &Path,
+    (k, records): (usize, &[std::path::PathBuf]),
+    producer: &str,
+    seconds: i64,
+) -> Result<Moved> {
+    let tree = std::fs::read_to_string(reach.join("tree")).unwrap_or_default();
+    let tree = tree.trim();
+    publish_with(
+        remote,
+        repo,
+        name,
+        || held_mutate(remote, repo, name),
+        (
+            |theirs: &BTreeMap<String, Vec<u8>>| {
+                in_flight_additions(reach, theirs, (tree, k, records), producer, seconds)
+            },
+            |union: &mut BTreeMap<String, Vec<u8>>| mutate_prune(union, producer),
+        ),
+        seconds,
+    )
 }
 
 /// What the mutate ref gains from this checkout, given what it holds:
@@ -1232,38 +1362,52 @@ pub fn mutate_additions(
     }
     let sealed = std::fs::read_to_string(mutate.join(REACH_DIR).join(SEALED)).unwrap_or_default();
     let sealed = sealed.trim();
+    // A WHOLE ARCHIVE ONLY (CLOUD-2994): an in-flight partial of the same
+    // digest never stands for the stage's whole record.
     let carried = theirs.keys().any(|path| {
         path.strip_prefix("reach/")
             .and_then(reach_name)
-            .is_some_and(|(held, _, _)| held == sealed)
+            .is_some_and(|(held, _, _, partial)| held == sealed && partial.is_none())
     });
     if is_hex(sealed, 64)
         && !carried
         && let Some((sealed, archive)) = sealed_archive(mutate)?
     {
-        let id = crate::tools::digest(&archive);
-        let parts: Vec<&[u8]> = archive.chunks(PART_BYTES).collect();
-        let n = parts.len();
-        for (i, part) in parts.into_iter().enumerate() {
-            added.insert(
-                format!("{REACH}/{sealed}.{id}.{}-of-{n}", i + 1),
-                part.to_vec(),
-            );
-        }
-        added.insert(
-            format!("{REACH}/{sealed}.{id}.at"),
-            format!("{seconds}\n").into_bytes(),
-        );
+        add_archive(&mut added, (&sealed, None), &archive, seconds);
     }
     produced_by(&added, producer)
 }
 
-/// Every complete reach archive in `set`, newest first, as
-/// `(seconds, sealed, archive id, part count)`.
-fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<(i64, String, String, usize)> {
+/// One complete reach archive a ref holds, whole or in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Archive {
+    /// The second its `.at` stamp holds.
+    at: i64,
+    /// The tree digest it was sealed over.
+    sealed: String,
+    /// Its own digest.
+    id: String,
+    /// How many parts it is cut into.
+    n: usize,
+    /// `Some(k)` for an in-flight partial sealed at `k` records.
+    partial: Option<usize>,
+}
+
+impl Archive {
+    /// The stem its files share under `reach/`.
+    fn stem(&self) -> String {
+        reach_stem(&self.sealed, &self.id, self.partial)
+    }
+}
+
+/// Every complete reach archive in `set`, whole and partial, newest first by
+/// `(stamp, k)`: equal stamps fall back to the larger `k`, and a whole archive
+/// counts as larger than any partial.
+fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<Archive> {
     let mut found = Vec::new();
     for (path, bytes) in set {
-        let Some((sealed, id, None)) = path.strip_prefix("reach/").and_then(reach_name) else {
+        let Some((sealed, id, None, partial)) = path.strip_prefix("reach/").and_then(reach_name)
+        else {
             continue;
         };
         let Some(at) = std::str::from_utf8(bytes)
@@ -1272,7 +1416,7 @@ fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<(i64, String, String, 
         else {
             continue;
         };
-        let prefix = format!("reach/{sealed}.{id}.");
+        let prefix = format!("reach/{}.", reach_stem(sealed, id, partial));
         let parts: Vec<(usize, usize)> = set
             .range(prefix.clone()..)
             .take_while(|(path, _)| path.starts_with(&prefix))
@@ -1283,10 +1427,19 @@ fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<(i64, String, String, 
         };
         let whole = parts.len() == n && parts.iter().all(|(_, of)| *of == n);
         if whole {
-            found.push((at, sealed.to_owned(), id.to_owned(), n));
+            found.push(Archive {
+                at,
+                sealed: sealed.to_owned(),
+                id: id.to_owned(),
+                n,
+                partial,
+            });
         }
     }
-    found.sort_by(|a, b| b.cmp(a));
+    found.sort_by(|a, b| {
+        let key = |x: &Archive| (x.at, x.partial.unwrap_or(usize::MAX));
+        key(b).cmp(&key(a)).then_with(|| b.id.cmp(&a.id))
+    });
     found
 }
 
@@ -1316,20 +1469,45 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
             union.extend(produced);
         }
     }
-    let dropped: Vec<(String, String)> = reach_archives(union)
-        .into_iter()
+    // THE NEWEST WHOLE ARCHIVES, AND A PARTIAL ONLY WHILE ITS TREE HAS NONE
+    // (CLOUD-2994): a whole archive supersedes every partial of its digest,
+    // and of a digest still in flight only the newest partial stays.
+    let archives = reach_archives(union);
+    let wholes: std::collections::BTreeSet<&str> = archives
+        .iter()
+        .filter(|archive| archive.partial.is_none())
+        .map(|archive| archive.sealed.as_str())
+        .collect();
+    let dropped: Vec<(String, String)> = archives
+        .iter()
+        .filter(|archive| archive.partial.is_none())
         .skip(KEPT_REACH)
-        .map(|(_, sealed, id, _)| (sealed, id))
+        .map(|archive| (archive.sealed.clone(), archive.id.clone()))
+        .collect();
+    let mut newest = std::collections::BTreeSet::new();
+    let kept_partials: Vec<(String, String, usize)> = archives
+        .iter()
+        .filter_map(|archive| Some((archive, archive.partial?)))
+        .filter(|(archive, _)| {
+            !wholes.contains(archive.sealed.as_str()) && newest.insert(archive.sealed.clone())
+        })
+        .map(|(archive, k)| (archive.sealed.clone(), archive.id.clone(), k))
         .collect();
     union.retain(|path, _| {
         let name = path
             .strip_prefix("reach/")
             .or_else(|| path.strip_prefix("producer/reach."));
-        !name.and_then(reach_name).is_some_and(|(sealed, id, _)| {
-            dropped
+        let Some((sealed, id, _, partial)) = name.and_then(reach_name) else {
+            return true;
+        };
+        match partial {
+            Some(k) => kept_partials
                 .iter()
-                .any(|(gone, gone_id)| gone == sealed && gone_id == id)
-        })
+                .any(|(kept, kept_id, at)| kept == sealed && kept_id == id && *at == k),
+            None => !dropped
+                .iter()
+                .any(|(gone, gone_id)| gone == sealed && gone_id == id),
+        }
     });
 }
 
@@ -1380,6 +1558,45 @@ fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
     Ok(merged)
 }
 
+/// Unpack the newest complete reach archive `set` holds, whole or in flight,
+/// into the schema state `mutate`: a whole one renamed into an empty, unsealed
+/// reach directory; anything else — and a partial always (CLOUD-2994), even
+/// into an empty one — merged record by record. A partial carries no `sealed`
+/// file, so it never marks the local store sealed. How many went in.
+///
+/// # Errors
+///
+/// An archive that will not unpack, or a record that cannot be moved.
+fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize> {
+    let dir = mutate.join(REACH_DIR);
+    let Some(newest) = reach_archives(set).into_iter().next() else {
+        return Ok(0);
+    };
+    let stem = newest.stem();
+    let mut archive = Vec::new();
+    for part in 1..=newest.n {
+        if let Some(bytes) = set.get(&format!("reach/{stem}.{part}-of-{}", newest.n)) {
+            archive.extend_from_slice(bytes);
+        }
+    }
+    if crate::tools::digest(&archive) != newest.id {
+        return Ok(0);
+    }
+    let staging = mutate.join(format!("{REACH_DIR}.pulling"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(&staging)?;
+    let empty = std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none());
+    if newest.partial.is_none() && empty && !dir.join(SEALED).exists() {
+        let _ = std::fs::remove_dir(&dir);
+        std::fs::rename(&staging, &dir)?;
+        return Ok(1);
+    }
+    let merged = merge_reach(&dir, &staging)?;
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(merged)
+}
+
 /// Pull `name`'s mutate state from `remote` into the schema state `mutate`.
 ///
 /// The journal gains every line a chunk holds that it does not: appended, never
@@ -1418,34 +1635,7 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
         std::fs::create_dir_all(mutate)?;
         crate::durable::append(&journal, &fresh)?;
     }
-    let dir = mutate.join(REACH_DIR);
-    if let Some((_, sealed, id, n)) = reach_archives(&theirs.set).into_iter().next() {
-        let mut archive = Vec::new();
-        for part in 1..=n {
-            if let Some(bytes) = theirs
-                .set
-                .get(&format!("reach/{sealed}.{id}.{part}-of-{n}"))
-            {
-                archive.extend_from_slice(bytes);
-            }
-        }
-        if crate::tools::digest(&archive) == id {
-            let staging = mutate.join(format!("{REACH_DIR}.pulling"));
-            let _ = std::fs::remove_dir_all(&staging);
-            std::fs::create_dir_all(&staging)?;
-            tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(&staging)?;
-            let empty =
-                std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none());
-            if empty && !dir.join(SEALED).exists() {
-                let _ = std::fs::remove_dir(&dir);
-                std::fs::rename(&staging, &dir)?;
-                count += 1;
-            } else {
-                count += merge_reach(&dir, &staging)?;
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-        }
-    }
+    count += unpack_reach(&theirs.set, mutate)?;
     Ok(Moved {
         reference: name.to_owned(),
         commit: theirs.head,
@@ -1649,11 +1839,11 @@ mod tests {
         let (sealed, id) = ("a".repeat(64), "b".repeat(32));
         assert_eq!(
             reach_name(&format!("{sealed}.{id}.1-of-2")),
-            Some((sealed.as_str(), id.as_str(), Some((1, 2))))
+            Some((sealed.as_str(), id.as_str(), Some((1, 2)), None))
         );
         assert_eq!(
             reach_name(&format!("{sealed}.{id}.at")),
-            Some((sealed.as_str(), id.as_str(), None))
+            Some((sealed.as_str(), id.as_str(), None, None))
         );
         for bad in ["01-of-2", "3-of-2", "0-of-2", "1-of-02", "x"] {
             assert_eq!(reach_name(&format!("{sealed}.{id}.{bad}")), None, "{bad}");
@@ -1693,9 +1883,171 @@ mod tests {
         assert_eq!(held_lines(&union).len(), KEPT_CHUNKS + 1, "no line lost");
         let kept: Vec<_> = reach_archives(&union)
             .into_iter()
-            .map(|(at, ..)| at)
+            .map(|archive| archive.at)
             .collect();
         assert_eq!(kept, vec![3, 2], "the newest {KEPT_REACH}");
+    }
+
+    /// A reach directory under `mutate` holding `names` as proven records,
+    /// and the record directories, in order.
+    fn reach_records(mutate: &Path, names: &[&str]) -> Vec<std::path::PathBuf> {
+        let reach = mutate.join(REACH_DIR);
+        names
+            .iter()
+            .map(|name| {
+                reach_record(&reach, name, true, "flight");
+                reach.join(name)
+            })
+            .collect()
+    }
+
+    /// Fails by: a partial counted as the stage's whole archive, so the whole
+    /// one never publishes; a partial outliving its tree's whole archive; an
+    /// older partial kept beside a newer one; or a malformed partial name
+    /// admitted (CLOUD-2994).
+    #[test]
+    fn an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it() {
+        let mutate = crate::scratch::scratch("receipts-in-flight-whole");
+        let reach = mutate.join(REACH_DIR);
+        let records = reach_records(&mutate, &["one", "two"]);
+        let tree = "e".repeat(64);
+        let mut union = BTreeMap::new();
+        let other = ("f".repeat(64), "d".repeat(32));
+        union.insert(format!("reach/{}.{}.1-of-1", other.0, other.1), vec![0]);
+        union.insert(format!("reach/{}.{}.at", other.0, other.1), b"1\n".to_vec());
+        for (k, seconds) in [(256, 2), (512, 3)] {
+            let added = in_flight_additions(
+                &reach,
+                &union,
+                (&tree, k, &records[..k / 256]),
+                PRODUCER,
+                seconds,
+            )
+            .unwrap();
+            assert!(
+                added
+                    .keys()
+                    .all(|path| path.starts_with("reach/") || path.starts_with("producer/reach.")),
+                "nothing outside reach/: {added:?}"
+            );
+            union.extend(added);
+            mutate_prune(&mut union, PRODUCER);
+        }
+        let partials = |union: &BTreeMap<String, Vec<u8>>| -> Vec<String> {
+            union
+                .keys()
+                .filter(|path| path.starts_with(&format!("reach/{tree}.partial-")))
+                .cloned()
+                .collect()
+        };
+        let held = partials(&union);
+        assert!(!held.is_empty(), "the newest partial stays");
+        assert!(
+            held.iter().all(|path| path.contains(".partial-512.")),
+            "only the newest partial: {held:?}"
+        );
+        assert!(
+            union
+                .keys()
+                .any(|path| path.starts_with(&format!("producer/reach.{tree}.partial-512."))),
+            "its producer entry follows it"
+        );
+        assert!(
+            !union.keys().any(|path| path.contains(".partial-256.")),
+            "the older partial and its producer entry go"
+        );
+        std::fs::write(reach.join(SEALED), &tree).unwrap();
+        let whole = mutate_additions(&mutate, &union, PRODUCER, 4).unwrap();
+        assert!(
+            whole.keys().any(
+                |path| path.starts_with(&format!("reach/{tree}.")) && !path.contains("partial")
+            ),
+            "the whole archive is added beside a partial: {whole:?}"
+        );
+        union.extend(whole);
+        mutate_prune(&mut union, PRODUCER);
+        assert!(
+            partials(&union).is_empty(),
+            "the whole archive deletes every partial"
+        );
+        assert!(
+            !union.keys().any(|path| path.contains(".partial-")),
+            "no partial producer entry either"
+        );
+        assert!(
+            union.contains_key(&format!("reach/{}.{}.1-of-1", other.0, other.1)),
+            "another tree's whole archive is kept under KEPT_REACH"
+        );
+        let id = "b".repeat(32);
+        assert!(admissible_mutate(
+            &format!("reach/{tree}.partial-256.{id}.1-of-1"),
+            b"x"
+        ));
+        assert!(!admissible_mutate(
+            &format!("reach/{tree}.partial-x.{id}.1-of-1"),
+            b"x"
+        ));
+        assert!(!admissible_mutate(
+            &format!("reach/{tree}.partial-0256.{id}.1-of-1"),
+            b"x"
+        ));
+    }
+
+    /// The set a ref would hold after an in-flight publish of `records` under
+    /// `from` over `tree`.
+    fn published(
+        from: &Path,
+        records: &[std::path::PathBuf],
+        tree: &str,
+    ) -> BTreeMap<String, Vec<u8>> {
+        in_flight_additions(
+            &from.join(REACH_DIR),
+            &BTreeMap::new(),
+            (tree, 2, records),
+            PRODUCER,
+            1,
+        )
+        .unwrap()
+    }
+
+    /// Fails by: a pulled partial replacing the local store, or marking it
+    /// sealed over records it never verified (CLOUD-2994).
+    #[test]
+    fn a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed() {
+        let root = crate::scratch::scratch("receipts-in-flight-pull");
+        let (mine, theirs) = (root.join("mine"), root.join("theirs"));
+        reach_records(&mine, &["a", "b"]);
+        std::fs::write(mine.join(REACH_DIR).join(SEALED), "e".repeat(64)).unwrap();
+        let records = reach_records(&theirs, &["c", "d", "e"]);
+        let set = published(&theirs, &records, &"e".repeat(64));
+        assert_eq!(unpack_reach(&set, &mine).unwrap(), 3);
+        let reach = mine.join(REACH_DIR);
+        for name in ["a", "b", "c", "d", "e"] {
+            let depends = std::fs::read_to_string(reach.join(name).join("depends")).unwrap();
+            assert!(depends.lines().any(|line| line.starts_with('P')), "{name}");
+        }
+        assert!(
+            !reach.join(SEALED).exists(),
+            "a partial never seals the store"
+        );
+    }
+
+    /// Fails by: a partial renamed whole into an empty store, keeping a record
+    /// with no provenance that a merge drops (CLOUD-2994).
+    #[test]
+    fn a_partial_pulled_into_an_empty_store_is_merged_not_renamed() {
+        let root = crate::scratch::scratch("receipts-in-flight-empty");
+        let (mine, theirs) = (root.join("mine"), root.join("theirs"));
+        std::fs::create_dir_all(mine.join(REACH_DIR)).unwrap();
+        let mut records = reach_records(&theirs, &["c", "d"]);
+        reach_record(&theirs.join(REACH_DIR), "anon", false, "flight");
+        records.push(theirs.join(REACH_DIR).join("anon"));
+        let set = published(&theirs, &records, &"e".repeat(64));
+        assert_eq!(unpack_reach(&set, &mine).unwrap(), 2);
+        let reach = mine.join(REACH_DIR);
+        assert!(reach.join("c").is_dir() && reach.join("d").is_dir());
+        assert!(!reach.join("anon").exists(), "merged, not renamed");
+        assert!(!reach.join(SEALED).exists());
     }
 
     const PRODUCER: &str = "Fixture Producer <producer@example.com>";

@@ -6253,6 +6253,11 @@ fn batches(phase: &BTreeSet<Case>) -> Vec<BTreeSet<Case>> {
 /// flight, and this bounds what a kill can cost.
 const CONTROL_CASES: usize = 64;
 
+/// How many finished records a reach suite holds before its first in-flight
+/// seal (CLOUD-2994); each later seal waits for the count to double, so a
+/// stage of a few records never publishes once per record.
+pub const REACH_PUBLISH_FLOOR: usize = 256;
+
 /// `phase` cut into control runs: [`batches`]'s runs, each cut again to at
 /// most [`CONTROL_CASES`] cases, so [`control_batches`] journals every
 /// finished run and a killed control repeats at most one.
@@ -6493,6 +6498,94 @@ fn finished(dir: &std::path::Path) -> bool {
 /// The file a red record holds its failure line in, from the run that
 /// recorded it, so a carried red case is named without running it again.
 const FAILURE: &str = "failure";
+
+/// The hand-off a reach suite makes while it runs (CLOUD-2994): after each
+/// in-flight seal, `handed` is called on the watcher thread with the reach
+/// directory and the finished count `k` the seal was made at. `floor` is the
+/// count of the first seal ([`REACH_PUBLISH_FLOOR`] in production).
+pub struct InFlight<'a> {
+    /// The finished count of the first in-flight seal.
+    pub floor: usize,
+    /// Called with the reach directory and `k` after each seal.
+    pub handed: &'a (dyn Fn(&std::path::Path, usize) + Sync),
+}
+
+/// Whether a watcher seals at `finished` records, its last seal made at
+/// `last_seal` (0 before any): at the floor, and then each time the count
+/// doubles from where the last seal actually landed, an overshoot kept.
+/// A count is the trigger, never a time.
+fn next_seal(finished: usize, last_seal: usize, floor: usize) -> bool {
+    finished >= floor && finished > last_seal && finished >= 2 * last_seal
+}
+
+/// Seal on each of `counts` that [`next_seal`] admits, calling `seal` with it.
+fn watch(counts: impl Iterator<Item = usize>, floor: usize, mut seal: impl FnMut(usize)) {
+    let mut last_seal = 0;
+    for finished in counts {
+        if next_seal(finished, last_seal, floor) {
+            seal(finished);
+            last_seal = finished;
+        }
+    }
+}
+
+/// The finished counts a watcher is fed: `read` after each `pause`, and once
+/// more when `stopped`, so a suite that ends inside one pause is still read
+/// at its end.
+fn polled(
+    mut read: impl FnMut() -> usize,
+    stopped: impl Fn() -> bool,
+    pause: std::time::Duration,
+) -> impl Iterator<Item = usize> {
+    let mut over = false;
+    std::iter::from_fn(move || {
+        if over {
+            return None;
+        }
+        if stopped() {
+            over = true;
+        } else {
+            std::thread::sleep(pause);
+        }
+        Some(read())
+    })
+}
+
+/// How long a watcher waits between two reads of the finished count.
+const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How many records under the reach directory `base` hold their [`DONE`] file.
+fn done_count(base: &std::path::Path) -> usize {
+    std::fs::read_dir(base).map_or(0, |dirs| {
+        dirs.filter_map(Result::ok)
+            .filter(|entry| entry.path().join(DONE).is_file())
+            .count()
+    })
+}
+
+/// The records an in-flight seal has sealed under the reach directory `base`
+/// (CLOUD-2994): finished passing, holding [`DEPENDS`], made over the tree
+/// [`TREE`] names — the ones [`seal_leftovers`] takes. A red record, an
+/// unfinished one and one over another tree are left out.
+pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let tree = crate::fsio::read_to_string(base.join(TREE)).ok();
+    let Ok(dirs) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut records: Vec<std::path::PathBuf> = dirs
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| {
+            dir.is_dir()
+                && finished_passing(dir)
+                && dir.join(DEPENDS).is_file()
+                && tree.is_some()
+                && crate::fsio::read_to_string(dir.join(OVER)).ok() == tree
+        })
+        .collect();
+    records.sort();
+    records
+}
 
 /// Every red record under `base` ([`failed_records`]) with its stored failure
 /// line ([`FAILURE`]), or a line saying none was stored.
@@ -7711,6 +7804,7 @@ pub fn record_reach(
         Option<&Index<'_>>,
     ),
     (root, rendered): (&std::path::Path, &BTreeSet<String>),
+    in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<(Reach, bool, bool)> {
     let base = state.join("reach");
@@ -7784,18 +7878,55 @@ pub fn record_reach(
     // fixture reaps every finished run it finds there, so a run a stopped sweep
     // or an earlier pass left was an input one recording saw and the next did
     // not, and 310 cases moved three functions on the full double recording.
-    let suite = || -> anyhow::Result<bool> {
+    //
+    // EACH FINISHED RECORD TRAVELS WHILE THE SUITE RUNS (CLOUD-2994): a
+    // watcher seals the finished passing records each time their count
+    // reaches the next threshold and hands the reach directory off, so a
+    // container reclaimed mid-suite loses fewer than half of them.
+    let mut suite = || -> anyhow::Result<bool> {
         empty_scratch_parent(target)?;
         let shown = Shown::originals(root, work, rendered)?;
-        let ran = super::spawn_suite(
-            work,
-            super::Program::Cargo,
-            &args,
-            &env,
-            super::runner_bound(),
-            super::Said::Streamed,
-        );
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let sealed_at = std::sync::Mutex::new(Vec::new());
+        let ran = std::thread::scope(|scope| {
+            if let Some(in_flight) = in_flight {
+                let (base, stop, sealed_at) = (&base, &stop, &sealed_at);
+                scope.spawn(move || {
+                    let counts = polled(
+                        || done_count(base),
+                        || stop.load(std::sync::atomic::Ordering::SeqCst),
+                        WATCH_PAUSE,
+                    );
+                    watch(counts, in_flight.floor, |k| {
+                        // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the
+                        // stage-end seal takes every record regardless.
+                        if seal_leftovers(base).is_ok() {
+                            (in_flight.handed)(base, k);
+                            if let Ok(mut sealed) = sealed_at.lock() {
+                                sealed.push(k);
+                            }
+                        }
+                    });
+                });
+            }
+            let ran = super::spawn_suite(
+                work,
+                super::Program::Cargo,
+                &args,
+                &env,
+                super::runner_bound(),
+                super::Said::Streamed,
+            );
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            ran
+        });
         drop(shown);
+        for k in sealed_at.into_inner().unwrap_or_default() {
+            crate::mutate::progress!(
+                out,
+                "mutate schema: reach sealed in flight at {k} finished record(s)"
+            )?;
+        }
         Ok(ran?.passed())
     };
     // A FAILED BASELINE STILL KEEPS WHAT PASSED: the caller seals every case
@@ -11334,9 +11465,10 @@ pub fn reusable(verdict: &str) -> bool {
 /// The first argument that runs a schema sweep over a listing file.
 pub const RUN_ARG: &str = "__mutate-schema";
 
-/// As `batten __mutate-schema <listing.json> [jobs]`: build the schema once
-/// and judge every mutant the listing names. `None` when this process is not
-/// that.
+/// As `batten __mutate-schema <listing.json> [jobs] [floor]`: build the
+/// schema once and judge every mutant the listing names, sealing in flight
+/// from `floor` finished records ([`REACH_PUBLISH_FLOOR`] by default) and
+/// saying how many seals it was handed. `None` when this process is not that.
 pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::process::ExitCode> {
     let args: Vec<String> = args
         .skip(1)
@@ -11347,6 +11479,18 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
     }
     let path = args.get(1)?;
     let jobs = args.get(2).and_then(|j| j.parse().ok()).unwrap_or(3);
+    let floor = args
+        .get(3)
+        .and_then(|f| f.parse().ok())
+        .unwrap_or(REACH_PUBLISH_FLOOR);
+    let handed = std::sync::atomic::AtomicUsize::new(0);
+    let count = |_: &std::path::Path, _: usize| {
+        handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    let in_flight = InFlight {
+        floor,
+        handed: &count,
+    };
     let mut out = std::io::stdout();
     let swept = crate::git::repo_root(std::path::Path::new(".")).and_then(|root| {
         let listed_over = super::cover::source_digest(&root)?;
@@ -11363,9 +11507,17 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
                 Scope::default(),
             ),
             None,
+            Some(&in_flight),
             &mut out,
         )
     });
+    let n = handed.load(std::sync::atomic::Ordering::SeqCst);
+    if n > 0 {
+        let _ = crate::mutate::progress!(
+            &mut out as &mut dyn std::io::Write,
+            "mutate schema: reach handed {n} in-flight seal(s)"
+        );
+    }
     let code = match swept {
         Ok(swept) => swept.code,
         Err(why) => {
@@ -12975,6 +13127,7 @@ pub fn sweep(
     listed_over: &str,
     (judges, scope): (super::Judges, Scope),
     handback: Option<&Handback<'_>>,
+    in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Swept> {
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
@@ -13050,6 +13203,7 @@ pub fn sweep(
         mutants,
         (&schema, &site_keys, &skipped, &format),
         (&resource_ids, resources.as_str()),
+        in_flight,
         out,
     )?;
     // RECORDED ONCE, AFTER THE BUILD AND THE REACH RUN THAT USED IT: nothing
@@ -13974,6 +14128,7 @@ fn reached(
     mutants: &[Listed],
     (schema, site_keys, classic, format): (&Schema, &[Option<String>], &BTreeSet<u32>, &Format),
     ids: (&std::collections::BTreeMap<String, String>, &str),
+    in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Reached> {
     let dirs = package_dirs(mutants);
@@ -14037,6 +14192,7 @@ fn reached(
             }),
         ),
         (root, &rendered_files(work, mutants, schema)),
+        in_flight,
         out,
     )?;
     // ITS PHASES SAID THEIR OWN SECONDS (CLOUD-2904): timed from here, so no
@@ -16987,11 +17143,56 @@ mod tests {
             &BTreeSet::new(),
             (&identity, &unmoved, None, None),
             (&work, &BTreeSet::new()),
+            None,
             &mut said,
         )
         .unwrap();
         assert!(resumed.resumed && whole, "resumed from the seal");
         assert!(!passed, "a resume over a red run is red");
+    }
+
+    /// Fails by: an in-flight seal on a time rather than a count, a next
+    /// threshold doubled from the last threshold instead of the count the last
+    /// seal actually landed at, or a seal repeated at an unmoved count
+    /// (CLOUD-2994).
+    #[test]
+    fn next_seal_doubles_from_the_last_seal_and_keeps_an_overshoot() {
+        assert!(!next_seal(1, 0, 2));
+        assert!(next_seal(2, 0, 2));
+        assert!(!next_seal(3, 2, 2));
+        assert!(next_seal(4, 2, 2));
+        assert!(!next_seal(255, 0, 256));
+        assert!(next_seal(300, 0, 256));
+        assert!(!next_seal(599, 300, 256));
+        assert!(next_seal(600, 300, 256));
+        assert!(!next_seal(0, 0, 0), "no seal at an unmoved count");
+    }
+
+    /// Fails by: a watcher that seals on anything but the counts it is fed,
+    /// or loses an overshoot (CLOUD-2994).
+    #[test]
+    fn a_watcher_seals_on_the_counts_it_is_fed() {
+        let mut sealed = Vec::new();
+        watch([1, 2, 3, 4, 5, 9].into_iter(), 2, |k| sealed.push(k));
+        assert_eq!(sealed, vec![2, 4, 9]);
+    }
+
+    /// Fails by: a stopped watcher that ends without one last read, so a suite
+    /// that finished inside one pause is never sealed in flight (CLOUD-2994).
+    #[test]
+    fn a_stopped_poll_reads_once_more() {
+        let reads = std::cell::Cell::new(0);
+        let counts: Vec<usize> = polled(
+            || {
+                reads.set(reads.get() + 1);
+                7
+            },
+            || true,
+            std::time::Duration::ZERO,
+        )
+        .collect();
+        assert_eq!(counts, vec![7]);
+        assert_eq!(reads.get(), 1);
     }
 
     /// Fails by: a one-function edit sending back a record that never ran the
@@ -17881,6 +18082,7 @@ mod tests {
                 Scope::default(),
             ),
             None,
+            None,
             &mut out,
         )
         .unwrap();
@@ -17926,6 +18128,7 @@ mod tests {
                 Scope::default(),
             ),
             Some(&handback),
+            None,
             &mut Vec::new(),
         )
         .expect_err("a sweep that cannot run its hand-backs refuses");
