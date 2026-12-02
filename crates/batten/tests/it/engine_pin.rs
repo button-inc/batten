@@ -925,3 +925,33 @@ fn the_build_fold_is_engine_stamps_digest() {
         batten::build_identity::source_digest(&inputs)
     );
 }
+
+/// `engine path` PRINTS THE PIN'S CACHED BINARY (CLOUD-2983), fetching it on a
+/// miss: the one writer of the cache a `batten-pin` step launches from.
+///
+/// Fails by: the `path` sub-verb absent — the parse refuses.
+#[test]
+fn engine_path_prints_the_cached_pinned_release() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (dir, _host, env) = pinned_to_the_fixture("engine-pin-path");
+    let env = served_env(&env);
+    let output = following(&dir, &["engine", "path"], &env, None);
+    assert!(output.status.success(), "{}", text(&output));
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let path = PathBuf::from(&printed);
+    assert!(path.is_file(), "{}", text(&output));
+    assert!(
+        path.ends_with(format!("engine/{WANTED}/batten")),
+        "{printed}"
+    );
+    #[expect(
+        clippy::disallowed_types,
+        reason = "runs the cached fixture release to show it is the pin"
+    )]
+    let ran = std::process::Command::new(&path)
+        .streamed_output()
+        .expect("run the cached pin");
+    assert!(String::from_utf8_lossy(&ran.stdout).contains(FIXTURE_SAYS));
+}

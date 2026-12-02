@@ -8116,6 +8116,18 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Write,
         flags: &[],
     },
+    // `write`, for the cache (CLOUD-2983): a miss fetches the release pin's
+    // binary, verifies it and keeps it under the repository's state directory;
+    // a hit writes nothing. Prints the one path a `batten-pin` step launches.
+    CommandDecl {
+        path: "engine path",
+        id: "engine.path",
+        about: "Print the release pin's cached binary, fetching and verifying it on a miss",
+        data_channel: false,
+        exits: EXITS_STANDARD,
+        effect: Effect::Write,
+        flags: &[],
+    },
     // `write`, and only through its flags (CLOUD-2279): bare, it reads `main`'s
     // pin and changelog off the raw-file host and writes nothing. `--record`
     // writes one record line and `--notice` one stamp file under the

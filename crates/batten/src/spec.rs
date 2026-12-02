@@ -1001,6 +1001,7 @@ mod tests {
             // The generated bootstrap's last step (CLOUD-2203).
             "engine install".to_owned(),
             "engine outdated".to_owned(),
+            "engine path".to_owned(),
             "engine pin".to_owned(),
             "engine stamp".to_owned(),
             "engine update".to_owned(),
