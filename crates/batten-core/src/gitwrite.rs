@@ -119,7 +119,8 @@ pub fn write_objects(dir: &Path, objects: &[Object]) -> Result<usize> {
 /// A repository that will not open, an id that will not parse, or a ref the
 /// backend refuses to move.
 pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
-    let repo = crate::git::open_for_write(dir)?;
+    let mut repo = crate::git::open_for_write(dir)?;
+    with_fallback_committer(&mut repo);
     let target = gix::ObjectId::from_hex(id.as_bytes())
         .map_err(|err| anyhow::anyhow!("gitwrite: {id} is not an object id: {err}"))?;
     let name: gix::refs::FullName = reference
@@ -138,8 +139,33 @@ pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
         name,
         deref: false,
     })
-    .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not move: {err}"))?;
+    .map_err(|err| {
+        let mut chain = err.to_string();
+        let mut source = std::error::Error::source(&err);
+        while let Some(cause) = source {
+            chain.push_str(": ");
+            chain.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        anyhow::anyhow!("gitwrite: {reference} will not move: {chain}")
+    })?;
     Ok(())
+}
+
+/// Say the identity a reflog entry falls back to where none is configured, as
+/// `git` itself does (CLOUD-2971): the handle is opened isolated from global
+/// config, so a lap worktree moving a tracking ref had no committer and gix
+/// refused the reflog. A configured committer still wins.
+fn with_fallback_committer(repo: &mut gix::Repository) {
+    let mut config = repo.config_snapshot_mut();
+    let _ = config.set_value(
+        &gix::config::tree::gitoxide::Committer::NAME_FALLBACK,
+        "batten",
+    );
+    let _ = config.set_value(
+        &gix::config::tree::gitoxide::Committer::EMAIL_FALLBACK,
+        "batten@localhost",
+    );
 }
 
 /// Move `reference` from `old` to `new` only while it still reads `old`: the
@@ -156,7 +182,8 @@ pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
 pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -> Result<bool> {
     use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     let zero = crate::lease::ZERO;
-    let repo = crate::git::open_for_write(dir)?;
+    let mut repo = crate::git::open_for_write(dir)?;
+    with_fallback_committer(&mut repo);
     let parse = |id: &str| {
         gix::ObjectId::from_hex(id.as_bytes())
             .map_err(|err| anyhow::anyhow!("gitwrite: {id} is not an object id: {err}"))
@@ -3348,6 +3375,23 @@ mod tests {
             !follow_branch(&top, "other", &first, &second).unwrap_or_else(|err| panic!("{err}"))
         );
         assert_eq!(crate::git::head_commit(&top).ok(), Some(second));
+    }
+
+    /// Fails by: a lap worktree that cannot move a shared tracking ref, which
+    /// stops its first lap at "Could not update reflog" (CLOUD-2971).
+    #[test]
+    fn a_lap_worktree_moves_a_tracking_ref() {
+        let (top, first) = seeded("lap-tracking-ref");
+        let common = top.join(".git");
+        let lap = top.with_extension("lap");
+        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        set_ref(&lap, "refs/remotes/origin/main", &first).unwrap_or_else(|err| panic!("{err:#?}"));
+        assert_eq!(
+            crate::git::resolve_ref(&top, "refs/remotes/origin/main")
+                .ok()
+                .flatten(),
+            Some(first)
+        );
     }
 
     fn seeded(name: &str) -> (std::path::PathBuf, String) {
