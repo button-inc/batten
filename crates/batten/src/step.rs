@@ -2584,6 +2584,13 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
     let row = declared(step);
     let Some((row, run)) = row.as_ref().and_then(|row| Some((row, row.run.as_ref()?))) else {
         if command.is_empty() {
+            // A config that failed to load reads as "no row", so name the load
+            // error rather than blaming the row (CLOUD-2974).
+            if let Err(error) = crate::resolve::committed(Path::new("."), &Overrides::default()) {
+                return Err(crate::error::UsageError::raise(format!(
+                    "step run {step}: the committed config did not load: {error:#}"
+                )));
+            }
             return Err(crate::error::UsageError::raise(format!(
                 "step run {step}: no command after `--` and no `run` on the row"
             )));
