@@ -15294,16 +15294,15 @@ fn run_the_step(
             // THE LAP'S OWN REGISTRATION: `run_land_singleton` registered this
             // process, so the gate announces into the record this landing owns.
             let registered = Some(std::process::id());
-            let (code, stalled) = run_land_verify_seen(
+            let gate = VerifyGate {
                 root,
                 bet,
                 branch,
-                Some(reference),
+                reference: Some(reference),
                 registered,
                 boundary,
-                out,
-                err,
-            )?;
+            };
+            let (code, stalled) = run_land_verify_seen(&gate, out, err)?;
             return Ok((code, None, None, stalled));
         }
         pipeline::Step::Lease => run_land_lease(root, branch, out, err)?,
@@ -16766,8 +16765,15 @@ fn run_land_verify(
 ) -> Result<ExitCode> {
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
     // supervising task's own `$BATTEN_TASK_PID`.
-    run_land_verify_seen(root, bet, branch, reference, None, boundary, out, err)
-        .map(|(code, _)| code)
+    let gate = VerifyGate {
+        root,
+        bet,
+        branch,
+        reference,
+        registered: None,
+        boundary,
+    };
+    run_land_verify_seen(&gate, out, err).map(|(code, _)| code)
 }
 
 /// `land placed` (CLOUD-2707): ADVICE, never a refusal. Verifying without
@@ -16871,29 +16877,19 @@ fn lap_markers() -> [(String, String); 2] {
 /// The lap's gate, then its closing counts line on EVERY exit path
 /// (CLOUD-2982): the Usage, disk and receipt returns, an error, and every
 /// verdict. Where nothing ran, or the counts cannot be read, the line is zeros.
-#[allow(clippy::too_many_arguments)]
 fn run_land_verify_seen(
-    root: &Path,
-    bet: &speculation::Bet,
-    branch: &str,
-    reference: Option<&str>,
-    registered: Option<u32>,
-    boundary: &exec::Boundary,
+    gate: &VerifyGate<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, bool)> {
+    let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
     let last = land::last_verified(root, branch);
     let receipt = std::env::var("LAND_VERIFY_RECEIPT").unwrap_or_default();
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
     let result = run_land_verify_gate(
-        root,
-        bet,
-        branch,
-        reference,
-        registered,
-        boundary,
+        gate,
         (last.as_deref(), pulled, &receipt),
         &mut counted,
         out,
@@ -16904,19 +16900,33 @@ fn run_land_verify_seen(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_land_verify_gate(
-    root: &Path,
-    bet: &speculation::Bet,
-    branch: &str,
-    reference: Option<&str>,
+/// What one verify gate is run over: the inputs [`run_land_verify_seen`] and
+/// [`run_land_verify_gate`] share, gathered for `clippy::too_many_arguments`.
+#[derive(Clone, Copy)]
+struct VerifyGate<'a> {
+    root: &'a Path,
+    bet: &'a speculation::Bet,
+    branch: &'a str,
+    reference: Option<&'a str>,
     registered: Option<u32>,
-    boundary: &exec::Boundary,
+    boundary: &'a exec::Boundary,
+}
+
+fn run_land_verify_gate(
+    gate: &VerifyGate<'_>,
     (last, pulled, receipt): (Option<&str>, bool, &str),
     counted: &mut Option<(PathBuf, u32)>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, bool)> {
+    let VerifyGate {
+        root,
+        bet,
+        branch,
+        reference,
+        registered,
+        boundary,
+    } = *gate;
     let declared = std::env::var("LAND_VERIFY").unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if command.is_empty() {
