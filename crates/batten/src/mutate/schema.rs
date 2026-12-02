@@ -6478,7 +6478,35 @@ const SKIPPED: &str = "skipped";
 /// Whether the case recorded at `dir` finished and passed: the one record a
 /// resumed run keeps.
 fn finished_passing(dir: &std::path::Path) -> bool {
-    crate::fsio::read_to_string(dir.join(DONE)).is_ok_and(|code| code == "0")
+    CaseRecord::at(dir)
+        .read(DONE)
+        .is_some_and(|code| code == "0")
+}
+
+/// One case's reach record, read by file name (CLOUD-2979): the seam every
+/// reader goes through, so the record can move from a directory of files into
+/// one `reach` row of the unit store without any reader learning where it is.
+#[derive(Debug, Clone, Copy)]
+struct CaseRecord<'a> {
+    dir: &'a std::path::Path,
+}
+
+impl<'a> CaseRecord<'a> {
+    /// The record held in the case directory `dir`.
+    const fn at(dir: &'a std::path::Path) -> Self {
+        Self { dir }
+    }
+
+    /// Whether the record holds `name`.
+    fn has(self, name: &str) -> bool {
+        self.dir.join(name).is_file()
+    }
+
+    /// What the record holds under `name`, or `None` when it holds nothing
+    /// there or it cannot be read.
+    fn read(self, name: &str) -> Option<String> {
+        crate::fsio::read_to_string(self.dir.join(name)).ok()
+    }
 }
 
 /// Whether the case recorded at `dir` finished, passing or not: a red record
@@ -6488,7 +6516,8 @@ fn finished(dir: &std::path::Path) -> bool {
     // stored once the suite's own report names it ([`store_failures`]), so a
     // case a killed run cut short, its exit non-zero and no report read, runs
     // again rather than standing as a baseline-red case nothing ever saw fail.
-    finished_passing(dir) || (dir.join(DONE).is_file() && dir.join(FAILURE).is_file())
+    let record = CaseRecord::at(dir);
+    finished_passing(dir) || (record.has(DONE) && record.has(FAILURE))
 }
 
 /// The file a red record holds its failure line in, from the run that
@@ -7231,7 +7260,7 @@ fn retest_carried(
 /// Whether a case recorded at `dir` finished and passed: the one record a
 /// resumed or carried run keeps.
 fn kept_case(dir: &std::path::Path) -> Option<Case> {
-    let head = crate::fsio::read_to_string(dir.join("case")).ok()?;
+    let head = CaseRecord::at(dir).read("case")?;
     let (name, binary) = head.split_once('\t').unwrap_or((head.as_str(), ""));
     Some((name.to_owned(), binary.to_owned()))
 }
