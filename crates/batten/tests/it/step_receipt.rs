@@ -2138,6 +2138,39 @@ mod killed_run {
         assert_eq!(repo.receipts().len(), 1, "exactly one receipt");
     }
 
+    /// **A STEP KILLED WAITING ON THE STEP LOCK LEAVES THE LOCK TO ITS
+    /// HOLDER** (CLOUD-2970 part 9). A second `step run` of a step whose live
+    /// run holds the lock is killed with `SIGKILL` at whatever instant; the
+    /// holder's body still runs and still ticks, and its run still records.
+    ///
+    /// Fails by: a waiter that ends the live holder's group (the dead-holder
+    /// arm taken over a live one), or a killed wait that frees the lock.
+    #[test]
+    fn a_step_killed_waiting_on_the_step_lock_leaves_the_lock_to_its_holder() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let repo = Repo::new("killed-waiter");
+        let mut holder = repo.looping("mystep", "holder");
+        let mut waiter = repo
+            .step_command(&["mystep"], &["true"], &[])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the waiting `step run`");
+        let _ = holder.tick();
+        let pid =
+            rustix::process::Pid::from_raw(i32::try_from(waiter.id()).unwrap()).expect("a pid");
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+            .expect("SIGKILL the waiter");
+        let _ = waiter.wait();
+        assert!(
+            alive(holder.body),
+            "the holder's body outlives the killed waiter"
+        );
+        let _ = holder.tick();
+    }
+
     /// Fails by: a second run of a step whose first runner was killed starting
     /// its body while the first's body still runs.
     #[test]
