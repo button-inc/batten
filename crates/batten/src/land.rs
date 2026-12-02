@@ -3124,6 +3124,24 @@ fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
             )?;
             Ok(verified)
         }
+        // BELOW THE DISK FLOOR (CLOUD-3018): the environment, recorded with
+        // both numbers and whether the cancel landed.
+        Some(Raced::Disk(free, floor)) => {
+            let verified = Verified::Refused {
+                sha: settle.head.clone(),
+                cause: disk_refusal(free, floor),
+            };
+            let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
+            append(
+                settle.root,
+                settle.branch,
+                &[
+                    verified.line(),
+                    format!("{LAP_RECORD} gate-disk {free} {floor} {reclaimed}"),
+                ],
+            )?;
+            Ok(verified)
+        }
         // BOTH ARMS CLOSED WITHOUT ANSWERING is could-not-look about the RACE,
         // never a clean tree: the gate is the arm that cannot abstain, so this is
         // reachable only if its thread died without sending.
@@ -3313,6 +3331,24 @@ pub struct Stall {
     /// The gate step answered from a failure receipt under the task, if any
     /// (CLOUD-2253): read each beat, it cancels the gate at once.
     pub red: fn(&std::path::Path, u32) -> Option<String>,
+    /// The disk floor (CLOUD-3018): the volume's free MiB, read with the red
+    /// slot, and the floor below which the gate is stopped. `None` reads no
+    /// disk.
+    pub disk: Option<DiskFloor>,
+}
+
+/// A floor the gate is stopped under, before the volume fills (CLOUD-3018).
+///
+/// A LAP THAT FILLS ITS DISK DIES WITH NO VERDICT: measured, a lap started with
+/// 15 GB free, the collector freed less each pass as the lap's own live build
+/// grew, and the lap died at `No space left on device`, exit 3. Below this
+/// floor the gate is cancelled and the lap answers a refusal naming the disk.
+#[derive(Debug, Clone, Copy)]
+pub struct DiskFloor {
+    /// The floor, in MiB.
+    pub floor_mb: u64,
+    /// The volume's free MiB at the clone's git directory, or `None` unread.
+    pub free_mb: fn(&std::path::Path) -> Option<u64>,
 }
 
 /// Which arm of a raced gate answered. The gate's `Result` travels whole so a
@@ -3323,6 +3359,9 @@ enum Raced {
     Stalled(u32),
     /// A gate step answered from its failure receipt (CLOUD-2253).
     Red(String),
+    /// The volume fell below the disk floor: its free MiB and the floor
+    /// (CLOUD-3018).
+    Disk(u64, u64),
 }
 
 /// Where the racing arms (watcher and stall) report, bundled so their
@@ -3450,6 +3489,15 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
             win(root, arms, Raced::Red(step));
             return;
         }
+        // BELOW THE DISK FLOOR THE GATE STOPS WITH A VERDICT (CLOUD-3018),
+        // rather than writing on until the volume is full and the lap dies
+        // with none.
+        if let Some(floor) = stall.disk {
+            if let Some(free) = below_floor((floor.free_mb)(&stall.git_dir), floor.floor_mb) {
+                win(root, arms, Raced::Disk(free, floor.floor_mb));
+                return;
+            }
+        }
         if tick_of_beat == 0 {
             run = still(run, (stall.progress)(&stall.git_dir, stall.pid));
             if stalled(run.as_ref(), stall.beats) {
@@ -3459,6 +3507,25 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
         }
         tick_of_beat = next_tick(tick_of_beat, ticks);
         crate::pr_watch::pause_until(tick.as_secs_f64(), arms.stop);
+    }
+}
+
+/// The free MiB a reading `free` stands at when it is below `floor`, or `None`
+/// at or above it, or unread (CLOUD-3018).
+const fn below_floor(free: Option<u64>, floor: u64) -> Option<u64> {
+    match free {
+        Some(free) if free < floor => Some(free),
+        _ => None,
+    }
+}
+
+/// The refusal a lap stopped under the disk floor answers (CLOUD-3018): the
+/// environment, with the two numbers.
+fn disk_refusal(free: u64, floor: u64) -> Refusal {
+    Refusal::Environment {
+        remedy: format!(
+            "the volume fell to {free} MiB free, under the {floor} MiB floor, with the collector unable to free more, so the lap was stopped before the disk filled: this is the environment rather than your branch; free space outside the declared [prune] roots and run it again"
+        ),
     }
 }
 
@@ -5681,6 +5748,56 @@ mod forge_tests {
         );
     }
 
+    /// A GATE UNDER THE DISK FLOOR IS STOPPED WITH A VERDICT (CLOUD-3018): the
+    /// stall arm reads the volume with the red slot and cancels the gate below
+    /// the floor, naming both numbers; at or above it, it reads nothing.
+    ///
+    /// Fails by: no disk reading in the arm, so a lap writes on until the volume
+    /// is full and dies with no verdict.
+    #[test]
+    fn a_gate_under_the_disk_floor_is_stopped_naming_the_disk() {
+        let stall = Stall {
+            git_dir: crate::scratch::scratch("land-disk-floor"),
+            pid: 0,
+            beat: std::time::Duration::from_secs(30),
+            beats: 0,
+            progress: |_, _| None,
+            red: |_, _| None,
+            disk: Some(DiskFloor {
+                floor_mb: 1000,
+                free_mb: |_| Some(500),
+            }),
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (raced, won) = std::sync::mpsc::channel();
+        let (cancelled, _reclaimed) = std::sync::mpsc::channel();
+        let arms = Arms {
+            raced,
+            cancelled,
+            stop: &stop,
+        };
+        stall_arm(&stall.git_dir, &stall, None, &arms);
+        drop(arms);
+        let disk = won.try_iter().find_map(|answer| match answer {
+            Raced::Disk(free, floor) => Some((free, floor)),
+            _ => None,
+        });
+        assert_eq!(
+            disk,
+            Some((500, 1000)),
+            "the arm stops the gate under the floor"
+        );
+        assert_eq!(below_floor(Some(1000), 1000), None);
+        assert_eq!(below_floor(None, 1000), None);
+        let Refusal::Environment { remedy } = disk_refusal(500, 1000) else {
+            panic!("a full disk is the environment, never the tree");
+        };
+        assert!(
+            remedy.contains("500 MiB") && remedy.contains("1000 MiB"),
+            "{remedy}"
+        );
+    }
+
     /// The watcher arm over `trunks` (the trunk ref's reads, the last
     /// repeating) on a clock only its pauses advance: the base it reported
     /// moving to, and every pause it asked for. The fifth pause raises the
@@ -5725,7 +5842,7 @@ mod forge_tests {
         drop(arms);
         let moved = won.try_iter().find_map(|answer| match answer {
             Raced::Moved(base) => Some(base),
-            Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) => None,
+            Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) | Raced::Disk(..) => None,
         });
         (moved, paused.into_inner())
     }
