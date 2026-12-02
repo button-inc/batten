@@ -998,6 +998,16 @@ mod outcome_tests {
         for id in crate::ready::REQUIRED_PATTERNS {
             assert!(asked.contains(*id), "{id} is compiled for a Ready column");
         }
+        // THE LIST IS WHAT THE GRAMMAR ASSEMBLES FROM, or the call that compiles
+        // only it records could-not-look for every closing body.
+        let only_required: Vec<_> = crate::ready::committed_patterns()
+            .into_iter()
+            .filter(|row| crate::ready::REQUIRED_PATTERNS.contains(&row.id.as_str()))
+            .collect();
+        assert!(
+            crate::ready::Grammar::resolve(&only_required).is_ok(),
+            "the Ready grammar assembles from REQUIRED_PATTERNS alone"
+        );
         assert!(
             pattern_ids(&[&declared(&[], &[])]).is_empty(),
             "a row naming no pattern compiles none"
