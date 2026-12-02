@@ -16857,7 +16857,33 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
         beats,
         progress: stall_progress,
         red: step::red_under,
+        disk: Some(land::DiskFloor {
+            floor_mb: lap_disk_floor(root),
+            free_mb: volume_free_mb,
+        }),
     })
+}
+
+/// The floor a lap's gate is stopped under (CLOUD-3018): half the `[prune]`
+/// band's minimum, the default band where none is declared. Above it the
+/// collector still runs; under it nothing it may free is left to keep pace.
+fn lap_disk_floor(root: &Path) -> u64 {
+    use crate::prune::PruneExt as _;
+    resolve::resolve(root, &Overrides::default())
+        .ok()
+        .and_then(|resolved| resolved.prune)
+        .as_ref()
+        .and_then(crate::config_model::Prune::free_band)
+        .unwrap_or(crate::prune::DEFAULT_FREE_BAND)
+        .0
+        / 2
+}
+
+/// The free MiB on the volume holding `path`, or `None` where it cannot be read.
+fn volume_free_mb(path: &Path) -> Option<u64> {
+    crate::prune::sampler(path.to_path_buf())
+        .ok()
+        .and_then(|mut free| free().ok())
 }
 
 /// The token the self-stall arm compares (CLOUD-2369): the record's advance
