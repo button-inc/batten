@@ -184,7 +184,7 @@ fn bench(name: &str, body: &str, timeout_ms: u64) -> PathBuf {
     repo
 }
 
-/// Whether a process other than this one runs `batten startup --session`
+/// Whether a process other than this one runs `batten startup --repair`
 /// with `repo` as its directory: the spawn the door must never make.
 fn setup_process_in(repo: &Path) -> bool {
     let own = std::process::id().to_string();
@@ -198,9 +198,10 @@ fn setup_process_in(repo: &Path) -> bool {
         }
         let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
         let words: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
-        let dispatched = words
-            .windows(2)
-            .any(|pair| pair == [&b"startup"[..], &b"--session"[..]]);
+        let dispatched = words.windows(2).any(|pair| {
+            pair == [&b"startup"[..], &b"--session"[..]]
+                || pair == [&b"startup"[..], &b"--repair"[..]]
+        });
         dispatched && std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd == repo)
     })
 }
@@ -263,7 +264,7 @@ fn a_session_start_spawns_nothing_and_names_the_dispatch() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        advised.contains("batten startup --session") && advised.contains("run_in_background"),
+        advised.contains("batten startup --repair") && advised.contains("run_in_background"),
         "the door names the dispatch and how to run it: {out}"
     );
     assert_eq!(setup_phase(&repo), None, "the registry names no task");
@@ -355,7 +356,7 @@ fn the_dispatch_is_owed_once_per_session() {
             "SessionStart",
             &serde_json::json!({"session_id": session, "source": source}),
         );
-        out.contains("batten startup --session")
+        out.contains("batten startup --repair")
     };
     assert!(advised("one", "startup"), "a new session owes a dispatch");
     assert_eq!(settle(&repo), "ok");

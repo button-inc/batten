@@ -124,7 +124,7 @@ fn session_report(dir: &Path) -> Option<String> {
     // session-start row and no `[[startup]]` row, and the door still tells the
     // agent to dispatch the task that re-decides the container's health.
     assert!(
-        advisory(&started).is_some_and(|text| text.contains("batten startup --session")),
+        advisory(&started).is_some_and(|text| text.contains("batten startup --repair")),
         "the door advises the dispatch the health report rides on"
     );
     // `session_start` is unix-only, as is the detached setup task it waits on.

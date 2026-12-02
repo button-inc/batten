@@ -88,7 +88,21 @@ const DONE: &str = "done";
 const INSTALLED: &str = "installed";
 
 /// The one install task, as the agent dispatches it (CLOUD-2840).
-pub const DISPATCH: &str = "batten startup --session";
+///
+/// A SPELLING EVERY RELEASE PARSES. The agent's shell runs the `batten` on
+/// `PATH`, which on a fresh container is the last release, and a release parses
+/// its arguments before it follows the checkout's pin. The dispatch was
+/// `batten startup --session`, a flag only the pinned engine knew: the release
+/// refused it at the parse and the install gate, which admits only the
+/// dispatch, held the session for good (measured 2026-12-02). `startup
+/// --repair` is in every release, so the release parses it, follows the pin,
+/// and the pinned engine is what receives it. [`owes_task`] is how that engine
+/// tells the session's task from a plain repair.
+pub const DISPATCH: &str = "batten startup --repair";
+
+/// The spelling the dispatch had before: still read as the dispatch, so a
+/// session already told it is not held. Nothing renders it.
+const DISPATCH_WAS: &str = "batten startup --session";
 
 /// What the agent is told to do at `SessionStart`: THE ONE SPELLING of the
 /// instruction for each kind of host, so it never drifts from what the install
@@ -176,6 +190,21 @@ pub fn started(git_dir: &Path) -> bool {
     dir(git_dir).exists()
 }
 
+/// Whether [`DISPATCH`], run now for the repository at `git_dir`, is this
+/// session's setup task and not a plain repair: setup was prepared here and
+/// this session's task has not finished `ok`.
+///
+/// WHILE ONE RUNS IT IS STILL THE TASK, and [`run`] over a live task returns at
+/// once: a second dispatch stacks nothing, and a handler's own child
+/// `startup --repair` does not repair what the task repairs at its end. Outside
+/// a session nothing was prepared, so the environment's own
+/// `startup --repair` is the plain repair it always was, and so is every one
+/// after the task says `ok`.
+#[must_use]
+pub fn owes_task(git_dir: &Path) -> bool {
+    started(git_dir) && !matches!(state(git_dir), State::Ok(_))
+}
+
 /// The spooled payload the task's handlers read.
 #[must_use]
 pub fn payload_path(git_dir: &Path) -> PathBuf {
@@ -194,8 +223,14 @@ pub fn payload_path(git_dir: &Path) -> PathBuf {
 /// one program this names.
 #[must_use]
 pub fn is_dispatch(command: &str) -> bool {
+    spells(command, DISPATCH) || spells(command, DISPATCH_WAS)
+}
+
+/// Whether `command` is `dispatch`: its program reached by any path, then its
+/// arguments, and nothing else on the line.
+fn spells(command: &str, dispatch: &str) -> bool {
     let mut words = command.split_whitespace();
-    let mut wanted = DISPATCH.split_whitespace();
+    let mut wanted = dispatch.split_whitespace();
     words
         .next()
         .zip(wanted.next())
@@ -892,6 +927,39 @@ mod tests {
         assert_eq!(State::Ok("7".to_owned()).pid(), Some("7"));
     }
 
+    /// `startup --repair` is the session's task exactly where one is owed.
+    ///
+    /// Fails by: a checkout no session prepared read as owing one, so the
+    /// environment's own `startup --repair` runs a session task; a finished
+    /// task read as owed, so every later repair re-runs setup; or a prepared,
+    /// running, crashed or failed one read as not owed, so the dispatch runs a
+    /// plain repair and the gate holds the session for good.
+    #[test]
+    fn the_repair_is_the_task_only_where_one_is_owed() {
+        let git_dir = crate::scratch::scratch("session-setup-owes");
+        assert!(!owes_task(&git_dir), "nothing was prepared here");
+        assert!(prepare(&git_dir, "{}", "s1"));
+        assert!(owes_task(&git_dir), "prepared and undispatched");
+        left(&git_dir, "s1", "4194305", None);
+        assert!(owes_task(&git_dir), "a crashed task owes a re-dispatch");
+        left(&git_dir, "s1", "4194305", Some(task::FAILED));
+        assert!(owes_task(&git_dir), "a failed task owes a re-dispatch");
+        left(&git_dir, "s1", "4194305", Some(task::OK));
+        assert!(!owes_task(&git_dir), "a finished task owes nothing");
+        if cfg!(unix) {
+            let live = crate::scratch::scratch("session-setup-owes-live");
+            assert!(prepare(&live, "{}", "s1"));
+            task::register(
+                &live,
+                TASK,
+                &std::process::id().to_string(),
+                "handlers",
+                100,
+            );
+            assert!(!owes_task(&live), "a running task is not owed again");
+        }
+    }
+
     /// Fails by: a running task read as anything but running, whichever
     /// session dispatched it, so a second dispatch is asked for over it.
     #[test]
@@ -922,6 +990,14 @@ mod tests {
     /// mutating call rides past the gate behind it.
     #[test]
     fn the_dispatch_is_exactly_the_one_command() {
+        // THE SPELLING EVERY RELEASE PARSES is the one rendered, and the one
+        // before it is still read, so a session already told it is not held.
+        assert_eq!(DISPATCH, "batten startup --repair");
+        assert!(instruction(true).contains("`batten startup --repair`"));
+        assert!(is_dispatch(DISPATCH));
+        assert!(is_dispatch("  /root/.local/bin/batten  startup --repair "));
+        assert!(!is_dispatch("batten startup --repair --json"));
+        assert!(!is_dispatch("batten startup --repair && cargo build"));
         assert!(is_dispatch("batten startup --session"));
         assert!(is_dispatch("  /root/.local/bin/batten  startup --session "));
         // A SHELL PREFIX GLUED TO THE PROGRAM WORD is no path: the shell runs
