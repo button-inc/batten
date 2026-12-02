@@ -1037,10 +1037,10 @@ description = "Clippy with warnings denied"
 # on its own sources, so an edit confined to `batten` hits their receipts, and
 # the workspace row excludes them, so every package is still linted once.
 run = [
-  "{{vars.batten}} step run lint:clippy:facts -- env CARGO_TARGET_DIR=target/clippy cargo clippy -p batten-facts --all-targets --all-features -- -D warnings",
-  "{{vars.batten}} step run lint:clippy:base -- env CARGO_TARGET_DIR=target/clippy cargo clippy -p batten-base --all-targets --all-features -- -D warnings",
-  "{{vars.batten}} step run lint:clippy:core -- env CARGO_TARGET_DIR=target/clippy cargo clippy -p batten-core --all-targets --all-features -- -D warnings",
-  "{{vars.batten}} step run lint:clippy -- env CARGO_TARGET_DIR=target/clippy cargo clippy --workspace --exclude batten-facts --exclude batten-base --exclude batten-core --all-targets --all-features -- -D warnings",
+  "{{vars.batten}} step run lint:clippy:facts",
+  "{{vars.batten}} step run lint:clippy:base",
+  "{{vars.batten}} step run lint:clippy:core",
+  "{{vars.batten}} step run lint:clippy",
 ]
 # ITS OWN BUILD DIRECTORY, and the clippy argv above keeps its flags unchanged so
 # no CI parity reading moves. `verify` runs this beside `test:cargo`, the narrow
@@ -1531,7 +1531,7 @@ description = "Run the Rust workspace test suite"
 usage = '''
 flag "--shards <n>" default="1" help="run a miss as this many partitions of one archive"
 '''
-run = "{{vars.batten}} step run test:cargo --shards {{usage.shards}} -- cargo nextest run --workspace"
+run = "{{vars.batten}} step run test:cargo --shards {{usage.shards}}"
 # THE SUITE WRITES NOTHING INTO THE CHECKOUT (CLOUD-2961): insta's default leaves
 # a `.snap.new` beside a drifted snapshot, which moves the run key every case's
 # pass is kept under, so the next run re-ran all 12,016. A drift still fails.
@@ -1605,24 +1605,24 @@ env = { INSTA_UPDATE = "no" }
 [tasks."test:traced"]
 description = "Gate: every case that takes a traced branch on CI's `ci` job, run here as that job runs it (CLOUD-2789)"
 run = [
-  "{{vars.batten}} step run test:traced -- cargo nextest run -p batten --no-tests=fail --test it ci_tools:: land:: mutate:: mutate_schema:: prune_watch:: receipt_publish:: step_cover:: step_graph:: step_journal:: step_receipt::",
-  "{{vars.batten}} step run test:traced:lib -- cargo nextest run -p batten --no-tests=fail --lib mutate::trace::tests::",
+  "{{vars.batten}} step run test:traced",
+  "{{vars.batten}} step run test:traced:lib",
 ]
 env = { BATTEN_TEST_SCRATCH_LANE = "narrow", BATTEN_TEST_TRACED_REQUIRED = "1", INSTA_UPDATE = "no", NEXTEST_PROFILE = "narrow" }
 
 [tasks."test:reference-coverage"]
 description = "Gate: the rendered CLI reference and the command spec name exactly the same flags, in both directions (CLOUD-171)"
-run = "{{vars.batten}} step run test:reference-coverage -- cargo nextest run -p batten --no-tests=fail --test it reference_coverage::"
+run = "{{vars.batten}} step run test:reference-coverage"
 env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
 
 [tasks."test:skill-contract"]
 description = "Gate: every shipped skill stays inside its line budget and describes only the surface the binary ships (CLOUD-213)"
-run = "{{vars.batten}} step run test:skill-contract -- cargo nextest run -p batten --no-tests=fail --test it skill_contract::"
+run = "{{vars.batten}} step run test:skill-contract"
 env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
 
 [tasks."test:config-schema"]
 description = "Gate: the committed JSON Schemas match the ones the binary derives from the config types (CLOUD-33)"
-run = "{{vars.batten}} step run test:config-schema -- cargo nextest run -p batten --no-tests=fail --test it config_schema::"
+run = "{{vars.batten}} step run test:config-schema"
 env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
 
 [tasks."test:hook-profile"]
@@ -1803,7 +1803,7 @@ description = "Gate: the API delta on this branch is compatible with the bump re
 # origin/main..HEAD` — which is exactly what a `[[step]]` row's `tools` column
 # keys a receipt on, so they belong on the `semver` row beside the crates it
 # already names as inputs. The task is the step and nothing else.
-run = "{{vars.batten}} step run semver -- {{vars.batten}} semver check"
+run = "{{vars.batten}} step run semver"
 
 [tasks."claim-check"]
 description = "Gate: the issue you are about to pull is actually unclaimed (reads get_issue payloads on stdin)"
@@ -1912,7 +1912,7 @@ description = "Gate: measure this branch against its merge base and refuse a reg
 # there is no pipeline: `perf::gate` holds the outcome as a value and matches on
 # it, so a skip and a failed measurement are different variants rather than two
 # readings of one byte stream.
-run = "{{vars.batten}} step run perf-gate -- {{vars.batten}} perf gate"
+run = "{{vars.batten}} step run perf-gate"
 
 [tasks."perf-seed"]
 description = "Effect: build the perf pair's arm profile and stage it under target/perf/base-seed, which perf.yml saves as every pull request's base-arm seed"
@@ -2215,7 +2215,7 @@ description = "Gate: run every registered policy module's and enabled preset's o
 #
 # ONE ARGV (CLOUD-1991): the `set -eu` the body carried guarded a single command,
 # whose exit code a one-command task already is.
-run = "{{vars.batten}} step run policy-test -- {{vars.batten}} policy test"
+run = "{{vars.batten}} step run policy-test"
 
 # The repository SBOM (CLOUD-262) and the binary SBOM (CLOUD-263), retired onto
 # `batten sbom` under CLOUD-843. The derivation — syft's scan, the identity
@@ -2429,7 +2429,7 @@ run = "{{vars.batten}} board sweep"
 # stands for a record present at the address the module reads, written by a run
 # over the same tree; a re-claim or a lost record misses and writes it.
 description = "Effect: record whether the IO-free evaluator test goes red under `probe-evaluator-io`, for `test judge never`"
-run = "{% if env.BATTEN_BIN %}{{vars.batten}} step run evaluator-io-record -- {% endif %}{{vars.batten}} record probe evaluator-io-probe --input test=no_evaluator_feature_admits_io -- cargo test --quiet -p batten --features probe-evaluator-io --test policy_modules no_evaluator_feature_admits_io -- --include-ignored"
+run = "{{vars.batten}} step run evaluator-io-record"
 
 [tasks.transcript-corpus-record]
 description = "Effect: count this host's independent session transcripts against a threshold, for `corpus count thin`"
@@ -3064,7 +3064,7 @@ description = "cargo-deny: licenses, advisories, sources"
 # The advisory DB is a property of the world, and worlds change on a clock, not
 # on this branch: CI still runs the full check on every PR, which is the same
 # split lock-currency already made.
-run = "{{vars.batten}} step run deny -- cargo deny check"
+run = "{{vars.batten}} step run deny"
 
 [tasks."build:debug"]
 #MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
@@ -4015,7 +4015,7 @@ description = "Consumer #1: evaluate the committed batten.toml with batten's own
 # after it to replace one. `provision apply` runs first.
 run = [
   "{{vars.batten}} provision apply",
-  "{{vars.batten}} step run enforce-tree -- {{vars.batten}} enforce --half tree --keyed-base origin/main",
+  "{{vars.batten}} step run enforce-tree",
   "{{vars.batten}} enforce --half live --keyed-base origin/main",
 ]
 
@@ -4044,7 +4044,7 @@ description = "Gate: no crate source root scores worse than modules.lock, and th
 # Writes nothing, so a lap judges one tree: a looser record is refused too, so
 # the commit that improves a metric carries the tightened record (`mise run
 # modules-ratchet`) and no later commit can spend it.
-run = "{% if env.BATTEN_BIN %}{{vars.batten}} step run modules-ratchet -- {% endif %}{{vars.batten}} modules ratchet --record modules.lock --check"
+run = "{{vars.batten}} step run modules-ratchet"
 
 [tasks.hook-cost]
 description = "Gate: this session's hook output fits its per-session budget, and no hook repeats itself (CLOUD-417)"
@@ -4096,7 +4096,7 @@ description = "Gate: the committed plan projection still matches the pinned gate
 # `cargo run` rather than an installed binary, for `completions`' reason: the
 # artifact must track the WORKING TREE's projection, or the gate answers about a
 # canonicaliser nobody is landing.
-run = "{{vars.batten}} step run hk-drift -- {{vars.batten}} hk drift"
+run = "{{vars.batten}} step run hk-drift"
 
 [tasks.man]
 description = "Regenerate the committed man pages from the command surface"
@@ -4183,7 +4183,7 @@ description = "Static-analyse the GitHub Actions workflows (dangerous triggers, 
 # `env -u GH_TOKEN -u GITHUB_TOKEN`: the [env] block renders both as "" when no token is
 # set, and zizmor refuses an empty --gh-token even under --offline, where it
 # never uses one (measured 2026-10-06). Unset, an offline run asks for nothing.
-run = "{% if env.BATTEN_BIN %}{{vars.batten}} step run zizmor -- {% endif %}env -u GH_TOKEN -u GITHUB_TOKEN zizmor --offline --min-severity high .github/ action.yml"
+run = "{{vars.batten}} step run zizmor"
 
 [tasks.zizmor-advisories]
 description = "Currency only: is any pinned action the subject of a published advisory? Runs on a schedule, never on the landing path — it needs the network"
@@ -4488,10 +4488,10 @@ description = "Type-check for other targets from Linux (no macOS runner needed)"
 run = [
   "mise run target-ensure x86_64-pc-windows-gnu",
   "mise run target-ensure x86_64-unknown-linux-musl",
-  "{{vars.batten}} step run cross-check:facts -- env 'RUSTFLAGS=-D warnings' cargo check -p batten-facts --all-targets --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl --message-format=short",
-  "{{vars.batten}} step run cross-check:base -- env 'RUSTFLAGS=-D warnings' cargo check -p batten-base --all-targets --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl --message-format=short",
-  "{{vars.batten}} step run cross-check:core -- env 'RUSTFLAGS=-D warnings' cargo check -p batten-core --all-targets --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl --message-format=short",
-  "{{vars.batten}} step run cross-check -- env 'RUSTFLAGS=-D warnings' cargo check --workspace --exclude batten-facts --exclude batten-base --exclude batten-core --all-targets --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl --message-format=short",
+  "{{vars.batten}} step run cross-check:facts",
+  "{{vars.batten}} step run cross-check:base",
+  "{{vars.batten}} step run cross-check:core",
+  "{{vars.batten}} step run cross-check",
 ]
 
 [tasks."test:musl"]
@@ -4670,8 +4670,8 @@ description = "The dist leg at the lap's cost: `dist` for this host with the dis
 # THE PROFILE IS THIS TASK'S, NOT THE GATE SET'S: only `--profile dist` reads
 # these, so they are scoped to the one leg that builds it rather than exported
 # to every step `verify:gated` runs.
-env = { CARGO_PROFILE_DIST_LTO = "false", CARGO_PROFILE_DIST_CODEGEN_UNITS = "256", CARGO_PROFILE_DIST_OPT_LEVEL = "0", CARGO_PROFILE_DIST_INCREMENTAL = "true" }
-run = "{% if env.BATTEN_BIN %}{{vars.batten}} step run dist:lap -- {% endif %}mise run dist {{vars.dist_host}} --build-tool cargo-dist"
+env = { CARGO_PROFILE_DIST_LTO = "false", CARGO_PROFILE_DIST_CODEGEN_UNITS = "256", CARGO_PROFILE_DIST_OPT_LEVEL = "0", CARGO_PROFILE_DIST_INCREMENTAL = "true", DIST_HOST = "{{vars.dist_host}}" }
+run = "{{vars.batten}} step run dist:lap"
 
 [tasks."tree-clean"]
 #MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
@@ -5329,7 +5329,7 @@ run = [
 [tasks."verify:ci-suite"]
 description = "The suite, through its keyed `ci-suite` step — invoked through `verify`'s third tier"
 env = { HK_SKIP_STEPS = "hk-version,mcp-timeout-budget,no-docs-tree,no-armed-ripcord,hook-profile-check,hk-contract-check,mutant-census,rules-drift,hooks-wiring-check,token-bench-check,config-lint,renovate-config-validator,sbom-check,install-check,release-tracking-check,lock-complete,policy-budget,macos-link-check,ntia-check,shfmt,shellcheck,taplo,taplo-schema,taplo-format,taplo-format-schema,pkl,pkl-format,prettier,deno-fmt,engine-pin,rego,actionlint,cargo-fmt,cargo-clippy,signing-posture-record,batten-check,policy-test,memories-check,mutant:changed" }
-run = "{{vars.batten}} step run ci-suite -- mise run ci"
+run = "{{vars.batten}} step run ci-suite"
 
 # THE MUTANT TIER RUNS BESIDE THE SUITE'S TRACE, NEVER INSIDE IT (CLOUD-2789),
 # as CI's `mutants` job runs it beside the `ci` job. Inside `ci-suite` the whole
@@ -5342,7 +5342,7 @@ run = "{{vars.batten}} step run ci-suite -- mise run ci"
 # not already re-judge. `verify_chain.rs` holds every traced step clear of it.
 [tasks."verify:mutant-changed"]
 description = "The branch's mutant gate, through its own untraced `mutant-changed` step — invoked through `verify`'s third tier"
-run = "{{vars.batten}} step run mutant-changed -- mise run mutant:changed"
+run = "{{vars.batten}} step run mutant-changed"
 
 [tasks."verify:ci-slow-needed"]
 description = "CI's slow-tier question, asked as the `ci` job asks it — invoked through `verify`'s third tier"
@@ -5382,12 +5382,12 @@ description = "Gate: no test this lap removed is gone without a recorded answer,
 # hour into the lap behind the replay's build; `verify:test-replay` still runs
 # the modified tests' base bodies in tier 2.
 env = { TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
-run = "{% if env.BATTEN_BIN %}{{vars.batten}} step run test-replay-structural -- {% endif %}{{vars.batten}} test replay --structural --base {{env.TEST_REPLAY_BASE}}"
+run = "{{vars.batten}} step run test-replay-structural"
 
 [tasks."verify:test-replay"]
 description = "Gate: every modified test's base form passes against HEAD, or a recorded answer admits it — invoked through `verify`"
 env = { TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
-run = "{{vars.batten}} step run test-replay -- {{vars.batten}} test replay --base {{env.TEST_REPLAY_BASE}}"
+run = "{{vars.batten}} step run test-replay"
 
 [tasks.commit-msg]
 description = "Gate: one pending commit message's subject follows the convention (policy: [commit] in batten.toml)"
@@ -5465,7 +5465,7 @@ description = "Gate: no vendor authorship, branding or session links in BASE_SHA
 # The range is assembled by mise's template rather than a shell `:?` expansion
 # (CLOUD-1991): a template variable the environment does not carry refuses to
 # render, naming it, so an unarmed caller still fails before the engine starts.
-run = "{{vars.batten}} step run commit-attribution -- {{vars.batten}} attribution check {{env.BASE_SHA}}..{{env.HEAD_SHA}}"
+run = "{{vars.batten}} step run commit-attribution"
 
 [tasks."commit:precheck"]
 description = "Run both commit-msg gates over a drafted message file BEFORE `git commit`, so a subject or attribution refusal never costs the pre-commit suite"
@@ -5526,7 +5526,7 @@ description = "Gate: every commit subject in BASE_SHA..HEAD_SHA follows the conv
 # The range is assembled by mise's template rather than a shell `:?` expansion
 # (CLOUD-1991): a template variable the environment does not carry refuses to
 # render, naming it, so an unarmed caller still fails before the engine starts.
-run = "{{vars.batten}} step run commit-check -- {{vars.batten}} commit check {{env.BASE_SHA}}..{{env.HEAD_SHA}}"
+run = "{{vars.batten}} step run commit-check"
 
 [tasks.commit-lint]
 description = "Validate every commit in BASE_SHA..HEAD_SHA is Conventional Commits and names the issue it serves"
