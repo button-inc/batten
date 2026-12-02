@@ -6482,6 +6482,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::exec::Boundary;
 
     /// The verify family writes the same four columns every other family does.
     ///
