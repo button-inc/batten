@@ -113,7 +113,7 @@ fn stand_up(bare: PathBuf, before: impl Fn(&batten::fetch::Call<'_>) + 'static) 
 }
 
 /// An empty bare repository standing in for the state repository.
-fn state_repo(case: &str) -> PathBuf {
+pub(crate) fn state_repo(case: &str) -> PathBuf {
     let bare = scratch(&format!("{case}-state-git")).join("state.git");
     std::fs::create_dir_all(&bare).unwrap();
     git_in(&bare, &["init", "--bare", "-q"]);
@@ -162,7 +162,7 @@ fn stores(state: &Path, repo: &Path) -> receipts::Stores {
     )
 }
 
-fn record(repo: &Path, state: &Path, check: &str) {
+pub(crate) fn record(repo: &Path, state: &Path, check: &str) {
     let output = batten()
         .args(["receipt", "record", check])
         .current_dir(repo)
@@ -448,15 +448,15 @@ fn a_local_path_origin_is_refused_never_a_verdict() {
 // ---------------------------------------------------------------------------
 
 /// The repository path origin names on the loopback host.
-const ORIGIN_PATH: &str = "owner/repo";
+pub(crate) const ORIGIN_PATH: &str = "owner/repo";
 /// The repository path `BATTEN_STATE_REPO` names on the loopback host.
-const STATE_PATH: &str = "owner/state";
+pub(crate) const STATE_PATH: &str = "owner/state";
 
 /// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
 /// every request path it answered.
-struct Host {
-    base: String,
-    ca: PathBuf,
+pub(crate) struct Host {
+    pub(crate) base: String,
+    pub(crate) ca: PathBuf,
     log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -508,7 +508,7 @@ fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String, Vec<u8>)>
 }
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
-fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
+pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
     use std::io::Write as _;
 
@@ -579,7 +579,7 @@ fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
 }
 
 /// A clone on branch `work` whose origin is `host`'s `owner/repo`.
-fn wired_clone(case: &str, host: &Host) -> PathBuf {
+pub(crate) fn wired_clone(case: &str, host: &Host) -> PathBuf {
     let dir = first_clone(case);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
     git_in(
@@ -595,7 +595,7 @@ fn wired_clone(case: &str, host: &Host) -> PathBuf {
 }
 
 /// A second clone of `first`, rewired to `host`'s origin.
-fn wired_second(case: &str, first: &Path, host: &Host) -> PathBuf {
+pub(crate) fn wired_second(case: &str, first: &Path, host: &Host) -> PathBuf {
     let dir = second_clone(case, first);
     git_in(
         &dir,
@@ -611,7 +611,7 @@ fn wired_second(case: &str, first: &Path, host: &Host) -> PathBuf {
 
 /// `batten receipt <verb>` in `repo`, the compiled binary, against `host` with
 /// `BATTEN_STATE_REPO` set to `state_repo`.
-fn verb(
+pub(crate) fn verb(
     repo: &Path,
     state: &Path,
     host: &Host,
