@@ -375,6 +375,9 @@ pub enum WeakeningKind {
     /// (CLOUD-896). Same direction as the two below: smaller is stricter, and an
     /// absent ceiling is unenforced rather than zero.
     AdvisoryCeilingRaised,
+    /// A `[lap_ceiling]` value rose, or stopped being declared (CLOUD-2993).
+    /// Same direction: smaller is stricter.
+    LapCeilingRaised,
     /// The `[hook_output]` session ceiling rose, or stopped being declared
     /// (CLOUD-417). Same direction again.
     HookOutputCeilingRaised,
@@ -755,6 +758,7 @@ impl WeakeningKind {
         WeakeningKind::TranscriptHarnessRemoved,
         WeakeningKind::ForgeCredentialsRemoved,
         WeakeningKind::AdvisoryCeilingRaised,
+        WeakeningKind::LapCeilingRaised,
         WeakeningKind::HookOutputCeilingRaised,
         WeakeningKind::HookRepeatsRaised,
         WeakeningKind::RefusalCeilingRaised,
@@ -860,6 +864,7 @@ impl WeakeningKind {
             WeakeningKind::TaskRelaunchRemoved => "task-relaunch-removed",
             WeakeningKind::TaskLifetimeFloorRaised => "task-lifetime-floor-raised",
             WeakeningKind::AdvisoryCeilingRaised => "advisory-ceiling-raised",
+            WeakeningKind::LapCeilingRaised => "lap-ceiling-raised",
             WeakeningKind::HookOutputCeilingRaised => "hook-output-ceiling-raised",
             WeakeningKind::HookRepeatsRaised => "hook-repeats-raised",
             WeakeningKind::RefusalCeilingRaised => "refusal-ceiling-raised",
@@ -1008,6 +1013,8 @@ impl WeakeningKind {
          lived longer before it forces a relaunch.";
     const ADVISORY_CEILING_RAISED: &'static str =
         "The `[advisory]` channel ceiling rose, or stopped being declared.";
+    const LAP_CEILING_RAISED: &'static str =
+        "A `[lap_ceiling]` value rose, or stopped being declared.";
     const HOOK_OUTPUT_CEILING_RAISED: &'static str =
         "The `[hook_output]` session ceiling rose, or stopped being declared.";
     const HOOK_REPEATS_RAISED: &'static str =
@@ -1109,6 +1116,7 @@ impl WeakeningKind {
             WeakeningKind::TaskRelaunchRemoved => Self::TASK_RELAUNCH_REMOVED,
             WeakeningKind::TaskLifetimeFloorRaised => Self::TASK_LIFETIME_FLOOR_RAISED,
             WeakeningKind::AdvisoryCeilingRaised => Self::ADVISORY_CEILING_RAISED,
+            WeakeningKind::LapCeilingRaised => Self::LAP_CEILING_RAISED,
             WeakeningKind::HookOutputCeilingRaised => Self::HOOK_OUTPUT_CEILING_RAISED,
             WeakeningKind::HookRepeatsRaised => Self::HOOK_REPEATS_RAISED,
             WeakeningKind::RefusalCeilingRaised => Self::REFUSAL_CEILING_RAISED,
@@ -1446,6 +1454,10 @@ pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
         field: "advisory",
         coverage: Coverage::Compared(&[WeakeningKind::AdvisoryCeilingRaised]),
+    },
+    FieldCoverage {
+        field: "lap_ceiling",
+        coverage: Coverage::Compared(&[WeakeningKind::LapCeilingRaised]),
     },
     FieldCoverage {
         field: "hook_output",
@@ -2675,6 +2687,13 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         working.advisory.as_ref().map(|channel| channel.max_tokens),
     ));
 
+    // Every lap ceiling the base declares, unit by unit (CLOUD-2993). A base
+    // without a scenario's table compares nothing, which is how the table lands.
+    found.extend(lap_ceiling_weakenings(
+        &base.lap_ceiling,
+        &working.lap_ceiling,
+    ));
+
     // And the session ceiling (CLOUD-417), which is TWO comparisons over one
     // table because the table carries two independent thresholds. Both run: a
     // change that tightened the token ceiling while raising the repeat allowance
@@ -3236,6 +3255,32 @@ fn ceiling_raised(
         )),
         _ => None,
     }
+}
+
+/// Every `[lap_ceiling.<scenario>]` value the base declares that the working
+/// config raised or stopped declaring (CLOUD-2993), through [`ceiling_raised`].
+fn lap_ceiling_weakenings(
+    base: &std::collections::BTreeMap<String, crate::config_model::LapCeiling>,
+    working: &std::collections::BTreeMap<String, crate::config_model::LapCeiling>,
+) -> Vec<Weakening> {
+    let wide = |value: Option<u64>| value.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    let mut found = Vec::new();
+    for (scenario, declared) in base {
+        let head = working.get(scenario).cloned().unwrap_or_default();
+        for (unit, was, now) in [
+            ("steps", declared.steps, head.steps),
+            ("cases", declared.cases, head.cases),
+            ("mutants", declared.mutants, head.mutants),
+        ] {
+            found.extend(ceiling_raised(
+                WeakeningKind::LapCeilingRaised,
+                &format!("lap_ceiling.{scenario}.{unit}"),
+                wide(was),
+                wide(now),
+            ));
+        }
+    }
+    found
 }
 
 /// Entries rendered as their own key paths, for [`added_entries`].
@@ -6599,6 +6644,55 @@ mod tests {
                 "absent",
             )
         );
+    }
+
+    fn lap(steps: Option<u64>) -> Config {
+        let mut config = Config::declaring_nothing();
+        config.lap_ceiling.insert(
+            "c".to_owned(),
+            crate::config_model::LapCeiling {
+                steps,
+                ..Default::default()
+            },
+        );
+        config
+    }
+
+    /// Fails by: a raise that reads as nothing, or a lowering that reads as one.
+    #[test]
+    fn a_raised_lap_ceiling_is_a_weakening_a_lowered_one_is_not() {
+        assert_eq!(
+            only(&lap(Some(1)), &lap(Some(2))),
+            Weakening::new(
+                WeakeningKind::LapCeilingRaised,
+                "lap_ceiling.c.steps",
+                "1",
+                "2"
+            )
+        );
+        assert!(weakenings(&lap(Some(1)), &lap(Some(0))).is_empty());
+        assert!(weakenings(&lap(Some(1)), &lap(Some(1))).is_empty());
+    }
+
+    /// Fails by: a value the head stopped declaring, by unit or by table,
+    /// escaping the comparison.
+    #[test]
+    fn a_lap_ceiling_value_no_longer_declared_is_a_weakening() {
+        let dropped = Weakening::new(
+            WeakeningKind::LapCeilingRaised,
+            "lap_ceiling.c.steps",
+            "1",
+            "absent",
+        );
+        assert_eq!(only(&lap(Some(1)), &lap(None)), dropped);
+        assert_eq!(only(&lap(Some(1)), &Config::declaring_nothing()), dropped);
+    }
+
+    /// Fails by: a table the base never declared reported as a raise, which
+    /// would refuse the commit that introduces it.
+    #[test]
+    fn a_base_without_the_lap_ceiling_table_reports_nothing() {
+        assert!(weakenings(&Config::declaring_nothing(), &lap(Some(9))).is_empty());
     }
 
     #[test]

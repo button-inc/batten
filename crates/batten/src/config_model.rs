@@ -520,6 +520,12 @@ pub struct Config {
     /// and the predicate are [`crate::advisory`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisory: Option<Channel>,
+    /// What one lap of each change scenario may spend, keyed by scenario
+    /// (CLOUD-2993): `[lap_ceiling.<scenario>]`. Policy, so it has no
+    /// local-override arm, and a raise against the base ref is a
+    /// `lap-ceiling-raised` weakening in [`crate::trust`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lap_ceiling: BTreeMap<String, LapCeiling>,
 
     /// The post-tool outcome signatures this repository recognises (CLOUD-945).
     ///
@@ -944,6 +950,7 @@ impl Config {
             budget: None,
             refusal: None,
             advisory: None,
+            lap_ceiling: BTreeMap::new(),
             outcome: Vec::new(),
             hook_output: None,
             must_land_on: None,
@@ -1877,6 +1884,23 @@ pub struct Channel {
     /// The boundary is `<=`, matching `[budget]` and `[refusal]` so the three
     /// thresholds in this tree do not disagree about their own edge.
     pub max_tokens: usize,
+}
+
+/// One `[lap_ceiling.<scenario>]` table (CLOUD-2993): the counts one lap of
+/// that scenario may reach. Each value is optional so that one the base
+/// declared and the head dropped reaches trust's `(Some, None)` arm.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LapCeiling {
+    /// Steps one lap may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
+    /// Test cases one lap may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases: Option<u64>,
+    /// Mutants one lap may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutants: Option<u64>,
 }
 
 // ---- `bot` (CLOUD-2789: moved from `bot`, which re-exports it) ----
