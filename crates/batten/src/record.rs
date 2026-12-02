@@ -1046,6 +1046,25 @@ pub fn family_path(git_dir: &Path, branch: &str, family: &str) -> PathBuf {
     crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
 }
 
+/// The unit store of the repository checked out at `root` (CLOUD-2979):
+/// `<common git dir>/batten-records/units.redb`. The common git dir, not the
+/// per-worktree one, because every record is keyed by content or commit and
+/// never by checkout, so a lap in a worktree reads the main checkout's records.
+///
+/// # Errors
+///
+/// `root` is not inside a git repository.
+pub fn units_path(root: &Path) -> Result<PathBuf> {
+    let common = git::common_dir(root).context("units: locate the common git dir")?;
+    let common = PathBuf::from(common);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        root.join(common)
+    };
+    Ok(common.join("batten-records").join("units.redb"))
+}
+
 /// The bullets under a row body's "Mechanism (decided)" heading (CLOUD-2810).
 ///
 /// The heading is matched by its words at any markdown level or in bold
@@ -2441,6 +2460,18 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &tracked, "fixture").unwrap();
         std::env::set_current_dir(&repo).expect("enter the fixture");
         repo
+    }
+
+    #[test]
+    fn the_unit_store_lives_in_the_common_git_dir() {
+        let repo = enter_repo("units-path", &[("a", "a")]);
+        let path = units_path(&repo).unwrap();
+        assert!(
+            path.ends_with(".git/batten-records/units.redb"),
+            "{}",
+            path.display()
+        );
+        assert!(path.is_absolute(), "{}", path.display());
     }
 
     fn inputs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
