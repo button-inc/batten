@@ -1955,3 +1955,117 @@ fn await_line(record: &std::path::Path, prefix: &str, child: &mut std::process::
         let _ = rustix::io::read(&watch, &mut events);
     }
 }
+
+/// **A LAP KILLED IN THE DISK WAIT RESUMES AT ITS ENTRY** (CLOUD-2970 part
+/// 9). Below a `[prune]` band no volume can meet, with the build tree held by
+/// another collector, `land verify` waits on that holder; it is killed with
+/// `SIGKILL` there, and the next start writes the same `wait disk` entry and
+/// waits on the same holder, which kept its lock throughout.
+///
+/// Fails by: a disk wait with no entry line, or a killed waiter that took or
+/// broke the collector's lock.
+#[test]
+fn a_lap_killed_in_the_disk_wait_resumes_at_its_entry() {
+    let dir = common::scratch("land-disk-wait");
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "clone", false);
+    common::write(
+        &clone,
+        "batten.toml",
+        "version = 1\n\n[prune]\nroot = \".\"\nmin_free_mb = 1000000000000\nmax_free_mb = 2000000000000\n",
+    );
+    common::git_in(&clone, &["add", "batten.toml"]);
+    common::git_in(&clone, &["commit", "-qm", "a band no volume meets"]);
+    let tree = clone.join("target");
+    std::fs::create_dir_all(&tree).unwrap();
+    let held = std::fs::File::open(&tree).expect("open the tree");
+    held.try_lock().expect("hold it as another collector would");
+    for round in 1..=2 {
+        let mut child = common::batten()
+            .args(["land", "verify"])
+            .env("LAND_VERIFY", "/bin/true")
+            .current_dir(&clone)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn land verify");
+        await_entry(&clone, "wait disk", round, &mut child);
+        child.kill().expect("SIGKILL the waiter");
+        let _ = child.wait();
+        assert_eq!(
+            lap_record_entries(&clone, "wait disk"),
+            round,
+            "round {round}"
+        );
+        assert!(
+            std::fs::File::open(&tree).unwrap().try_lock().is_err(),
+            "round {round}: the collector still holds its tree"
+        );
+    }
+    drop(held);
+}
+
+/// How many lines under `clone`'s git dir start with `prefix`.
+fn lap_record_entries(clone: &std::path::Path, prefix: &str) -> usize {
+    fn walk(path: &std::path::Path, prefix: &str) -> usize {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return std::fs::read_to_string(path).map_or(0, |text| {
+                text.lines().filter(|line| line.starts_with(prefix)).count()
+            });
+        };
+        entries
+            .flatten()
+            .map(|entry| walk(&entry.path(), prefix))
+            .sum()
+    }
+    walk(&clone.join(".git"), prefix)
+}
+
+/// Wait, on inotify over every directory under `clone`'s git dir and never a
+/// clock, until `count` lines there start with `prefix`; a `child` that exits
+/// first fails the case.
+fn await_entry(
+    clone: &std::path::Path,
+    prefix: &str,
+    count: usize,
+    child: &mut std::process::Child,
+) {
+    use rustix::fs::inotify;
+    fn dirs(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            out.push(path.to_path_buf());
+            for entry in entries.flatten() {
+                dirs(&entry.path(), out);
+            }
+        }
+    }
+    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
+    let mut watched = std::collections::BTreeSet::new();
+    let mut events = [0_u8; 4096];
+    loop {
+        let mut found = Vec::new();
+        dirs(&clone.join(".git"), &mut found);
+        for dir in found {
+            if watched.insert(dir.clone()) {
+                let _ = inotify::add_watch(
+                    &watch,
+                    &dir,
+                    inotify::WatchFlags::CREATE | inotify::WatchFlags::MODIFY,
+                );
+            }
+        }
+        if lap_record_entries(clone, prefix) >= count {
+            return;
+        }
+        assert!(
+            child.try_wait().ok().flatten().is_none(),
+            "the process ended before `{prefix}` #{count}"
+        );
+        let mut fds = [rustix::event::PollFd::new(
+            &watch,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, None);
+        let _ = rustix::io::read(&watch, &mut events);
+    }
+}
