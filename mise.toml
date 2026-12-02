@@ -510,7 +510,7 @@ CI_REQUIRED_CHECKS = "ci,batten-check,mutants (0),mutants (1),mutants (2),mutant
 # soundly here because the gate set's `run` array stops at the first failing
 # tier, so `step cover` reads an id only once every step of its tier passed.
 # Step 14 restores the `gate:*` mapping with the rows.
-CI_LOCAL_PROOF = "ci=ci-suite,mutants (0)=ci-suite,mutants (1)=ci-suite,mutants (2)=ci-suite,mutants (3)=ci-suite,mutants (4)=ci-suite,mutants (5)=ci-suite,mutants (6)=ci-suite,mutants (7)=ci-suite,mutants (8)=ci-suite,mutants (9)=ci-suite,mutants (10)=ci-suite,mutants (11)=ci-suite,mutants (12)=ci-suite,mutants (13)=ci-suite,mutants (14)=ci-suite,mutants (15)=ci-suite,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
+CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-changed,mutants (2)=mutant-changed,mutants (3)=mutant-changed,mutants (4)=mutant-changed,mutants (5)=mutant-changed,mutants (6)=mutant-changed,mutants (7)=mutant-changed,mutants (8)=mutant-changed,mutants (9)=mutant-changed,mutants (10)=mutant-changed,mutants (11)=mutant-changed,mutants (12)=mutant-changed,mutants (13)=mutant-changed,mutants (14)=mutant-changed,mutants (15)=mutant-changed,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
 # Each exemption's reason; a `*` entry covers every check it prefixes. `musl`:
 # a link target CI builds, with no local toolchain declared. `windows`, `macos`:
 # the suite on another OS's runtime. `final`: the fan-in of the others, covered
@@ -1536,79 +1536,6 @@ run = "{{vars.batten}} step run test:cargo --shards {{usage.shards}}"
 # a `.snap.new` beside a drifted snapshot, which moves the run key every case's
 # pass is kept under, so the next run re-ran all 12,016. A drift still fails.
 env = { INSTA_UPDATE = "no" }
-
-# --- the four tiers `hk` reaches by name (CLOUD-1164) ---------------------------
-#
-# Each names ONE test binary, and each is a gate `hk` runs on its own glob — the
-# per-glob trigger the retired `mise-tasks/*.sh` programs carried, kept rather
-# than folded into `test:cargo`, so a change to `schema/*` still pays one target
-# instead of the workspace.
-#
-# `--no-tests=fail` is load-bearing and not a flourish. A nextest filter that
-# matches nothing summarises GREEN, so a renamed or deleted target would turn
-# these into gates that check nothing and say so in the same words as a pass —
-# the silent-empty-answer defect `rules/scanning.md` records for a matcher
-# pointed at an extensionless directory, one layer over. Failing on an empty
-# selection is what makes the name and the mechanism one object.
-#
-# NOT receipt-routed, for `test:filter`'s reason: a receipt keyed on a subset's
-# inputs would be minted by a run of one target and then answer for the rest.
-#
-# `--test it <module>::` RATHER THAN A FILTERSET (CLOUD-843). The expression form
-# `binary(it) & test(/^<module>::/)` needed a shell to carry its `&` and parens,
-# and the two spellings select the same set: `--test it` IS `binary(it)`, and a
-# positional filter is a substring over `<module>::<case>` names in which each of
-# these seven modules appears once, at the head — `tests/it/main.rs` declares no
-# other module whose name contains one of them. `--no-tests=fail` still refuses a
-# selection that matches nothing, so a renamed module reds rather than passing.
-#
-# `NEXTEST_PROFILE = "narrow"` SO A SUBSET NEVER OVERWRITES THE FULL REPORT
-# (CLOUD-2059). nextest writes its junit file under the profile's store, and
-# `verify` runs these beside `test:cargo`: measured, the full suite's report was
-# replaced by a 12-case one. `junit_wired.rs` holds every filtered nextest task here
-# to a profile of its own.
-# THE TRACED BRANCH, JUDGED SOMEWHERE (CLOUD-2789, CLOUD-2784). A case takes a
-# traced branch where a process in it asks `trace::Host::tracer` and is answered:
-# the case itself (`common::traced`, `Host::here`), or a `batten` it spawns that
-# traces a `step run` miss or a sweep's reach. Locally every suite lane is
-# untraced there: `test:cargo` runs under `step run`, which traces a miss, so no
-# second tracer attaches. CI's `ci` job is the other kind: under `CI=true` its
-# `step run` is bypassed, so with `strace` installed every such case takes its
-# TRACED branch there and nowhere here. So a red only that branch shows was
-# found by CI, a whole lap late.
-#
-# THIS LANE RUNS THOSE BRANCHES HERE, as CI's `ci` job does: outside `step run`,
-# `CI=true`, `strace` provisioned, and `BATTEN_TEST_TRACED_REQUIRED` turning an
-# untraceable host into a failure, never the fallback. Its modules are every
-# `tests/it` module whose source asks for a tracer or spawns what does, and
-# `the_traced_lane_runs_every_module_that_reaches_a_tracer` derives that set from
-# the source and holds this line to it, so a new such module cannot be missed.
-# Two argvs, the `it` modules and the lib's tracer cases, since a positional
-# filter would match the lib's whole `mutate::` tree too.
-#
-# RECEIPT-ROUTED THROUGH UNTRACED ROWS (CLOUD-2789): a traced `step run` miss
-# would attach `strace` and fail every case under the required-trace guard, so
-# the `test:traced` and `test:traced:lib` rows declare `batten step untraced`,
-# and a miss runs bare while a lap over an unchanged tree hits both.
-#
-# NO `CI` IN THIS LANE'S ENV (CLOUD-2789, measured): `ra_ap_stdx` reads
-# `option_env!("CI")`, and cargo tracks a variable a crate reads that way as a
-# build input, so with `CI = "true"` here this lane and `test:cargo` rebuilt
-# `ra_ap_stdx`, `ra_ap_syntax` and the five workspace crates over each other in
-# the shared `target/debug`, once each way per lap. Every local build now sees
-# one environment. A process's runtime `CI` is its case's to set, or clear, on
-# what the case spawns; the lane's switch is only `BATTEN_TEST_TRACED_REQUIRED`.
-# Measured: all 361 cases pass here with it and no `CI`, so every case that asks
-# for a tracer got one. Target selection never forked the build: `-p
-# batten --test it`, `-p batten --lib` and `--workspace` reuse one another's
-# units.
-[tasks."test:traced"]
-description = "Gate: every case that takes a traced branch on CI's `ci` job, run here as that job runs it (CLOUD-2789)"
-run = [
-  "{{vars.batten}} step run test:traced",
-  "{{vars.batten}} step run test:traced:lib",
-]
-env = { BATTEN_TEST_SCRATCH_LANE = "narrow", BATTEN_TEST_TRACED_REQUIRED = "1", INSTA_UPDATE = "no", NEXTEST_PROFILE = "narrow" }
 
 [tasks."test:hook-profile"]
 description = "Gate: the hook profile the wiring declares is the one the binary reports (CLOUD-509)"
@@ -4074,42 +4001,6 @@ run = [
   "git --no-pager diff --stat --exit-code -- mise.lock",
 ]
 
-# THE PER-TURN DETACHED CROSS-CHECK IS RETIRED (229841f43). `cross-turn` ran
-# `cross-check` detached on every turn under a `batten singleton` lock, and
-# reduced a failure to three `path:line` pointers through a
-# `compiler-error-pointer` `[[pattern]]` row; the task, the verb and the row are
-# all gone. `[tasks.cross-check]` below is what remains: CI's `cross` job
-# (`rust.yml`, `release-plz.yml`), run by hand to prove it locally, never a
-# per-turn handler. It keeps
-# `--message-format=short` on every `cargo check` so a failure there still names
-# its line as one `path:line:col: error: …` row
-# (`cross_check.rs`'s `the_cross_check_asks_the_compiler_for_one_line_per_diagnostic`).
-# The provisioning `mise-tasks/doctor.sh` owned, as the declared table that
-# replaces it (CLOUD-1753). `--repair` because that is what the program did: it
-# checked and then FIXED what it could, and a session that only reported would
-# leave the container it diagnosed exactly as broken as it found it.
-# `ci-slow-needed`'s task name, kept for `ci.yml`'s two callers (CLOUD-1716). What
-# it wraps is `batten ci slow-needed`, and since CLOUD-1991 it wraps nothing else.
-#
-# THE TWO THINGS THE SHELL BODY STILL DID MOVED TO THEIR HOMES. The head assertion
-# — a `pull_request` job checks out GitHub's merge commit, so the head a caller
-# names is refused unless it carries the checkout's tree — is the verb's own
-# `--head` now, beside the diff it guards. The exit FOLD onto the workflow's
-# boolean (`0` needed, `1` not) is gone: the task answers on the verb's table
-# (`0` needed, `2` not needed, `1`/`3` could not ask), and `ci.yml` reads `2` as
-# "not needed" where it read `1`.
-#
-# `usage` BINDS THE TWO POSITIONALS, which is what the function-called-last shape
-# existed to do: mise used to append them to the run string, and a body ending
-# in `esac` put them after it.
-[tasks."ci-slow-needed"]
-description = "Decide whether a diff can move the hk slow tier, so a diff that cannot does not pay for it"
-usage = '''
-arg "<base>" help="the revision the checkout is diffed against"
-arg "[head]" help="the revision whose tree the checkout must carry"
-'''
-run = '{{vars.batten}} ci slow-needed --base "{{usage.base}}"{% if usage.head %} --head "{{usage.head}}"{% endif %}'
-
 # THE INSTALLED BINARY, NEVER A COMPILE (CLOUD-1753, CLOUD-1991). Session start
 # is the one path that may not assume a toolchain, and a bare `cargo run` there
 # compiles the engine to ask a question the installed release can already
@@ -4784,51 +4675,6 @@ description = "What batten tasks are running right now, and what phase each is i
 # than translating back in a wrapper nobody reads.
 run = "batten task alive --program-root {{env.BATTEN_TASK_PROGRAM_ROOT}}"
 
-[tasks."ci:quick"]
-description = "The hk gate minus the slow tier — what a diff that cannot move the slow tier pays for (CLOUD-398)"
-# `--profile '!slow'` is the SAME selection `.claude/hooks/git-hook` already uses
-# per commit, so this adds no new mechanism: hk profiles are additive, an untagged
-# step always runs, and the six steps tagged `slow` are the expensive ones. The
-# tier is not a second authority — `hk.pkl` defines it and `hook-profile-check`
-# holds `check` to still running it, which is why `[tasks.hooks]` below is
-# deliberately left as the full `hk check --all`.
-#
-# NOT CARGO-FREE, and the comment says so because the measurement is misleading
-# otherwise: its steps ran in 14s against a warm `target/` (nine of `hk check`'s
-# 43 since CLOUD-2789, every one without a profile), but `policy-budget` shells
-# `cargo run -p batten`, and `cargo-fmt`, `schema-check` and `config-lint` reach
-# the binary too. On a cold runner this pays a `batten` debug build first.
-run = "hk check --all --profile '!slow'"
-
-# EVERY hk STEP NO OTHER TIER RUNS (CLOUD-2789), so `verify`'s second tier
-# reports clippy, the slow lints and the record checks in minutes, rather than
-# after `test:cargo` and `mutant:changed` end an hour in.
-#
-# A STEP RUNS ONCE PER LAP, AND EACH SKIP NAMES WHERE ELSE IT RUNS. This used to
-# be `hk check --all` minus the suite and the mutants alone, on the claim that
-# each step was keyed by its own `step run` receipt, so a repeat read back as a
-# hit. That was false for every builtin and every step whose task has no row:
-# measured on #1276, tier 1's nine untagged steps ran again here, and every step
-# here ran a third time in tier 3's `ci`. So each skip names a step run elsewhere
-# in the same lap:
-#   - the nine steps without a profile, which tier 1's `ci:quick` runs;
-#   - `policy-budget`, `policy-test` and `batten-check`, whose `mise run` tier 1
-#     names itself, and `signing-posture-record` and `pkl` (`record validate
-#     config-validator`), which `verify:gated` writes before tier 1 so that
-#     `batten-check` never judges a stale record;
-# `reference-check`, `schema-check` and `skill-check` are not `check` steps at
-# all: narrow `it` lanes each compiling the `it` binary alone (≈200 s each,
-# measured) to run cases `test` runs whole, so they fire at the commit only and
-# neither this lap nor CI runs a case twice (CLOUD-2789, audit row C10).
-# `test` and `mutant:changed` are tier 3's, and `verify:ci-suite` skips every
-# other step, so the three spellings partition `hk check`'s steps:
-# `verify_chain.rs`'s `each_hk_step_runs_in_exactly_one_place_per_lap` refuses a
-# step two tiers run, or one that no tier and no other entry of the lap runs.
-[tasks."ci:checks"]
-description = "Every hk step no other tier of `verify` runs — its second tier"
-depends = ["pkl-package"]
-run = "hk check --all --skip-step test --skip-step mutant:changed --skip-step actionlint --skip-step cargo-fmt --skip-step memories-check --skip-step pkl-format --skip-step prettier --skip-step shellcheck --skip-step shfmt --skip-step taplo --skip-step taplo-format --skip-step policy-budget --skip-step policy-test --skip-step batten-check --skip-step signing-posture-record --skip-step pkl"
-
 [tasks.ci]
 description = "Everything CI runs"
 # fmt-check + lint + test come from the SAME hk.pkl the pre-commit hook runs
@@ -5114,7 +4960,7 @@ env = { BATTEN_BIN = "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ 
 # verify-4` and the `gate:*` rows together. Until then tier 2 keeps the graph's
 # fan width with `--jobs 2` and tier 3 its one-at-a-time with `--jobs 1`.
 run = [
-  "mise run --continue-on-error --jobs 1 verify:tiers ::: verify:dist ::: test:traced ::: verify:ci-suite ::: verify:mutant-changed ::: verify:ci-slow-needed ::: perf-gate ::: verify:cover",
+  "mise run --continue-on-error --jobs 1 verify:tiers ::: verify:dist ::: verify:cover",
   "{{vars.batten}} receipt record verify",
 ]
 
@@ -5124,7 +4970,7 @@ description = "The step graph's first two tiers — invoked through `verify`'s o
 # THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
 # and the others, and this env reaches every process the graph starts.
 env = { BASE_SHA = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
-run = "{{vars.batten}} step graph run verify-1 verify-2=2"
+run = "{{vars.batten}} step graph run ci=3 commit-lint zizmor batten-check cross=2 darwin-link=2 semver mutant=1 perf=1"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).
 [tasks."verify:cover"]
@@ -5149,39 +4995,6 @@ run = [
   "mise run sbom-binary target/{{vars.dist_host}}/dist/batten {{vars.dist_host}}",
   "mise run sbom-binary-check",
 ]
-
-# THE SUITE TIER'S TWO NODES, as tasks (CLOUD-2789): a `[[step]]` row's argv
-# reaches the tree's engine through `mise run batten`, and mise drops the `--`
-# that `step run` and `ci step` need before the wrapped command.
-#
-# `ci` IS STILL `ci`, CARVED BY ENVIRONMENT (CLOUD-2789), as CI's own `ci` job
-# carves it: `HK_SKIP_STEPS` names every `hk check` step but `test`, each of
-# which `ci:quick`, `ci:checks`, an earlier entry of this lap or
-# `verify:mutant-changed` (below) runs. Measured on #1276 without it, this tier re-ran every
-# one of them a third time before the suite started. The `ci-suite` row keys
-# the carve (`batten step env`), and `verify_chain.rs` holds the three tiers to
-# a partition of `hk check`.
-[tasks."verify:ci-suite"]
-description = "The suite, through its keyed `ci-suite` step — invoked through `verify`'s third tier"
-env = { HK_SKIP_STEPS = "hk-version,mcp-timeout-budget,no-docs-tree,no-armed-ripcord,hook-profile-check,hk-contract-check,mutant-census,rules-drift,hooks-wiring-check,token-bench-check,config-lint,renovate-config-validator,sbom-check,install-check,release-tracking-check,lock-complete,policy-budget,macos-link-check,ntia-check,shfmt,shellcheck,taplo,taplo-schema,taplo-format,taplo-format-schema,pkl,pkl-format,prettier,deno-fmt,engine-pin,rego,actionlint,cargo-fmt,cargo-clippy,signing-posture-record,batten-check,policy-test,memories-check,mutant:changed" }
-run = "{{vars.batten}} step run ci-suite"
-
-# THE MUTANT TIER RUNS BESIDE THE SUITE'S TRACE, NEVER INSIDE IT (CLOUD-2789),
-# as CI's `mutants` job runs it beside the `ci` job. Inside `ci-suite` the whole
-# sweep ran under that step's `strace -f`: ptrace on every syscall of its
-# builds and judging, a trace of 5.7 GB and growing written each lap, and the
-# sweep's mirror copying that file while it was still being written; the land's
-# `mutate cargo` was killed at 13.6 GB. Its own row is declared UNTRACED because
-# the engine keys itself (a verdict is journaled and reused while its function
-# and its cases' files are unchanged), so a trace could add nothing a miss does
-# not already re-judge. `verify_chain.rs` holds every traced step clear of it.
-[tasks."verify:mutant-changed"]
-description = "The branch's mutant gate, through its own untraced `mutant-changed` step — invoked through `verify`'s third tier"
-run = "{{vars.batten}} step run mutant-changed"
-
-[tasks."verify:ci-slow-needed"]
-description = "CI's slow-tier question, asked as the `ci` job asks it — invoked through `verify`'s third tier"
-run = "{{vars.batten}} ci step --verdict needed --on 0=true --on 2=false -- mise run ci-slow-needed origin/main"
 
 # THE LAP'S COMMIT RANGE, AS DATA (CLOUD-1702). `commit-lint` reads
 # `BASE_SHA`/`HEAD_SHA`, which CI sets from the pull request and this sets from the
