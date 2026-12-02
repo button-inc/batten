@@ -2253,7 +2253,8 @@ fn git_in(dir: &Path, args: &[&str]) {
 }
 
 /// A fixture holding `crates/demo/src/lib.rs` (three lines). With `origin`, an
-/// `origin/main` ref is created there and HEAD then moves on past it.
+/// `origin/main` ref is created there and HEAD then moves ahead of it, adding
+/// `crates/demo/src/branch_only.rs` — a branch whose code the trunk lacks.
 fn pointer_repo(name: &str, origin: bool) -> PathBuf {
     // `with_tasks`, so a claims row's `gate.task` resolves and a pass is a pass.
     let dir = with_tasks(name);
@@ -2262,12 +2263,10 @@ fn pointer_repo(name: &str, origin: bool) -> PathBuf {
     git_in(&dir, &["add", "-A"]);
     git_in(&dir, &["commit", "-q", "-m", "demo"]);
     if origin {
-        std::fs::write(dir.join("crates/demo/src/main_only.rs"), "x\n").expect("write");
-        git_in(&dir, &["add", "-A"]);
-        git_in(&dir, &["commit", "-q", "-m", "main only"]);
         git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(&dir, &["rm", "-q", "crates/demo/src/main_only.rs"]);
-        git_in(&dir, &["commit", "-q", "-m", "head moves on"]);
+        std::fs::write(dir.join("crates/demo/src/branch_only.rs"), "x\n").expect("write");
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "branch moves ahead"]);
     } else {
         // `base_commit` may leave an `origin/main` behind; this fixture has none.
         git_in(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -2359,13 +2358,25 @@ fn a_tests_file_that_does_not_exist_yet_passes() {
 }
 
 #[test]
-fn a_prose_row_is_judged_at_origin_main() {
-    let dir = pointer_repo("ready-pointer-origin-main", true);
-    let output = lint(
+fn a_row_with_no_ref_is_judged_at_head_not_origin_main() {
+    // The checkout that will build the row is the tree it is judged against: a
+    // branch's own code is not on the trunk yet, and must not need a pinned ref.
+    let dir = pointer_repo("ready-pointer-ahead-of-main", true);
+    let branch = lint(
         &dir,
-        &payload(&block("* See `crates/demo/src/main_only.rs:1`."), &[]),
+        &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
     );
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(code(&branch), 0, "{}", stderr(&branch));
+    let nowhere = lint(
+        &dir,
+        &payload(&block("* See `crates/demo/src/nowhere.rs:1`."), &[]),
+    );
+    assert_eq!(code(&nowhere), 2, "{}", stderr(&nowhere));
+    assert!(
+        stderr(&nowhere).contains("pointer-unresolved"),
+        "{}",
+        stderr(&nowhere)
+    );
 }
 
 #[test]
@@ -2378,7 +2389,7 @@ fn a_row_with_no_origin_main_is_judged_at_head() {
     assert_eq!(code(&present), 0, "{}", stderr(&present));
     let absent = lint(
         &dir,
-        &payload(&block("* See `crates/demo/src/main_only.rs:1`."), &[]),
+        &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
     );
     assert_eq!(code(&absent), 2, "{}", stderr(&absent));
 }
