@@ -1128,6 +1128,57 @@ fn key_of(material: &str) -> String {
     hex
 }
 
+/// The digest of a built artefact's loaded bytes, as lowercase hex (CLOUD-2784).
+///
+/// For an ELF file: the name and contents of every `SHF_ALLOC` section except
+/// `.note.gnu.build-id`, in section-header order — never the whole file, whose
+/// offsets and debug sections move under an edit that reaches no code. A file
+/// that is not ELF is hashed whole, which can only miss, never wrongly hit.
+///
+/// # Errors
+///
+/// The file cannot be read.
+pub fn artefact_digest(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(loaded_digest(&bytes))
+}
+
+/// [`artefact_digest`] over bytes already read.
+fn loaded_digest(bytes: &[u8]) -> String {
+    use object::{Object as _, ObjectSection as _, SectionFlags};
+    const SHF_ALLOC: u64 = 0x2;
+    let mut hasher = sha2::Sha256::new();
+    match object::File::parse(bytes) {
+        Ok(file) if file.format() == object::BinaryFormat::Elf => {
+            hasher.update(b"elf\0");
+            for section in file.sections() {
+                let SectionFlags::Elf { sh_flags } = section.flags() else {
+                    continue;
+                };
+                let name = section.name_bytes().unwrap_or_default();
+                if sh_flags & SHF_ALLOC == 0 || name == b".note.gnu.build-id" {
+                    continue;
+                }
+                let data = section.data().unwrap_or_default();
+                hasher.update((name.len() as u64).to_le_bytes());
+                hasher.update(name);
+                hasher.update((data.len() as u64).to_le_bytes());
+                hasher.update(data);
+            }
+        }
+        _ => {
+            hasher.update(b"raw\0");
+            hasher.update(bytes);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in &hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// The key a stored value carries: the last field of its first line.
 ///
 /// A receipt is `<timestamp> <key>` and a pending value is `<key>`, so one
@@ -3440,6 +3491,38 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// An ELF object with `.text`, `.debug_line` and a build-id note, written
+    /// at test time (CLOUD-2784 Q4: fixtures are built, never committed).
+    fn elf(text: &[u8], debug: &[u8], build_id: &[u8]) -> Vec<u8> {
+        use object::write::Object;
+        use object::{Architecture, BinaryFormat, Endianness, SectionFlags, SectionKind};
+        let mut obj = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let t = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        obj.append_section_data(t, text, 16);
+        let d = obj.add_section(Vec::new(), b".debug_line".to_vec(), SectionKind::Debug);
+        obj.append_section_data(d, debug, 1);
+        let n = obj.add_section(
+            Vec::new(),
+            b".note.gnu.build-id".to_vec(),
+            SectionKind::Note,
+        );
+        obj.append_section_data(n, build_id, 4);
+        obj.section_mut(n).flags = SectionFlags::Elf { sh_flags: 0x2 };
+        obj.write().unwrap()
+    }
+
+    #[test]
+    fn a_release_arm_digest_ignores_its_debug_sections() {
+        let base = loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-a"));
+        assert_eq!(
+            base,
+            loaded_digest(&elf(b"\x90\xc3", b"line 2 longer", b"id-a"))
+        );
+        assert_eq!(base, loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-b")));
+        assert_ne!(base, loaded_digest(&elf(b"\xcc\xc3", b"line 1", b"id-a")));
+        assert_ne!(loaded_digest(b"not elf"), loaded_digest(b"not elf!"));
+    }
 
     /// A scratch worktree declaring `src/a.rs`, and the trace file a lint of
     /// it writes its listings beside (CLOUD-2789).
