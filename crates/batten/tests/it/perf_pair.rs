@@ -753,7 +753,7 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
     let repo = measurable("perf-pair-whole");
     let (base, head) = committed_head(&repo);
     let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
+    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
     for arm in ["arm=base", "arm=head"] {
         assert!(stdout(&paired).contains(arm), "{}", said(&paired));
@@ -781,7 +781,7 @@ fn a_dirty_head_is_not_kept_as_a_base() {
     let (base, head) = committed_head(&repo);
     common::write(&repo, "crates/batten/src/lib.rs", "// dirty\n");
     let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
+    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
     let head_key = batten::perf::base_key(&repo, &head).unwrap();
     assert!(

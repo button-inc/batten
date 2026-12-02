@@ -758,80 +758,27 @@ fn independent_crates_are_refused_in_one_round() {
     }
 }
 
-/// `mise run mutant:rust` ON ITS OWN JUDGES A DECLARED BASE (CLOUD-2855): the
-/// task, not its caller, owns `origin/main`, so a standalone run no longer hands
-/// `batten mutate cargo` an empty base (the verb's usage refusal). A caller's
-/// own base wins, and under `mutant`'s `MUTANT_WHOLE_TREE` the default yields,
-/// so the whole-tree schedule is not turned into a base-and-tree usage error
-/// (CLOUD-2849). Fails by: the default deleted (`rust-base-undeclared`), a
-/// caller's base overridden, or the default leaking into the whole-tree run.
-///
-/// THE STUB IS A `#!/bin/sh` SCRIPT, which only a unix host executes, so the
-/// case returns early elsewhere and still compiles on every target (CLOUD-1148).
-#[test]
-fn mutant_rust_runs_on_its_own_against_a_declared_base() {
-    if !cfg!(unix) {
-        return;
-    }
-    let dir = common::scratch_repo("mutant-rust-base");
-    let stub = dir.join("batten-stub");
-    std::fs::write(
-        &stub,
-        "#!/bin/sh\nprintf 'base=[%s] whole=[%s] argv=[%s]\\n' \"$MUTANT_CHANGED_SINCE\" \"$MUTANT_WHOLE_TREE\" \"$*\"\n",
-    )
-    .expect("plant the stub engine");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
-            .expect("make the stub executable");
-    }
-    let bin = stub.to_string_lossy().into_owned();
-    let run = |env: &[(&str, &str)]| {
-        let mut all = vec![("BATTEN_BIN", bin.as_str())];
-        all.extend_from_slice(env);
-        let output = common::mise_task(&dir, "--skip-deps mutant:rust", &all, "");
-        let said = common::stdout(&output);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{said}{}",
-            common::stderr(&output)
-        );
-        said
-    };
-    let alone = run(&[]);
-    assert!(
-        alone.contains("base=[origin/main] whole=[] argv=[mutate cargo]"),
-        "{alone}"
-    );
-    let chosen = run(&[("MUTANT_CHANGED_SINCE", "HEAD~1")]);
-    assert!(chosen.contains("base=[HEAD~1]"), "{chosen}");
-    let whole = run(&[("MUTANT_WHOLE_TREE", "1")]);
-    assert!(whole.contains("base=[] whole=[1]"), "{whole}");
-}
-
-/// `mise run mutant:changed` HANDS A CALLER'S BASE TO BOTH RUNNERS (CLOUD-2918):
-/// `origin/main` is its default, so an operator who narrowed the base gets that
-/// base judged by `mutant:declared` and `mutant:rust` alike, never the whole
-/// branch. Fails by: the task setting `origin/main` unconditionally
-/// (`changed-base-overrides-caller`), which overwrote the caller's value before
-/// either subtask read it.
+/// THE LAP OWNS THE BASE (CLOUD-2973): `mutant:changed` and a standalone
+/// `mutant:rust` set no base of their own, so a caller's `BATTEN_LAP_BASE`
+/// reaches both runners unchanged, and an engine whose `step lap-base` prints
+/// no commit id (here a stub) leaves it unset rather than keyed on its output.
+/// Fails by: a task setting its own base over the lap's, or `[env]` taking
+/// whatever the exec printed.
 ///
 /// THE STUB IS A `#!/bin/sh` SCRIPT, which only a unix host executes, so the
 /// case returns early elsewhere and still compiles on every target (CLOUD-1148).
 /// `MISE_TASK_SKIP_DEPENDS` reaches the nested `mise run` too, so neither
 /// subtask provisions the pkl package this case never reads.
 #[test]
-fn mutant_changed_hands_a_callers_base_to_both_runners() {
+fn the_laps_base_reaches_both_mutant_runners_and_no_task_sets_its_own() {
     if !cfg!(unix) {
         return;
     }
-    let dir = common::scratch_repo("mutant-changed-base");
+    let dir = common::scratch_repo("mutant-lap-base");
     let stub = dir.join("batten-stub");
     std::fs::write(
         &stub,
-        "#!/bin/sh\nprintf 'base=[%s] argv=[%s]\\n' \"$MUTANT_CHANGED_SINCE\" \"$*\"\n",
+        "#!/bin/sh\nprintf 'base=[%s] argv=[%s]\\n' \"$BATTEN_LAP_BASE\" \"$*\"\n",
     )
     .expect("plant the stub engine");
     #[cfg(unix)]
@@ -841,13 +788,13 @@ fn mutant_changed_hands_a_callers_base_to_both_runners() {
             .expect("make the stub executable");
     }
     let bin = stub.to_string_lossy().into_owned();
-    let run = |env: &[(&str, &str)]| {
+    let run = |task: &str, env: &[(&str, &str)]| {
         let mut all = vec![
             ("BATTEN_BIN", bin.as_str()),
             ("MISE_TASK_SKIP_DEPENDS", "1"),
         ];
         all.extend_from_slice(env);
-        let output = common::mise_task(&dir, "--skip-deps mutant:changed", &all, "");
+        let output = common::mise_task(&dir, &format!("--skip-deps {task}"), &all, "");
         let said = common::stdout(&output);
         assert_eq!(
             output.status.code(),
@@ -857,16 +804,19 @@ fn mutant_changed_hands_a_callers_base_to_both_runners() {
         );
         said
     };
-    for (env, base) in [
-        (&[][..], "origin/main"),
-        (&[("MUTANT_CHANGED_SINCE", "HEAD~1")][..], "HEAD~1"),
-    ] {
-        let said = run(env);
-        for runner in ["mutate sweep", "mutate cargo"] {
-            let line = format!("base=[{base}] argv=[{runner}]");
-            assert!(said.contains(&line), "{line:?} in {said}");
-        }
+    let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
+    let said = run("mutant:changed", &[("BATTEN_LAP_BASE", lap)]);
+    for runner in ["mutate sweep", "mutate cargo"] {
+        let line = format!("base=[{lap}] argv=[{runner}]");
+        assert!(said.contains(&line), "{line:?} in {said}");
     }
+    let alone = run("mutant:rust", &[("BATTEN_LAP_BASE", lap)]);
+    assert!(
+        alone.contains(&format!("base=[{lap}] argv=[mutate cargo]")),
+        "{alone}"
+    );
+    let unset = run("mutant:rust", &[]);
+    assert!(unset.contains("base=[] argv=[mutate cargo]"), "{unset}");
 }
 
 /// The reach recorder refuses to run a case with nowhere to record it: a
@@ -901,7 +851,7 @@ fn cargo_sweep(repo: &std::path::Path, base: &str) -> (Option<i32>, String) {
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("MUTANT_CHANGED_SINCE", base)
+        .env("BATTEN_LAP_BASE", base)
         // `mutant:rust`'s per-job cost, which a hand-back is sized by.
         .env("MUTANT_JOB_DISK_MB", "6200")
         .env("MUTANT_JOB_MEMORY_MB", "4000")
@@ -921,7 +871,7 @@ fn cargo_sweep_on(repo: &std::path::Path, base: &str, shard: &str) -> (Option<i3
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("MUTANT_CHANGED_SINCE", base)
+        .env("BATTEN_LAP_BASE", base)
         .env("MUTANT_SHARD", shard)
         .env("MUTANT_JOB_DISK_MB", "6200")
         .env("MUTANT_JOB_MEMORY_MB", "4000")

@@ -444,6 +444,17 @@ _.path = ["target/release"]
 # `darwin-link`'s, `lint:clippy`'s and `cross-check`'s records
 # (`tests/it/rustc_wrapper_engine.rs`).
 RUSTC_WRAPPER = "{% if os() != 'windows' %}{{ exec(command='{ ' ~ env.BATTEN_BIN | default(value='false') ~ ' rustc --batten-wrapper-probe || ' ~ config_root ~ '/target/release/batten rustc --batten-wrapper-probe || batten rustc --batten-wrapper-probe; } 2>/dev/null || true') | trim }}{% endif %}"
+# THE LAP'S ONE BASE (CLOUD-2973): the commit the lap replayed the branch onto,
+# a full commit id every step that judges a range reads, so each row of a lap
+# keys one base and none resolves its own. `land` and CI set it themselves (CI
+# from the pull request's base); otherwise `step lap-base` computes it through
+# `RUSTC_WRAPPER`'s engine chain, and `|| true` keeps an unbuilt checkout
+# loading. A merge base is a function of `HEAD`, so each nested mise process
+# computing it again reads the same commit.
+# ONLY A COMMIT ID'S SHAPE IS TAKEN from the exec, one 40-character word: an
+# engine that prints anything else (an older one without the verb, a stub under
+# test) leaves it unset, and `step base` refuses a value that is not hex.
+BATTEN_LAP_BASE = "{% if get_env(name='BATTEN_LAP_BASE', default='') != '' %}{{ get_env(name='BATTEN_LAP_BASE') }}{% else %}{% set lap = exec(command='{ ' ~ env.BATTEN_BIN | default(value='false') ~ ' step lap-base || ' ~ config_root ~ '/target/release/batten step lap-base || batten step lap-base; } 2>/dev/null || true') | trim %}{% if lap | length == 40 and lap | split(pat=' ') | length == 1 %}{{ lap }}{% endif %}{% endif %}"
 # THE COMPILER CACHE IS WIRED AND OFF (CLOUD-2907). `batten` execs
 # `BATTEN_RUSTC_NEXT` in front of rustc for a unit under `CARGO_HOME` only,
 # after its disk guard; set it to `sccache` to turn the chain on. It is NOT set
@@ -1727,8 +1738,9 @@ description = "Gate: every declared gate has a mutation its own suite is PROVEN 
 # touched, and `mutant:changed` sweeps exactly those at admission (CLOUD-2072);
 # the census is the other half that runs in the gate.
 #
-# THROUGH `mutant:declared`, so the sweep's environment is declared once: with no
-# `MUTANT_CHANGED_SINCE` it narrows to nothing and sweeps every gate.
+# THROUGH `mutant:declared`, so the sweep's environment is declared once: under
+# `MUTANT_WHOLE_TREE` the lap's base is not read, so it narrows to nothing and
+# sweeps every gate.
 #
 # AND THROUGH `mutant:rust` OVER THE WHOLE WORKSPACE (CLOUD-2849). Retiring the
 # hand-written Rust rows onto cargo-mutants left the schedule judging only the
@@ -1742,7 +1754,6 @@ run = "mise run --continue-on-error --jobs 1 mutant:declared ::: mutant:rust"
 
 [tasks."mutant:changed"]
 #MUTANT-SUITE crates/batten/tests/it/mutate_schema.rs
-#MUTANT changed-base-overrides-caller|s@^env = { MUTANT_CHANGED_SINCE = .*@env = { MUTANT_CHANGED_SINCE = "origin/main" }@|mutant_changed_hands_a_callers_base_to_both_runners
 description = "Gate: every mutant cargo-mutants makes of this branch's Rust change is caught, and every declared Rego, Pkl or manifest gate it touched has a mutation its suite catches"
 # ON ADMISSION, AT LANDING (CLOUD-1746, the owner's 2026-10-16 ruling, with
 # local and CI parity). `verify:mutant-changed` runs it in `verify`, and CI runs
@@ -1788,7 +1799,6 @@ description = "Gate: every mutant cargo-mutants makes of this branch's Rust chan
 # `origin/main` IS THE DEFAULT, NEVER AN OVERRIDE (CLOUD-2918): an operator who
 # narrowed the base gets that base judged, as `mutant:rust` already keeps it,
 # rather than the whole branch.
-env = { MUTANT_CHANGED_SINCE = "{{ get_env(name='MUTANT_CHANGED_SINCE', default='origin/main') }}" }
 run = "mise run --continue-on-error --jobs 1 mutant:declared ::: mutant:rust"
 
 [tasks."mutant:declared"]
@@ -1812,17 +1822,12 @@ run = "{{vars.batten}} mutate sweep"
 
 [tasks."mutant:rust"]
 #MUTANT-SUITE crates/batten/tests/it/mutate_schema.rs
-#MUTANT rust-base-undeclared|s@, MUTANT_CHANGED_SINCE = "[^"]*"@@|mutant_rust_runs_on_its_own_against_a_declared_base
-description = "Gate: every mutant cargo-mutants makes of this branch's Rust change since origin/main is caught"
-# THE TASK OWNS ITS BASE (CLOUD-2855): its description promises the change since
-# `origin/main`, so a standalone `mise run mutant:rust` judges that rather than
-# exiting usage on a missing base. A caller's own base is kept: `mutant:changed`
-# hands `origin/main` down, and an operator's `MUTANT_CHANGED_SINCE` wins. THE
-# DEFAULT YIELDS TO THE WHOLE TREE: under `mutant`'s `MUTANT_WHOLE_TREE` only a
-# caller's explicit base is passed, so the schedule lists `--workspace` and a
-# base set beside it is still the verb's usage error (CLOUD-2849). Here and
-# never in `mutate::changed_since`, which `mutant:declared` reads as "every
-# gate" when unset.
+description = "Gate: every mutant cargo-mutants makes of this branch's Rust change since the lap's base is caught"
+# THE LAP OWNS THE BASE (CLOUD-2973): a standalone `mise run mutant:rust` judges
+# the change since `[env]`'s `BATTEN_LAP_BASE`, the one base every step of a lap
+# reads, so no task carries a base of its own. Under `mutant`'s
+# `MUTANT_WHOLE_TREE` the base is never read (`mutate::changed_since`), so the
+# schedule lists `--workspace` (CLOUD-2849).
 # THE PER-JOB COST IS THE TREE'S, THE MACHINE IS MEASURED: for the mutants the
 # schema hands back, `batten mutate cargo` divides cores, temp-volume headroom
 # above the collector's floor, and memory by one copy's cold mutants-profile
@@ -1835,7 +1840,7 @@ description = "Gate: every mutant cargo-mutants makes of this branch's Rust chan
 # fixture crate under cargo; available memory over it bounds the cases running
 # at once across every worker. Sized off the cores alone, three workers ran
 # twelve cases and were killed (137) on a 16 GB host, lap 11 among them.
-env = { NEXTEST_PROFILE = "mutants", MUTANT_JOB_DISK_MB = "6200", MUTANT_JOB_MEMORY_MB = "4000", MUTANT_JUDGE_MEMORY_MB = "3500", MUTANT_CHANGED_SINCE = "{% if get_env(name='MUTANT_WHOLE_TREE', default='') == '' %}{{ get_env(name='MUTANT_CHANGED_SINCE', default='origin/main') }}{% else %}{{ get_env(name='MUTANT_CHANGED_SINCE', default='') }}{% endif %}" }
+env = { NEXTEST_PROFILE = "mutants", MUTANT_JOB_DISK_MB = "6200", MUTANT_JOB_MEMORY_MB = "4000", MUTANT_JUDGE_MEMORY_MB = "3500" }
 # The package cache, for `mutant:declared`'s reason above.
 depends = ["pkl-package"]
 # The verb applies the pin and runs the cached binary, so nothing is linked onto
@@ -4713,7 +4718,7 @@ run = [
 description = "The step graph's first two tiers — invoked through `verify`'s one fan"
 # THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
 # and the others, and this env reaches every process the graph starts.
-env = { BASE_SHA = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", DIST_HOST = "{{vars.dist_host}}" }
+env = { BASE_SHA = "{{ env.BATTEN_LAP_BASE }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ env.BATTEN_LAP_BASE }}", TEST_REPLAY_BASE = "{{ env.BATTEN_LAP_BASE }}", DIST_HOST = "{{vars.dist_host}}" }
 run = "{{vars.batten}} step graph run ci=3 commit-lint zizmor batten-check cross=2 darwin-link=2 semver dist=1 mutant=1 perf=1"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).
@@ -4744,7 +4749,7 @@ run = [
 # above, for `config-lint`'s `--config-from`.
 [tasks."verify:config-lint"]
 description = "`config-lint` against the verify lap's trusted base — invoked through `verify:gated`"
-env = { CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
+env = { CONFIG_LINT_BASE = "{{ env.BATTEN_LAP_BASE }}" }
 run = "mise run config-lint"
 
 [tasks.commit-msg]

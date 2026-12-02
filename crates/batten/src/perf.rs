@@ -85,7 +85,7 @@ use crate::hook::WiringFile;
 /// Environment rather than flags, because the caller that sets them is CI and
 /// the spelling it already exports is `BENCH_*`. A second spelling here would be
 /// a second authority over what the workflow says.
-const BASE_REF_VAR: &str = "BENCH_BASE_REF";
+const BASE_REF_VAR: &str = crate::step::LAP_BASE;
 const RUNS_VAR: &str = "BENCH_RUNS";
 const WARMUP_VAR: &str = "BENCH_WARMUP";
 const OUT_DIR_VAR: &str = "BENCH_OUT_DIR";
@@ -408,7 +408,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
         .with_context(|| format!("perf-pair: could not resolve {}", repo.display()))?;
 
     let head_sha = crate::git::head_commit(repo)?;
-    // `$BENCH_BASE_REF`, else the declared trunk — never `origin/main` by name
+    // `$BATTEN_LAP_BASE`, else the declared trunk — never `origin/main` by name
     // (CLOUD-2188). No trunk is could-not-look, which this gate already answers
     // for every setup failure rather than measuring against the wrong base.
     let base_ref = match std::env::var(BASE_REF_VAR) {

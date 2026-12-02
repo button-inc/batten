@@ -347,7 +347,7 @@ fn a_malformed_shard_is_refused_before_the_registered_runner() {
         .env("MUTANT_TASKS", "mise.toml")
         .env("MUTANT_RUNNERS", "cargo-mutants=crates/**/*.rs")
         .env("MUTANT_RUNNER", "cargo-mutants")
-        .env("MUTANT_CHANGED_SINCE", "HEAD")
+        .env("BATTEN_LAP_BASE", "HEAD")
         .env(batten::mutate::SHARD, "two/four")
         .streamed_output()
         .expect("run batten mutate");
@@ -719,7 +719,7 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
             .env_remove("CI")
             .env_remove("BATTEN_STEP_RECEIPT_BYPASS")
             .env_remove("MUTANT_GATES")
-            .env_remove("MUTANT_CHANGED_SINCE")
+            .env_remove("BATTEN_LAP_BASE")
             .env("MUTANT_TASKS", "mise.toml")
             .env("MUTANT_PRESETS", PRESETS)
             .output()
@@ -1914,7 +1914,7 @@ fn narrowed_sweep(root: &Path, gates: &str, base: &str) -> common::Batten {
         .args(["mutate", "sweep"])
         .current_dir(root)
         .env("MUTANT_GATES", gates)
-        .env("MUTANT_CHANGED_SINCE", base)
+        .env("BATTEN_LAP_BASE", base)
         .env("MUTANT_TASKS", "mise.toml")
         .env("MUTANT_PRESETS", PRESETS);
     command
@@ -2445,7 +2445,7 @@ fn sweep_registered(
         .args(["mutate", "sweep"])
         .current_dir(root)
         .env("MUTANT_GATES", gates)
-        .env("MUTANT_CHANGED_SINCE", base)
+        .env("BATTEN_LAP_BASE", base)
         .env("MUTANT_TASKS", "mise.toml")
         .env("MUTANT_RUNNERS", runners);
     match runner {
@@ -2521,7 +2521,7 @@ fn cargo_mutants_is_never_spawned_by_the_sweep() {
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy,other")
-        .env("MUTANT_CHANGED_SINCE", "HEAD")
+        .env("BATTEN_LAP_BASE", "HEAD")
         .env("MUTANT_TASKS", "mise.toml")
         .env("MUTANT_RUNNERS", "cargo-mutants=crates/**/*.rs")
         .env("MUTANT_RUNNER", "cargo-mutants")
@@ -2698,29 +2698,14 @@ fn a_reach_seed_without_nextest_refuses_before_it_lists() {
     );
 }
 
-/// A CHANGE OR THE WHOLE WORKSPACE, NEVER BOTH (CLOUD-2849): a schedule that
-/// inherited a base would judge one diff while reporting a whole-tree sweep.
-/// Fails by: the base winning in silence, or the refusal not naming both.
+/// A RUN WITH NO BASE AND NO WHOLE TREE IS A USAGE ERROR (CLOUD-2849,
+/// CLOUD-2973): with neither the lap's base nor `MUTANT_WHOLE_TREE`, `mutate
+/// cargo` has no scope to judge. Under the whole tree the lap's base is never
+/// read, so the two can no longer conflict. Fails by: an unscoped run judging
+/// anything, or the refusal not naming the variable.
 #[test]
-fn a_base_beside_the_whole_tree_is_a_usage_error() {
+fn a_run_with_neither_a_base_nor_the_whole_tree_is_a_usage_error() {
     let root = rust_gate_repo("whole-tree-and-base");
-    let (code, out, err) = mutate_cargo(
-        &root,
-        &[("MUTANT_WHOLE_TREE", "1"), ("MUTANT_CHANGED_SINCE", "HEAD")],
-    );
-    assert_eq!(
-        code,
-        Some(batten::exit::ExitCode::Usage.code()),
-        "{out}{err}"
-    );
-    assert!(
-        err.contains("MUTANT_WHOLE_TREE") && err.contains("MUTANT_CHANGED_SINCE"),
-        "{out}{err}"
-    );
-    assert!(
-        !err.contains("[[provision]]"),
-        "nothing was fetched: {out}{err}"
-    );
     let (code, out, err) = mutate_cargo(&root, &[]);
     assert_eq!(
         code,
@@ -2728,8 +2713,13 @@ fn a_base_beside_the_whole_tree_is_a_usage_error() {
         "{out}{err}"
     );
     assert!(
-        err.contains("names no base"),
-        "neither is today's refusal: {out}{err}"
+        err.contains("BATTEN_LAP_BASE names no base")
+            || err.contains("`BATTEN_LAP_BASE` names no base"),
+        "{out}{err}"
+    );
+    assert!(
+        !err.contains("[[provision]]"),
+        "nothing was fetched: {out}{err}"
     );
 }
 
