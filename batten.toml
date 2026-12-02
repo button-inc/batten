@@ -21520,7 +21520,11 @@ inputs = [
 # `--raw`: batten.toml is never key material through `inputs` (CLOUD-2960),
 # and taplo judges its every byte, so without this line an edit to it replayed
 # the last receipt rather than re-running (CLOUD-2974).
-tools = [["taplo", "--version"], ["batten", "step", "config", "--raw"], ["batten", "step", "untraced"]]
+tools = [
+  ["taplo", "--version"],
+  ["batten", "step", "config", "--raw"],
+  ["batten", "step", "untraced"],
+]
 
 [[step]]
 id = "taplo-format"
@@ -21550,7 +21554,11 @@ inputs = [
 # `--raw`: batten.toml is never key material through `inputs` (CLOUD-2960),
 # and taplo judges its every byte, so without this line an edit to it replayed
 # the last receipt rather than re-running (CLOUD-2974).
-tools = [["taplo", "--version"], ["batten", "step", "config", "--raw"], ["batten", "step", "untraced"]]
+tools = [
+  ["taplo", "--version"],
+  ["batten", "step", "config", "--raw"],
+  ["batten", "step", "untraced"],
+]
 
 [[step]]
 id = "pkl-format"
