@@ -70,8 +70,6 @@ use crate::config_model::Config;
 #[cfg(test)]
 use crate::config_model::Perf;
 #[cfg(test)]
-use crate::config_model::PerfExempt;
-#[cfg(test)]
 use crate::config_model::PerfLatency;
 use crate::config_model::SCHEMA_PATH;
 use crate::config_model::SUPPORTED_VERSION;
@@ -518,11 +516,18 @@ pub fn floor_owed(additions: &[String], floor: Option<&str>, releasing: &str) ->
 /// Retirement is also why nothing is lost by ignoring these: the key names no
 /// policy this build can read, so a comparison that cannot see it is not missing
 /// a verdict it could otherwise have reached.
-pub const RETIRED_KEYS: &[(&str, &str)] = &[(
-    "worktree",
-    "CLOUD-780: the pileup predicate and `worktree reclaim` retired with the git \
-     primitives they rested on",
-)];
+pub const RETIRED_KEYS: &[(&str, &str)] = &[
+    (
+        "worktree",
+        "CLOUD-780: the pileup predicate and `worktree reclaim` retired with the git \
+         primitives they rested on",
+    ),
+    (
+        "waiver",
+        "CLOUD-2973: no date decides a verdict, so the dated waiver table is \
+         removed from the engine",
+    ),
+];
 
 /// Parse a `batten.toml` read from a **git ref**, tolerating the keys
 /// [`RETIRED_KEYS`] names and nothing else.
@@ -553,6 +558,21 @@ pub fn parse_base(text: &str, source: &str) -> Result<Config> {
     // longer has" is a fact about the build rather than about either policy.
     for (key, _why) in RETIRED_KEYS {
         table.remove(*key);
+    }
+    // A BASE REF MAY CARRY WHAT CLOUD-2973 REMOVED, and is compared, never
+    // refused: only the working config is refused for it.
+    table.remove("waiver");
+    if let Some(toml::Value::Table(perf)) = table.get_mut("perf") {
+        perf.remove("exempt");
+    }
+    if let Some(toml::Value::Array(rows)) = table
+        .get_mut("hook")
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|hook| hook.get_mut("handler"))
+    {
+        for row in rows.iter_mut().filter_map(toml::Value::as_table_mut) {
+            row.remove("expires");
+        }
     }
     let text = toml::to_string(&table)
         .map_err(|err| UsageError::raise(format!("invalid config {source}: {err}")))?;
@@ -648,10 +668,11 @@ pub struct OverrideConfig {
     /// coherence with the other append-only tables.
     #[serde(default, rename = "redirect", skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<crate::config_model::Redirect>,
-    /// Waivers this file adds, for rules the authority does not declare. A
-    /// waiver over a committed rule lowers that bar and is refused.
-    #[serde(default, rename = "waiver", skip_serializing_if = "Vec::is_empty")]
-    pub waivers: Vec<crate::config_model::Waiver>,
+    /// Present only so the refusal can name it (CLOUD-2973): the dated
+    /// `[[waiver]]` table is removed from the engine, here as in the authority.
+    #[serde(default, rename = "waiver", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub waivers: Option<serde_json::Value>,
 }
 
 /// Parse an *override* layer, without the [`Config::min_batten_version`] gate.
@@ -714,7 +735,7 @@ pub fn parse_override(text: &str, source: &str) -> Result<OverrideConfig> {
     )?;
     under(
         Native::WaiverTableRefused,
-        crate::config_check::waiver::validate(&config.waivers),
+        refuse_dated("waiver", config.waivers.is_some()),
     )?;
     // Always metered: an override is never read from a ref (CLOUD-1642).
     under(Native::ProseColumnRefused, meter_text(&config))?;
@@ -758,6 +779,42 @@ pub fn override_schema() -> Result<String> {
 /// through untouched — an internal failure stays internal (exit `3`), and an
 /// error that already names a class keeps it. Rewording the refusals themselves
 /// is outside CLOUD-1313.
+/// The keys CLOUD-2973 removed from the engine, which a working config may not
+/// carry: `waiver`, `[perf] exempt`, and `expires` on a `[[hook.handler]]` row.
+/// [`parse_base`] drops each before it parses, so a base ref still compares.
+const DATED_KEYS: [&str; 3] = ["waiver", "perf.exempt", "hook.handler.expires"];
+
+/// Refuse a present dated `key` (one of [`DATED_KEYS`]), naming it and the row
+/// that removed it.
+fn refuse_dated(key: &str, present: bool) -> Result<()> {
+    if present {
+        return Err(UsageError::raise(format!(
+            "`{key}` is removed (CLOUD-2973): no date decides a verdict, so a dated \
+             waiver, exemption or handler expiry has no meaning; delete it"
+        )));
+    }
+    Ok(())
+}
+
+/// [`refuse_dated`] over each of [`DATED_KEYS`] in `config`.
+fn refuse_dated_tables(config: &Config) -> Result<()> {
+    refuse_dated(DATED_KEYS[0], config.waivers.is_some())?;
+    refuse_dated(
+        DATED_KEYS[1],
+        config
+            .perf
+            .as_ref()
+            .is_some_and(|perf| perf.exempt.is_some()),
+    )?;
+    refuse_dated(
+        DATED_KEYS[2],
+        config
+            .hook
+            .as_ref()
+            .is_some_and(|hook| hook.handlers.iter().any(|row| row.expires.is_some())),
+    )
+}
+
 fn under<T>(native: crate::error::Native, result: Result<T>) -> Result<T> {
     result.map_err(|err| match err.downcast::<UsageError>() {
         Ok(usage) if usage.verdict.is_none() => UsageError::raise_as(native, usage.message),
@@ -842,7 +899,6 @@ pub const TEXT_CENSUS: &[TextColumn] = &[
     column("redirect[].mutation", SENTENCE_MAX),
     column("redirect[].read", SENTENCE_MAX),
     column("verb[].redirect", SENTENCE_MAX),
-    column("perf.exempt[].reason", SENTENCE_MAX),
     column("exec_pattern[].reason", SENTENCE_MAX),
     column("verify_environment_pattern[].reason", SENTENCE_MAX),
     column("deferral[].reason", SENTENCE_MAX),
@@ -851,7 +907,6 @@ pub const TEXT_CENSUS: &[TextColumn] = &[
     // Paragraph.
     column("rule[].criteria", TEXT_MAX),
     column("verdict[].class", TEXT_MAX),
-    column("waiver[].reason", TEXT_MAX),
 ];
 
 /// The cap a column's values are held to: its census row, else [`TEXT_MAX`].
@@ -1692,14 +1747,10 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
         Native::VerifyEnvironmentTableRefused,
         crate::config_check::outputs::validate_environment(&config.verify_environment_patterns),
     )?;
-    // And the waiver table, where the stakes are inverted from every other row
-    // here: a malformed rule fails to gate, but a malformed *waiver* is a hatch
-    // whose expiry nobody could read. Refusing at load is what makes "every
-    // waiver carries an expiry" true of the resolved config rather than aspirational.
-    under(
-        Native::WaiverTableRefused,
-        crate::config_check::waiver::validate(&config.waivers),
-    )?;
+    // NO DATE DECIDES A VERDICT (CLOUD-2973): the dated waiver and perf
+    // exemption tables and a handler's `expires` are removed from the engine,
+    // and a config still carrying one is refused here, naming it.
+    under(Native::WaiverTableRefused, refuse_dated_tables(config))?;
     under(
         Native::FactTableRefused,
         crate::facts::validate(&config.facts),
@@ -3667,9 +3718,6 @@ fn parse_ungated_with(text: &str, source: &str, grammar: Grammar) -> Result<Conf
         for rule in &mut config.rules {
             rule.id = crate::verdict::normalise_rule_id(&rule.id);
         }
-        for waiver in &mut config.waivers {
-            waiver.rule = crate::verdict::normalise_rule_id(&waiver.rule);
-        }
     }
     validate_tables(&config, text, source, grammar)?;
     Ok(config)
@@ -4243,7 +4291,7 @@ mod tests {
 
     fn latency(runs: u32, loose_factor: u64) -> Perf {
         Perf {
-            exempt: Vec::new(),
+            exempt: None,
             latency: Some(PerfLatency {
                 command: vec!["cargo".to_owned()],
                 runs,
@@ -4251,18 +4299,6 @@ mod tests {
                 slack_seconds: 1,
                 loose_factor,
             }),
-        }
-    }
-
-    fn exempt(ratio: &str, expires: &str) -> Perf {
-        Perf {
-            exempt: vec![PerfExempt {
-                path: "check".to_owned(),
-                ratio: ratio.to_owned(),
-                expires: expires.to_owned(),
-                reason: "measured".to_owned(),
-            }],
-            latency: None,
         }
     }
 
@@ -4274,21 +4310,6 @@ mod tests {
         let mut unnamed = latency(1, 1);
         unnamed.latency.as_mut().unwrap().command = vec![" ".to_owned()];
         assert!(unnamed.validate().is_err(), "no program to time");
-        assert!(exempt("1.2", "2026-11-30").validate().is_ok());
-        for (ratio, expires) in [
-            ("0", "2026-11-30"),
-            ("x", "2026-11-30"),
-            ("1.2", "2026-9-01"),
-            ("1.2", "2026/11/30"),
-            ("1.2", "2026-11-3x"),
-            ("1.2", "2026-11-301"),
-            ("1.2", "2026-11-3"),
-        ] {
-            assert!(
-                exempt(ratio, expires).validate().is_err(),
-                "{ratio} {expires}"
-            );
-        }
     }
 
     #[test]
@@ -5296,7 +5317,7 @@ mod tests {
         ),
         (
             "waivers",
-            "crate::config_check::waiver::validate(",
+            "refuse_dated_tables(",
             Native::WaiverTableRefused,
         ),
         ("facts", "crate::facts::validate(", Native::FactTableRefused),
@@ -5653,18 +5674,22 @@ mod tests {
     /// A mutant unwiring the override column reddens here.
     #[test]
     fn an_override_column_over_its_cap_is_refused_too() {
-        let waiver = |len| {
+        let pattern = |len| {
             format!(
-                "version = 1\n[[waiver]]\nrule = \"absent\"\nexpires = \"2999-01-01\"\n\
+                "version = 1\n[[exec_pattern]]\nid = \"a\"\npattern = \"warning\"\n\
                  reason = \"{}\"\n",
                 prose(len)
             )
         };
-        parse_override(&waiver(TEXT_MAX), "local").expect("an override reason at its cap loads");
-        let err = parse_override(&waiver(TEXT_MAX + 1), "local").expect_err("one over");
+        parse_override(&pattern(SENTENCE_MAX), "local")
+            .expect("an override reason at its cap loads");
+        let err = parse_override(&pattern(SENTENCE_MAX + 1), "local").expect_err("one over");
         let message = prose_refusal(&err);
         assert!(
-            message.contains("waiver[0].reason 1537 over 1536"),
+            message.contains(&format!(
+                "exec_pattern[0].reason {} over {SENTENCE_MAX}",
+                SENTENCE_MAX + 1
+            )),
             "{message}"
         );
     }

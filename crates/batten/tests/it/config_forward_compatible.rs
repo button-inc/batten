@@ -204,13 +204,13 @@ fn a_refusal_after_a_prune_points_at_the_source_line() {
 
 /// TWO DROPPED ROWS ARE TWO POINTERS. The index was computed against the
 /// already-pruned text, so two id-less rows both reported `#0` — a report that
-/// names one row twice is a report a reader cannot act on. `verb`, `redirect`,
-/// `waiver` and `provision` rows declare no `id`, so the index is all they have.
+/// names one row twice is a report a reader cannot act on. `verb`, `redirect`
+/// and `provision` rows declare no `id`, so the index is all they have.
 #[test]
 fn two_dropped_rows_in_one_section_report_distinct_pointers() {
     let row = |pattern: &str| {
         format!(
-            "\n[[waiver]]\nrule = \"{pattern}\"\nreason = \"r\"\nexpires = \"2099-01-01\"\n\
+            "\n[[redirect]]\nglob = \"{pattern}/**\"\nmutation = \"m\"\n\
              from_a_newer_schema = true\n"
         )
     };
@@ -225,7 +225,7 @@ fn two_dropped_rows_in_one_section_report_distinct_pointers() {
         .expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        said.contains("waiver #0") && said.contains("waiver #1"),
+        said.contains("redirect #0") && said.contains("redirect #1"),
         "each dropped row needs its own pointer: {said}"
     );
 }

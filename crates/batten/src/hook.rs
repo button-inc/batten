@@ -3722,23 +3722,9 @@ pub enum Decision {
     /// `reason`; `rules::validate` refuses both otherwise, rather than rendering
     /// an escalation nobody can answer as a deny nobody wrote down.
     Ask(Refusal),
-    /// A deny a live waiver suppressed, carrying the record it owes (CLOUD-610).
-    ///
-    /// **An allow, not a fourth verdict.** The call proceeds, exit `0`, §7's
-    /// table untouched — what distinguishes it from [`Decision::Allow`] is that
-    /// something was refused and then let through, and that is a fact somebody
-    /// has to be able to read afterwards. Collapsing it into `Allow` would make
-    /// the suppression the one policy event that leaves no trace, which is the
-    /// undesigned hatch the waiver table exists to replace (CLOUD-208).
-    ///
-    /// It is a variant rather than a side effect at the deny site for the reason
-    /// [`Decision::Ask`] is one: this function is contractually pure and owns no
-    /// channel. The boundary writes the line, so the audit and the verdict are
-    /// decided in one place and cannot disagree about whether a call was waived.
-    Waived(crate::waiver::Suppressed),
     /// An allow the host is told not to prompt about, with the reason it spends.
     ///
-    /// **An allow, not a fifth verdict**, on [`Decision::Waived`]'s own reading:
+    /// **An allow, not a fifth verdict**:
     /// the call proceeds, exit `0`, §7's table untouched. What distinguishes it is
     /// that something the operator already permitted was about to be asked about
     /// again, and this says so instead.
@@ -3761,7 +3747,7 @@ pub enum Decision {
     Preapproved(Refusal),
     /// The boundary ran a row's declared repair and it SUCCEEDED (CLOUD-1639).
     ///
-    /// **An allow, on [`Decision::Waived`]'s reading and for the same reason**:
+    /// **An allow, and for the same reason**:
     /// the call proceeds, exit `0`, §7's table untouched. What distinguishes it
     /// is that the tree is not what it was a moment ago — something was changed
     /// underneath the caller — and the record is the whole point.
@@ -3828,10 +3814,7 @@ impl Decision {
         match self {
             Decision::Deny(refusal) => Decision::Deny(map(refusal)),
             Decision::Ask(refusal) => Decision::Ask(map(refusal)),
-            other @ (Decision::Allow
-            | Decision::Waived(_)
-            | Decision::Preapproved(_)
-            | Decision::Repaired(_)) => other,
+            other @ (Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_)) => other,
         }
     }
 }
@@ -5179,46 +5162,13 @@ impl Policy {
 ///
 /// Pure: no I/O, no environment, no clock. The policy arrives as a value, so
 /// every verdict is a function of config plus argv and nothing else.
-///
-/// `waived` is the fourth thing that arrives already decided, and it is what
-/// keeps that list true with an expiry in the design (CLOUD-610). A waiver
-/// lapses on a **date**, and reading one here would put a clock inside the pure
-/// core — so the boundary reads it once, projects the table through
-/// [`crate::waiver::live`], and hands down membership. Nothing below this line
-/// can ask what day it is, which is the contract intact rather than relocated.
-///
-/// Suppression is applied **after** the verdict and only to a [`Decision::Deny`],
-/// at this single site rather than at each deny arm. Two consequences worth
-/// stating because they are decisions:
-///
-/// * an [`Decision::Ask`] is **not** suppressible. A waiver says "this refusal is
-///   accepted for now", and an escalation has not refused anything yet — it asked
-///   a person. Turning that into an allow would answer on their behalf.
-/// * a **derived** gate is unreachable in practice even though it carries a rule
-///   id here. [`crate::config_check::waiver::validate`]'s companion smell `waiver-names-no-rule`
-///   fails `config lint` for a waiver naming no `[[rule]]` row, and a derived gate
-///   has none — so a waiver over one is refused at the config surface long before
-///   it could reach this match.
 #[must_use]
 pub fn adjudicate(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
-    match adjudicated(policy, envelope, facts) {
-        Decision::Deny(refusal) => match facts.waived.get(refusal.rule()) {
-            Some(expires) => Decision::Waived(crate::waiver::Suppressed {
-                rule: refusal.rule().to_owned(),
-                expires: expires.clone(),
-            }),
-            None => Decision::Deny(refusal),
-        },
-        decided => decided,
-    }
+    adjudicated(policy, envelope, facts)
 }
 
-/// The verdict before waivers — every gate this module owns, and nothing else.
-///
-/// Split from [`adjudicate`] so the suppression is one predicate over one value
-/// instead of a check repeated at each of the deny arms below. A deny site that
-/// forgot it would be a rule quietly unwaivable, which is exactly the asymmetry
-/// CLOUD-293 found and CLOUD-606 decided against.
+/// The verdict — every gate this module owns, and nothing else. No waiver
+/// applies to it (CLOUD-2973): a waived gate is a dead gate.
 /// The gates, with no general hatch applied to their outcome.
 ///
 /// CLOUD-1357 narrowed the general hatch to the classes declaring no override
@@ -5867,7 +5817,6 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
         // back here and be decided rather than silently falling through.
         Decision::Allow
             | Decision::Ask(_)
-            | Decision::Waived(_)
             | Decision::Preapproved(_)
             // An allow, and one these composers cannot
             // reach: a repair runs at the boundary, not inside a
@@ -5884,7 +5833,6 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
         decided @ Decision::Deny(_) => return decided,
         Decision::Allow
             | Decision::Ask(_)
-            | Decision::Waived(_)
             | Decision::Preapproved(_)
             // An allow, and one these composers cannot
             // reach: a repair runs at the boundary, not inside a
@@ -5915,10 +5863,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // call which receipt to earn.
     match tool_rules(policy, envelope) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     // The read-side redirect (CLOUD-1258), beside the tool gate for the same
     // reason: it rides a resolved tool fact and carries no command line. Below
@@ -5927,10 +5872,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // because naming the instrument is more useful than sizing the wrong one.
     match redirected_read(policy, envelope) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     // The per-call ceiling (CLOUD-925), beside the tool gate because it rides the
     // same selection and the same reason for being above the command early
@@ -5943,10 +5885,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // before measuring anything keeps the order "cheapest decidable first".
     match manifest_ceiling(policy, envelope, facts.manifest) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     let mut measured = 0;
     let ceiling = ceiling_rules(policy, envelope, &mut measured);
@@ -5957,10 +5896,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     CEILINGS_MEASURED.fetch_add(measured, Ordering::Relaxed);
     match ceiling {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     // The write-triggered receipt gate (CLOUD-444), reached whether or not this
     // call also carries a command — a write tool carries none, and the early
@@ -5978,10 +5914,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // gate rather than a wider condition on the write-triggered one below.
     match tool_receipt_rules(policy, envelope, receipts) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     if envelope.writes.is_some() {
         match receipt_rules(policy, envelope, receipts) {
@@ -5997,10 +5930,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
             // The `Preapproved` half is the load-bearing one: a gate that could
             // return it would be a rule GRANTING permission, and the whole reason
             // that variant is minted outside this function is that no rule may.
-            Decision::Allow
-            | Decision::Waived(_)
-            | Decision::Preapproved(_)
-            | Decision::Repaired(_) => {}
+            Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
         }
     }
     // THE HAND-WRITTEN COMMAND ROWS, and they sit ABOVE the module gate because
@@ -6040,10 +5970,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     if shape_gated {
         match shape_rules(policy, envelope, &envelope.command, keys) {
             decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-            Decision::Allow
-            | Decision::Waived(_)
-            | Decision::Preapproved(_)
-            | Decision::Repaired(_) => {}
+            Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
         }
     }
     // The policy gate sits here, before the command early-return, deliberately:
@@ -6054,10 +5981,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     // unjudged.
     match policy_rules(policy, envelope, facts) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => {}
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
     command_line_gates(policy, envelope, receipts)
 }
@@ -6081,16 +6005,14 @@ fn command_line_gates(policy: &Policy, envelope: &Envelope, receipts: &ReceiptFa
     // path-class message.
     match pipeline_rules(policy, envelope) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
-        Decision::Allow
-        | Decision::Waived(_)
-        | Decision::Preapproved(_)
-        | Decision::Repaired(_) => match receipt_rules(policy, envelope, receipts) {
-            decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
-            Decision::Allow
-            | Decision::Waived(_)
-            | Decision::Preapproved(_)
-            | Decision::Repaired(_) => protected_write(policy, envelope, WriteStage::CommandParsed),
-        },
+        Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
+            match receipt_rules(policy, envelope, receipts) {
+                decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
+                Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
+                    protected_write(policy, envelope, WriteStage::CommandParsed)
+                }
+            }
+        }
     }
 }
 
@@ -6447,8 +6369,6 @@ pub struct Facts<'a> {
     pub keys: &'a KeyFacts,
     /// The end-of-turn facts, default on every event but `Stop`.
     pub stop: &'a crate::stop::StopFacts,
-    /// The rules a live waiver suppresses today, with the expiry each claims.
-    pub waived: &'a crate::waiver::Live,
     /// The task and live holder of a singleton lock this call would collide with
     /// (CLOUD-438).
     ///
@@ -6650,15 +6570,11 @@ impl<'a> Facts<'a> {
     /// Every field its could-not-look value, which is what a surface with no
     /// question to ask should pass — never a fabricated empty answer.
     #[must_use]
-    pub const fn none(
-        stop: &'a crate::stop::StopFacts,
-        waived: &'a crate::waiver::Live,
-    ) -> Facts<'a> {
+    pub const fn none(stop: &'a crate::stop::StopFacts) -> Facts<'a> {
         Facts {
             receipts: &crate::facts::Look::CouldNotLook,
             keys: &crate::facts::Look::CouldNotLook,
             stop,
-            waived,
             sourced: &None,
             // No collision resolved, which for this fact is the same answer a
             // caller that looked and found a free lock would give.
@@ -7133,10 +7049,7 @@ fn gate_nonblocking(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> 
                     .map(|rule| rule.severity())?;
                 Some((severity, refusal))
             }
-            Decision::Allow
-            | Decision::Waived(_)
-            | Decision::Preapproved(_)
-            | Decision::Repaired(_) => None,
+            Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => None,
         })
         .collect()
 }
@@ -9545,8 +9458,7 @@ pub fn permission_grant(policy: &Policy, envelope: &Envelope) -> Option<String> 
         return None;
     }
     let stop = crate::stop::StopFacts::default();
-    let waived = crate::waiver::Live::new();
-    let input = call_document(envelope, &Facts::none(&stop, &waived)).ok()?;
+    let input = call_document(envelope, &Facts::none(&stop)).ok()?;
     policy
         .bundles
         .iter()
@@ -9720,7 +9632,6 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
                 crate::facts::Look::Is(found) => serde_json::json!(found),
             }),
             crate::facts::Fact::Stop => Some(serde_json::json!(facts.stop)),
-            crate::facts::Fact::Waived => Some(serde_json::json!(facts.waived)),
             // NAMES, SORTED, AND `null` FOR BOTH NON-ANSWERS (CLOUD-1028). The
             // set is a `BTreeSet`, so the projection is byte-stable across runs
             // without the sink having to sort it — the same property §6 wants
@@ -15327,7 +15238,6 @@ mod tests {
                 receipts,
                 keys,
                 stop,
-                waived: &crate::waiver::Live::new(),
                 sourced: &None,
                 singleton: &None,
                 land_live: &None,
@@ -15360,13 +15270,6 @@ mod tests {
                 shell_introduced: &crate::facts::Look::CouldNotLook,
             },
         )
-    }
-
-    /// A live waiver table over one rule, expiring on a date the case names.
-    fn waiving(rule: &str, expires: &str) -> crate::waiver::Live {
-        let mut live = crate::waiver::Live::new();
-        live.insert(rule.to_owned(), expires.to_owned());
-        live
     }
 
     // THROUGH SERDE, as `Rule`'s own doc says a caller builds one: a struct
@@ -15962,92 +15865,13 @@ mod tests {
             "an absent projection must not be measured as an empty one"
         );
     }
-    /// The same call `adjudicate_command` makes, with a waiver table applied.
-    fn adjudicate_command_waiving(command: &str, waived: &crate::waiver::Live) -> Decision {
-        super::adjudicate(
-            &gh_policy(),
-            &envelope(command),
-            &Facts::none(&crate::stop::StopFacts::default(), waived),
-        )
-    }
-
-    // CLOUD-610. The mediation channel's hatch, asserted on the surface that
-    // grants it. `gh_policy`'s `no-merge` row denies `gh pr merge`, so each case
-    // below is the same call under a different waiver table — which is the only
-    // variable, and is what makes these four a decision table rather than four
-    // scenarios.
-
     #[test]
-    fn a_live_waiver_suppresses_a_mediation_deny_and_says_what_it_suppressed() {
-        let decision =
-            adjudicate_command_waiving("gh pr merge 42", &waiving("gh-pr-merge", "2099-01-01"));
-        assert_eq!(
-            decision,
-            Decision::Waived(crate::waiver::Suppressed {
-                rule: "gh-pr-merge".to_owned(),
-                expires: "2099-01-01".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn an_expired_waiver_does_not_suppress_a_mediation_deny() {
-        // THE PROPERTY THE WHOLE DESIGN RESTS ON. `live` is what decides lapse,
-        // at the boundary, so an expired waiver is simply absent from the table
-        // this function is handed — and the deny stands with nobody having acted.
-        // Asserted here, on the consuming surface, because a lapse that worked in
-        // `waiver` and was then dropped on the way in would pass that suite.
-        let lapsed = crate::waiver::live(
-            &[crate::config_model::Waiver {
-                rule: "gh-pr-merge".to_owned(),
-                reason: "tracked".to_owned(),
-                expires: "2020-01-01".to_owned(),
-                path: None,
-            }],
-            crate::waiver::Date::parse("2026-08-15").unwrap(),
-        );
-        assert!(matches!(
-            adjudicate_command_waiving("gh pr merge 42", &lapsed),
-            Decision::Deny(_)
-        ));
-    }
-
-    #[test]
-    fn a_waiver_over_another_rule_suppresses_nothing() {
-        // The half that keeps the hatch narrow: membership is by rule id, so a
-        // waiver is not a blanket quiet mode for the mediated channel.
-        assert!(matches!(
-            adjudicate_command_waiving("gh pr merge 42", &waiving("some-other-rule", "2099-01-01")),
-            Decision::Deny(_)
-        ));
-    }
-
-    #[test]
-    fn the_suppression_record_carries_no_command() {
-        // Non-negotiable 4 on this channel: the audit line names the rule and the
-        // expiry, and the thing it structurally cannot carry is the command that
-        // was about to be refused.
-        let Decision::Waived(suppressed) =
-            adjudicate_command_waiving("gh pr merge 42", &waiving("gh-pr-merge", "2099-01-01"))
-        else {
-            panic!("expected a suppression");
-        };
-        let line = suppressed.line_text();
-        assert!(!line.contains("gh pr merge"), "{line}");
-        assert!(!line.contains("42"), "{line}");
-        assert_eq!(
-            line,
-            "batten note gh-pr-merge at this call waived until 2099-01-01"
-        );
-    }
-
-    #[test]
-    fn adjudicate_reads_no_clock_even_now_that_a_waiver_can_lapse() {
+    fn adjudicate_reads_no_clock() {
         // The purity contract, pinned where it is most likely to be relocated.
         // The body between `adjudicate`'s signature and the end of `adjudicated`
         // must name no clock: a `Date` parameter, a `SystemTime`, or a call to
-        // `waiver::today` would each move the lapse question into the core, which
-        // is the answer CLOUD-606 rejected by name.
+        // `waiver::today` would each put the calendar inside the core, which no
+        // verdict may read (CLOUD-606, CLOUD-2973).
         let source = include_str!("hook.rs");
         let start = source
             .find("pub fn adjudicate(")
@@ -16149,7 +15973,6 @@ mod tests {
             // a refusal says while the call actually ran.
             Decision::Ask(_)
             | Decision::Allow
-            | Decision::Waived(_)
             | Decision::Preapproved(_)
             | Decision::Repaired(_) => {
                 panic!("expected a deny")
@@ -16164,7 +15987,6 @@ mod tests {
             Decision::Deny(refusal) => refusal,
             Decision::Ask(_)
             | Decision::Allow
-            | Decision::Waived(_)
             | Decision::Preapproved(_)
             | Decision::Repaired(_) => {
                 panic!("expected a deny")
@@ -17321,14 +17143,9 @@ mod tests {
     #[test]
     fn a_forge_envelope_projects_its_tokens_and_no_other_event_does() {
         let project = |envelope: &Envelope| -> serde_json::Value {
-            let document = call_document(
-                envelope,
-                &Facts::none(
-                    &crate::stop::StopFacts::default(),
-                    &crate::waiver::Live::new(),
-                ),
-            )
-            .expect("the document serializes");
+            let document =
+                call_document(envelope, &Facts::none(&crate::stop::StopFacts::default()))
+                    .expect("the document serializes");
             serde_json::from_str(&document).expect("the document parses")
         };
         let forge = crate::forge_event::normalize_webhook(
@@ -17516,10 +17333,7 @@ mod tests {
     fn the_call_document_projects_a_segments_redirections() {
         let document = call_document(
             &envelope("cargo build > /tmp/log 2>&1"),
-            &Facts::none(
-                &crate::stop::StopFacts::default(),
-                &crate::waiver::Live::new(),
-            ),
+            &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
         let parsed: serde_json::Value = serde_json::from_str(&document).expect("it parses");
@@ -17897,10 +17711,7 @@ mod tests {
     fn every_hook_resolvable_fact_is_projected_under_its_own_token() {
         let document = call_document(
             &envelope("git status"),
-            &Facts::none(
-                &crate::stop::StopFacts::default(),
-                &crate::waiver::Live::new(),
-            ),
+            &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
         let parsed: serde_json::Value =
@@ -17942,10 +17753,7 @@ mod tests {
     fn a_fact_the_boundary_could_not_resolve_is_null_rather_than_absent() {
         let document = call_document(
             &envelope("git status"),
-            &Facts::none(
-                &crate::stop::StopFacts::default(),
-                &crate::waiver::Live::new(),
-            ),
+            &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
         let parsed: serde_json::Value =
@@ -17989,14 +17797,13 @@ mod tests {
         assert!(!is_not.could_not_look() && could_not.could_not_look());
 
         let stop = crate::stop::StopFacts::default();
-        let waived = crate::waiver::Live::new();
         let rendered = |receipts: &ReceiptFacts, keys: &KeyFacts| {
             let document = call_document(
                 &envelope("git status"),
                 &Facts {
                     receipts,
                     keys,
-                    ..Facts::none(&stop, &waived)
+                    ..Facts::none(&stop)
                 },
             )
             .expect("the document serializes");
@@ -18035,10 +17842,7 @@ mod tests {
             &envelope("git status"),
             &Facts {
                 receipts: &crate::facts::Look::Is(verdicts),
-                ..Facts::none(
-                    &crate::stop::StopFacts::default(),
-                    &crate::waiver::Live::new(),
-                )
+                ..Facts::none(&crate::stop::StopFacts::default())
             },
         )
         .expect("the document serializes");
@@ -23325,14 +23129,11 @@ deny contains "refused by themodule" if {
         unread_history: &crate::facts::Look<Vec<String>>,
         body: impl FnOnce(&Facts<'_>) -> R,
     ) -> R {
-        let (stop, waived) = (
-            crate::stop::StopFacts::default(),
-            crate::waiver::Live::new(),
-        );
+        let stop = crate::stop::StopFacts::default();
         body(&Facts {
             discards,
             unread_history,
-            ..Facts::none(&stop, &waived)
+            ..Facts::none(&stop)
         })
     }
 
@@ -23667,13 +23468,10 @@ deny contains "refused by themodule" if {
         }]);
         assert_eq!(receipt_rules(&warned, &call, &missing), Decision::Allow);
         assert_eq!(receipt_nonblocking(&warned, &call, &missing).len(), 1);
-        let (stop, waived) = (
-            crate::stop::StopFacts::default(),
-            crate::waiver::Live::new(),
-        );
+        let stop = crate::stop::StopFacts::default();
         let facts = Facts {
             receipts: &missing,
-            ..Facts::none(&stop, &waived)
+            ..Facts::none(&stop)
         };
         assert_eq!(nonblocking_findings(&warned, &call, &facts).len(), 1);
         let denied = ceiling_policy(vec![ready_receipt_row()]);
@@ -24531,10 +24329,7 @@ deny contains "refused by themodule" if {
     }
 
     fn no_facts<R>(body: impl FnOnce(&Facts<'_>) -> R) -> R {
-        body(&Facts::none(
-            &crate::stop::StopFacts::default(),
-            &crate::waiver::Live::new(),
-        ))
+        body(&Facts::none(&crate::stop::StopFacts::default()))
     }
 
     /// The strongest module violation decides, declaration order breaks a

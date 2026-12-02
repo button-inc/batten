@@ -2748,12 +2748,6 @@ struct Paired {
 pub struct Comparison {
     /// Paths past their limit, rendered as the refusal's pointer lines.
     pub regressed: Vec<String>,
-    /// Accepted-but-past-threshold paths, rendered as warnings. **Reported on
-    /// every run, never silent**: an accepted regression that stops being visible
-    /// is a raised threshold with extra steps.
-    pub accepted: Vec<String>,
-    /// Lapsed rows, which stop exempting and say so.
-    pub lapsed: Vec<String>,
     /// The threshold actually applied, for the summary line.
     pub threshold: f64,
     /// Every compared path's wall p50 ratio, and every path whose base arm had
@@ -2762,29 +2756,19 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    /// The one-line summary. **It must not claim more than the run established**:
-    /// saying "every path is within 1.30x" over a run that accepted one past it is
-    /// the same false green this gate exists to refuse, one layer up in its own
-    /// output.
+    /// The one-line summary. Every path is judged at the one threshold: no
+    /// dated exemption raises a path's bar (CLOUD-2973).
     #[must_use]
     pub fn summary(&self) -> String {
         let threshold = self.threshold;
-        if self.accepted.is_empty() {
-            format!("perf-compare: every measured path is within {threshold}x of the merge base")
-        } else {
-            format!(
-                "perf-compare: every measured path is within {threshold}x of the merge base, \
-                 except {} accepted above",
-                self.accepted.len()
-            )
-        }
+        format!("perf-compare: every measured path is within {threshold}x of the merge base")
     }
 }
 
 /// `perf compare`'s one clean-run line — the only thing this verb writes to the
 /// data channel, and only on the arm where nothing regressed. Every other
-/// reading it produces (lapsed, accepted, regressed) goes to stderr beside the
-/// refusals, which is why the trait sees one line rather than four.
+/// reading it produces (reported, regressed) goes to stderr beside the
+/// refusals, which is why the trait sees one line rather than three.
 ///
 /// The verb declares no `-J` (`surface.rs`), and that is unchanged here:
 /// CLOUD-371 unifies which types may reach `out`, never which verbs offer a
@@ -2895,11 +2879,7 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 /// never a pass** — it means the base build failed to measure that path, and
 /// reporting green over a comparison that did not happen is the partial-coverage
 /// false green this repository keeps re-meeting.
-pub fn compare(
-    input: &str,
-    exempt: &[crate::config_model::PerfExempt],
-    today: &str,
-) -> Result<Comparison> {
+pub fn compare(input: &str) -> Result<Comparison> {
     let records = parse_pairs(input)?;
     let threshold = threshold_from(std::env::var(REGRESSION_RATIO_VAR).ok().as_deref());
 
@@ -2952,43 +2932,12 @@ pub fn compare(
             reason = "an instruction count is far below 2^52, so the ratio is exact to the three places it is rounded to"
         )]
         let ratio = round3(head_ir as f64 / base_ir as f64);
-        let mut limit = threshold;
-        let mut accepted = None;
-        if let Some(row) = exempt.iter().find(|row| row.path == head.path) {
-            // A LAPSED ROW STOPS EXEMPTING AND SAYS SO, rather than quietly
-            // continuing or refusing outright: the path drops back to the
-            // ordinary threshold, which is what makes the expiry a ratchet
-            // instead of a cliff.
-            if row.expires.as_str() < today {
-                decided.lapsed.push(format!(
-                    "perf-compare: the exemption for '{}' lapsed on {} and no longer applies. \
-                     Fix the regression or take the decision again with a new date.",
-                    row.path, row.expires
-                ));
-            } else if let Ok(raised) = row.ratio.parse::<f64>() {
-                // IT ONLY EVER RAISES THE BAR, and `max` is what says so. A
-                // branch already inside the ordinary threshold is judged by the
-                // ordinary threshold, so an accepted regression cannot become a
-                // licence to drift up to it. A row at or under the threshold
-                // leaves `limit` where it was, and then `accepted` can never
-                // report: that needs a ratio past the threshold yet within the
-                // limit. `Perf::validate` refused a table whose rows do not parse.
-                limit = limit.max(raised);
-                accepted = Some(row);
-            }
-        }
-        if ratio > limit {
+        if ratio > threshold {
             decided.regressed.push(format!(
                 "  {}: base ir={base_ir} -> head ir={head_ir} ({ratio}x); wall p50 {}ms -> {}ms",
                 head.path,
                 round2(base.p50),
                 round2(head.p50)
-            ));
-        } else if let Some(row) = accepted.filter(|_| ratio > threshold) {
-            decided.accepted.push(format!(
-                "perf-compare: {} is {ratio}x, past the {threshold}x threshold, accepted \
-                 until {} — {}",
-                head.path, row.expires, row.reason
             ));
         }
     }
@@ -3032,12 +2981,7 @@ pub enum Gate {
 /// Whatever [`pair`] or [`compare`] could not do. Every one is a property of the
 /// CHECKOUT rather than a verdict about the branch, and the caller maps it to a
 /// could-not-look rather than to a regression.
-pub fn gate(
-    repo: &Path,
-    options: Options,
-    exempt: &[crate::config_model::PerfExempt],
-    today: &str,
-) -> Result<Gate> {
+pub fn gate(repo: &Path, options: Options) -> Result<Gate> {
     match pair(repo, options)? {
         // A SKIP IS A PASS, NOT AN EMPTY MEASUREMENT. `pair` has already
         // established that the binary cannot have changed, and handing an empty
@@ -3050,7 +2994,7 @@ pub fn gate(
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n");
-            Ok(Gate::Judged(compare(&rendered, exempt, today)?))
+            Ok(Gate::Judged(compare(&rendered)?))
         }
     }
 }
@@ -5660,7 +5604,7 @@ mod tests {
         assert_eq!(counted(signalled, Some(7)), None);
         assert_eq!(counted(exit3, Some(7)), None);
         let input = "arm=base path=hook p50=3 ir=7\narm=head path=hook p50=3 ir=none\n";
-        assert!(compare(input, &[], "2026-12-02").is_err());
+        assert!(compare(input).is_err());
     }
 
     /// Fails by: the counted argv carrying `env`, the binary moved off the
@@ -5799,15 +5743,6 @@ mod tests {
         let within = "perf-compare: every measured path is within 1.3x of the merge base";
         assert_eq!(clean.summary(), within);
         assert_eq!(crate::output::Line::line(&clean), within);
-        let accepted = Comparison {
-            accepted: vec![String::from("a"), String::from("b")],
-            ..clean
-        };
-        assert_eq!(
-            accepted.summary(),
-            "perf-compare: every measured path is within 1.3x of the merge base, except 2 \
-             accepted above"
-        );
         assert_eq!(
             regression_header(1.3),
             "perf-compare: an invocation path is measurably slower than the merge base \
@@ -5887,9 +5822,9 @@ mod tests {
     /// Every verdict a comparison reaches, each at its boundary.
     ///
     /// Fails by: a head paired with the wrong base, the ratio's division
-    /// replaced, a ceiling or a threshold compared with anything but `>`, an
-    /// exemption matched to another path, an expiry compared with anything but
-    /// `<`, or the applied threshold dropped from the result.
+    /// replaced, a ceiling or a threshold compared with anything but `>`, or
+    /// the applied threshold dropped from the result. No path is exempt
+    /// (CLOUD-2973): `c` at 1.5x regresses beside `b`.
     #[test]
     fn a_comparison_decides_each_path_at_its_boundary() -> Result<()> {
         let input = "arm=base path=a p50=10 ir=10000\narm=base path=b p50=20 ir=20000\n\
@@ -5898,35 +5833,18 @@ mod tests {
                      arm=head path=a p50=13 ir=13000\narm=head path=b p50=26.2 ir=26200\n\
                      arm=head path=c p50=15 ir=15000\n\
                      arm=head path=e p50=11 ir=11000\narm=head path=f p50=13 ir=13000\n";
-        let exempt = |path: &str, expires: &str| crate::config_model::PerfExempt {
-            path: path.to_owned(),
-            ratio: String::from("2.0"),
-            expires: expires.to_owned(),
-            reason: format!("accepted {path}"),
-        };
-        let decided = compare(
-            input,
-            &[
-                exempt("c", "2026-10-18"),
-                exempt("e", "2026-01-01"),
-                exempt("f", "2027-01-01"),
-            ],
-            "2026-10-18",
-        )?;
+        let decided = compare(input)?;
         assert_eq!(
             decided,
             Comparison {
-                regressed: vec![String::from(
-                    "  b: base ir=20000 -> head ir=26200 (1.31x); wall p50 20ms -> 26.2ms"
-                )],
-                accepted: vec![String::from(
-                    "perf-compare: c is 1.5x, past the 1.3x threshold, accepted until \
-                     2026-10-18 — accepted c"
-                )],
-                lapsed: vec![String::from(
-                    "perf-compare: the exemption for 'e' lapsed on 2026-01-01 and no longer \
-                     applies. Fix the regression or take the decision again with a new date."
-                )],
+                regressed: vec![
+                    String::from(
+                        "  b: base ir=20000 -> head ir=26200 (1.31x); wall p50 20ms -> 26.2ms"
+                    ),
+                    String::from(
+                        "  c: base ir=10000 -> head ir=15000 (1.5x); wall p50 10ms -> 15ms"
+                    ),
+                ],
                 threshold: 1.3,
                 reported: [
                     ("a", "10", "13", "1.3"),

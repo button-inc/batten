@@ -1870,32 +1870,23 @@ pub fn diagnose(dir: &Path) -> Report {
         checks.push(reason);
     }
 
-    // The handler table, off the same resolved config. `today` is read once
-    // here — the boundary — and passed down, so the predicate itself stays a
-    // pure function of its inputs and the suite can drive any date it likes.
+    // The handler table, off the same resolved config. No date decides a
+    // handler's standing (CLOUD-2973): its owner names the issue retiring it.
     let handlers = resolve::resolve(dir, &crate::Overrides::default())
         .ok()
         .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
         .unwrap_or_default();
-    //
-    // A clock that cannot be read is COULD NOT LOOK, so the dated half is
-    // skipped and the rest still runs: `waiver::today` errors only when the
-    // system clock predates the Unix epoch, and reading that as "every handler
-    // is overdue" would redden every checkout on a misconfigured machine.
     checks.push(
         handlers
             .iter()
             .find_map(|handler| {
-                crate::waiver::today()
-                    .ok()
-                    .and_then(|today| handler.transitional_defect(today))
-                    .or_else(|| {
-                        handler
-                            .run
-                            .first()
-                            .filter(|program| !handler_program_resolves(dir, program))
-                            .map(|_| "handler-program-unresolvable")
-                    })
+                handler.transitional_defect().or_else(|| {
+                    handler
+                        .run
+                        .first()
+                        .filter(|program| !handler_program_resolves(dir, program))
+                        .map(|_| "handler-program-unresolvable")
+                })
             })
             .map_or_else(
                 || Check::passed(HOOK_HANDLERS),
@@ -5052,7 +5043,7 @@ mod probe_tests {
     fn a_handler_whose_program_resolves_passes_and_one_that_does_not_fails() {
         let handler = |program: &str| {
             format!(
-                "version = 1\n\n[[hook.handler]]\nid = \"h\"\non = \"user-prompt-submit\"\nrun = [\"{program}\"]\nowner = \"A-1\"\nexpires = \"9999-12-31\"\n"
+                "version = 1\n\n[[hook.handler]]\nid = \"h\"\non = \"user-prompt-submit\"\nrun = [\"{program}\"]\nowner = \"A-1\"\n"
             )
         };
         let resolves = diagnose(&repository("doctor-handler-resolves", Some(&handler("sh"))));
