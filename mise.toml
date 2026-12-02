@@ -102,7 +102,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # task provisions it under the nightly libFuzzer needs anyway, pinned and only
 # when missing — off the landing path entirely, like `[tasks.coverage]`'s
 # component and, until CLOUD-593 retired it, `[tasks.msrv]`'s toolchain.
-# The semver verifier (`mise run semver`, CLOUD-102): does the API delta match the
+# The semver verifier (the `semver` step row, CLOUD-102): does the API delta match the
 # bump release-plz will infer? `github:`, not `ubi:` — same upstream assets, but
 # the github backend locks a url and a per-platform checksum and verifies GitHub
 # artifact attestations and SLSA provenance, which is the CLOUD-281 lesson. Every
@@ -307,7 +307,7 @@ zig = "0.17" # the linker for the macOS release build and the darwin-link gate: 
 # binary cargo-dist built. Chosen over cargo-deb, whose releases ship only its own
 # .deb and no binary `[tools]` can pin (`no-source-built-tool` forbids the build).
 "aqua:goreleaser/nfpm" = "2.49.0"
-zizmor = "1.33.1"                 # GitHub Actions static analysis; run via `mise run zizmor` (in `verify` and CI)
+zizmor = "1.33.1"                 # GitHub Actions static analysis; run by the `zizmor` step row (in `verify` and CI)
 uv = "0.13.10"                    # the installer the pipx: backend runs; ntia-conformance-checker below, and mise.agent.toml's Serena
 # NO AGENT TOOLING HERE (CLOUD-2553). This file is the build, test and release
 # toolchain; what only an agent session runs (Serena, see .mcp.json) is pinned
@@ -1610,21 +1610,6 @@ run = [
 ]
 env = { BATTEN_TEST_SCRATCH_LANE = "narrow", BATTEN_TEST_TRACED_REQUIRED = "1", INSTA_UPDATE = "no", NEXTEST_PROFILE = "narrow" }
 
-[tasks."test:reference-coverage"]
-description = "Gate: the rendered CLI reference and the command spec name exactly the same flags, in both directions (CLOUD-171)"
-run = "{{vars.batten}} step run test:reference-coverage"
-env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
-
-[tasks."test:skill-contract"]
-description = "Gate: every shipped skill stays inside its line budget and describes only the surface the binary ships (CLOUD-213)"
-run = "{{vars.batten}} step run test:skill-contract"
-env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
-
-[tasks."test:config-schema"]
-description = "Gate: the committed JSON Schemas match the ones the binary derives from the config types (CLOUD-33)"
-run = "{{vars.batten}} step run test:config-schema"
-env = { BATTEN_TEST_SCRATCH_LANE = "narrow", NEXTEST_PROFILE = "narrow" }
-
 [tasks."test:hook-profile"]
 description = "Gate: the hook profile the wiring declares is the one the binary reports (CLOUD-509)"
 run = "cargo nextest run -p batten --no-tests=fail --test it hook_profile::"
@@ -1765,46 +1750,6 @@ description = "Gate: batten.toml carries no policy smell, and no weakening the g
 # no shell line left to carry it.
 run = '{{vars.batten}} config lint {% if env.CONFIG_LINT_BASE %}--config-from "{{env.CONFIG_LINT_BASE}}"{% endif %}'
 
-[tasks.semver]
-description = "Gate: the API delta on this branch is compatible with the bump release-plz will infer, unless a commit declares the break"
-# CLOUD-102's gate, ported off `mise-tasks/semver.sh` under CLOUD-1059.
-#
-# THE TASK NAME SURVIVES THE MIGRATION, for `prose-only-check`'s reason above,
-# and here it also has to: `.github/workflows/rust.yml` runs `mise run semver` as
-# a required check and `verify` calls it through `perf-gate`'s neighbour, so a
-# renamed task would need a workflow edit to land a workflow edit.
-#
-# WHY IT WAS MIGRATED AT ALL, which is the campaign working on its author.
-# `cargo-semver-checks` generates a scratch crate and runs `cargo update` in it,
-# discarding `Cargo.lock` — so on 2026-08-26 a yank of `bisync` made every commit
-# from v0.0.89 on unresolvable, seven minutes after this gate passed in CI. The
-# repair was a fallback that builds the baseline from its committed lock, and
-# adding it meant EDITING an authored shell rule, which `shell edit refused`
-# refuses with no override route. Maintenance of a shell-tier rule is completed
-# by migrating it; that is the whole claim, and this is the first time it was
-# tested against a repair somebody actually needed.
-#
-# The defaults live in `crates/batten/src/lib.rs` beside the reasoning, not here:
-# `origin/main`, `patch` (the honest claim below 0.1.0, where release-plz bumps
-# the patch whatever the commit type says), and `batten`.
-#
-# A STEP RECEIPT, KEYED ON BOTH SIDES OF THE COMPARISON (CLOUD-1891). 215s of
-# every `verify`, re-derived on each lap even when neither the branch's crates
-# nor `origin/main`'s had moved. The key is everything the verdict reads: this
-# tree's crates (the specs), the baseline's crate tree ids and the branch's
-# commit messages (a commit may declare the break) as `--arg`s, and the tool
-# versions. `step-receipt` answers "run" under CI, so CI still confirms.
-#
-# THE BASELINE HALF OF THE KEY IS THE STEP ROW'S NOW, NOT A SHELL LINE'S
-# (CLOUD-1991). The retired body computed the three baseline tree ids and a digest
-# of the branch's commit messages in shell and passed them as `--arg`s. They are
-# answers to argvs — `git rev-parse -q --verify origin/main:<path>` for each of
-# `crates`, `Cargo.toml` and `Cargo.lock`, and `git log --format=%B
-# origin/main..HEAD` — which is exactly what a `[[step]]` row's `tools` column
-# keys a receipt on, so they belong on the `semver` row beside the crates it
-# already names as inputs. The task is the step and nothing else.
-run = "{{vars.batten}} step run semver"
-
 [tasks."claim-check"]
 description = "Gate: the issue you are about to pull is actually unclaimed (reads get_issue payloads on stdin)"
 # CLOUD-230's pull-time gate, ported off `mise-tasks/claim-check.sh` under
@@ -1890,29 +1835,6 @@ description = "Gate: this branch has not made an invocation path measurably slow
 # every accepted row this repository has written cites a tracker key, which may
 # not appear anywhere in `crates/batten`.
 run = "{{vars.batten}} perf compare"
-
-[tasks."perf-gate"]
-description = "Gate: measure this branch against its merge base and refuse a regression — the one call `verify` and CI make"
-# The composition, ported off `mise-tasks/perf-gate.sh` in the same delta.
-#
-# THE TASK NAME SURVIVES THE MIGRATION, and here it is load-bearing twice over:
-# `verify`'s body runs `mise run perf-gate` and `.github/workflows/ci.yml`'s
-# `perf` job runs it as a required check, so a renamed task would need a workflow
-# edit to land this one. `ci-local-parity` also requires every task a
-# `pull_request` workflow names to be one `verify` runs, and one name is what
-# keeps that correspondence readable.
-#
-# THE REDIRECT-THROUGH-A-FILE IS GONE, AND THAT IS THE POINT OF THE PORT. The
-# program it replaces could not pipe `perf-pair` into `perf-compare`: a pipeline
-# hands on the LAST command's exit status, so a measurement that failed outright
-# reached the gate as empty stdin and was reported as its could-not-look — the
-# right code for the wrong reason, one step from a producer's failure vanishing.
-# It answered with a temporary file, a `grep '^arm='` to tell a skip from a
-# measurement, and an explicit passthrough of the producer's code. In process
-# there is no pipeline: `perf::gate` holds the outcome as a value and matches on
-# it, so a skip and a failed measurement are different variants rather than two
-# readings of one byte stream.
-run = "{{vars.batten}} step run perf-gate"
 
 [tasks."perf-seed"]
 description = "Effect: build the perf pair's arm profile and stage it under target/perf/base-seed, which perf.yml saves as every pull request's base-arm seed"
@@ -2186,37 +2108,6 @@ description = "Gate: no other OPEN pull request already claims a key this branch
 # reason; this one being the exception was an oversight rather than a choice.
 run = "{{vars.batten}} claim race"
 
-[tasks.policy-test]
-description = "Gate: run every registered policy module's and enabled preset's own `test_` rules"
-# CLOUD-931. `batten policy test` shipped with CLOUD-835 so the retirement
-# campaign's bats corpus would have a destination, and then NOTHING INVOKED IT —
-# no task, no hk step, no CI step. Its only automatic exercise was
-# `policy_presets.rs::every_shipped_preset_passes_its_own_suite`, which covers
-# vendored presets and no consumer module at all.
-#
-# What that cost, measured at v0.0.113: `policy/` holds seven modules and the
-# whole load-time tier over all of them ran only when a human typed the verb.
-# `privileged-lane` is a live `deny` row over this repository's own privileged CI
-# lanes and its nine `test_` rules were, by the standard `tests/run-shape.bats`
-# states in its own header, comments that happen to parse.
-#
-# AN INLINE TASK RATHER THAN A `mise-tasks/` PROGRAM, and that is forced rather
-# than stylistic: `bash-surface-not-growing` (CLOUD-929) lands in this same PR and
-# counts one `#MISE description=` per program under `mise-tasks/**`. A new script
-# here would make the commit that introduces the census ratchet the commit that
-# grows the census — and declaring a migration-support task `# stays-bash:` would
-# be a lie in the one gate that exists to stop lies about the census. It is one
-# command, which is what `rules/toolchain.md` reserves a file task FROM.
-#
-# THIS DELIVERS THE LOAD-TIME TIER ONLY. `tests/<gate>.bats` over the compiled
-# binary is the tier that proves the ENGINE produces the shape a predicate reads,
-# and a `with input as` cannot substitute for it (CLOUD-845). That is why this row
-# also carries `tests/privileged-lane.bats` rather than stopping here.
-#
-# ONE ARGV (CLOUD-1991): the `set -eu` the body carried guarded a single command,
-# whose exit code a one-command task already is.
-run = "{{vars.batten}} step run policy-test"
-
 # The repository SBOM (CLOUD-262) and the binary SBOM (CLOUD-263), retired onto
 # `batten sbom` under CLOUD-843. The derivation — syft's scan, the identity
 # normaliser, the cargo supplier/originator/licence/copyright pass and the pinned
@@ -2420,16 +2311,6 @@ run = "{{vars.batten}} census shell"
 [tasks.board-sweep]
 description = "Gate: every declared board gate over one tracker payload set on stdin (CLOUD-825)"
 run = "{{vars.batten}} board sweep"
-
-[tasks.evaluator-io-record]
-# RECEIPTED ON THE RECORD'S ADDRESS (CLOUD-2789). The step cache was retired from
-# this task because a hit wrote no record, so a new claim's reader met silence.
-# The `evaluator-io-record` row keys `batten step record -- evaluator-io-probe`:
-# the file this branch and claim read and whether it is there. A hit therefore
-# stands for a record present at the address the module reads, written by a run
-# over the same tree; a re-claim or a lost record misses and writes it.
-description = "Effect: record whether the IO-free evaluator test goes red under `probe-evaluator-io`, for `test judge never`"
-run = "{{vars.batten}} step run evaluator-io-record"
 
 [tasks.transcript-corpus-record]
 description = "Effect: count this host's independent session transcripts against a threshold, for `corpus count thin`"
@@ -4039,13 +3920,6 @@ description = "Tighten modules.lock to every crate source root's module-graph me
 # ceiling at 61 for the next commit to spend.
 run = "{{vars.batten}} modules ratchet --record modules.lock"
 
-[tasks."modules-ratchet:check"]
-description = "Gate: no crate source root scores worse than modules.lock, and the record is not looser than the tree (CLOUD-2821)"
-# Writes nothing, so a lap judges one tree: a looser record is refused too, so
-# the commit that improves a metric carries the tightened record (`mise run
-# modules-ratchet`) and no later commit can spend it.
-run = "{{vars.batten}} step run modules-ratchet"
-
 [tasks.hook-cost]
 description = "Gate: this session's hook output fits its per-session budget, and no hook repeats itself (CLOUD-417)"
 # The aggregate half of the gate above, and the reason it is a separate task
@@ -4090,13 +3964,6 @@ description = "Regenerate the committed plan projection from the pinned gate run
 # the redirect. A stream could not tell a partial acquisition from a complete
 # one, and a partial contract commits clean for the surface it lost.
 run = "{{vars.batten}} hk contract"
-
-[tasks.hk-drift]
-description = "Gate: the committed plan projection still matches the pinned gate runner (CLOUD-947)"
-# `cargo run` rather than an installed binary, for `completions`' reason: the
-# artifact must track the WORKING TREE's projection, or the gate answers about a
-# canonicaliser nobody is landing.
-run = "{{vars.batten}} step run hk-drift"
 
 [tasks.man]
 description = "Regenerate the committed man pages from the command surface"
@@ -4149,41 +4016,6 @@ description = "Regenerate every committed JSON Schema — both config surfaces a
 # The four redirects are `artifacts write --schema`'s since CLOUD-1991: the same
 # four surfaces, written together into the directory named here.
 run = "{{vars.batten}} artifacts write --schema schema"
-
-[tasks.zizmor]
-description = "Static-analyse the GitHub Actions workflows (dangerous triggers, unpinned actions, injection sinks)"
-# Same tool + severity CI enforces. This is the one command CI's zizmor job also
-# runs, so they cannot drift.
-#
-# `action.yml` is named alongside `.github/` because the shipped Action (CLOUD-68)
-# is a workflow surface with the same injection and unpinned-uses hazards, and
-# zizmor's directory walk does not reach a repository-root action definition.
-# NOT receipt-gated WHERE NO ENGINE IS BUILT (CLOUD-843): the cache is an engine
-# verb, and the CI job this task runs in compiles nothing (`zizmor.yml`), so
-# gating it there would put a full engine build in front of a seconds-long
-# offline analysis.
-#
-# RECEIPT-GATED WHERE ONE IS (CLOUD-2789): `verify:gated` builds the engine
-# first and names it in `BATTEN_BIN`, and there the audit runs through its
-# `[[step]] zizmor` row. That row's pass is what `step cover` reads for CI's
-# `zizmor` check (`CI_LOCAL_PROOF`), and a lap whose workflows did not move hits
-# it instead of auditing them again. The command is the same words either way.
-#
-# `--offline` is load-bearing, and it is the lock-check split applied here
-# (CLOUD-410). GH_TOKEN in [env] used to enable zizmor's ONLINE audits, which
-# means `known-vulnerable-actions` reached api.github.com — so this gate's
-# verdict depended on that API being up. Measured: two laps of one `land` run,
-# same tree, `No findings to report` then `403 Forbidden` on
-# `/advisories?affects=actions%2Fcheckout%40v7.0.1`, failing `verify` and
-# stopping the landing with "reproduce and fix locally" over a commit that had
-# nothing wrong with it. A gate on the landing path answers a question about
-# THIS COMMIT; whether a pinned action has an advisory today is a question about
-# the world, it changes with no diff, and it belongs on a clock — which is
-# `.github/workflows/zizmor-advisories.yml`, beside lock-currency and ci-drift.
-# `env -u GH_TOKEN -u GITHUB_TOKEN`: the [env] block renders both as "" when no token is
-# set, and zizmor refuses an empty --gh-token even under --offline, where it
-# never uses one (measured 2026-10-06). Unset, an offline run asks for nothing.
-run = "{{vars.batten}} step run zizmor"
 
 [tasks.zizmor-advisories]
 description = "Currency only: is any pinned action the subject of a published advisory? Runs on a schedule, never on the landing path — it needs the network"
@@ -5374,23 +5206,6 @@ run = "mise run commit-lint"
 description = "`config-lint` against the verify lap's trusted base — invoked through `verify:gated`"
 env = { CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
 run = "mise run config-lint"
-
-# THE BASE-TEST REPLAY (CLOUD-2090), over the same trusted base as the two above:
-# each `#[test]` this lap modified runs in its BASE form against HEAD, and a base
-# expectation HEAD no longer meets is admitted only by a recorded answer.
-[tasks."verify:test-replay-structural"]
-description = "Gate: no test this lap removed is gone without a recorded answer, judged without a build — invoked through `verify`'s first tier"
-# THE SECONDS HALF, FIRST (CLOUD-2789). A removed test is decided by the two
-# trees alone, so it is judged in tier 1 beside `config-lint`, rather than an
-# hour into the lap behind the replay's build; `verify:test-replay` still runs
-# the modified tests' base bodies in tier 2.
-env = { TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
-run = "{{vars.batten}} step run test-replay-structural"
-
-[tasks."verify:test-replay"]
-description = "Gate: every modified test's base form passes against HEAD, or a recorded answer admits it — invoked through `verify`"
-env = { TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
-run = "{{vars.batten}} step run test-replay"
 
 [tasks.commit-msg]
 description = "Gate: one pending commit message's subject follows the convention (policy: [commit] in batten.toml)"

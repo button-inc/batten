@@ -649,7 +649,7 @@ jobs:
         with:
           # The profile is part of the key — see `ci.yml`'s `ci` job.
           shared-key: semver-
-      - run: mise run semver
+      - run: mise run batten -- step run semver
 
   # THE OS MATRIX, and the only job here that EXECUTES rather than type-checks
   # on a foreign platform (CLOUD-113). `cross` runs `cargo check` against

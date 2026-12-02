@@ -20725,7 +20725,6 @@ tools = [
   ["batten", "step", "config"],
   ["rustc", "--version"],
   ["cargo", "--version"],
-  ["mise", "tasks", "info", "test:reference-coverage", "--json"],
 ]
 
 [[step]]
@@ -20758,7 +20757,6 @@ tools = [
   ["batten", "step", "config"],
   ["rustc", "--version"],
   ["cargo", "--version"],
-  ["mise", "tasks", "info", "test:skill-contract", "--json"],
 ]
 
 [[step]]
@@ -20789,7 +20787,6 @@ tools = [
   ["batten", "step", "config"],
   ["rustc", "--version"],
   ["cargo", "--version"],
-  ["mise", "tasks", "info", "test:config-schema", "--json"],
 ]
 
 # THE PLAN PROJECTION (CLOUD-947): the working tree's engine projecting `hk.pkl`
