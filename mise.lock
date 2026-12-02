@@ -189,43 +189,36 @@ checksum = "sha256:8ce12620212f5db557e370e35e2279ac7b106ea51e6a546a2be37a1a5d5bd
 url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Windows_x86_64.zip"
 
 [[tools."aqua:jqlang/jq"]]
-version = "1.7"
+version = "1.8.2"
 backend = "aqua:jqlang/jq"
 
 [tools."aqua:jqlang/jq"."platforms.linux-arm64"]
-checksum = "sha256:ab57ee39075db4a23f899d396ecef3c6e58f6aada35bfee472468210bd126940"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-linux-arm64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890209"
+checksum = "sha256:8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"
 
 [tools."aqua:jqlang/jq"."platforms.linux-arm64-musl"]
-checksum = "sha256:ab57ee39075db4a23f899d396ecef3c6e58f6aada35bfee472468210bd126940"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-linux-arm64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890209"
+checksum = "sha256:8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"
 
 [tools."aqua:jqlang/jq"."platforms.linux-x64"]
-checksum = "sha256:2f312b9587b1c1eddf3a53f9a0b7d276b9b7b94576c85bda22808ca950569716"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-linux-amd64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890211"
+checksum = "sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"
 
 [tools."aqua:jqlang/jq"."platforms.linux-x64-musl"]
-checksum = "sha256:2f312b9587b1c1eddf3a53f9a0b7d276b9b7b94576c85bda22808ca950569716"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-linux-amd64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890211"
+checksum = "sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"
 
 [tools."aqua:jqlang/jq"."platforms.macos-arm64"]
-checksum = "sha256:b8d313fd4f3bd8a0b338b9ddd1c006fccf9312dc609a20d2d6e4bad964aa99f9"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-macos-arm64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890230"
+checksum = "sha256:2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-arm64"
 
 [tools."aqua:jqlang/jq"."platforms.macos-x64"]
-checksum = "sha256:4b4568fb5c6cbb8f1a8f640ff601c6d2bbecf9fa8f2cf796c7482e7054a01c41"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-macos-amd64"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890229"
+checksum = "sha256:e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-amd64"
 
 [tools."aqua:jqlang/jq"."platforms.windows-x64"]
-checksum = "sha256:2e9cc54d0a5d098e2007decec1dbb3c555ca2f5aabded7aec907fe0ffe401aab"
-url = "https://github.com/jqlang/jq/releases/download/jq-1.7/jq-windows-amd64.exe"
-url_api = "https://api.github.com/repos/jqlang/jq/releases/assets/124890231"
+checksum = "sha256:a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627"
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe"
 
 [[tools."aqua:koalaman/shellcheck"]]
 version = "0.11.0"
@@ -926,43 +919,32 @@ version = "5.0.3"
 backend = "pipx:ntia-conformance-checker"
 
 [[tools.pkl]]
-version = "0.32.1"
+version = "0.33.1"
 backend = "aqua:apple/pkl"
 
 [tools.pkl."platforms.linux-arm64"]
-checksum = "sha256:a76d2dd47da435a8f911b0347373f47c7e59ea54fb75ff846d20b8df10dba058"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-linux-aarch64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426568"
+checksum = "sha256:4a752096dab13d7432e1f0a4f1219833df95e1e36ce0b8d424b0edb2cd5436f9"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-aarch64"
 
 [tools.pkl."platforms.linux-arm64-musl"]
-checksum = "sha256:a76d2dd47da435a8f911b0347373f47c7e59ea54fb75ff846d20b8df10dba058"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-linux-aarch64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426568"
+checksum = "sha256:4a752096dab13d7432e1f0a4f1219833df95e1e36ce0b8d424b0edb2cd5436f9"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-aarch64"
 
 [tools.pkl."platforms.linux-x64"]
-checksum = "sha256:3180b62da95c0cad1d904e9bb6c5f4a8f9032413c21e53194bb91ff1ee5f3211"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-linux-amd64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426567"
+checksum = "sha256:acbca9bb4f31139d09e295d03c9fb25f77edf5a74af4e772b56b32dc6dc17c44"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64"
 
 [tools.pkl."platforms.linux-x64-musl"]
-checksum = "sha256:3180b62da95c0cad1d904e9bb6c5f4a8f9032413c21e53194bb91ff1ee5f3211"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-linux-amd64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426567"
+checksum = "sha256:acbca9bb4f31139d09e295d03c9fb25f77edf5a74af4e772b56b32dc6dc17c44"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-linux-amd64"
 
 [tools.pkl."platforms.macos-arm64"]
-checksum = "sha256:563eb51c9a20b16a3625464ed745c675ed9750381f2126722696a0d7cac1d9d3"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-macos-aarch64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426570"
-
-[tools.pkl."platforms.macos-x64"]
-checksum = "sha256:5b74b903234047960144f66f2cebdd12d267d9b98e8155ed91d2ae5ed27e2d1f"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-macos-amd64"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426599"
+checksum = "sha256:6f93ddf6524a5771bd4b6ebde11010c6dfee8e3a8906ffebaa8f52f8a0ba16b7"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-macos-aarch64"
 
 [tools.pkl."platforms.windows-x64"]
-checksum = "sha256:8550a00fcf027335e42c5e2cd553b88e98845408cb1880b3e3d1860caf46d22a"
-url = "https://github.com/apple/pkl/releases/download/0.32.1/pkl-windows-amd64.exe"
-url_api = "https://api.github.com/repos/apple/pkl/releases/assets/487426668"
+checksum = "sha256:b1da686befc4ce4d92fe81bd2892e7457a505328313380010c4791c7f68d7432"
+url = "https://github.com/apple/pkl/releases/download/0.33.1/pkl-windows-amd64.exe"
 
 [[tools.rust]]
 version = "1.100.1"
