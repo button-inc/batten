@@ -146,6 +146,7 @@ rmp-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+object.workspace = true
 proc-macro2.workspace = true
 syn.workspace = true
 tar.workspace = true
@@ -229,6 +230,8 @@ regex-automata = { version = "0.4", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# `artefact_digest`'s ELF fixtures are written at test time, never committed (CLOUD-2784).
+object = { workspace = true, features = ["write_core", "elf"] }
 # `exec`'s drain cases construct a pump's state instead of racing one
 # (CLOUD-2059); `seam` exposes that constructor to test builds only.
 batten-stream = { path = "../batten-stream", version = "=0.0.223", features = ["seam"] }

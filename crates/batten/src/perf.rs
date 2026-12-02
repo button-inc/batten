@@ -440,7 +440,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
         }
     }
 
-    measure(repo, options, &base_sha).map(Outcome::Measured)
+    measure(repo, options, &base_sha)
 }
 
 /// The base to build the comparison arm from, or a could-not-look naming the
@@ -641,6 +641,34 @@ fn take_arm(shared: &Path, dest: &Path, what: &str) -> Result<()> {
 /// Measured on a doc-comment-only change, which this guard refused at `verify`.
 fn arms_suspect(null: bool, head_could_inherit: bool, identical: bool) -> bool {
     !null && head_could_inherit && identical
+}
+
+/// Whether two release arms' loaded-section digests are equal, so no change
+/// reaches the binary (CLOUD-2784).
+fn identical_arms(base_digest: &str, head_digest: &str) -> bool {
+    base_digest == head_digest
+}
+
+/// What `pair` does with its arms once built (CLOUD-2784 Q2).
+#[derive(Debug, PartialEq, Eq)]
+enum Decision {
+    /// The guard calls the build suspect: the bail stands.
+    Bail,
+    /// The loaded sections are identical: nothing to measure.
+    Skip,
+    /// Measure both arms.
+    Measure,
+}
+
+/// The guard first, then the null run, then the identical-arms skip.
+fn skip_decision(null: bool, suspect: bool, identical_arms: bool) -> Decision {
+    if suspect {
+        Decision::Bail
+    } else if null || !identical_arms {
+        Decision::Measure
+    } else {
+        Decision::Skip
+    }
 }
 
 /// Whether the head arm could hold the base arm's `batten` units: the base was
@@ -1281,7 +1309,7 @@ fn wired_command(tree: &Path, bin: &Path) -> Result<Vec<String>> {
 }
 
 /// Take the measurement.
-fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Vec<Record>> {
+fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // THE INSTRUMENT IS REQUIRED HERE, NOT AT THE TOP, and the ordering is the
     // predicate's own logic rather than tidiness: a lap that is going to SKIP
     // needs no benchmark runner, so demanding one before the skip is decided
@@ -1385,21 +1413,39 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Vec<Record>>
     let head_sources = clean
         .then(|| binary_source_key(repo, "HEAD").ok())
         .flatten();
-    if arms_suspect(
+    let suspect = arms_suspect(
         options.null,
         head_could_inherit(base_built_now, head_cleaned),
         same_bytes(&base_bin, &head_bin)
             && sources_differ(base_sources.as_deref(), head_sources.as_deref()),
-    ) {
-        bail!(
+    );
+    // A null run never skips: its base arm gets head's bytes only from the copy
+    // below, so the digests are not asked (CLOUD-2784).
+    let identical = !options.null
+        && !suspect
+        && match (
+            crate::step::artefact_digest(&base_bin),
+            crate::step::artefact_digest(&head_bin),
+        ) {
+            (Ok(base), Ok(head)) => identical_arms(&base, &head),
+            _ => false,
+        };
+    match skip_decision(options.null, suspect, identical) {
+        Decision::Bail => bail!(
             "perf-pair: the head arm is byte-identical to the base arm, so a build handed back the wrong binary. No measurement."
-        );
+        ),
+        Decision::Skip => {
+            return Ok(Outcome::Skipped(
+                "perf-pair: the head arm's loaded sections are byte-identical to the base arm's, so no change reaches the binary. Nothing measured.".to_owned(),
+            ));
+        }
+        Decision::Measure => {}
     }
     if options.null {
         std::fs::copy(&head_bin, &base_bin).context("perf-pair: could not copy the null arm")?;
     }
 
-    arms(repo, &out, &base_bin, &head_bin, &base_tree)
+    arms(repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
 }
 
 /// Every arm, measured in the pinned fixture.
@@ -3908,6 +3954,21 @@ pub fn latency_verdict(median: u64, budget: u64, slack: u64, loose_factor: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_arms_is_true_only_for_equal_digests() {
+        assert!(identical_arms("ab", "ab"));
+        assert!(!identical_arms("ab", "ac"));
+    }
+
+    #[test]
+    fn the_guard_is_asked_before_the_identical_arms_skip() {
+        assert_eq!(skip_decision(false, true, true), Decision::Bail);
+        assert_eq!(skip_decision(true, true, true), Decision::Bail);
+        assert_eq!(skip_decision(true, false, true), Decision::Measure);
+        assert_eq!(skip_decision(false, false, true), Decision::Skip);
+        assert_eq!(skip_decision(false, false, false), Decision::Measure);
+    }
     #[cfg(test)]
     /// The sweep refuses a checkout with no release build, and gets past that
     /// check for one that has it, whatever the host's instrument then says.
