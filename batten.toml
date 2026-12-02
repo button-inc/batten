@@ -21288,3 +21288,150 @@ id = "cargo-fmt"
 run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
 inputs = ["*.rs"]
 tools = [["rustfmt", "--version"]]
+
+# THE TASKS HK RAN, AS ROWS (CLOUD-2974): each `run` is the task's body.
+[[step]]
+id = "hk-version"
+run = ["batten", "check", "--rule", "tool pin other"]
+inputs = ["hk.pkl", "mise.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "no-docs-tree"
+run = ["batten", "check", "--rule", "prose place refused"]
+inputs = ["."]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "no-armed-ripcord"
+run = ["batten", "check", "--rule", "path ship refused"]
+inputs = ["."]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "mutant-census"
+run = ["batten", "mutate", "census"]
+inputs = ["mise-tasks", "policy", "mise.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "rules-drift"
+run = ["batten", "check", "--rule", "rule watch other"]
+inputs = [".claude/rules", ".serena/memories", ".claude/settings.json", "mise-tasks"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "hooks-wiring-check"
+run = ["sh", "-c", "batten doctor hooks && batten check --rule 'hook wire missing'"]
+inputs = ["crates/batten/src/hook.rs", "crates/batten/src/doctor.rs", "crates/batten/src/surface.rs", ".claude/settings.json", "batten.toml", "policy/harness-wiring.rego"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "token-bench-check"
+run = ["batten", "bench", "tokens", "--check"]
+inputs = ["bench/tokens", "mise-tasks/token-bench.sh", "mise-tasks/token-bench-check.sh", "crates/batten/src/output.rs", "crates/batten/src/findings.rs", "crates/batten/src/outputs.rs", "crates/batten/src/exec.rs"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "install-check"
+run = ["batten", "release", "install"]
+inputs = ["install.sh", "crates/batten/src/dist.rs", "crates/batten/Cargo.toml", "Cargo.toml", ".github/workflows/release-artifacts.yml", ".github/workflows/dist.yml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "release-tracking-check"
+run = ["batten", "check", "--rule", "release wire other"]
+inputs = [".github/workflows/release-plz.yml", ".github/workflows/linear-release-backfill.yml", "policy/release-tracking.rego"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "lock-complete"
+run = ["batten", "check", "--rule", "lock cover partial"]
+inputs = ["mise.lock", "mise.toml", ".github/workflows"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "macos-link-check"
+run = ["sh", "-c", "batten record derive macos-link --input framework=sdk-framework-crate --input vendored=vendored-links-crate --input resolve=aarch64-apple-darwin && batten check --rule 'workspace carry unsafe'"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "ntia-check"
+run = ["sh", "-c", "batten sbom --conformance && batten check --rule 'manifest cover other' && batten receipt record sbom-ntia"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "mise.toml", "batten.toml", "crates/batten/src/sbom.rs", "policy/ntia.rego"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "memories-check"
+run = ["batten", "check", "--rule", "memory point missing"]
+inputs = ["*.md"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "policy-budget"
+run = ["batten", "policy", "budget"]
+inputs = ["AGENTS.md", ".serena/project.yml", "batten.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "lint:deno"
+run = ["batten", "exec", "--tee", "--tracked", "*.json", "--tracked", "*.jsonc", "--tracked", "*.yaml", "--tracked", "*.yml", "--except", ".github/workflows/*", "--except", "schema/*.json", "--except", "contracts/*.json", "--except", "crates/batten/tests/fixtures/*", "--except", "fuzz/corpus/*", "--except", "tests/fixtures/*", "--", "deno", "fmt", "--check", "--prose-wrap=preserve"]
+inputs = ["*.json", "*.jsonc", "*.yaml", "*.yml"]
+tools = [["deno", "--version"], ["batten", "step", "config"]]
+
+[[step]]
+id = "lint:rego"
+run = ["env", "MISE_LOCKED_SCOPES=project", "sh", "-c", "batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l && batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l --fail && mise exec -- opa check -s schema/ policy/ crates/batten/src/policy/presets/shell-hygiene/ crates/batten/src/policy/library/"]
+inputs = ["*.rego", "schema"]
+tools = [["opa", "version"], ["batten", "step", "config"]]
+
+[[step]]
+id = "engine-pin:check"
+run = ["batten", "engine", "pin", "--check"]
+inputs = ["crates", "Cargo.toml", "Cargo.lock", "batten.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "engine-pin-check"
+run = ["batten", "engine", "gate", "--lane", ".github/workflows/auto-bot-land.yml", "--lane", ".github/workflows/auto-release-land.yml", "--lane", ".github/workflows/fast-forward.yml"]
+inputs = [".github/workflows", "batten.toml", "mise.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "prose-only-check"
+run = ["batten", "check", "--rule", "diff ship early"]
+inputs = ["."]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "test-cover-never"
+run = ["batten", "check", "--rule", "test cover never"]
+inputs = ["."]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "config-lint"
+run = ["batten", "config", "lint"]
+inputs = ["batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "config-lint:base"
+run = ["batten", "config", "lint", "--config-from", "${CONFIG_LINT_BASE}"]
+inputs = ["batten.toml", ".batten/asked.jsonl"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "config-validator"
+run = ["batten", "record", "validate", "config-validator"]
+inputs = ["*.pkl", "batten.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "enforce-live"
+run = ["batten", "enforce", "--half", "live", "--keyed-base", "origin/main"]
+
+[[step]]
+id = "signing-posture-record"
+run = ["batten", "record", "derive", "signing-posture"]
