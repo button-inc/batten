@@ -1787,8 +1787,8 @@ pub fn run_step(
     }
     // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
     // hazard's own code, an unread trace leaves the step's verdict standing.
-    let (stop, observed) = lint_traces(step, &trace_files, passed, err);
-    match stop {
+    let (gravest, observed) = lint_traces(step, &trace_files, passed, err);
+    match gravest {
         LintStop::Fail => return Ok(ExitCode::Violation),
         LintStop::Unrecorded => return ran,
         LintStop::Go => {}
@@ -2194,12 +2194,12 @@ type MissPlan<'run> = (
 fn with_progress<T>(step: &str, root: Option<&Path>, run: impl FnOnce() -> T) -> T {
     #[cfg(target_os = "linux")]
     if let Some(root) = root
-        && let Ok(stop) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
+        && let Ok(ended) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
     {
         return std::thread::scope(|scope| {
-            scope.spawn(|| watch_progress(step, root, &stop));
+            scope.spawn(|| watch_progress(step, root, &ended));
             let ran = run();
-            let _ = rustix::io::write(&stop, &1_u64.to_ne_bytes());
+            let _ = rustix::io::write(&ended, &1_u64.to_ne_bytes());
             ran
         });
     }
@@ -2649,7 +2649,7 @@ fn lint_traces(
     for file in trace_files {
         let _ = std::fs::remove_file(file);
     }
-    let stop = if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
+    let gravest = if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
         LintStop::Fail
     } else if stops
         .iter()
@@ -2659,7 +2659,7 @@ fn lint_traces(
     } else {
         LintStop::Go
     };
-    (stop, observed)
+    (gravest, observed)
 }
 
 /// What a traced pass's lint ends the step with, saying why on `err`.
@@ -3490,12 +3490,12 @@ fn lint_all(
     let mut observed = (passed && !files.is_empty()).then(Vec::new);
     for file in files.iter().filter(|_| passed) {
         let (linted, accessed) = lint_trace(step, file);
-        let stop = lint_stop(step, linted, err);
-        match (&mut observed, accessed, &stop) {
+        let linted_stop = lint_stop(step, linted, err);
+        match (&mut observed, accessed, &linted_stop) {
             (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
             _ => observed = None,
         }
-        stops.push(stop);
+        stops.push(linted_stop);
     }
     (stops, observed)
 }
