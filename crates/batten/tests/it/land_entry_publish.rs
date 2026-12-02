@@ -231,3 +231,31 @@ fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
     assert_eq!(counts.gets.get(), 4, "exactly four advertisement GETs");
     assert_eq!(counts.posts.get(), 0, "no POST: admit refused every one");
 }
+
+/// **A HEAD BEHIND THE REMOTE IS REFUSED AND THE REMOTE IS UNCHANGED**
+/// (CLOUD-1353): this clone pushed C1, so its record reads `push landed C1`,
+/// and its head is then frozen back at C0. The record arm admitted the remote
+/// as this clone's own, and the push rewound the shared branch to C0.
+///
+/// Fails by: `behind-head-rewinds-remote`, which leaves the remote at C0.
+#[test]
+fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
+    let (bare, work) = fixture("land-entry-publish-behind");
+    let counts = stand_up(bare.clone(), |_| {});
+    let landed = land::push(&work, REMOTE, BRANCH).unwrap();
+    let land::Pushed::Landed(c1) = landed else {
+        panic!("the first push answered {landed:?}");
+    };
+    git_in(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    let published = land::publish_at_entry(&work, REMOTE, BRANCH).unwrap();
+
+    assert!(
+        !matches!(published, EntryPublish::Pushed(_)),
+        "a head behind the remote was pushed: {published:?}"
+    );
+    let remote_head =
+        String::from_utf8(git_with(&bare, &["rev-parse", "refs/heads/feat"], b"")).unwrap();
+    assert_eq!(remote_head.trim(), c1, "the remote still reads C1");
+    assert_eq!(counts.posts.get(), 1, "only the first push wrote");
+}
