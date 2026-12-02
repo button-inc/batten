@@ -1385,6 +1385,46 @@ fn trees_from_a_linked_worktree_name_each_directory_once() {
     );
 }
 
+/// A RUNNING LAP'S OWN TARGET IS COLLECTED, AND RANKED FIRST (CLOUD-3018): the
+/// lap builds outside every checkout, and the first tree is the one whose live
+/// `debug` a pass keeps, so the checkout's is the one that goes.
+///
+/// Fails by: the lap's target missing from the trees, so the build filling the
+/// disk is the one thing no pass can see.
+#[test]
+fn a_running_lap_s_own_target_is_collected_first() {
+    let _ = common::scratch_state_root();
+    let dir = common::scratch("trees-lap-target");
+    common::init_repo(&dir);
+    std::fs::write(dir.join("f.txt"), "f\n").expect("write");
+    common::git_in(&dir, &["add", "f.txt"]);
+    common::git_in(&dir, &["commit", "-q", "-m", "base"]);
+    std::fs::create_dir_all(dir.join("target/debug")).expect("checkout target");
+    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let lap = batten::lap_tree::lap_target(&dir);
+    std::fs::create_dir_all(lap.join("debug")).expect("lap target");
+    let canonical = |path: &std::path::Path| std::fs::canonicalize(path).expect("exists");
+    for from in [dir.clone(), abandon.tree().dir.clone()] {
+        let trees = batten::collect::trees(&from, &rules("target"));
+        assert_eq!(
+            trees.first().map(|tree| canonical(tree)),
+            Some(canonical(&lap)),
+            "the running lap's target is ranked first from {}: {trees:?}",
+            from.display()
+        );
+        assert!(
+            trees
+                .iter()
+                .any(|tree| canonical(tree) == canonical(&dir.join("target"))),
+            "the checkout's target is still collected: {trees:?}"
+        );
+    }
+}
+
 /// A WATCHED STEP IN A LINKED WORKTREE EXITS (CLOUD-2789). Shard 6 printed a
 /// step's result and hung until it was killed: the watcher's pass locked the
 /// worktree's tree under one name and blocked on its second.

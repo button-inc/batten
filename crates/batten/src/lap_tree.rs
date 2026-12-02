@@ -263,6 +263,29 @@ pub fn lap_target(owner: &Path) -> PathBuf {
     )
 }
 
+/// The checkout that owns `repo`: the marker's owner for a lap tree, `repo`
+/// itself for anything else (CLOUD-3018).
+#[must_use]
+pub fn owner_of(repo: &Path) -> PathBuf {
+    crate::git::git_dir(repo)
+        .ok()
+        .and_then(|own| crate::git::marker_in(&own))
+        .map_or_else(|| repo.to_path_buf(), |marker| marker.owner)
+}
+
+/// The cargo target a running lap is building into, from the checkout `repo`
+/// or from the lap tree itself (CLOUD-3018): [`lap_target`] of the checkout
+/// that owns the lap, while that lap's worktree reads [`RUNNING`]; `None`
+/// otherwise.
+#[must_use]
+pub fn live_target(repo: &Path) -> Option<PathBuf> {
+    let owner = owner_of(repo);
+    of(&owner)
+        .ok()
+        .filter(|tree| tree.marker().is_some_and(|marker| marker.state == RUNNING))
+        .map(|_| lap_target(&owner))
+}
+
 /// The variable mise reads trusted config paths from, besides its own store.
 pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
 
