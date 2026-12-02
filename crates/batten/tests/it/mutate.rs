@@ -672,7 +672,6 @@ fn a_modules_own_test_is_run_in_process() {
 /// fixture pins this build's version and the binary runs from
 /// `<fixture>/target/debug/batten`. Fails by: `case` resolving the staged copy's
 /// config, so the pin refuses and the row is could-not-look.
-#[cfg(unix)]
 #[test]
 fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
     let root = toy("own-case-pin");
@@ -708,7 +707,10 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
     write(&root, ".gitignore", "target/\n");
     track(&root);
     common::git_in(&root, &["commit", "-q", "-m", "fixture"]);
-    let binary = root.join("target/debug/batten");
+    let binary = root.join(format!(
+        "target/debug/batten{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     fs::create_dir_all(binary.parent().expect("a parent")).expect("the binary's directory");
     fs::copy(env!("CARGO_BIN_EXE_batten"), &binary).expect("copy the binary into the checkout");
     let in_tree = |args: &[&str]| {
