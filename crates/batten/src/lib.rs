@@ -870,6 +870,12 @@ pub fn run(
                         return Ok(ExitCode::Usage);
                     }
                 };
+                let command = match crate::step::resolve_command(&step, &command)? {
+                    crate::step::Resolved::Run(command) => command,
+                    crate::step::Resolved::NoFiles => {
+                        return Ok(crate::step::answer_no_files(&step, err));
+                    }
+                };
                 let ran = run_step_watched(&step, (&args, shards), &command, err);
                 // AT THE LATEST WHEN THE STEP ENDS (CLOUD-1544): what the step
                 // recorded leaves this container now, not when the lap does.

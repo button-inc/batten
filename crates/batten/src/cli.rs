@@ -710,7 +710,8 @@ pub enum StepCommand {
         /// How many partitions a journaled nextest miss runs in (CLOUD-2843),
         /// as written; the verb parses it, so a bad value is its usage error.
         shards: Option<String>,
-        /// The command, verbatim. Never empty — the surface requires it.
+        /// What follows `--`, verbatim: the command for a row with no `run`,
+        /// the paths for a `${FILES}` row, or empty to run the row's `run`.
         command: Vec<String>,
     },
     /// Say whether every required CI check passed locally at `HEAD` or is
@@ -3768,9 +3769,9 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
             args: step_args(matches),
             shards: matches.get_one::<String>("shards").cloned(),
             command: matches
-                .get_many::<String>("command")?
-                .cloned()
-                .collect::<Vec<_>>(),
+                .get_many::<String>("command")
+                .map(|values| values.cloned().collect())
+                .unwrap_or_default(),
         }),
         ("cover", _) => Some(StepCommand::Cover),
         ("env", matches) => Some(StepCommand::Env {

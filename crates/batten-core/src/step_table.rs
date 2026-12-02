@@ -41,13 +41,19 @@ pub struct Step {
     /// over the set: a diverged or untracked path under a spec is no key at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<String>>,
+    /// Pathspecs (no `:` magic) taken back out of `inputs` (CLOUD-2974): an
+    /// index entry matching one is neither key material nor a `${FILES}` path.
+    /// Applied after the index query, because `inputs` carry no exclude magic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
     /// Programs, as argv, whose stdout is key material: a tool's version, or
     /// the declaration of the step's own command. Each must exit 0 and print
     /// something, or there is no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Vec<String>>>,
-    /// The argv `batten step graph run` starts this row with. Never key
-    /// material: the command a receipt covers is the one after `step run --`.
+    /// The row's own command (CLOUD-2974): what `batten step run <id>` and
+    /// `batten step graph run` start, after `${NAME}` and `${FILES}` expansion.
+    /// On a keyed row it is key material, as the argv it expands to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Vec<String>>,
     /// The graph this row is a node of, as `step graph run <group>` names it.
@@ -178,6 +184,23 @@ fn validate_row(row: &Step) -> Result<()> {
                     "a `tools` entry is an empty argv, which runs nothing",
                 ));
             }
+        }
+    }
+    if let Some(exclude) = &row.exclude {
+        if row.inputs.is_none() {
+            return Err(refuse(
+                row,
+                "declares `exclude` with no `inputs` to take it from",
+            ));
+        }
+        if let Some(spec) = exclude
+            .iter()
+            .find(|spec| !crate::git::pathspec_is_supported(spec))
+        {
+            return Err(refuse(
+                row,
+                &format!("`exclude` entry `{spec}` is not a pathspec this build reads"),
+            ));
         }
     }
     if row.run.as_ref().is_some_and(Vec::is_empty) {

@@ -3159,10 +3159,13 @@ pub(crate) const STEP_CONFIG_PARTS: FlagDecl = FlagDecl {
 };
 
 /// The step's own command on `step run`, after the mandatory `--`.
-pub(crate) const STEP_COMMAND: FlagDecl = FlagDecl::trailing(
-    "command",
-    "The step's command, after `--`: run only on a miss, recorded only when it exits 0",
-);
+pub(crate) const STEP_COMMAND: FlagDecl = FlagDecl {
+    required: false,
+    ..FlagDecl::trailing(
+        "command",
+        "After `--`: the step's command where its row declares no `run`, or the paths a `${FILES}` row runs over; empty runs the row's own `run`",
+    )
+};
 
 /// `--names` on `sbom`: answer the asset names without scanning anything.
 pub(crate) const SBOM_NAMES: FlagDecl = FlagDecl::switch(
