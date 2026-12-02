@@ -1637,31 +1637,6 @@ fn a_plan_mode_substitute_on_a_repo_path_is_routed_not_plan_refused() {
 // OVER THE DESCRIPTION LAST READ (CLOUD-2965).
 // ---------------------------------------------------------------------------
 
-/// The `groom` mint, bound to the description digest, and the row enabling
-/// `claude-code-dispatch-ready`, as they will be committed once the pin
-/// carries `{field:…}`: the pinned engine refuses a piece it predates.
-const DISPATCH_READY_ROWS: &str = r#"
-[[mint]]
-name = "groom"
-tool = "Skill"
-selects_at = "skill"
-selects = "groom"
-key = "named"
-key_from_input = "args"
-key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
-requires = []
-mode = "replace"
-body = "{now} {field:issue-read:4}"
-
-[[rule]]
-id = "dispatch row unready"
-no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs"
-kind = "policy"
-scope = "mediated_call"
-preset = "claude-code-dispatch-ready"
-severity = "deny"
-"#;
-
 /// Groomed, in the canonical notation: the compiled authority reads it `ready`.
 const READY_DESCRIPTION: &str =
     "**Refinement — Ready**\n\n* **Authority boundary (§1).** The crate owns it.";
@@ -1669,22 +1644,14 @@ const READY_DESCRIPTION: &str =
 /// The same block with no clause: read `unready`.
 const UNREADY_DESCRIPTION: &str = "**Refinement — Ready**\n\nSomething will go here.";
 
-/// A committed fixture of its own, the rows above appended: each case writes
+/// A committed fixture of its own: the committed rows enable
+/// `claude-code-dispatch-ready` and declare the `groom` mint. Each case writes
 /// its own receipts, so none shares a store.
 fn dispatch_ready_root(name: &str) -> PathBuf {
-    let dir = common::committed_fixture_with_substitution(&format!(
+    common::committed_fixture_with_substitution(&format!(
         "dispatch-ready-{name}-{}",
         std::process::id()
-    ));
-    let config = dir.join("batten.toml");
-    let mut text = std::fs::read_to_string(&config).expect("read the fixture config");
-    text.push_str(DISPATCH_READY_ROWS);
-    std::fs::write(&config, text).expect("write the fixture config");
-    common::git_in(
-        &dir,
-        &["commit", "-qam", "enable the dispatch-ready preset"],
-    );
-    dir
+    ))
 }
 
 /// A `get_issue` of `key` returning `description` and `status`, as the host
