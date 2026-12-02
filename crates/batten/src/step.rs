@@ -1868,6 +1868,36 @@ pub fn run_step(
 
 /// The exit of a run answered from a receipt, a hit or a red, after indexing it
 /// at the commit it began at; `None` for an answer that must run the step.
+/// A hit or a recorded red, answered before anything is armed (CLOUD-2974).
+///
+/// A HIT MINTS NOTHING, SO IT ARMS NO WATCHER AND PUBLISHES NOTHING: the disk
+/// watcher and the receipt carry cost 5.4 s around a 93 ms answer, and a hook
+/// step is held to 100 ms. `None` where the step must run, or where its key
+/// needs the suite archived first (a nextest command keys on the binaries it
+/// executes), so that path keeps [`run_step`]'s order.
+///
+/// # Errors
+///
+/// What [`answered`] returns for a red.
+pub fn answer_before_running(
+    step: &str,
+    args: &[String],
+    command: &[String],
+    shards: Option<u32>,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    if archive_argv(command, Path::new("")).is_some() {
+        return None;
+    }
+    let start = at_commit(Path::new("."), shards);
+    let answer = check(step, args, Some(command), (None, start.as_ref()));
+    if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
+        return None;
+    }
+    let _ = writeln!(err, "{}", answer.line(step));
+    answered((step, args), command, start.as_ref(), &answer, err)
+}
+
 fn answered(
     (step, args): (&str, &[String]),
     command: &[String],

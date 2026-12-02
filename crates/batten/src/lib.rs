@@ -896,6 +896,13 @@ pub fn run(
                         return Ok(crate::step::answer_no_files(&step, err));
                     }
                 };
+                // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
+                // it minted nothing, so there is nothing to watch or publish.
+                if let Some(answered) =
+                    crate::step::answer_before_running(&step, &args, &command, shards, err)
+                {
+                    return answered;
+                }
                 let ran = run_step_watched(&step, (&args, shards), &command, err);
                 // AT THE LATEST WHEN THE STEP ENDS (CLOUD-1544): what the step
                 // recorded leaves this container now, not when the lap does.
