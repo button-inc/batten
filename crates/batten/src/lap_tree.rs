@@ -205,6 +205,24 @@ pub fn is_lap_tree(root: &Path) -> bool {
         .is_some()
 }
 
+/// Whether a live lap holds the checkout `root` itself (CLOUD-2971), given that
+/// `root`'s store has a live `land` lock.
+///
+/// THE LAP HOLDS THE TREE ITS STAGES READ, AND NOTHING ELSE. Since the lap
+/// moved into its own worktree, the lock in the shared store says a lap is live
+/// but not where: a lap whose worktree reads [`RUNNING`] is reading that tree,
+/// so the owner checkout is free to write and the lap tree is not. A lap with
+/// no running worktree is the in-place lap, which reads `root`.
+#[must_use]
+pub fn holds(root: &Path) -> bool {
+    if is_lap_tree(root) {
+        return true;
+    }
+    !of(root).is_ok_and(|tree| {
+        tree.dir.is_dir() && tree.marker().is_some_and(|marker| marker.state == RUNNING)
+    })
+}
+
 /// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap
 /// worktree, `CARGO_TARGET_DIR` at [`lap_target`], so a removal
 /// never deletes the build and the fixed path keeps cargo's fingerprints, and
