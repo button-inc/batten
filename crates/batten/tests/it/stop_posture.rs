@@ -1860,3 +1860,456 @@ fn a_stop_lists_no_filed_rows_for_a_by_number_answer() {
         "the checklist finding is not emitted: {stdout}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// CLOUD-3003: the filed-row rung. One isolated reviewer labels each row the
+// claim filed; `punt` keeps the session building, `independent` goes to the
+// parent. The rung is on iff `[filed_rows] review_brief` is set.
+// ---------------------------------------------------------------------------
+
+const U1: &str = "2099-01-01T00:00:00Z";
+const U2: &str = "2099-01-02T00:00:00Z";
+
+/// A claimed repository declaring the filed rows, with the rung switched on
+/// when `brief` is set. `board` is the claim's `board-writes` record.
+fn filed_fixture(name: &str, brief: bool, board: &[String]) -> PathBuf {
+    let dir = scratch(name);
+    common::init_repo(&dir);
+    let switch = if brief {
+        "\n[filed_rows]\nreview_brief = \"brief.md\"\n"
+    } else {
+        ""
+    };
+    fs::write(
+        dir.join("batten.toml"),
+        format!("{CONFIG}{FILED_ROWS}{switch}"),
+    )
+    .expect("write config");
+    fs::create_dir_all(dir.join("policy")).expect("policy dir");
+    install_modules(&dir);
+    fs::copy(
+        common::at_root("policy/filed-here.rego"),
+        dir.join("policy/filed-here.rego"),
+    )
+    .expect("install the filed-here module");
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
+    common::pin_origin_main(&dir);
+    let receipts = dir.join(".git/batten-receipts");
+    fs::create_dir_all(&receipts).expect("receipts dir");
+    fs::write(receipts.join("claim.main"), "CLOUD-3003\n").expect("write claim");
+    write_claimed(&dir, "board-writes", board);
+    dir
+}
+
+fn claimed_path(dir: &Path, family: &str) -> PathBuf {
+    let git_dir = dir.join(".git");
+    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), "main")
+        .expect("the fixture is claimed");
+    batten::recorder::record_path(&git_dir, family, "main", Some(&claim))
+}
+
+fn write_claimed(dir: &Path, family: &str, lines: &[String]) {
+    let path = claimed_path(dir, family);
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    fs::write(path, format!("{}\n", lines.join("\n"))).expect("write record");
+}
+
+fn append_claimed(dir: &Path, family: &str, line: &str) {
+    let path = claimed_path(dir, family);
+    let mut body = fs::read_to_string(&path).unwrap_or_default();
+    body.push_str(line);
+    body.push('\n');
+    fs::write(path, body).expect("append record");
+}
+
+fn claimed_lines(dir: &Path, family: &str) -> Vec<String> {
+    fs::read_to_string(claimed_path(dir, family))
+        .unwrap_or_default()
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// A board line for `key` at `updated`, with an obligations column naming
+/// `src/x.rs` when `obliged`.
+fn board_line(key: &str, updated: &str, obliged: bool) -> String {
+    let obligations = if obliged { "1:src/x.rs:build" } else { "0" };
+    format!("issue {key} {updated} ready 0 - 0 {obligations}")
+}
+
+/// The tokens of the `ask` lines, in order.
+fn ask_tokens(dir: &Path) -> Vec<String> {
+    claimed_lines(dir, "filed-row-asked")
+        .into_iter()
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split(' ').collect();
+            (columns.first() == Some(&"ask")).then(|| columns[1].to_owned())
+        })
+        .collect()
+}
+
+/// A Stop on `harness`, and everything it said on either stream.
+fn filed_stop(dir: &Path, harness: &str, active: bool) -> (Option<i32>, String) {
+    let home = dir.join("hook-home");
+    fs::create_dir_all(&home).expect("home dir");
+    let mut command = batten();
+    common::state_home(&mut command, &home);
+    command
+        .current_dir(dir)
+        .args(["adjudicate", "--harness", harness])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn batten hook");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(stop_payload("Done.", active).as_bytes())
+        .expect("write payload");
+    let output = child.streamed_wait().expect("run batten hook");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), said)
+}
+
+fn claude_stop(dir: &Path, active: bool) -> (Option<i32>, String) {
+    filed_stop(dir, "claude-code", active)
+}
+
+#[test]
+fn with_no_brief_configured_the_rung_says_nothing() {
+    let dir = filed_fixture("filed-rung-off", false, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = claude_stop(&dir, false);
+    assert!(!said.contains("issue list unclear"), "{said}");
+    assert!(claimed_lines(&dir, "filed-row-asked").is_empty());
+}
+
+#[test]
+fn unasked_filed_rows_are_requested_once_under_one_token() {
+    let dir = filed_fixture(
+        "filed-rung-request",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+        ],
+    );
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("issue list unclear") && said.contains("review "),
+        "{said}"
+    );
+    let tokens = ask_tokens(&dir);
+    assert_eq!(tokens.len(), 2, "one ask per row");
+    assert_eq!(tokens[0], tokens[1], "one token for both");
+    claude_stop(&dir, false);
+    assert_eq!(
+        ask_tokens(&dir).len(),
+        2,
+        "the same row at the same updated is never asked twice"
+    );
+}
+
+#[test]
+fn the_request_states_this_hosts_delivery() {
+    let native = filed_fixture(
+        "filed-rung-native",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    let (_, said) = claude_stop(&native, false);
+    assert!(
+        said.contains("end with the JSON document as your final message"),
+        "{said}"
+    );
+    let shim = filed_fixture("filed-rung-shim", true, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = filed_stop(&shim, "gemini-cli", false);
+    assert!(said.contains("batten review submit"), "{said}");
+}
+
+#[test]
+fn a_continued_stop_speaks_this_rung_and_no_other() {
+    let dir = filed_fixture(
+        "filed-rung-continued",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+    assert!(
+        !said.contains("issue file same"),
+        "no other rung speaks: {said}"
+    );
+}
+
+#[test]
+fn a_continued_stop_with_no_dispatch_reads_every_row_as_punt() {
+    let dir = filed_fixture(
+        "filed-rung-no-dispatch",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+}
+
+#[test]
+fn a_continued_stop_after_the_dispatch_waits_once() {
+    let dir = filed_fixture("filed-rung-wait", true, &[board_line("CLOUD-7", U1, true)]);
+    claude_stop(&dir, false);
+    let token = ask_tokens(&dir).remove(0);
+    append_claimed(&dir, "filed-row-asked", &format!("dispatched {token}"));
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("issue list unclear"), "{said}");
+    let waited: Vec<String> = claimed_lines(&dir, "filed-row-asked")
+        .into_iter()
+        .filter(|line| line.starts_with("waited"))
+        .collect();
+    assert_eq!(waited, vec![format!("waited {token}")]);
+}
+
+#[test]
+fn a_stop_after_the_wait_with_no_verdict_is_a_punt() {
+    let dir = filed_fixture(
+        "filed-rung-waited",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    let token = ask_tokens(&dir).remove(0);
+    append_claimed(&dir, "filed-row-asked", &format!("dispatched {token}"));
+    claude_stop(&dir, true);
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+}
+
+/// A labelled row: asked natively under `t1`, with a counting verdict.
+fn labelled(dir: &Path, key: &str, updated: &str, label: &str) {
+    append_claimed(
+        dir,
+        "filed-row-asked",
+        &format!("ask t1 {key} {updated} native"),
+    );
+    append_claimed(
+        dir,
+        "filed-row-review",
+        &format!("{key} {updated} {label} native"),
+    );
+}
+
+#[test]
+fn a_punt_row_refuses_the_stop_once_naming_its_first_obligation() {
+    let dir = filed_fixture("filed-rung-punt", true, &[board_line("CLOUD-7", U1, true)]);
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "refused once: {said}");
+}
+
+#[test]
+fn a_punt_row_with_no_path_is_named_with_a_dash() {
+    let dir = filed_fixture("filed-rung-dash", true, &[board_line("CLOUD-7", U1, false)]);
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 punt -"), "{said}");
+}
+
+#[test]
+fn one_message_carries_the_refusal_the_request_and_the_pointer() {
+    let dir = filed_fixture(
+        "filed-rung-three-parts",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+            board_line("CLOUD-9", U1, true),
+        ],
+    );
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    labelled(&dir, "CLOUD-9", U1, "independent");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(
+        said.matches("issue list unclear").count(),
+        1,
+        "one message: {said}"
+    );
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(
+        said.contains("review ") && said.contains("CLOUD-8"),
+        "{said}"
+    );
+    assert!(said.contains("CLOUD-9 independent -"), "{said}");
+}
+
+#[test]
+fn an_independent_row_is_named_once_with_its_parent() {
+    let dir = filed_fixture(
+        "filed-rung-independent",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    labelled(&dir, "CLOUD-7", U1, "independent");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 independent -"), "{said}");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(!said.contains("CLOUD-7 independent"), "named once: {said}");
+}
+
+#[test]
+fn independent_rows_alone_do_not_refuse_the_stop() {
+    let dir = filed_fixture(
+        "filed-rung-advice",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    labelled(&dir, "CLOUD-7", U1, "independent");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn an_edited_row_is_requested_again_under_a_new_token() {
+    let dir = filed_fixture(
+        "filed-rung-edited",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    append_claimed(&dir, "board-writes", &board_line("CLOUD-7", U2, true));
+    claude_stop(&dir, false);
+    let tokens = ask_tokens(&dir);
+    assert_eq!(tokens.len(), 2, "asked again at the new updated");
+    assert_ne!(tokens[0], tokens[1], "under a new token");
+}
+
+#[test]
+fn a_host_with_no_delivery_reads_every_row_as_punt() {
+    let dir = filed_fixture("filed-rung-none", true, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = filed_stop(&dir, "exit-code", false);
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(ask_tokens(&dir).is_empty(), "nothing is asked");
+}
+
+#[test]
+fn a_shim_line_is_not_a_verdict_for_a_natively_asked_row() {
+    let dir = filed_fixture(
+        "filed-rung-shim-line",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    append_claimed(
+        &dir,
+        "filed-row-asked",
+        &format!("ask t1 CLOUD-7 {U1} native"),
+    );
+    append_claimed(
+        &dir,
+        "filed-row-review",
+        &format!("CLOUD-7 {U1} independent shim"),
+    );
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(!said.contains("CLOUD-7 independent"), "{said}");
+}
+
+#[test]
+fn a_late_independent_after_a_said_punt_is_still_named() {
+    let dir = filed_fixture("filed-rung-late", true, &[board_line("CLOUD-7", U1, true)]);
+    append_claimed(
+        &dir,
+        "filed-row-asked",
+        &format!("ask t1 CLOUD-7 {U1} native"),
+    );
+    append_claimed(&dir, "filed-row-asked", &format!("said CLOUD-7 {U1} punt"));
+    append_claimed(
+        &dir,
+        "filed-row-review",
+        &format!("CLOUD-7 {U1} independent native"),
+    );
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 independent -"), "{said}");
+}
+
+#[test]
+fn an_unwritable_receipt_refuses_no_stop() {
+    let dir = filed_fixture(
+        "filed-rung-unwritable",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    fs::create_dir_all(claimed_path(&dir, "filed-row-asked")).expect("a directory where it goes");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn off_claude_code_the_message_is_advice() {
+    let dir = filed_fixture("filed-rung-codex", true, &[board_line("CLOUD-7", U1, true)]);
+    let (code, said) = filed_stop(&dir, "codex-cli", false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn a_row_the_pr_body_closes_leaves_the_filed_set_and_its_sibling_is_still_refused() {
+    let dir = filed_fixture(
+        "filed-rung-closes",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+        ],
+    );
+    write_claimed(&dir, "pr-closes", &["closes 1:CLOUD-7".to_owned()]);
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    let asked = claimed_lines(&dir, "filed-row-asked").join("\n");
+    assert!(
+        asked.contains("CLOUD-8") && !asked.contains("CLOUD-7"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_running_land_lets_the_filed_refusal_pass_and_the_next_stop_refuses() {
+    let dir = filed_fixture("filed-rung-land", true, &[board_line("CLOUD-7", U1, true)]);
+    let pid = std::process::id().to_string();
+    let mut acquire = batten();
+    acquire
+        .current_dir(&dir)
+        .args(["singleton", "acquire", "land", &pid])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp());
+    let held = acquire.streamed_output().expect("take the land lock");
+    assert!(held.status.success(), "the land lock is held");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        claimed_lines(&dir, "filed-row-asked").is_empty(),
+        "nothing written"
+    );
+    let mut release = batten();
+    release
+        .current_dir(&dir)
+        .args(["singleton", "release", "land"])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp());
+    release.streamed_output().expect("drop the land lock");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+}
