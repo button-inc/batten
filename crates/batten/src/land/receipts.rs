@@ -318,31 +318,40 @@ fn carried_compat(name: &str, claim: &str) -> bool {
         .is_some_and(|(check, sha)| !check.is_empty() && is_hex(sha, 40))
 }
 
-/// The step-receipt group `batten-check` files under, which never travels: its
-/// key is input files and its verdict depends on remote state (CLOUD-725).
-fn batten_check_group() -> String {
-    crate::tools::digest(b"batten-check")
-}
-
-/// Whether `<group>.<key>` names a carried step receipt.
+/// Whether `<step>.<key>` names a carried step receipt: both halves the
+/// lowercase hex of a non-empty step id and content key (CLOUD-2979), and the
+/// step never `batten-check`, whose receipts are this checkout's own.
 fn carried_step(name: &str) -> bool {
-    name.split_once('.').is_some_and(|(group, key)| {
-        is_hex(group, 32) && is_hex(key, 32) && group != batten_check_group()
-    })
+    step_row(name).is_some_and(|(step, _)| step != b"batten-check")
 }
 
-/// The directories of `dir`, by name; an absent directory is an empty set.
-fn dirs(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found: Vec<_> = entries
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
-    found.sort();
-    found
+/// The step id and content key a carried `<step>.<key>` name spells, each
+/// decoded from lowercase hex; `None` for any other spelling.
+fn step_row(name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (step, key) = name.split_once('.')?;
+    let step = unhex(step)?;
+    let key = unhex(key)?;
+    (!step.is_empty() && !key.is_empty() && !step.contains(&0)).then_some((step, key))
+}
+
+/// `text` decoded from lowercase hex, or `None` for an odd length or any
+/// other character.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !is_hex(text, text.len()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// `bytes` as lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+        out
+    })
 }
 
 /// The name a statement is published under: `<fingerprint>.<subject>.json`,
@@ -384,7 +393,8 @@ pub struct Stores {
     pub receipts: std::path::PathBuf,
     /// `$GIT_DIR/batten-receipts`: step-era compatibility files and claims.
     pub compat: std::path::PathBuf,
-    /// `$GIT_DIR/batten-records/step-receipts`: the grouped step receipts.
+    /// The unit store, `<common git dir>/batten-records/units.redb`, whose
+    /// `step` table holds the step receipts (CLOUD-2979).
     pub steps: std::path::PathBuf,
     /// The schema mirror's state, `<state>/mutate/schema`: the verdict journal
     /// and the reach record.
@@ -442,14 +452,23 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
             set.insert(format!("{COMPAT}/{name}"), bytes);
         }
     }
-    for (group, dir) in dirs(&stores.steps) {
-        for (key, path) in files(&dir) {
-            let name = format!("{group}.{key}");
-            if carried_step(&name)
-                && let Ok(bytes) = std::fs::read(&path)
-            {
-                set.insert(format!("{STEP}/{name}"), bytes);
-            }
+    // THE STEP TABLE'S ROWS, each as `<commit>\n<receipt>` (CLOUD-2979), so
+    // the pull files it at the commit it was written at and the prune can
+    // retire it once that commit lands.
+    let rows = batten_facts::unit_store::open(&stores.steps)
+        .ok()
+        .and_then(|units| units.scan(batten_facts::unit_store::STEP).ok())
+        .unwrap_or_default();
+    for row in rows {
+        let Some(at) = row.key.iter().position(|byte| *byte == 0) else {
+            continue;
+        };
+        let (step, key) = (&row.key[..at], &row.key[at + 1..]);
+        let name = format!("{}.{}", hex(step), hex(key));
+        if carried_step(&name) {
+            let mut bytes = format!("{}\n", row.commit).into_bytes();
+            bytes.extend_from_slice(&row.value);
+            set.insert(format!("{STEP}/{name}"), bytes);
         }
     }
     set
@@ -942,6 +961,29 @@ fn publish_with(
     ))
 }
 
+/// File a pulled `step/<step>.<key>` entry into the step table, where no row
+/// holds that key: a step receipt is content-keyed, so one already here is the
+/// same fact. Whether a row was written.
+fn step_into(units: &batten_facts::unit_store::Units, path: &str, bytes: &[u8]) -> bool {
+    let Some((STEP, name)) = path.split_once('/') else {
+        return false;
+    };
+    let Some((step, key)) = step_row(name).filter(|_| carried_step(name)) else {
+        return false;
+    };
+    let Some(at) = bytes.iter().position(|byte| *byte == b'\n') else {
+        return false;
+    };
+    let (Ok(commit), value) = (std::str::from_utf8(&bytes[..at]), &bytes[at + 1..]) else {
+        return false;
+    };
+    let mut row = step;
+    row.push(0);
+    row.extend_from_slice(&key);
+    let table = batten_facts::unit_store::STEP;
+    matches!(units.get(table, &row), Ok(None)) && units.put(table, &row, value, commit).is_ok()
+}
+
 /// Where a pulled receipt is materialised, and whether it is written.
 ///
 /// A statement for `head` goes to the published store, replacing what is there
@@ -971,12 +1013,8 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
             let local = std::fs::read(&target).ok();
             local.is_none_or(|bytes| !spent(&bytes)).then_some(target)
         }
-        // A step receipt is content-keyed: one already here is the same fact.
-        STEP => {
-            let (group, key) = name.split_once('.')?;
-            let target = stores.steps.join(group).join(key);
-            (!target.exists()).then_some(target)
-        }
+        // A step receipt is a row, filed by `step_into`, never a file.
+        STEP => None,
         _ => None,
     }
 }
@@ -999,7 +1037,14 @@ pub fn pull(
 ) -> Result<Moved> {
     let theirs = held(remote, repo, name, &claim_of(branch))?;
     let mut count = 0;
+    let units = batten_facts::unit_store::open(&stores.steps).ok();
     for (path, bytes) in &theirs.set {
+        if let Some(units) = &units
+            && step_into(units, path, bytes)
+        {
+            count += 1;
+            continue;
+        }
         let Some(target) = destination(path, stores, head) else {
             continue;
         };
@@ -1827,11 +1872,17 @@ mod tests {
 
     #[test]
     fn a_step_receipt_travels_and_batten_checks_never_does() {
-        let key = "0".repeat(32);
-        assert!(carried_step(&format!("{}.{key}", "f".repeat(32))));
-        assert!(!carried_step(&format!("{}.{key}", batten_check_group())));
-        assert!(!carried_step(&format!("{}.{key}", "F".repeat(32))));
+        let key = hex(b"0123abcd");
+        assert!(carried_step(&format!("{}.{key}", hex(b"lint"))));
+        assert!(!carried_step(&format!("{}.{key}", hex(b"batten-check"))));
+        assert!(!carried_step(&format!(
+            "{}.{key}",
+            hex(b"lint").to_uppercase()
+        )));
+        assert!(!carried_step(&format!("{}.{key}", hex(b"li\0nt"))));
+        assert!(!carried_step(&format!(".{key}")));
         assert!(!carried_step(&key));
+        assert_eq!(unhex(&hex(b"step")), Some(b"step".to_vec()));
     }
 
     #[test]

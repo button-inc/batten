@@ -7407,16 +7407,16 @@ enum Carried {
 /// ([`land::receipts::Stores`]).
 ///
 /// AT THE CRATE ROOT, not on `Stores`: the step store's path is
-/// [`record::KEYED_STORE`] then [`step::RECEIPTS`], and `land::receipts`
-/// naming either put it in their reach for two constants, which is the
-/// modules ratchet's 5268 -> 5277 at 9bc54081c (CLOUD-2789). The root
-/// already reaches both.
+/// [`record::units_path`]'s, and `land::receipts` naming it would put
+/// `record` in its reach for one path, which is the modules ratchet's
+/// 5268 -> 5277 at 9bc54081c (CLOUD-2789). The root already reaches it.
 #[must_use]
 pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
     land::receipts::Stores {
         receipts: state.join("receipts"),
         compat: git_dir.join("batten-receipts"),
-        steps: git_dir.join(record::KEYED_STORE).join(step::RECEIPTS),
+        steps: record::units_path(git_dir)
+            .unwrap_or_else(|_| git_dir.join("batten-records").join("units.redb")),
         mutate: state.join("mutate").join("schema"),
     }
 }
