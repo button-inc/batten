@@ -29652,9 +29652,25 @@ fn write_records_for(
     // compiles what those rows read. `append_all` re-asks selection against
     // the phase-two table, where a row phase one dropped finds its selector
     // absent and is not selected again — the same answer, by the same test.
+    // THE MEDIATED SURFACE IS PROBED TOO (CLOUD-2789): a row naming the
+    // connector tool selects on the params and the stdout's payload, never on
+    // the shell's input, so phase one asks each row of the surface it names.
+    let answer = mediated.map(|(tool, params)| {
+        let answer = result
+            .get("stdout")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|stdout| serde_json::from_str(stdout).ok())
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        (tool.as_str(), params, answer)
+    });
     let by_tool: Vec<&crate::config_model::RecorderDeclared> = recorders
         .iter()
-        .filter(|row| crate::facts::selects_tool_name(&row.tool, raw_tool))
+        .filter(|row| {
+            crate::facts::selects_tool_name(&row.tool, raw_tool)
+                || answer
+                    .as_ref()
+                    .is_some_and(|(tool, _, _)| crate::facts::selects_tool_name(&row.tool, tool))
+        })
         .collect();
     let selectors: std::collections::BTreeSet<String> = by_tool
         .iter()
@@ -29674,7 +29690,19 @@ fn write_records_for(
     let selected: Vec<&crate::config_model::RecorderDeclared> = by_tool
         .into_iter()
         .filter(|row| {
-            crate::recorder::outcome(row, &probe) != crate::recorder::Outcome::NotSelected
+            let raw_selects = crate::facts::selects_tool_name(&row.tool, raw_tool)
+                && crate::recorder::outcome(row, &probe) != crate::recorder::Outcome::NotSelected;
+            raw_selects
+                || answer.as_ref().is_some_and(|(tool, params, answer)| {
+                    let mediated_probe = crate::recorder::Context {
+                        result: answer,
+                        input: params,
+                        ..probe
+                    };
+                    crate::facts::selects_tool_name(&row.tool, tool)
+                        && crate::recorder::outcome(row, &mediated_probe)
+                            != crate::recorder::Outcome::NotSelected
+                })
         })
         .collect();
     if selected.is_empty() {
@@ -29715,13 +29743,8 @@ fn write_records_for(
     // THE SHELL CALL STAYS A SHELL CALL TOO: a row over the shell still reads
     // it, and the mediated pass is the connector call's rows reading the same
     // call under the name the host gives the direct one.
-    if let Some((tool, params)) = mediated {
-        let answer = result
-            .get("stdout")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|stdout| serde_json::from_str(stdout).ok())
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-        append(tool, params, &answer);
+    if let Some((tool, params, answer)) = &answer {
+        append(tool, params, answer);
     }
 }
 
