@@ -1153,6 +1153,7 @@ verbose\t'Explain what is being checked'
 debug\t'Add resolution detail'
 trace\t'Add everything'"
 complete -c batten -n "__fish_batten_using_subcommand config; and __fish_seen_subcommand_from lint" -s J -l json -d 'Emit byte-stable JSON instead of pointer lines'
+complete -c batten -n "__fish_batten_using_subcommand config; and __fish_seen_subcommand_from lint" -l unresolved -d 'Judge only the rows the loader dropped, against no base and reading no admission'
 complete -c batten -n "__fish_batten_using_subcommand config; and __fish_seen_subcommand_from lint" -l fail-on-warning -d 'Promote a warn-severity finding to a violation (an override may only turn this on)'
 complete -c batten -n "__fish_batten_using_subcommand config; and __fish_seen_subcommand_from lint" -l silent -d 'Say nothing but a verdict or a usage error'
 complete -c batten -n "__fish_batten_using_subcommand config; and __fish_seen_subcommand_from lint" -s q -l quiet -d 'Suppress ordinary progress (repeatable: -qq is silent)'

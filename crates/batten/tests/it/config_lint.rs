@@ -1130,6 +1130,45 @@ fn a_dropped_row_does_not_shift_the_waivers_reported_after_it() {
     assert_eq!(output.status.code(), Some(2), "smells are exit 2: {said}");
 }
 
+/// `--unresolved` is the push's question alone (CLOUD-2999).
+///
+/// Fails by: the flag judging every smell (the weakening half exits 2), or
+/// dropping the dropped-row finding (the first half exits 0).
+#[test]
+fn the_unresolved_flag_judges_only_dropped_rows() {
+    let dropped = repo_with_config(
+        "lint-unresolved-dropped",
+        concat!(
+            "version = 1\n",
+            "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
+            "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
+            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"first\"\nexpires = \"2099-01-01\"\n",
+            "from_a_newer_schema = true\n",
+        ),
+    );
+    let output = lint(&dropped, &["--unresolved"]);
+    let said = stdout(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a dropped row refuses: {said}"
+    );
+    assert!(said.contains("config-row-unresolved"), "{said}");
+
+    // A weakening against its base with no admission: plain lint refuses it,
+    // the push's question does not, and says nothing.
+    let weakened = weakening_pr("lint-unresolved-weakening", None);
+    let plain = lint(&weakened, &["--config-from", "origin/main"]);
+    assert_eq!(plain.status.code(), Some(2), "{}", stdout(&plain));
+    let output = lint(&weakened, &["--unresolved"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "", "silence when nothing was dropped");
+
+    // Beside `--json` it is a usage error, never a verdict.
+    let output = lint(&weakened, &["--unresolved", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
 // --- errors are usage errors, never verdicts ---------------------------------
 
 #[test]

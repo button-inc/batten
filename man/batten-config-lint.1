@@ -4,7 +4,7 @@
 .SH NAME
 batten\-config\-lint \- Report policy smells in batten.toml (any smell is a violation)
 .SH SYNOPSIS
-\fBbatten config lint\fR [\fB\-J\fR|\fB\-\-json\fR] [\fB\-\-host\-rules\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBbatten config lint\fR [\fB\-J\fR|\fB\-\-json\fR] [\fB\-\-host\-rules\fR] [\fB\-\-unresolved\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Report policy smells in batten.toml (any smell is a violation)
 .SH OPTIONS
@@ -14,6 +14,9 @@ Emit byte\-stable JSON instead of pointer lines
 .TP
 \fB\-\-host\-rules\fR \fI<host_rules>\fR
 Compare the committed [ci] table against a host ruleset payload (path, or \- for stdin)
+.TP
+\fB\-\-unresolved\fR
+Judge only the rows the loader dropped, against no base and reading no admission
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

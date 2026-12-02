@@ -2285,6 +2285,9 @@ pub enum ConfigCommand {
         /// Where to read the host ruleset payload from, when the caller asked
         /// for the drift comparison. `-` is stdin.
         host_rules: Option<String>,
+        /// Judge only the rows the loader dropped (CLOUD-2999): no base, no
+        /// admission, and refused beside `json` or `host_rules`.
+        unresolved: bool,
     },
     /// Report schema keys removed since a published release with no window.
     Deprecations {
@@ -2748,6 +2751,7 @@ fn config_of(matches: &ArgMatches) -> Option<ConfigCommand> {
             host_rules: matches
                 .get_one::<String>("host_rules")
                 .map(ToOwned::to_owned),
+            unresolved: flag(matches, "unresolved"),
         }),
         ("deprecations", matches) => Some(ConfigCommand::Deprecations {
             json: flag(matches, "json"),
