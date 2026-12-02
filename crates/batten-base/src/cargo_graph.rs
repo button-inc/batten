@@ -201,6 +201,14 @@ impl Graph {
                         .filter(|entry| {
                             entry.get("name").and_then(Value::as_str) == Some(target_name)
                         })
+                        // A DEPENDENCY'S OWN DEV ENTRY EXPLAINS NO EDGE: it is
+                        // never built, so its `optional = false` must not stand
+                        // in for an optional normal twin nothing activated —
+                        // measured, `faster-hex` 2 declares `defmt` both ways
+                        // and read as linking it (CLOUD-2980).
+                        .filter(|entry| {
+                            is_member || entry.get("kind").and_then(Value::as_str) != Some("dev")
+                        })
                         .collect()
                 });
             if matching.is_empty() {
@@ -508,6 +516,58 @@ mod tests {
         strong["packages"][0]["features"] =
             json!({ "weak": ["leaf?/std"], "strong": ["leaf/std"] });
         assert!(reaches_leaf(&strong), "and the non-weak one does");
+    }
+
+    /// A dependency declaring the same crate as an OPTIONAL normal dependency and
+    /// a REQUIRED dev-dependency links it only when a feature activates it: the
+    /// dev twin is never built for a non-member (`faster-hex` 2 and `defmt`).
+    #[test]
+    fn a_dev_twin_does_not_activate_an_optional_dependency() {
+        let meta = |features: &[&str]| {
+            json!({
+                "packages": [
+                    {
+                        "id": "root 1.0.0",
+                        "name": "root",
+                        "dependencies": [ { "name": "middle", "optional": false } ],
+                    },
+                    {
+                        "id": "middle 1.0.0",
+                        "name": "middle",
+                        "features": { "log": ["dep:leaf"], "alloc": ["leaf?/alloc"] },
+                        "dependencies": [
+                            { "name": "leaf", "optional": true, "kind": null },
+                            { "name": "leaf", "optional": false, "kind": "dev" },
+                        ],
+                    },
+                    { "id": "leaf 1.0.0", "name": "leaf", "dependencies": [] },
+                ],
+                "resolve": {
+                    "nodes": [
+                        {
+                            "id": "root 1.0.0",
+                            "features": [],
+                            "deps": [ { "pkg": "middle 1.0.0", "dep_kinds": [{}] } ],
+                        },
+                        {
+                            "id": "middle 1.0.0",
+                            "features": features,
+                            "deps": [ { "pkg": "leaf 1.0.0", "dep_kinds": [{}] } ],
+                        },
+                        { "id": "leaf 1.0.0", "features": [], "deps": [] },
+                    ]
+                },
+                "workspace_members": ["root 1.0.0"],
+            })
+        };
+        assert!(
+            !reaches_leaf(&meta(&["alloc"])),
+            "the dev twin activates nothing"
+        );
+        assert!(
+            reaches_leaf(&meta(&["log"])),
+            "and the feature that names it does"
+        );
     }
 
     /// A dev-dependency of a *dependency* is never built. One of a workspace
