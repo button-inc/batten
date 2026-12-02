@@ -5848,13 +5848,14 @@ mod tests {
 
     #[test]
     fn an_arriving_undeclared_key_is_still_charged() {
-        // An optional key, absent before and absence-preserving, that the
-        // ranking does not declare: it is charged, never inferred a narrowing.
-        // The per-row hatch column was the measured case until CLOUD-2984
-        // removed it.
+        // `key_shape` is a measured counterexample the ranking is declared
+        // rather than inferred for: optional, absent before and
+        // absence-preserving, and it resolves a non-matching subject to
+        // could-not-look, which allows. An "added optional key is a narrowing"
+        // rule would have admitted it.
         let base = config(&receipt_rule("r", ""));
-        let working = config(&receipt_rule("r", "policy_url = \"https://example.com\"\n"));
-        assert_eq!(only(&base, &working).key, "rule[r].policy_url");
+        let working = config(&receipt_rule("r", "key_shape = \"^[A-Z]+-[0-9]+$\"\n"));
+        assert_eq!(only(&base, &working).key, "rule[r].key_shape");
     }
 
     #[test]
