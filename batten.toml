@@ -19650,7 +19650,6 @@ tools = [
     "CARGO_*",
     "CI",
     "HOME",
-    "PATH",
   ],
 ]
 # THE CASE JOURNAL IS THE ROW'S CHOICE (CLOUD-2785), never read off the argv.
@@ -19734,7 +19733,6 @@ tools = [
     "NEXTEST_*",
     "CI",
     "HOME",
-    "PATH",
   ],
 ]
 
@@ -19798,7 +19796,6 @@ tools = [
     "NEXTEST_*",
     "CI",
     "HOME",
-    "PATH",
   ],
 ]
 
@@ -19875,7 +19872,6 @@ tools = [
     "CARGO_*",
     "CI",
     "HOME",
-    "PATH",
   ],
 ]
 
@@ -19948,7 +19944,6 @@ tools = [
     "CARGO_*",
     "CI",
     "HOME",
-    "PATH",
   ],
 ]
 
