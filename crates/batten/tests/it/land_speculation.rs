@@ -31,7 +31,7 @@
 // Panicking on a failed assertion is how a test fails loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use batten::land::Step;
+use batten::pipeline::Step;
 use batten::pipeline::{Pipeline, Precheck};
 use batten::speculation::Bet;
 

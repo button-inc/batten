@@ -3,7 +3,7 @@
 //!
 //! # What this replaces, and why a list rather than an array literal
 //!
-//! The driver was an array literal of [`crate::land::Step`] with a compile-time
+//! The driver was an array literal of [`crate::pipeline::Step`] with a compile-time
 //! step→function `match`. A consumer could not add, remove, reorder or
 //! re-implement a step, nor supply a fast-forward for a forge without this
 //! repository's bot — so the successor still described *"consumer-specific
@@ -34,7 +34,7 @@
 //!
 //! # The invariants the schema carries
 //!
-//! [`crate::land::Step::FastForward`] is the commit point — irreversible by
+//! [`crate::pipeline::Step::FastForward`] is the commit point — irreversible by
 //! definition — and the lease is the resource every later effect is taken
 //! under. So a row at or after `Lease` must end its stop by handing the lease
 //! back, exactly once; and a stop-only step is never a row a lap walks forward.
@@ -45,8 +45,6 @@
 
 // CLOUD-1681: dropping the `Push` row's precheck restores the path from a
 // pending bet to a publish, which is the state measured twice.
-
-use crate::land::Step;
 
 /// The order every stop runs its steps in, whatever lists they came from.
 ///
@@ -710,5 +708,102 @@ mod tests {
             loaded.validate(),
             vec![Invalid::CommitPointNotLast(Step::Push)]
         );
+    }
+}
+
+/// One step of the lap, named so the table below reads as a table.
+///
+/// Spelled in a `[[stage]]` row as [`Step::as_str`] spells it (CLOUD-2998).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum Step {
+    /// Advance the base and replay this branch onto it.
+    Replay,
+    /// Run the consumer's gate over this head.
+    Verify,
+    /// Take the landing lease, so one branch at a time spends a matrix.
+    ///
+    /// **NOTHING TOOK IT, AND THE WHOLE COMPENSATION CLUSTER ASSUMED SOMETHING
+    /// DID** (review of #848). `Compensation::ReleaseLease` was declared on
+    /// `Push`, `unwind_lap` computed `mine` from `lease::observe`, and
+    /// `closes_the_tap` refused to re-draft unless `singleton_held` — but the
+    /// only callers of `run_lease_acquire` were the `batten lease` CLI and the
+    /// hand-back. So `mine` was always false, the tap never closed, and after a
+    /// red wait the pull request stayed READY: every later push bought another
+    /// matrix on a failure nobody had fixed, which is the exact leak
+    /// `closes_the_tap`'s own header says it exists to plug.
+    ///
+    /// **BEFORE `Ready`, which is the predecessor's placement.** `land.sh` ran
+    /// `land-lock acquire` before readying, for the reason `Ready`'s own doc
+    /// gives: readying is the site that buys the matrix, so the serialisation
+    /// has to be upstream of it or it serialises nothing that costs money.
+    Lease,
+    /// Ask the gates that read the pull request's BODY, then commit to review.
+    ///
+    /// **A step of its own rather than a clause inside the push**, because it is
+    /// where a lap stops being free: readying is what starts CI, so it is the one
+    /// site that buys a matrix and the last place a refusal costs nothing. The
+    /// bash ran these three gates BEFORE its own conditional ready block, for
+    /// the same reason stated the other way round: a lap that happened not to
+    /// re-ready must not be a way through.
+    Ready,
+    /// Push under receive-pack's compare-and-swap.
+    Push,
+    /// Race green against stale and act on whichever answers.
+    Wait,
+    /// Ask the bot to land this head, and read the keyed answer.
+    FastForward,
+    /// **STOP-ONLY** (CLOUD-2996): cancel the forge's CI runs on the head the
+    /// lap is leaving. Skipped on a `Red` or `Unread` verdict
+    /// ([`crate::land::abandons_the_runs`]). Appears only in a row's `on_stop`.
+    CancelRuns,
+    /// **STOP-ONLY**: put the pull request back to draft, where
+    /// [`crate::land::closes_the_tap`] answers yes — CI skips drafts, so the next push buys
+    /// no runner while the failure is fixed locally.
+    Redraft,
+    /// **STOP-ONLY**: hand the landing lease back, so the next branch does not
+    /// wait out a TTL. Last in every stop that names it.
+    HandBackLease,
+}
+
+impl Step {
+    /// The phase token this step registers under.
+    ///
+    /// **Written out rather than derived from `Debug`, because the registry is a
+    /// STORE and a rename must not silently move what is in it** (CLOUD-425). A
+    /// reader — `mise run alive`, or `lease::progress_of` comparing a phase to
+    /// the one before it — is matching text another process wrote, possibly by an
+    /// older build. Lower case for the same reason: it is a token, not a label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::Verify => "verify",
+            Self::Lease => "lease",
+            Self::Ready => "ready",
+            Self::Push => "push",
+            Self::Wait => "wait",
+            Self::FastForward => "fast-forward",
+            Self::CancelRuns => "cancel-runs",
+            Self::Redraft => "redraft",
+            Self::HandBackLease => "hand-back-lease",
+        }
+    }
+
+    /// Whether this step runs only inside a stop, never as a row a lap walks.
+    #[must_use]
+    pub const fn is_stop_only(self) -> bool {
+        matches!(self, Self::CancelRuns | Self::Redraft | Self::HandBackLease)
+    }
+
+    /// The stop-only step a carry line's token names.
+    #[must_use]
+    pub fn stop_only_from(token: &str) -> Option<Self> {
+        [Self::CancelRuns, Self::Redraft, Self::HandBackLease]
+            .into_iter()
+            .find(|step| step.as_str() == token)
     }
 }

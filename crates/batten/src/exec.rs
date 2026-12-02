@@ -1952,13 +1952,13 @@ pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 /// it armed: a second call cannot answer, since `create_dir` fails on this
 /// process's own existing leaf and it would report [`Boundary::Group`].
 ///
-/// [`Boundary`]: crate::land::Boundary
-/// [`Boundary::Group`]: crate::land::Boundary::Group
-pub fn enter_lap_cgroup(root: &Path) -> crate::land::Boundary {
+/// [`Boundary`]: Boundary
+/// [`Boundary::Group`]: Boundary::Group
+pub fn enter_lap_cgroup(root: &Path) -> Boundary {
     #[cfg(target_os = "linux")]
     {
         let Some(mount) = cgroup2_mount() else {
-            return crate::land::Boundary::Group;
+            return Boundary::Group;
         };
         let canonical = crate::git::canonical(root);
         let clone = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
@@ -1997,14 +1997,14 @@ pub fn enter_lap_cgroup(root: &Path) -> crate::land::Boundary {
         if std::fs::create_dir(&leaf).is_ok()
             && std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()).is_ok()
         {
-            return crate::land::Boundary::Cgroup(leaf);
+            return Boundary::Cgroup(leaf);
         }
-        crate::land::Boundary::Group
+        Boundary::Group
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = root;
-        crate::land::Boundary::Group
+        Boundary::Group
     }
 }
 
@@ -5121,5 +5121,28 @@ mod tests {
             "",
             "a member still holding the capture pipe was ended with the clean run"
         );
+    }
+}
+
+/// WHAT HOLDS THIS PROCESS'S LAP, as [`enter_lap_cgroup`] armed it
+/// once at the process's start (CLOUD-2991). An answer threaded down to the
+/// gate, never a probe re-asked at it: a second arming cannot answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Boundary {
+    /// The cgroup v2 leaf this process entered; `cgroup.kill` ends every
+    /// descendant, whatever group or session it moved to.
+    Cgroup(std::path::PathBuf),
+    /// The process-group kill alone: no writable cgroup2 here.
+    Group,
+}
+
+impl Boundary {
+    /// The one word the stderr line names it by.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cgroup(_) => "cgroup",
+            Self::Group => "group",
+        }
     }
 }
