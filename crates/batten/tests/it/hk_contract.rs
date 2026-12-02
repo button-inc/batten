@@ -266,6 +266,27 @@ fn the_push_judges_the_attribution_of_every_commit_it_judges_the_subject_of() {
     );
 }
 
+/// THE PUSH ASKS WHETHER THE PINNED ENGINE RESOLVES EVERY ROW (CLOUD-2999): a
+/// `batten.toml` carrying a row newer than the pin, once pushed, holds every
+/// sibling session that pulls it.
+///
+/// Fails by: the step dropped, or spelled as plain `config lint` (which also
+/// refuses an unadmitted weakening, so a draft waiting on its owner could not
+/// push).
+#[test]
+fn the_push_asks_whether_the_engine_resolves_every_row() {
+    let config = resolved_hk();
+    let steps = config["hooks"]["pre-push"]["steps"]
+        .as_object()
+        .expect("hk.pkl resolves a `pre-push` hook with steps");
+    let check = steps
+        .get("config-loads")
+        .and_then(|step| step.get("check"))
+        .and_then(command_text)
+        .unwrap_or_else(|| panic!("`pre-push` runs `config-loads`: {steps:?}"));
+    assert_eq!(check, "batten config lint --unresolved");
+}
+
 /// One resolved step command as a single line: a string as written, or an
 /// `argv` joined by spaces.
 fn command_text(spec: &serde_json::Value) -> Option<String> {
