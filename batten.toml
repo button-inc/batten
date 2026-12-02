@@ -19610,7 +19610,7 @@ run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
 # or whose task sets an `env` the argv does not carry still keys the task.
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   # THE ENVIRONMENT IT IS KEYED ON (CLOUD-2786), answered in-process: the step
@@ -19694,7 +19694,7 @@ run = [
 # reads the checkout itself.
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   ["batten", "step", "untraced"],
   ["rustc", "--version"],
   ["cargo", "--version"],
@@ -19966,7 +19966,7 @@ run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 # KEEPS `.` (CLOUD-2784): every tree rule globs the whole tracked tree.
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   # The merge base by CONTENT and the calendar by where today stands against
@@ -19992,7 +19992,7 @@ run = ["batten", "policy", "test"]
 # top-level entries (the bundles' documents and line sources span the tree).
 # Keyed on six, a receipt answered for edits the suite never judged.
 inputs = ["."]
-tools = [["batten", "step", "config"], ["rustc", "--version"], ["cargo", "--version"]]
+tools = [["batten", "step", "config", "--raw"], ["rustc", "--version"], ["cargo", "--version"]]
 
 [[step]]
 id = "perf-gate"
@@ -20005,7 +20005,7 @@ run = ["batten", "perf", "gate"]
 # checkout). Keyed on seven, a receipt answered for trees the gate never read.
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   # A lapsed `[[perf.exempt]]` date changes what the gate judges (`perf.rs`
   # `row.expires`), so the calendar's standing is in the key (CLOUD-2784).
   ["batten", "step", "dated"],
@@ -20873,7 +20873,7 @@ run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
 # it by case.
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   [
     "rustc",
     "--version",
@@ -21072,7 +21072,7 @@ inputs = [
   "libgcc_s.so.1",
 ]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   ["rustc", "--version"],
   ["cargo", "--version"],
 ]
@@ -21134,7 +21134,7 @@ run = [
 ]
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   [
     "batten",
     "step",
