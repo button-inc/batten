@@ -437,6 +437,12 @@ pub enum Command {
         /// The chosen sub-verb.
         command: SingletonCommand,
     },
+    /// A subagent's filed-row review, on a host whose subagent event does not
+    /// carry it (CLOUD-3003).
+    Review {
+        /// The chosen sub-verb.
+        command: ReviewCommand,
+    },
     /// The board sweep (CLOUD-186, CLOUD-1127), ported off
     /// `mise-tasks/landed-check.sh`.
     ///
@@ -883,6 +889,14 @@ pub enum HkCommand {
 /// invoked them. There is no `detach`: a process started past the harness is
 /// invisible to it and dies with the container (CLOUD-1731's per-turn run,
 /// retired).
+/// `batten review`'s leaves (CLOUD-3003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReviewCommand {
+    /// Record the reviewer's JSON document from stdin.
+    Submit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SingletonCommand {
@@ -4178,6 +4192,12 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         "pr" => pr_of(matches).map(|command| Command::Pr { command }),
         "task" => task_of(matches).map(|command| Command::Task { command }),
         "singleton" => singleton_of(matches).map(|command| Command::Singleton { command }),
+        "review" => match matches.subcommand()? {
+            ("submit", _) => Some(Command::Review {
+                command: ReviewCommand::Submit,
+            }),
+            _ => None,
+        },
         "worktree" => worktree_of(matches).map(|command| Command::Worktree { command }),
         "lease" => lease_of(matches).map(|command| Command::Lease { command }),
         "land" => land_of(matches).map(|command| Command::Land { command }),

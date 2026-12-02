@@ -732,6 +732,9 @@ impl HarnessExt for Harness {
                 // line. The rewrite reaches the model; the rest is untouched.
                 rewrites_tool_output: Declaration::Yes,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::Native,
+                handback_tool: Some("SubagentHandback"),
+                subagent_refusal_in_band: &[],
                 timeout_fails_open: false,
                 needs_fail_closed_config: false,
                 stdout_must_stay_clean: false,
@@ -827,6 +830,9 @@ impl HarnessExt for Harness {
                 preapprove: PreapproveReach::unreachable(Declaration::Unknown),
                 rewrites_tool_output: Declaration::Unknown,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::Shim,
+                handback_tool: None,
+                subagent_refusal_in_band: &[],
                 timeout_fails_open: false,
                 needs_fail_closed_config: true,
                 stdout_must_stay_clean: false,
@@ -865,6 +871,9 @@ impl HarnessExt for Harness {
                 preapprove: PreapproveReach::unreachable(Declaration::Unknown),
                 rewrites_tool_output: Declaration::Unknown,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::Native,
+                handback_tool: None,
+                subagent_refusal_in_band: &[Event::SubagentStop],
                 timeout_fails_open: true,
                 needs_fail_closed_config: false,
                 stdout_must_stay_clean: false,
@@ -934,6 +943,9 @@ impl HarnessExt for Harness {
                 preapprove: PreapproveReach::unreachable(Declaration::Unknown),
                 rewrites_tool_output: Declaration::Unknown,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::Shim,
+                handback_tool: None,
+                subagent_refusal_in_band: &[],
                 timeout_fails_open: false,
                 needs_fail_closed_config: false,
                 stdout_must_stay_clean: true,
@@ -962,6 +974,9 @@ impl HarnessExt for Harness {
                 preapprove: PreapproveReach::unreachable(Declaration::Unknown),
                 rewrites_tool_output: Declaration::Unknown,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::Native,
+                handback_tool: None,
+                subagent_refusal_in_band: &[],
                 timeout_fails_open: false,
                 needs_fail_closed_config: false,
                 stdout_must_stay_clean: false,
@@ -996,6 +1011,9 @@ impl HarnessExt for Harness {
                 preapprove: PreapproveReach::unreachable(Declaration::No),
                 rewrites_tool_output: Declaration::Unknown,
                 stop_vetoes_completion: false,
+                subagent_report: SubagentDelivery::None,
+                handback_tool: None,
+                subagent_refusal_in_band: &[],
                 timeout_fails_open: false,
                 needs_fail_closed_config: false,
                 stdout_must_stay_clean: false,
@@ -1145,6 +1163,18 @@ pub enum PlanTools {
     Unsurveyed(&'static str),
 }
 
+/// How a subagent's report reaches the engine (CLOUD-3003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubagentDelivery {
+    /// Read off an event carrying `agent_id`, and refusable there.
+    Native,
+    /// The host's subagent event does not carry the report (or it has none):
+    /// the reviewer pipes it to `batten review submit`.
+    Shim,
+    /// No subagents: nothing is asked, and every listed row reads `punt`.
+    None,
+}
+
 /// What one host can and cannot do (CLOUD-45).
 ///
 /// A **host × capability** table, not a list of Claude-only events — the survey
@@ -1273,6 +1303,19 @@ pub struct Capabilities {
     /// wrong everywhere, not degraded somewhere, and a table that omitted the
     /// column would let someone assume the opposite of a uniform fact.
     pub stop_vetoes_completion: bool,
+    /// How a subagent's report reaches the engine on this host (CLOUD-3003).
+    ///
+    /// Field names and refusal forms are from each vendor's hooks reference,
+    /// read 2026-12-02; no recorded payload of a subagent event exists on the
+    /// build machine.
+    pub subagent_report: SubagentDelivery,
+    /// The host's hand-back tool, whose pre-tool input carries a subagent's
+    /// report as `message`, where the host has one (Claude Code).
+    pub handback_tool: Option<&'static str>,
+    /// The events on which a refusal travels in stdout JSON (`decision:
+    /// "block"` with `reason`) although the host's deny otherwise does not
+    /// (Copilot's `SubagentStop`, per its reference).
+    pub subagent_refusal_in_band: &'static [Event],
     /// Whether a hook timeout fails open no matter what the config says.
     ///
     /// Copilot concedes this even for admin-deployed policy hooks, so a Batten

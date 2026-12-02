@@ -1362,6 +1362,10 @@ mod tests {
             // read and a file write, off the allowlist.
             "release sums".to_owned(),
             "release verify".to_owned(),
+            // CLOUD-3003's shim delivery: `submit` appends the claim's
+            // `filed-row-review` receipt, so `Effect::Write`, off the allowlist.
+            "review".to_owned(),
+            "review submit".to_owned(),
             // The SBOM producer (CLOUD-843): a write verb, off the allowlist.
             "sbom".to_owned(),
             // The API-compatibility noun (CLOUD-1050), ported off
