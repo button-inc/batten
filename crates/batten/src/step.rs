@@ -358,13 +358,14 @@ fn row_line(row: &Step) -> Option<String> {
 ///
 /// Each component is a line of its own and every free-form value is JSON-quoted,
 /// so no tool's output can impersonate the lines that follow it.
+#[cfg(test)]
 fn material(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
-    material_as(root, row, args, command, Records::AsFound)
+    material_as(root, row, args, command, Records::AsFound, None)
 }
 
 /// How a key renders the row's [`RECORD`] lines.
@@ -383,6 +384,7 @@ fn material_as(
     args: &[String],
     command: Option<&[String]>,
     records: Records,
+    artefacts: Option<&Artefacts>,
 ) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
     let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
@@ -405,6 +407,12 @@ fn material_as(
         };
         let keyed = keyed_command(command, tools, &engine, &trusted_stamp, &pinned, &var);
         lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
+    }
+    // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
+    // binary by file name: a rebuilt binary misses, and a byte-identical one
+    // leaves the key where it was.
+    for (name, digest) in artefacts.into_iter().flatten() {
+        lines.push(format!("artefact {} {digest}", quoted(name)));
     }
     // THE DECLARED ENVIRONMENT (CLOUD-2786) is a `batten step env` entry of
     // `tools`, answered in-process by `tool_said`: a row without one keys byte
@@ -1204,6 +1212,10 @@ fn key_of(material: &str) -> String {
     hex
 }
 
+/// Each test binary of a nextest archive by file name, with its
+/// [`artefact_digest`] (CLOUD-2995).
+pub type Artefacts = BTreeMap<String, String>;
+
 /// The digest of a built artefact's loaded bytes, as lowercase hex (CLOUD-2784).
 ///
 /// For an ELF file: the name and contents of every `SHF_ALLOC` section except
@@ -1279,7 +1291,12 @@ fn read_key(git_dir: Option<&Path>, family: &str, step: &str) -> Option<String> 
 /// Infallible by construction: every way a key can fail to form — an authority
 /// that will not load included — is [`Answer::NoKey`], so no caller can be made
 /// to report an error where the step's own verdict belongs.
-fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
+fn check(
+    step: &str,
+    args: &[String],
+    command: Option<&[String]>,
+    artefacts: Option<&Artefacts>,
+) -> Answer {
     announce(step);
     if bypassed() {
         return Answer::Off;
@@ -1288,7 +1305,16 @@ fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let key = row
         .as_ref()
-        .and_then(|row| material(Path::new("."), row, args, command))
+        .and_then(|row| {
+            material_as(
+                Path::new("."),
+                row,
+                args,
+                command,
+                Records::AsFound,
+                artefacts,
+            )
+        })
         .map(|material| key_of(&material));
     let Some(key) = key else {
         // Blank the pending slot so a later `record` has nothing to match.
@@ -1372,12 +1398,12 @@ const fn recordable_failure(code: i32) -> bool {
 fn record(
     step: &str,
     args: &[String],
-    command: Option<&[String]>,
+    (command, artefacts): (Option<&[String]>, Option<&Artefacts>),
     elapsed: Option<std::time::Duration>,
     said: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record_as(step, args, command, elapsed, None, said, err)
+    record_as(step, args, (command, artefacts), elapsed, None, said, err)
 }
 
 /// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
@@ -1385,7 +1411,7 @@ fn record(
 fn record_as(
     step: &str,
     args: &[String],
-    command: Option<&[String]>,
+    (command, artefacts): (Option<&[String]>, Option<&Artefacts>),
     elapsed: Option<std::time::Duration>,
     failed: Option<(&Failure, bool)>,
     said: &mut dyn Write,
@@ -1407,7 +1433,16 @@ fn record_as(
     let row = declared(step);
     let key = row
         .as_ref()
-        .and_then(|row| material(Path::new("."), row, args, command))
+        .and_then(|row| {
+            material_as(
+                Path::new("."),
+                row,
+                args,
+                command,
+                Records::AsFound,
+                artefacts,
+            )
+        })
         .map(|material| key_of(&material));
     // A RECORD THE RUN WROTE ITSELF (CLOUD-2329): a row keying `step record`
     // over a family its own command writes saw `absent` at the check and
@@ -1419,7 +1454,16 @@ fn record_as(
     let wrote_its_record = key.as_deref() != Some(expected.as_str())
         && row
             .as_ref()
-            .and_then(|row| material_as(Path::new("."), row, args, command, Records::Absent))
+            .and_then(|row| {
+                material_as(
+                    Path::new("."),
+                    row,
+                    args,
+                    command,
+                    Records::Absent,
+                    artefacts,
+                )
+            })
             .map(|material| key_of(&material))
             .as_deref()
             == Some(expected.as_str());
@@ -1495,7 +1539,7 @@ fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
 ///
 /// An I/O error when the answer cannot be written.
 pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
-    let answer = check(step, args, None);
+    let answer = check(step, args, None, None);
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -1517,7 +1561,7 @@ pub fn run_record(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record(step, args, None, None, out, err)
+    record(step, args, (None, None), None, out, err)
 }
 
 /// `batten step run <step> [--arg V]... -- <command...>`: the pair composed.
@@ -1557,7 +1601,25 @@ pub fn run_step(
     // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
     // economy, and the step's verdict is its command's alone.
     let held = step_lock(step);
-    let answer = check(step, args, Some(command));
+    // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
+    // child's bytes and prints none of them, which is right for `batten exec` and
+    // wrong here: a step is a gate whose reader is a log, and on a CI runner the
+    // capture store dies with the job. A failing `test:cargo` then said only
+    // `ERROR task failed`, with no case named anywhere a person could read it.
+    let mut settings = crate::config_model::ExecConfig::DEFAULT;
+    settings.tee = true;
+    let mut report = Vec::new();
+    let published = published_to(step, shards, watched);
+    // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
+    // keyed on the test binaries it executes, so they exist before the key is
+    // taken, and every run, sharded or not, executes this one archive.
+    let archived = match archive_suite(command, (&settings, &published, &mut report), err) {
+        Archived::Not => None,
+        Archived::Built(archive, artefacts) => Some((archive, artefacts)),
+        Archived::Stopped(code) => return code,
+    };
+    let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
+    let answer = check(step, args, Some(command), artefacts);
     let _ = writeln!(err, "{}", answer.line(step));
     if let Answer::Hit(key) = &answer {
         return Ok(answer_hit(step, key, err));
@@ -1566,13 +1628,6 @@ pub fn run_step(
         return answer_red(step, key, failure, err);
     }
     let started = std::time::Instant::now();
-    // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
-    // child's bytes and prints none of them, which is right for `batten exec` and
-    // wrong here: a step is a gate whose reader is a log, and on a CI runner the
-    // capture store dies with the job. A failing `test:cargo` then said only
-    // `ERROR task failed`, with no case named anywhere a person could read it.
-    let mut settings = crate::config_model::ExecConfig::DEFAULT;
-    settings.tee = true;
     // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
     // nextest run (CLOUD-2772): a stopped run resumes rather than re-running
     // every case it passed. Keyed by the command's own argv, never a config key,
@@ -1583,15 +1638,13 @@ pub fn run_step(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = declared(step)
-        .filter(|_| !under_ci())
-        .is_some_and(|row| row.journal == Some(crate::step_table::Journal::Nextest))
-        .then_some(command)
-        .and_then(|_| crate::git::repo_root(Path::new(".")).ok())
-        .and_then(|root| Some((crate::mutate::resume::journaled(&root, command).ok()?, root)));
-    let running = journaled
-        .as_ref()
-        .map_or(command, |(argv, _)| argv.as_slice());
+    let journaled = journal_for(step, command, artefacts);
+    let running = running_argv(
+        journaled
+            .as_ref()
+            .map_or(command, |(argv, _)| argv.as_slice()),
+        archived.as_ref().map(|(archive, _)| archive.as_path()),
+    );
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -1603,27 +1656,13 @@ pub fn run_step(
         .flatten()
         .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
         .and_then(|strace| Some((strace, run_trace_file(step)?)));
-    let mut report = Vec::new();
-    // A WATCHED STEP TELLS ITS COMMAND SO (CLOUD-2925): the watcher collects
-    // from this process, outside the trace, and a collection run inside the
-    // command — the rustc wrapper's — had its reads charged to the step.
-    // THE WORKTREE IT WATCHES, never a bare flag (CLOUD-2789): a command that
-    // reaches ANOTHER repository — a suite's fixture checkout above all — is
-    // not covered by this watcher, and told only "watched" it skipped its own
-    // collection and its own watcher, and every disk case under `test:cargo`
-    // went red or hung.
-    let mut published: Vec<(String, String)> = watched
-        .map(|root| (DISK_WATCHED.to_owned(), root.to_string_lossy().into_owned()))
-        .into_iter()
-        .collect();
-    // THE STEP NAMES ITSELF TO ITS COMMAND (CLOUD-2982), so a child that
-    // counts cases or mutants writes under its own step and shard.
-    let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
-    published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
-    published.push((crate::lap_counts::SHARD.to_owned(), shard));
     let (ran, trace_files) = run_miss(
-        (command, running),
-        (journaled.as_ref(), shards),
+        &running,
+        (
+            journaled.as_ref(),
+            archived.as_ref().map(|(archive, _)| archive.as_path()),
+            shards,
+        ),
         traced.as_ref(),
         (&settings, &published, &mut report, held.as_ref()),
         err,
@@ -1648,6 +1687,7 @@ pub fn run_step(
             outcome: &ran,
             elapsed,
             report: &report,
+            artefacts,
         };
         after_failure(step, args, command, answer.recording().is_some(), &run, err);
     }
@@ -1685,7 +1725,7 @@ pub fn run_step(
         let _ = record(
             step,
             args,
-            Some(command),
+            (Some(command), artefacts),
             Some(elapsed),
             &mut recorded,
             &mut refused,
@@ -1699,6 +1739,28 @@ pub fn run_step(
     let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
     ran
+}
+
+/// The variables a step's command is handed.
+///
+/// A WATCHED STEP TELLS ITS COMMAND SO (CLOUD-2925): the watcher collects
+/// from this process, outside the trace, and a collection run inside the
+/// command — the rustc wrapper's — had its reads charged to the step.
+/// THE WORKTREE IT WATCHES, never a bare flag (CLOUD-2789): a command that
+/// reaches ANOTHER repository — a suite's fixture checkout above all — is
+/// not covered by this watcher, and told only "watched" it skipped its own
+/// collection and its own watcher, and every disk case under `test:cargo`
+/// went red or hung. THE STEP NAMES ITSELF TO ITS COMMAND (CLOUD-2982), so a
+/// child that counts cases or mutants writes under its own step and shard.
+fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<(String, String)> {
+    let mut published: Vec<(String, String)> = watched
+        .map(|root| (DISK_WATCHED.to_owned(), root.to_string_lossy().into_owned()))
+        .into_iter()
+        .collect();
+    let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
+    published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
+    published.push((crate::lap_counts::SHARD.to_owned(), shard));
+    published
 }
 
 /// A hit: the stage line for the run it stands for, then a pass.
@@ -1796,9 +1858,51 @@ fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
     Some(argv)
 }
 
-/// Shard `k` of `n` (CLOUD-2843): the journaled run over `archive`, its build
-/// scope dropped and its `hash:k/n` partition added ahead of any `--`.
+/// The journaled argv of `step`'s `command` and the checkout it runs in, where
+/// its row journals a nextest run and no CI runner is asking; `None` otherwise,
+/// or where the journal cannot be set up.
+fn journal_for(
+    step: &str,
+    command: &[String],
+    artefacts: Option<&Artefacts>,
+) -> Option<(Vec<String>, std::path::PathBuf)> {
+    let row = declared(step).filter(|_| !under_ci())?;
+    if row.journal != Some(crate::step_table::Journal::Nextest) {
+        return None;
+    }
+    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    let wrapped = crate::mutate::resume::journaled(&root, command, artefacts).ok()?;
+    Some((wrapped, root))
+}
+
+/// What a miss spawns: `declared_run` over `archive` where the suite was
+/// archived ([`archive_run_argv`]), else `declared_run` as it is.
+fn running_argv(declared_run: &[String], archive: Option<&Path>) -> Vec<String> {
+    archive.map_or_else(
+        || declared_run.to_vec(),
+        |archive| archive_run_argv(declared_run, archive),
+    )
+}
+
+/// The journaled run over `archive` (CLOUD-2995): its build scope dropped and
+/// `--archive-file` added ahead of any `--`, so it runs the archived binaries
+/// and builds none.
+fn archive_run_argv(journaled: &[String], archive: &Path) -> Vec<String> {
+    over_archive(journaled, archive, &[])
+}
+
+/// Shard `k` of `n` (CLOUD-2843): [`archive_run_argv`] with its `hash:k/n`
+/// partition added ahead of any `--`.
 fn shard_argv(journaled: &[String], archive: &Path, k: u32, n: u32) -> Vec<String> {
+    over_archive(
+        journaled,
+        archive,
+        &[String::from("--partition"), format!("hash:{k}/{n}")],
+    )
+}
+
+/// `journaled` over `archive`, with `extra` options ahead of any `--`.
+fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<String> {
     let (head, tail) = split_tail(journaled);
     let (program, options) = head.split_at(head.len().min(3));
     let mut argv = program.to_vec();
@@ -1806,11 +1910,97 @@ fn shard_argv(journaled: &[String], archive: &Path, k: u32, n: u32) -> Vec<Strin
     argv.extend([
         String::from("--archive-file"),
         archive.to_string_lossy().into_owned(),
-        String::from("--partition"),
-        format!("hash:{k}/{n}"),
     ]);
+    argv.extend(extra.iter().cloned());
     argv.extend(tail.iter().cloned());
     argv
+}
+
+/// What [`archive_suite`] did ahead of a step's check.
+enum Archived {
+    /// The command is no `cargo nextest run`: nothing archived, nothing keyed.
+    Not,
+    /// The archive, and each binary in it by file name with its digest.
+    Built(std::path::PathBuf, Artefacts),
+    /// The step's answer without a run: the archive build's own failure, or
+    /// could-not-look where it cannot be archived or read.
+    Stopped(Result<ExitCode>),
+}
+
+/// Archive the suite `command`, a `cargo nextest run`, would run (CLOUD-2995),
+/// into the test-run state, and digest each binary it packs. Any other
+/// command is [`Archived::Not`].
+fn archive_suite(
+    command: &[String],
+    (settings, published, report): (
+        &crate::config_model::ExecConfig,
+        &[(String, String)],
+        &mut Vec<u8>,
+    ),
+    err: &mut dyn Write,
+) -> Archived {
+    if archive_argv(command, Path::new("")).is_none() {
+        return Archived::Not;
+    }
+    let planned = crate::git::repo_root(Path::new(".")).ok().and_then(|root| {
+        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
+            .ok()?
+            .join("test-run");
+        let archive = dir.join("suite.tar.zst");
+        let archiving = archive_argv(command, &archive)?;
+        std::fs::create_dir_all(&dir).ok()?;
+        Some((root, archive, archiving))
+    });
+    let Some((root, archive, archiving)) = planned else {
+        let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
+        return Archived::Stopped(Ok(ExitCode::Internal));
+    };
+    let built = run_published(&archiving, settings, published, report);
+    if !matches!(built, Ok(ExitCode::Success)) {
+        return Archived::Stopped(built);
+    }
+    let Some(artefacts) = archived_binaries(&root, command) else {
+        let _ = writeln!(
+            err,
+            "step run: the archive's binaries cannot be read; not recording"
+        );
+        return Archived::Stopped(Ok(ExitCode::Internal));
+    };
+    Archived::Built(archive, artefacts)
+}
+
+/// Each test binary `command` builds, by file name, with its
+/// [`artefact_digest`]: read from the `binary-path` files nextest's
+/// `binaries-only` list names, the same files the archive just packed.
+fn archived_binaries(root: &Path, command: &[String]) -> Option<Artefacts> {
+    let (head, _) = split_tail(command);
+    let mut list: Vec<String> = [
+        "cargo",
+        "nextest",
+        "list",
+        "--list-type",
+        "binaries-only",
+        "--message-format",
+        "json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    list.extend(split_scope(head.get(3..)?).0);
+    let (_, said) = crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Drop, &[])
+        .filter(|(code, _)| *code == 0)?;
+    binary_digests(&said)
+}
+
+/// [`archived_binaries`] over a `binaries-only` document already in hand.
+fn binary_digests(document: &str) -> Option<Artefacts> {
+    let parsed: serde_json::Value = serde_json::from_str(document).ok()?;
+    let mut artefacts = Artefacts::new();
+    for binary in parsed.get("rust-binaries")?.as_object()?.values() {
+        let path = Path::new(binary.get("binary-path")?.as_str()?);
+        let name = path.file_name()?.to_str()?.to_owned();
+        artefacts.insert(name, artefact_digest(path).ok()?);
+    }
+    Some(artefacts)
 }
 
 /// Every case `nextest list --message-format json` says the run selects: each
@@ -1886,12 +2076,20 @@ type MissIo<'run> = (
     Option<&'run batten_facts::lock_wait::Held>,
 );
 
+/// How a miss runs: the journaled argv and its checkout, the suite's archive,
+/// and the shard count.
+type MissPlan<'run> = (
+    Option<&'run (Vec<String>, std::path::PathBuf)>,
+    Option<&'run Path>,
+    Option<u32>,
+);
+
 /// A miss's command run: sharded where `shards` asks for more than one and the
 /// command is a journaled nextest run ([`run_sharded`]), else once as
 /// `running`, under the tracer where one answers; with the trace files to lint.
 fn run_miss(
-    (command, running): (&[String], &[String]),
-    (journaled, shards): (Option<&(Vec<String>, std::path::PathBuf)>, Option<u32>),
+    running: &[String],
+    (journaled, archive, shards): MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,
     (settings, published, report, held): MissIo<'_>,
     err: &mut dyn Write,
@@ -1903,11 +2101,11 @@ fn run_miss(
     let sharded = shards
         .filter(|count| *count > 1)
         .zip(journaled)
-        .filter(|_| archive_argv(command, Path::new("")).is_some());
-    if let Some((count, (argv, root))) = sharded {
+        .zip(archive);
+    if let Some(((count, (argv, root)), archive)) = sharded {
         return run_sharded(
             root,
-            (command, argv),
+            (argv, archive),
             count,
             traced,
             (settings, published, report),
@@ -1939,7 +2137,8 @@ fn run_published(
     })
 }
 
-/// A sharded miss (CLOUD-2843): the suite archived once, its case list read,
+/// A sharded miss (CLOUD-2843): over the suite's archive, built once ahead of
+/// the check ([`archive_suite`], CLOUD-2995), its case list read,
 /// then each `hash:k/n` partition of the journaled command run over the
 /// archive in turn, each traced to its own file where a tracer answers, and
 /// each shard's passes read off its `JUnit` report. Cases keep their per-case
@@ -1948,7 +2147,7 @@ fn run_published(
 /// list ([`shard_coverage`]); the trace files are the caller's to lint.
 fn run_sharded(
     root: &Path,
-    (command, journaled): (&[String], &[String]),
+    (journaled, archive): (&[String], &Path),
     shards: u32,
     traced: Option<&(String, std::path::PathBuf)>,
     (settings, published, report): (
@@ -1959,19 +2158,6 @@ fn run_sharded(
     err: &mut dyn Write,
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     let mut shard_traces = Vec::new();
-    let archive = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .ok()
-        .map(|dir| dir.join("test-run").join("suite.tar.zst"));
-    let Some((archive, archiving)) =
-        archive.and_then(|archive| Some((archive.clone(), archive_argv(command, &archive)?)))
-    else {
-        let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
-        return (Ok(ExitCode::Internal), shard_traces);
-    };
-    let built = run_published(&archiving, settings, published, report);
-    if !matches!(built, Ok(ExitCode::Success)) {
-        return (built, shard_traces);
-    }
     let list: Vec<String> = [
         "cargo",
         "nextest",
@@ -1996,7 +2182,7 @@ fn run_sharded(
     };
     let mut ran = Vec::new();
     for k in 1..=shards {
-        let argv = shard_argv(journaled, &archive, k, shards);
+        let argv = shard_argv(journaled, archive, k, shards);
         let spawned: Vec<String> = match (traced, argv.split_first()) {
             (Some((strace, file)), Some((program, rest))) => {
                 let file = file.with_extension(format!("shard{k}"));
@@ -2299,6 +2485,9 @@ struct Ran<'a> {
     elapsed: std::time::Duration,
     /// `exec`'s record of it, which names the stored streams.
     report: &'a [u8],
+    /// The archived binaries its key carries ([`Artefacts`]), where it ran
+    /// over an archive.
+    artefacts: Option<&'a Artefacts>,
 }
 
 /// After a failed run: the flaky-suspect label and the failing cases with
@@ -2335,7 +2524,7 @@ fn after_failure(
         record_failure(
             step,
             args,
-            command,
+            (command, run.artefacts),
             run.elapsed,
             (&failure, all_suspect),
             err,
@@ -2349,7 +2538,7 @@ fn after_failure(
 fn record_failure(
     step: &str,
     args: &[String],
-    command: &[String],
+    (command, artefacts): (&[String], Option<&Artefacts>),
     elapsed: std::time::Duration,
     failed: (&Failure, bool),
     err: &mut dyn Write,
@@ -2359,7 +2548,7 @@ fn record_failure(
     let _ = record_as(
         step,
         args,
-        Some(command),
+        (Some(command), artefacts),
         Some(elapsed),
         Some(failed),
         &mut recorded,
@@ -4365,6 +4554,105 @@ mod tests {
         let inputs = vec!["src".to_owned()];
         let found = super::undeclared(root, &inputs, &[], false, &accessed, &mut |_| false);
         assert_eq!(found, vec!["build.rs".to_owned()]);
+    }
+
+    /// Fails by: an artefact line missing from the key, or a constant digest
+    /// in it (a rebuilt test binary answering from the old receipt).
+    #[test]
+    fn a_changed_test_binary_misses_the_row_key() {
+        let root = crate::scratch::scratch("step-artefact-key");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "tree").unwrap();
+        let row: Step =
+            toml::from_str("id = \"s\"\ninputs = [\"input\"]\ntools = [[\"echo\", \"v1\"]]\n")
+                .unwrap();
+        let command = ["cargo", "nextest", "run"].map(String::from);
+        let key = |digests: &[(&str, &str)]| {
+            let artefacts: super::Artefacts = digests
+                .iter()
+                .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
+                .collect();
+            super::material_as(
+                &root,
+                &row,
+                &[],
+                Some(&command),
+                super::Records::AsFound,
+                Some(&artefacts),
+            )
+            .map(|material| super::key_of(&material))
+            .expect("the row keys")
+        };
+        let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
+        assert_eq!(
+            key(&[("a-1", "aa"), ("b-2", "bb")]),
+            held,
+            "same binaries, same key"
+        );
+        assert_ne!(
+            key(&[("a-1", "aa"), ("b-2", "cc")]),
+            held,
+            "one binary's digest moving misses the row key"
+        );
+        assert_ne!(key(&[("a-1", "aa")]), held, "a binary gone misses it");
+    }
+
+    /// Fails by: a binary keyed by its nextest id or full path rather than its
+    /// file name, or an unreadable document read as no binaries.
+    #[test]
+    fn binary_digests_reads_each_binary_by_file_name() {
+        let dir = crate::scratch::scratch("step-binary-digests");
+        let bin = dir.join("fix-0123");
+        std::fs::write(&bin, "bytes").unwrap();
+        let document = serde_json::json!({
+            "rust-binaries": {"fix": {"binary-path": bin.to_string_lossy()}}
+        })
+        .to_string();
+        let digests = super::binary_digests(&document).expect("the document reads");
+        assert_eq!(
+            digests.get("fix-0123").map(String::as_str),
+            Some(super::artefact_digest(&bin).unwrap().as_str())
+        );
+        assert_eq!(super::binary_digests("{}"), None);
+    }
+
+    /// Fails by: the unsharded run keeping its build scope (a rebuild beside
+    /// the archive) or not naming the archive ahead of `--`.
+    #[test]
+    fn an_archive_run_drops_the_build_scope_and_names_the_archive() {
+        let argv = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            super::archive_run_argv(
+                &argv(&[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--workspace",
+                    "--config-file",
+                    "c",
+                    "--",
+                    "x"
+                ]),
+                Path::new("a.tar.zst")
+            ),
+            argv(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--config-file",
+                "c",
+                "--archive-file",
+                "a.tar.zst",
+                "--",
+                "x"
+            ])
+        );
     }
 
     /// Fails by: an edit to an existence path's bytes moving the key (every
