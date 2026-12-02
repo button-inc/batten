@@ -649,6 +649,7 @@ fn a_modules_own_test_is_run_in_process() {
     assert_eq!(
         batten::policy_case(
             &root,
+            &root,
             "policy/run-shape.rego",
             "a_backgrounded_bare_sleep_raises_only_the_timer"
         )
@@ -657,11 +658,82 @@ fn a_modules_own_test_is_run_in_process() {
         "a committed module test passes"
     );
     assert_eq!(
-        batten::policy_case(&root, "policy/run-shape.rego", "no_such_case")
+        batten::policy_case(&root, &root, "policy/run-shape.rego", "no_such_case")
             .expect("the committed config resolves"),
         None,
         "a name the module does not declare is no case"
     );
+}
+
+/// AN OWN-CASE ROW IS JUDGED WHEN ONLY THE CHECKOUT ANSWERS THE PIN (CLOUD-2986).
+/// The engine pin admits a tree's own build only from a binary inside the tree
+/// holding the `batten.toml`; the sweep's staged copy at `target/mutate` holds
+/// none, so 175 rows printed `suite-did-not-run` before any mutation. Here the
+/// fixture pins this build's version and the binary runs from
+/// `<fixture>/target/debug/batten`. Fails by: `case` resolving the staged copy's
+/// config, so the pin refuses and the row is could-not-look.
+#[cfg(unix)]
+#[test]
+fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
+    let root = toy("own-case-pin");
+    write(
+        &root,
+        "batten.toml",
+        &format!(
+            "version = 1\nengine = {{ release = \"v{}\" }}\n\n[[rule]]\nid = \"limit-probe\"\n\
+             kind = \"policy\"\nscope = \"tree\"\nmodule = \"policy/limit.rego\"\nseverity = \"warn\"\n\
+             no_fix_reason = \"this row exists to carry its module's own case\"\n\n\
+             [[verdict]]\nid = \"the limit moved\"\ngloss = \"the limit is not ten\"\n\
+             class = \"What this fixture's probe asserts, at the length explain answers with.\"\n\n\
+             [[verdict.route]]\nid = \"read the limit\"\nkind = \"document\"\n\
+             target = \"policy/limit.rego\"\n\n[mutate]\ngates = [\"limit\"]\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    write(
+        &root,
+        "policy/limit.rego",
+        "#MUTANT limit-moved|s/^limit := 10$/limit := 11/|limit_is_ten\n\
+         package batten\n\nrules contains \"limit-probe\"\n\nlimit := 10\n\n\
+         violation contains {\n\t\"rule\": \"limit-probe\",\n\t\"verdict\": \"the limit moved\",\n\
+         } if {\n\tlimit != 10\n}\n\n\
+         test_limit_is_ten if {\n\tlimit == 10\n}\n",
+    );
+    write(&root, ".gitignore", "target/\n");
+    track(&root);
+    common::git_in(&root, &["commit", "-q", "-m", "fixture"]);
+    let binary = root.join("target/debug/batten");
+    fs::create_dir_all(binary.parent().expect("a parent")).expect("the binary's directory");
+    fs::copy(env!("CARGO_BIN_EXE_batten"), &binary).expect("copy the binary into the checkout");
+    let in_tree = |args: &[&str]| {
+        std::process::Command::new(&binary)
+            .args(args)
+            .current_dir(&root)
+            .env_remove("BATTEN_ENGINE")
+            .env_remove("CI")
+            .env_remove("BATTEN_STEP_RECEIPT_BYPASS")
+            .env_remove("MUTANT_GATES")
+            .env_remove("MUTANT_CHANGED_SINCE")
+            .env("MUTANT_TASKS", "mise.toml")
+            .env("MUTANT_PRESETS", PRESETS)
+            .output()
+            .expect("run the in-tree binary")
+    };
+    let tested = in_tree(&["policy", "test"]);
+    assert_eq!(
+        tested.status.code(),
+        Some(0),
+        "precondition: the checkout answers its own pin\n{}",
+        String::from_utf8_lossy(&tested.stderr)
+    );
+    let swept = in_tree(&["mutate", "sweep"]);
+    let out = String::from_utf8_lossy(&swept.stdout);
+    assert!(
+        !out.contains("suite-did-not-run"),
+        "the row is judged, not could-not-look:\n{out}\n{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    assert!(out.contains("caught"), "the row is caught:\n{out}");
 }
 
 /// A ROW APPLIES WITHOUT SPAWNING, WITH SED'S MEANING (CLOUD-2255): the first match

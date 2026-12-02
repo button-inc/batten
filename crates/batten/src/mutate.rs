@@ -555,7 +555,7 @@ pub enum Verdict {
     /// The runner printed no summary, so it never ran the suite — a build that
     /// failed or was contended (CLOUD-1910). Not the row's fault, and reported
     /// apart from [`Verdict::NamesNoCase`] so nobody fixes the wrong thing.
-    SuiteDidNotRun { want: String },
+    SuiteDidNotRun { want: String, cause: String },
     /// The harness ran and reported the named case ERRORED rather than failed —
     /// a run that could not load what it was asked to judge (CLOUD-2160).
     ///
@@ -659,7 +659,9 @@ impl fmt::Display for Verdict {
             Verdict::SuiteTimedOut { seconds } => {
                 write!(out, "suite-timed-out ({seconds}s)")
             }
-            Verdict::SuiteDidNotRun { want } => write!(out, "suite-did-not-run ({want})"),
+            Verdict::SuiteDidNotRun { want, cause } => {
+                write!(out, "suite-did-not-run ({want}): {cause}")
+            }
             Verdict::CaseErrored { want } => write!(out, "case-errored ({want})"),
             Verdict::OverlayUnread { want } => write!(out, "overlay-unread ({want})"),
             Verdict::CaseAlreadyRed { want } => write!(out, "case-already-red ({want})"),
@@ -4612,11 +4614,16 @@ fn declares_own_case(root: &Path, row: &Row) -> bool {
 /// naming no case.
 fn judge_by_module(root: &Path, staged: &mut Staged, row: &Row) -> Result<Option<Verdict>> {
     let want = row.want.clone();
-    match crate::policy::case(staged.dir(), &row.source, &row.want) {
+    match crate::policy::case(staged.dir(), root, &row.source, &row.want) {
         Ok(Some(true)) => {}
         Ok(Some(false)) => return Ok(Some(Verdict::CaseAlreadyRed { want })),
         Ok(None) => return Ok(None),
-        Err(_) => return Ok(Some(Verdict::SuiteDidNotRun { want })),
+        Err(error) => {
+            return Ok(Some(Verdict::SuiteDidNotRun {
+                want,
+                cause: first_line(&error),
+            }));
+        }
     }
     // IN PLACE: this tier reads the staged file itself and builds nothing.
     if let Some(refused) = apply(staged, None, row)? {
@@ -4630,13 +4637,25 @@ fn judge_by_module(root: &Path, staged: &mut Staged, row: &Row) -> Result<Option
         return Ok(Some(Verdict::SelfMutatingRow));
     }
     Ok(Some(
-        match crate::policy::case(staged.dir(), &row.source, &row.want) {
+        match crate::policy::case(staged.dir(), root, &row.source, &row.want) {
             Ok(Some(false)) => Verdict::Caught,
             Ok(Some(true)) => Verdict::Survived { want },
             Ok(None) => Verdict::NamesNoCase { want },
-            Err(_) => Verdict::SuiteDidNotRun { want },
+            Err(error) => Verdict::SuiteDidNotRun {
+                want,
+                cause: first_line(&error),
+            },
         },
     ))
+}
+
+/// An error's whole chain, cut at its first newline: a verdict line's cause.
+fn first_line(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The could-not-look a run's reach names, or `None` where it reported cases.
@@ -4647,7 +4666,10 @@ fn unreported(run: &Selection, suite: &Suite, row: &Row) -> Option<Verdict> {
             seconds: suite_bound(suite).as_secs(),
         }),
         Reach::Errored => Some(Verdict::CaseErrored { want }),
-        Reach::Silent => Some(Verdict::SuiteDidNotRun { want }),
+        Reach::Silent => Some(Verdict::SuiteDidNotRun {
+            want,
+            cause: "the runner printed no summary".to_owned(),
+        }),
         Reach::Reported => None,
     }
 }
@@ -8431,7 +8453,8 @@ mod tests {
         ));
         assert!(
             Verdict::SuiteDidNotRun {
-                want: String::new()
+                want: String::new(),
+                cause: String::from("the runner printed no summary"),
             }
             .could_not_look()
         );
@@ -9812,6 +9835,64 @@ mod tests {
             judge_by_module(&root, &mut staged, row).expect("the module judges"),
             Some(Verdict::Caught)
         );
+    }
+
+    /// A COULD-NOT-LOOK SAYS WHY (CLOUD-2986). 175 rows printed
+    /// `suite-did-not-run` with the error that caused it discarded, so nobody
+    /// could tell an engine pin from a parse fault. Over the `own-module` shape,
+    /// staged, with the checkout's config then broken (the authority `case`
+    /// reads): the verdict carries a non-empty cause. Fails by: an `Err(_)`
+    /// arm that drops the error again.
+    #[test]
+    fn a_could_not_look_row_says_why() {
+        let root = fixture("own-module-why");
+        crate::gitwrite::init_on_main(&root).expect("a repository");
+        put(
+            &root,
+            "batten.toml",
+            "version = 1\n\n[[rule]]\nid = \"limit-probe\"\nkind = \"policy\"\n\
+             scope = \"tree\"\nmodule = \"policy/limit.rego\"\nseverity = \"warn\"\n\
+             no_fix_reason = \"this row exists to carry its module's own case\"\n\n\
+             [[verdict]]\nid = \"the limit moved\"\ngloss = \"the limit is not ten\"\n\
+             class = \"What this fixture's probe asserts, at the length explain answers with.\"\n\n\
+             [[verdict.route]]\nid = \"read the limit\"\nkind = \"document\"\n\
+             target = \"policy/limit.rego\"\n",
+        );
+        put(
+            &root,
+            "policy/limit.rego",
+            &format!(
+                "#{ROW}limit-moved|s/^limit := 10$/limit := 11/|limit_is_ten\n\
+                 package batten\n\nrules contains \"limit-probe\"\n\nlimit := 10\n\n\
+                 violation contains {{\n\t\"rule\": \"limit-probe\",\n\t\"verdict\": \"the limit moved\",\n\
+                 }} if {{\n\tlimit != 10\n}}\n\n\
+                 test_limit_is_ten if {{\n\tlimit == 10\n}}\n"
+            ),
+        );
+        crate::gitwrite::commit_paths(
+            &root,
+            &[
+                String::from("batten.toml"),
+                String::from("policy/limit.rego"),
+            ],
+            "fixture",
+        )
+        .expect("commit");
+        let Some(gate) = resolve(&root, "limit") else {
+            panic!("the module resolves to a gate");
+        };
+        let [row] = gate.rows.as_slice() else {
+            panic!("the module declares exactly one row");
+        };
+        let mut staged = Staged::new(&root, fixture("own-module-why-work")).expect("stage");
+        put(&root, "batten.toml", "version = [\n");
+        let Some(Verdict::SuiteDidNotRun { cause, .. }) =
+            judge_by_module(&root, &mut staged, row).expect("the module judges")
+        else {
+            panic!("a config that does not resolve is could-not-look");
+        };
+        assert!(!cause.is_empty(), "the verdict says why");
+        assert!(!cause.contains('\n'), "the cause is one line");
     }
 
     /// AN OWN-CASE ROW'S DECLARED SUITE IS NEVER RUN, SO IT IS NEITHER ITS KEY
