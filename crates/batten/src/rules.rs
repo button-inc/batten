@@ -5516,6 +5516,7 @@ fn fact_value(
         | crate::facts::Fact::RedHead
         | crate::facts::Fact::LandLive
         | crate::facts::Fact::InstallPending
+        | crate::facts::Fact::SessionParent
         | crate::facts::Fact::StateRepo
         | crate::facts::Fact::PathspecStatus
         | crate::facts::Fact::Budgeted

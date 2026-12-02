@@ -439,6 +439,9 @@ resolve to nothing, under the environment manager's install root, or are the
 manager itself, empty once the task said `ok`, the one dispatch command, and
 whether this call is that dispatch; `null` where no setup was prepared
 (CLOUD-2840).
+`input.facts["session-parent"]` is `{parent}`: `true` when this session's own
+parent record names a parent session, `false` when it names none; `null` with
+no record or no session id on the call (CLOUD-3000).
 `input.facts["shell-introduced"]` is `{look, reason}` for a write: whether it
 authors shell (`is`, `is-not`, `could-not-look`) and, when `is`, by `shell-path`
 or `shebang` — decided in Rust by `shell.rs`, never the content (CLOUD-2335).
