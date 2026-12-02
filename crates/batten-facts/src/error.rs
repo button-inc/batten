@@ -451,7 +451,7 @@ pub enum Native by id {
     CommitPushMissing => "commit push missing",
     /// The Stop ladder's unlanded rung, where a person merges what is pushed.
     CommitMergeHeld => "commit merge held",
-    /// The Stop ladder's filed-set rung.
+    /// The Stop ladder's filed-set rung. Nothing emits it while CLOUD-3003 is open (CLOUD-3002).
     IssueListUnclear => "issue list unclear",
     /// A `[[hook.handler]]` reported on this call.
     HookReportNow => "hook report now",

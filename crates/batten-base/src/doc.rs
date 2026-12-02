@@ -1444,6 +1444,7 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         act: &["leave the merge to the person `landed_by` names"],
         dont: &["merge or land it yourself"],
     },
+    // Nothing emits this while CLOUD-3003 is open: the Stop rung is off (CLOUD-3002).
     VendoredDoc {
         id: "issue list unclear",
         why: Some("A row filed mid-task is either new work or this task deferred"),

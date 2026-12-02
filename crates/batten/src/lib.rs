@@ -27296,26 +27296,11 @@ fn stop_nudges(
     // recorder that feeds it: a caller who switched the rule off must not still
     // pay a tree walk and a store write per turn for an answer nobody reads.
     //
-    // RULE 5 — every row this branch spun off, enumerated for re-evaluation.
-    // Rule 3 asks a narrow measured question and answers it once per row; this
-    // asks the broad one no predicate scores (non-negotiable rule 3): here is the
-    // whole set, say for each that it is genuinely independent work.
-    //
-    // THE WHOLE SET, every Stop it applies to: a checklist with rows hidden is
-    // not a checklist, and the projection bounds its full text per window.
-    if let Some((_, filed_rows)) = filed
-        && !filed_rows.is_empty()
-    {
-        let subjects: Vec<verdict::Subject> = filed_rows
-            .iter()
-            .map(|row| verdict::artifact(&format!("{row} filed")))
-            .collect();
-        rungs.push(refusal::Refusal::engine(
-            crate::error::Native::IssueListUnclear,
-            &subjects,
-            refusal::Fix::None,
-        ));
-    }
+    // RULE 5 IS OFF (CLOUD-3002): it asked the agent to vouch, row by row, that
+    // each filed row was independent work, which no predicate decides, and the
+    // owner ruled that a gate which is ignored teaches ignoring gates. The filed
+    // set `filed_here_rows` returns is still computed, unread here: CLOUD-3003
+    // brings the rung back deciding, over that set. Do not re-add it as advice.
     rungs
 }
 
