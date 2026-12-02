@@ -4248,7 +4248,7 @@ fn failed_records(base: &std::path::Path) -> BTreeSet<Case> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|dir| {
-            CaseRecord::at(&dir)
+            CaseRecord::at(dir)
                 .read(DONE)
                 .is_some_and(|code| code.trim() != "0")
         })
@@ -6620,9 +6620,9 @@ pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
         .filter(|dir| {
             dir.is_dir()
                 && finished_passing(dir)
-                && CaseRecord::at(&dir).has(DEPENDS)
+                && CaseRecord::at(dir).has(DEPENDS)
                 && tree.is_some()
-                && CaseRecord::at(&dir).read(OVER) == tree
+                && CaseRecord::at(dir).read(OVER) == tree
         })
         .collect();
     records.sort();
@@ -6862,7 +6862,7 @@ fn dropped_because(
     dir: &std::path::Path,
     held: (bool, Option<Carried>, Option<Case>),
 ) -> &'static str {
-    let exit = CaseRecord::at(&dir).read(DONE);
+    let exit = CaseRecord::at(dir).read(DONE);
     match (exit, held) {
         (None, _) | (_, (_, _, None)) | (Some(_), (false, None, Some(_))) => "unsealed",
         (Some(_), (_, Some(_), Some(_))) => "function-gone",
@@ -7236,7 +7236,7 @@ fn retest_carried(
     let due: Vec<&(std::path::PathBuf, Case, Ran)> = carried
         .iter()
         .filter(|(dir, _, _)| {
-            CaseRecord::at(&dir).read(TESTED).is_none_or(|held| {
+            CaseRecord::at(dir).read(TESTED).is_none_or(|held| {
                 held.trim_end()
                     .split_once('\t')
                     .is_none_or(|(read_in, _)| read_in == key)
@@ -7264,7 +7264,7 @@ fn retest_carried(
         };
         // THE WRITER THAT ESTABLISHED A DIGEST KEEPS ITS NAME: a line already
         // holding this key and digest, with provenance, is left as it stands.
-        let held = CaseRecord::at(&dir).read(TESTED);
+        let held = CaseRecord::at(dir).read(TESTED);
         let standing = held.as_deref().and_then(read_tested).is_some_and(
             |(read_in, held_digest, provenance)| {
                 read_in == key && held_digest == digest && provenance.is_some()
@@ -7558,7 +7558,7 @@ fn seal_dir(
     let from = Provenance {
         writer: String::from("seal_dir"),
         engine: engine_id().to_owned(),
-        tree: CaseRecord::at(&dir)
+        tree: CaseRecord::at(dir)
             .read(OVER)
             .filter(|over| !over.is_empty() && !over.contains(char::is_whitespace))
             .unwrap_or_else(|| String::from("-")),
@@ -7788,7 +7788,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
             None,
             &identity,
         )?;
-        if CaseRecord::at(&dir).has(DEPENDS) {
+        if CaseRecord::at(dir).has(DEPENDS) {
             sealed += 1;
         }
     }
