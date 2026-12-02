@@ -1214,10 +1214,21 @@ fn no_publish_of_any_ref_reaches_origin() {
             Some(0),
             "the step's verdict stands: {spelling}"
         );
-        assert!(
-            String::from_utf8_lossy(&ran.stderr).contains("receipt publish: state-repo-is-origin"),
-            "{spelling}: {ran:?}"
-        );
+        // A run that records carries, and is refused at origin; a receipt hit
+        // mints nothing and carries nothing at all (CLOUD-2974), which is the
+        // stronger answer to the same question.
+        let said = String::from_utf8_lossy(&ran.stderr);
+        if said.lines().any(|line| line.starts_with("hit ")) {
+            assert!(
+                !said.contains("receipt publish:"),
+                "{spelling}: a hit carried: {ran:?}"
+            );
+        } else {
+            assert!(
+                said.contains("receipt publish: state-repo-is-origin"),
+                "{spelling}: {ran:?}"
+            );
+        }
         let published =
             in_container_naming(&one, &state, &host, &spelling, &["receipt", "publish"]);
         assert_eq!(
