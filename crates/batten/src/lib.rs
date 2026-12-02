@@ -12782,8 +12782,11 @@ fn run_land(
     // A CLOUD CHECKOUT IS DETACHED AT ITS BRANCH'S NEWER TIP (CLOUD-2840), so the
     // one branch that fast-forwards to `HEAD` and whose upstream carries it is
     // put back first; any other detached `HEAD` is refused as before.
+    // A LAP WORKTREE IS DETACHED BY DESIGN (CLOUD-3013): its branch is the
+    // owner's, named in its admin directory, and never attached here.
     let branch = match git::current_branch(root) {
         Ok(Some(branch)) => Some(branch),
+        Ok(None) if lap_tree::lap_branch(root).is_some() => lap_tree::lap_branch(root),
         Ok(None) => crate::gitwrite::attach_detached(root)
             .ok()
             .flatten()
