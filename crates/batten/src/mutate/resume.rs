@@ -99,11 +99,32 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
 /// # Errors
 ///
 /// The state directory, the input digest, or the config cannot be made.
-pub fn journaled(root: &Path, command: &[String]) -> Result<Vec<String>> {
+pub fn journaled(
+    root: &Path,
+    command: &[String],
+    artefacts: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<Vec<String>> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
-    let inputs = build_inputs(root, &resources)?;
+    // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
+    // ([`case_target`]), so the journal's key leaves the Rust files out: a
+    // comment edit that rebuilds a byte-identical binary keeps its passes.
+    let inputs = match artefacts {
+        None => build_inputs(root, &resources)?,
+        Some(_) => archived_inputs(root, &resources)?,
+    };
     retire_legacy(&state)?;
+    match artefacts {
+        Some(artefacts) => {
+            std::fs::create_dir_all(&state)?;
+            crate::durable::replace(state.join(ARTEFACT), artefact_lines(artefacts))?;
+        }
+        None => match std::fs::remove_file(state.join(ARTEFACT)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).context("retire the last run's binary digests"),
+        },
+    }
     clear_report(root);
     // THE SELECTION IS AN ECONOMY: a store that cannot be read or a digest
     // that cannot be taken leaves every case on the build key, never a skip.
@@ -119,6 +140,61 @@ pub fn journaled(root: &Path, command: &[String]) -> Result<Vec<String>> {
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(state.join(START), id_lines(&resources))?;
     wrap(root, &state, &inputs, command)
+}
+
+/// Under the run state: each archived test binary's file name and digest, one
+/// `name\tdigest` line each (CLOUD-2995), read by every case ([`case`]).
+const ARTEFACT: &str = "artefact";
+
+/// `artefacts` as [`ARTEFACT`]'s lines.
+fn artefact_lines(artefacts: &std::collections::BTreeMap<String, String>) -> String {
+    artefacts
+        .iter()
+        .fold(String::new(), |mut lines, (name, digest)| {
+            use std::fmt::Write as _;
+            let _ = writeln!(lines, "{name}\t{digest}");
+            lines
+        })
+}
+
+/// The digest [`ARTEFACT`] under `state` holds for the binary at `program`, by
+/// its file name; `None` where the file or the binary is absent.
+fn archived_digest(state: &Path, program: &str) -> Option<String> {
+    let name = Path::new(program).file_name()?.to_str()?;
+    let text = std::fs::read_to_string(state.join(ARTEFACT)).ok()?;
+    text.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(file, _)| *file == name)
+        .map(|(_, digest)| digest.to_owned())
+}
+
+/// [`build_inputs`] without the Rust files: the key of a run whose cases are
+/// keyed on their archived binaries' digests (CLOUD-2995).
+///
+/// # Errors
+///
+/// The checkout cannot be read, or the compiler cannot be asked.
+fn archived_inputs(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+) -> Result<String> {
+    let non_rust = schema::resource_digest(root)?;
+    let build = build_digest(root, resources).context("the compiler cannot be asked")?;
+    let rustless: std::collections::BTreeMap<String, String> = resources
+        .iter()
+        .filter(|(path, _)| {
+            Path::new(path)
+                .extension()
+                .is_none_or(|extension| extension != "rs")
+        })
+        .map(|(path, id)| (path.clone(), id.clone()))
+        .collect();
+    Ok(run_key(
+        &non_rust,
+        &rustless,
+        &build,
+        &flags_digest(&schema::build_flags()),
+    ))
 }
 
 /// Under the run state: each path's content id as the run started
@@ -1490,9 +1566,10 @@ fn case(args: &[String]) -> Result<u8> {
     let (journal, test) = args.split_first().context("no journal named")?;
     let journal = PathBuf::from(journal);
     let (program, rest) = test.split_first().context("no case to run")?;
-    let target = case_target(program, &std::env::current_dir()?)?;
-    let marker = journal.join(case_key(Key::Target(&target), test));
     let state = journal.parent().and_then(Path::parent);
+    let digest = state.and_then(|state| archived_digest(state, program));
+    let target = case_target(program, &std::env::current_dir()?, digest.as_deref())?;
+    let marker = journal.join(case_key(Key::Target(&target), test));
     let tally = |dir: &str| {
         if let Some(state) = state {
             let _ = std::fs::create_dir_all(state.join(dir));
@@ -1689,21 +1766,24 @@ pub fn case_key(key: Key<'_>, test: &[String]) -> String {
 /// The test target the binary at `program` builds, as nextest runs it from
 /// `package_dir`: its binary id ([`super::cover::binary_id`]) and its file
 /// name, whose cargo metadata suffix moves with the package, target, profile
-/// and features. Never the binary's bytes, which a relink of an unchanged
-/// tree moves, so a rebuilt binary over unmoved inputs keeps every pass.
+/// and features; and, where the run is over an archive, `digest`, the
+/// binary's `artefact_digest` (CLOUD-2995). That digest ignores debug
+/// sections and the build id, so a relink of an unchanged tree keeps it
+/// (CLOUD-2784's guarantee), while a binary whose code moved misses.
 ///
 /// # Errors
 ///
 /// `program` names no file.
-pub fn case_target(program: &str, package_dir: &Path) -> Result<String> {
+pub fn case_target(program: &str, package_dir: &Path, digest: Option<&str>) -> Result<String> {
     let file = Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
         .with_context(|| format!("no test binary in {program}"))?;
-    Ok(format!(
-        "{}\x1f{file}",
-        super::cover::binary_id(program, package_dir)
-    ))
+    let id = super::cover::binary_id(program, package_dir);
+    Ok(match digest {
+        Some(digest) => format!("{id}\x1f{file}\x1f{digest}"),
+        None => format!("{id}\x1f{file}"),
+    })
 }
 
 #[cfg(test)]
@@ -2063,7 +2143,7 @@ mod tests {
         std::fs::write(&bin, "one build").unwrap();
         let program = bin.to_string_lossy().into_owned();
         let test = [program.as_str(), "--exact", "tests::a", "--nocapture"].map(String::from);
-        let target = case_target(&program, &std::env::current_dir().unwrap()).unwrap();
+        let target = case_target(&program, &std::env::current_dir().unwrap(), None).unwrap();
         std::fs::write(journal.join(case_key(Key::Target(&target), &test)), "").unwrap();
         std::fs::write(&bin, "a relinked build, other bytes").unwrap();
         let mut args = vec![journal.to_string_lossy().into_owned()];
@@ -2073,11 +2153,41 @@ mod tests {
             target,
             case_target(
                 &base.join("fix-fedcba9876543210").to_string_lossy(),
-                &std::env::current_dir().unwrap()
+                &std::env::current_dir().unwrap(),
+                None
             )
             .unwrap(),
             "another profile or feature set builds another target"
         );
+    }
+
+    /// Fails by: a binary's digest left out of its case's target (a rebuilt
+    /// binary whose code moved keeping the old pass), or a case reading
+    /// another binary's digest from the run's [`super::ARTEFACT`] file.
+    #[test]
+    fn a_case_target_carries_its_binarys_digest() {
+        let base = crate::scratch::scratch("test-run-digest");
+        let here = std::env::current_dir().unwrap();
+        let program = base
+            .join("fix-0123456789abcdef")
+            .to_string_lossy()
+            .into_owned();
+        let plain = case_target(&program, &here, None).unwrap();
+        let one = case_target(&program, &here, Some("aa")).unwrap();
+        let two = case_target(&program, &here, Some("bb")).unwrap();
+        assert_ne!(one, plain, "a digest moves the target");
+        assert_ne!(one, two, "another digest is another target");
+        let digests = std::collections::BTreeMap::from([
+            ("fix-0123456789abcdef".to_owned(), "aa".to_owned()),
+            ("other-fedcba9876543210".to_owned(), "bb".to_owned()),
+        ]);
+        std::fs::write(base.join(super::ARTEFACT), super::artefact_lines(&digests)).unwrap();
+        assert_eq!(
+            super::archived_digest(&base, "/elsewhere/fix-0123456789abcdef").as_deref(),
+            Some("aa"),
+            "looked up by file name, wherever the archive extracted it"
+        );
+        assert_eq!(super::archived_digest(&base, "/x/absent-00"), None);
     }
 
     /// Fails by: a `.rs` edit that leaves the run's journal key standing (a
