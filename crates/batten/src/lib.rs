@@ -29649,14 +29649,7 @@ fn write_records_for(
     // THE MEDIATED SURFACE IS PROBED TOO (CLOUD-2789): a row naming the
     // connector tool selects on the params and the stdout's payload, never on
     // the shell's input, so phase one asks each row of the surface it names.
-    let answer = mediated.map(|(tool, params)| {
-        let answer = result
-            .get("stdout")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|stdout| serde_json::from_str(stdout).ok())
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-        (tool.as_str(), params, answer)
-    });
+    let answer = mediated.map(|(tool, params)| (tool.as_str(), params, mediated_answer(&result)));
     let by_tool: Vec<&crate::config_model::RecorderDeclared> = recorders
         .iter()
         .filter(|row| {
@@ -29740,6 +29733,16 @@ fn write_records_for(
     if let Some((tool, params, answer)) = &answer {
         append(tool, params, answer);
     }
+}
+
+/// A mediated call's answer: the payload the verb printed on stdout, or an
+/// answer with no members, which a row's `requires` reads as could-not-look.
+fn mediated_answer(result: &serde_json::Value) -> serde_json::Value {
+    result
+        .get("stdout")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|stdout| serde_json::from_str(stdout).ok())
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
 }
 
 /// Keep a backgrounded call for [`resolve_backgrounded`] when some row selects
