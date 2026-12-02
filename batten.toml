@@ -19789,7 +19789,7 @@ run = [
 ]
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge"],
   ["batten", "step", "untraced"],
   ["rustc", "--version"],
   ["cargo", "--version"],
@@ -19867,7 +19867,7 @@ run = [
 # `crates/`, `Cargo.toml`, `Cargo.lock`; `batten.toml` is the config line's.
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge"],
   ["batten", "step", "untraced"],
   ["batten", "step", "record", "--", "evaluator-io-probe"],
   ["rustc", "--version"],
@@ -19938,7 +19938,7 @@ run = [
 ]
 inputs = ["."]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge"],
   ["batten", "step", "untraced"],
   ["ls", "target/x86_64-unknown-linux-gnu/dist/batten"],
   ["rustc", "--version"],
@@ -20112,7 +20112,7 @@ run = ["batten-pin", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # (CLOUD-2962), and the trace read it undeclared.
 inputs = ["batten.toml", "schema/batten.schema.json"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge", "commit", "protected", "redirect", "rule", "pattern", "ready"],
   ["git", "log", "--format=%an%x00%ae%x00%B", "--raw", "origin/main..HEAD"],
 ]
 
@@ -20124,7 +20124,7 @@ run = ["batten-pin", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input.
 inputs = ["batten.toml"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge", "attribution"],
   ["git", "log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", "origin/main..HEAD"],
 ]
 
@@ -20909,7 +20909,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge", "must_land_on"],
   ["batten", "step", "exists", "--", "."],
   ["cargo", "semver-checks", "--version"],
   ["rustc", "--version"],
@@ -20978,7 +20978,7 @@ depends_on = ["config-validator"]
 run = ["batten", "test", "replay", "--structural", "--base", "${TEST_REPLAY_BASE}"]
 inputs = ["crates", "fuzz", ".batten/asked.jsonl", "batten.toml"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge"],
   ["rustc", "--version"],
   [
     "batten",
@@ -21005,7 +21005,7 @@ group = "ci"
 depends_on = ["config-validator"]
 run = ["batten", "modules", "ratchet", "--record", "modules.lock", "--check"]
 inputs = ["crates", "modules.lock", "batten.toml"]
-tools = [["batten", "step", "at-commit"], ["batten", "step", "config"], ["rustc", "--version"]]
+tools = [["batten", "step", "at-commit"], ["batten", "step", "config", "--", "forge"], ["rustc", "--version"]]
 
 # THE THREE NARROW `it` TIERS hk reaches by name (CLOUD-1164). Each runs a filter
 # of the one test binary `test:cargo` runs whole, so each is keyed exactly as
@@ -21047,7 +21047,7 @@ inputs = [
   "libgcc_s.so.1",
 ]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge", "rule"],
   ["rustc", "--version"],
   ["cargo", "--version"],
 ]
@@ -21091,7 +21091,7 @@ inputs = [
   "libgcc_s.so.1",
 ]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge", "rule"],
   ["rustc", "--version"],
   ["cargo", "--version"],
 ]
@@ -21153,7 +21153,7 @@ run = ["batten", "hk", "drift"]
 inputs = ["."]
 tools = [
   ["batten", "step", "at-commit"],
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--", "forge"],
   ["hk", "--version"],
   ["rustc", "--version"],
 ]
