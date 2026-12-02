@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A case: its name and its nextest binary id.
 pub type Case = (String, String);
@@ -35,10 +35,10 @@ pub type Witness = BTreeMap<Case, BTreeSet<String>>;
 /// The variable that records the whole suite twice and compares every case.
 pub const TWICE: &str = "MUTANT_REACH_TWICE";
 
-/// The directory under the reach directory holding witnesses, one file per
-/// case. Beside the case records, never in one: the recorder clears a case's
-/// directory before it runs it.
-const WITNESSES: &str = "witness";
+/// The table holding witnesses, one row per case, in the unit store the reach
+/// directory holds (CLOUD-2979). Beside the case records, never in one: the
+/// recorder clears a case's record before it runs it.
+const WITNESSES: &str = batten_facts::unit_store::REACH_WITNESS;
 
 /// The verdict a refusal names.
 pub const UNSTABLE: &str = "reach unstable";
@@ -60,20 +60,26 @@ fn asks_twice(value: Option<&str>) -> bool {
 ///
 /// The witness cannot be written.
 pub fn keep(base: &Path, case: &Case, functions: &BTreeSet<String>) -> anyhow::Result<()> {
-    let dir = base.join(WITNESSES);
-    std::fs::create_dir_all(&dir)?;
+    let units = super::schema::units_for(base, true)
+        .ok_or_else(|| anyhow::anyhow!("witness: the unit store will not open"))?;
     let mut body = format!("{}\t{}\n", case.0, case.1);
     for function in functions {
         let _ = writeln!(body, "{function}");
     }
-    crate::durable::replace(witness_path(&dir, case), body)?;
-    Ok(())
+    units
+        .put(
+            WITNESSES,
+            witness_key(case).as_bytes(),
+            body.as_bytes(),
+            "-",
+        )
+        .map_err(|error| anyhow::anyhow!("witness: {error}"))
 }
 
-/// The file `case`'s witness is kept in under `dir`.
-fn witness_path(dir: &Path, case: &Case) -> PathBuf {
+/// The row key `case`'s witness is kept under.
+fn witness_key(case: &Case) -> String {
     let key = blake3::hash(format!("{}\u{1f}{}", case.0, case.1).as_bytes()).to_hex();
-    dir.join(&key[..16])
+    key[..16].to_owned()
 }
 
 /// Every witness kept under the reach directory `base`; a file that does not
@@ -81,12 +87,11 @@ fn witness_path(dir: &Path, case: &Case) -> PathBuf {
 #[must_use]
 pub fn witnesses(base: &Path) -> Witness {
     let mut held = Witness::new();
-    for entry in std::fs::read_dir(base.join(WITNESSES))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let Ok(body) = crate::fsio::read_to_string(entry.path()) else {
+    let rows = super::schema::units_for(base, false)
+        .and_then(|units| units.scan(WITNESSES).ok())
+        .unwrap_or_default();
+    for row in rows {
+        let Ok(body) = String::from_utf8(row.value) else {
             continue;
         };
         let mut lines = body.lines();
@@ -107,10 +112,14 @@ pub fn witnesses(base: &Path) -> Witness {
 ///
 /// The witnesses cannot be removed.
 pub fn clear(base: &Path) -> anyhow::Result<()> {
-    match std::fs::remove_dir_all(base.join(WITNESSES)) {
-        Err(gone) if gone.kind() != std::io::ErrorKind::NotFound => Err(gone.into()),
-        _ => Ok(()),
+    if !base.join(batten_facts::unit_store::REACH_FILE).exists() {
+        return Ok(());
     }
+    let units = super::schema::units_for(base, false)
+        .ok_or_else(|| anyhow::anyhow!("witness: the unit store will not open"))?;
+    units
+        .retain(WITNESSES, &|_| false)
+        .map_err(|error| anyhow::anyhow!("witness: {error}"))
 }
 
 /// The function digests of each case in `executed`, by probe id over `probes`.
@@ -363,20 +372,38 @@ mod tests {
         );
     }
 
-    /// Fails by: a witness directory that cannot be removed read as cleared
+    /// Fails by: a witness store that cannot be cleared read as cleared
     /// (`clear`'s refusal guard answering `false`, a mutant missed at
     /// 34c6e4d1f, CLOUD-2789), so the next run compares against a stale draw
-    /// it was told was gone. A FILE where the directory belongs is the failure
-    /// a root sandbox can still produce; an absent one is cleared already.
+    /// it was told was gone. A store file that will not open is the failure;
+    /// an absent one is cleared already.
     #[test]
-    fn a_witness_store_that_cannot_be_removed_is_an_error() {
+    fn a_witness_store_that_cannot_be_cleared_is_an_error() {
         let base = crate::scratch::scratch("stable-witness-unremovable");
         assert!(clear(&base).is_ok(), "nothing to clear is cleared");
-        std::fs::write(base.join(WITNESSES), "not a directory").unwrap();
-        assert!(base.join(WITNESSES).is_file(), "the store is a file");
+        std::fs::write(
+            base.join(batten_facts::unit_store::REACH_FILE),
+            "not a database",
+        )
+        .unwrap();
         assert!(
             clear(&base).is_err(),
-            "a store that cannot be removed is refused"
+            "a store that cannot be cleared is refused"
         );
+    }
+
+    /// A WITNESS IS A ROW, NO FILE (CLOUD-2979): kept, it reads back; cleared,
+    /// it is gone, and the reach directory holds no `witness/` directory.
+    #[test]
+    fn a_witness_is_kept_as_a_row_and_cleared_with_its_table() {
+        let base = crate::scratch::scratch("stable-witness-row");
+        keep(&base, &case("green"), &set(&["d0", "d1"])).unwrap();
+        assert!(!base.join("witness").exists(), "no file per case");
+        assert_eq!(
+            witnesses(&base),
+            Witness::from([(case("green"), set(&["d0", "d1"]))])
+        );
+        clear(&base).unwrap();
+        assert!(witnesses(&base).is_empty());
     }
 }

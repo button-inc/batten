@@ -6606,7 +6606,7 @@ static OPENED: std::sync::LazyLock<
 ///
 /// A READ NEVER MAKES ONE: `create` is set only by a write, so asking after a
 /// record under a directory that holds none leaves it as it was.
-fn units_for(
+pub(super) fn units_for(
     base: &std::path::Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
