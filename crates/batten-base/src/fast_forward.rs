@@ -259,6 +259,32 @@ pub struct Ask {
     pub pr: String,
     /// The workflow file whose runs carry the verdict.
     pub workflow: String,
+    /// The commit CI graded: the only head the bot may push (CLOUD-2970 part 12).
+    pub sha: String,
+}
+
+/// The sha a directive names: the token after `/fast-forward `, when it is a
+/// full 40- or 64-hex object id. Anything else names none.
+#[must_use]
+pub fn named_sha(body: &str) -> Option<&str> {
+    let mut words = body.split_whitespace();
+    if words.next()? != "/fast-forward" {
+        return None;
+    }
+    let sha = words.next()?;
+    let hex = sha
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    (words.next().is_none() && hex && matches!(sha.len(), 40 | 64)).then_some(sha)
+}
+
+/// The directive's body, naming the graded commit.
+///
+/// The workflow still reads the head itself and refuses unless it equals this
+/// sha, so the named value only ever narrows what it will push.
+#[must_use]
+pub fn directive(sha: &str) -> String {
+    format!("/fast-forward {sha}")
 }
 
 /// The join key the workflow mints as its `run-name`.
@@ -315,7 +341,7 @@ pub fn ask(ask: &Ask) -> Result<Asked> {
     // carries the status the transport read, so there is no header block to
     // parse and no second request to ask for one.
     let endpoint = format!("repos/{}/issues/{}/comments", ask.repo, ask.pr);
-    let body = serde_json::json!({ "body": "/fast-forward" });
+    let body = serde_json::json!({ "body": directive(&ask.sha) });
     let Some(answer) = crate::rest::post_json(&endpoint, &body) else {
         return Ok(Asked::Refused(0));
     };
@@ -579,6 +605,17 @@ fn run(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ask_names_the_sha_ci_passed() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(super::directive(sha), format!("/fast-forward {sha}"));
+        assert_eq!(super::named_sha(&super::directive(sha)), Some(sha));
+        assert_eq!(super::named_sha("/fast-forward"), None);
+        assert_eq!(super::named_sha("/fast-forward abc123"), None);
+        assert_eq!(super::named_sha(&format!("/fast-forward {sha} x")), None);
+        assert_eq!(super::named_sha(&format!("/fast-forwardx {sha}")), None);
+    }
+
     use super::*;
 
     #[test]
@@ -643,7 +680,7 @@ mod tests {
         // same comment list. `starts_with`, never `contains` — the discipline
         // `fast-forward.yml` applies to its own trigger after a comment
         // DISCUSSING the trigger fired it (PR #624).
-        assert_eq!(refusal_line("/fast-forward"), None);
+        assert_eq!(refusal_line("/fast-forward abc123"), None);
         assert_eq!(
             refusal_line(&format!("I think this is wrong: {DRAFT_REFUSAL}")),
             None
@@ -751,9 +788,13 @@ mod tests {
                     200,
                     r#"[{"body":"Refusing to fast-forward #12: first."},
                         {"body":"Refusing to fast-forward #12: second.\nremedy"},
-                        {"body":"/fast-forward"}]"#,
+                        {"body":"/fast-forward abc123"}]"#,
                 ),
-                ("issues/13/comments", 200, r#"[{"body":"/fast-forward"}]"#),
+                (
+                    "issues/13/comments",
+                    200,
+                    r#"[{"body":"/fast-forward abc123"}]"#,
+                ),
             ],
         );
         crate::rest::with_fixture(&dir, || {
@@ -763,6 +804,7 @@ mod tests {
                 repo: String::from("o/r"),
                 pr: pr.to_owned(),
                 workflow: String::from("ff.yml"),
+                sha: String::from("0123456789abcdef0123456789abcdef01234567"),
             };
             assert_eq!(
                 refusal(&ask("12")).as_deref(),
@@ -830,6 +872,7 @@ mod tests {
             repo: String::from("o/r"),
             pr: String::from("42"),
             workflow: String::from("land.yml"),
+            sha: String::from("0123456789abcdef0123456789abcdef01234567"),
         }
     }
 
@@ -948,6 +991,7 @@ mod tests {
             repo: String::from("o/r"),
             pr: String::from("42"),
             workflow: String::from("land.yml"),
+            sha: String::from("0123456789abcdef0123456789abcdef01234567"),
         };
         let url = answer_request(&ask, "2026-09-04T01:00:00Z", 3);
         assert!(
