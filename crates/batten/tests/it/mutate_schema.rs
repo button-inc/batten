@@ -47,7 +47,7 @@ fn mutant(
 
 /// A committed fixture crate whose library is [`LIB`], with a nextest profile
 /// that ends a hang in seconds.
-fn seeded(name: &str) -> std::path::PathBuf {
+pub(crate) fn seeded(name: &str) -> std::path::PathBuf {
     seeded_with(name, LIB)
 }
 
@@ -74,7 +74,7 @@ fn seeded_with(name: &str, lib: &str) -> std::path::PathBuf {
 
 /// The listing every verdict comes from, written under the case's own scratch
 /// `name` where the sweep reads it.
-fn listing(name: &str) -> String {
+pub(crate) fn listing(name: &str) -> String {
     let add = ("add", "-> u8", [1, 1, 3, 2]);
     let untested = ("untested", "-> bool", [7, 1, 9, 2]);
     let listing = serde_json::json!([
