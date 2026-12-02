@@ -151,6 +151,10 @@ impl std::fmt::Debug for Units {
 
 /// Opens or creates the store at `path`, in `MultiWriter` mode. Never retried:
 /// a file another process holds exclusively is `OpenError::AlreadyOpen` at once.
+///
+/// # Errors
+///
+/// `OpenError` when the store cannot be opened or created.
 pub fn open(path: &Path) -> Result<Units, OpenError> {
     open_in(path, CONCURRENCY)
 }
@@ -236,11 +240,19 @@ impl Units {
     }
 
     /// One row's value, or `None` when the table has no such key.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(self.row(table, key)?.map(|row| row.value))
     }
 
     /// One whole row, or `None` when the table has no such key.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn row(&self, table: &str, key: &[u8]) -> Result<Option<Row>, StoreError> {
         let txn = self.db.begin_read().map_err(fail)?;
         let handle = match txn.open_table(definition(table)) {
@@ -255,6 +267,10 @@ impl Units {
     }
 
     /// Writes one row in one durable transaction, unsealed and unexported.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn put(
         &self,
         table: &str,
@@ -270,16 +286,28 @@ impl Units {
     }
 
     /// Every row of a table, in key order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn scan(&self, table: &str) -> Result<Vec<Row>, StoreError> {
         self.rows(table)
     }
 
     /// Marks these rows sealed, in one transaction. A key with no row is skipped.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn seal(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
         self.set_flag(table, keys, SEALED)
     }
 
     /// Records that these rows are on the shared ref, after a successful swap.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn mark_exported(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
         self.set_flag(table, keys, EXPORTED)
     }
@@ -302,6 +330,10 @@ impl Units {
     }
 
     /// Deletes one row. Deleting an absent key is not an error.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn delete(&self, table: &str, key: &[u8]) -> Result<(), StoreError> {
         self.write(table, |handle| {
             handle.remove(key).map_err(fail)?;
@@ -310,6 +342,10 @@ impl Units {
     }
 
     /// Deletes, in one transaction, every row whose `commit` fails `keep`.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn retain(&self, table: &str, keep: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
         let doomed: Vec<Vec<u8>> = self
             .rows(table)?
@@ -329,8 +365,13 @@ impl Units {
     }
 
     /// The rows not yet exported, as one chunk per commit, in commit order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn export(&self, table: &str) -> Result<Vec<Chunk>, StoreError> {
-        let mut by_commit: std::collections::BTreeMap<String, Vec<Row>> = Default::default();
+        let mut by_commit: std::collections::BTreeMap<String, Vec<Row>> =
+            std::collections::BTreeMap::default();
         for row in self.rows(table)?.into_iter().filter(|row| !row.exported) {
             by_commit.entry(row.commit.clone()).or_default().push(row);
         }
@@ -346,6 +387,10 @@ impl Units {
 
     /// Writes a pulled chunk's rows, already marked exported, keeping their
     /// commit and sealed flag.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
     pub fn import(&self, table: &str, bytes: &[u8]) -> Result<(), StoreError> {
         let rows = decode_chunk(bytes)?;
         self.write(table, |handle| {
