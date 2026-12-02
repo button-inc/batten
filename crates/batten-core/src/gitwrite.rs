@@ -1755,8 +1755,7 @@ pub fn prune_worktrees(common: &Path, id: &str) -> Result<bool> {
         return Ok(false);
     }
     let alive = crate::fsio::read_to_string(admin.join("gitdir"))
-        .ok()
-        .is_some_and(|gitdir| Path::new(gitdir.trim()).exists());
+        .is_ok_and(|gitdir| Path::new(gitdir.trim()).exists());
     if alive {
         return Ok(false);
     }
@@ -3337,10 +3336,20 @@ mod tests {
         let common = top.join(".git");
         let dir = top.with_extension("lap");
         link_detached(&common, &dir, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        // A FIXED PAST STAMP, NOT A PAUSE (CLOUD-2980). The assertion below can
+        // only tell "kept" from "rewritten" if a rewrite could not land in the same
+        // mtime tick as `before`. Dating `plain` to one second past the epoch
+        // makes any rewrite stamp the present, with no sleep standing in for that.
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("plain"))
+            .and_then(|file| {
+                file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
         let before = std::fs::metadata(dir.join("plain"))
             .and_then(|meta| meta.modified())
             .unwrap_or_else(|err| panic!("{err}"));
-        std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(top.join("run"), "#!/bin/sh\nexit 0\n")
             .unwrap_or_else(|err| panic!("{err}"));
         let all = ["plain", "run", "link"].map(str::to_owned);

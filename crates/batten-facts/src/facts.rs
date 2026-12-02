@@ -2724,6 +2724,51 @@ impl Fact {
         })
     }
 
+    /// `Fact::OwnerQuote`'s fragment, out of [`Fact::scalar_schema_fragment`]
+    /// the way `worktree_schema_fragment` is, so that match stays a routing
+    /// table under clippy's `too_many_lines` (CLOUD-2980).
+    fn owner_quote_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
+            "properties": {
+                "markers": { "type": "integer", "minimum": 0 },
+                "unfound": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["markers", "unfound"],
+            "additionalProperties": false
+        })
+    }
+
+    /// `Fact::DispatchRow`'s fragment, out of the same match for the same reason.
+    fn dispatch_row_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
+            "properties": {
+                "key": { "type": "string" },
+                "state": { "enum": ["unread", "unready", "ungroomed", "stale", "ready"] }
+            },
+            "required": ["key", "state"],
+            "additionalProperties": false
+        })
+    }
+
+    /// `Fact::DispatchBrief`'s fragment, out of the same match for the same reason.
+    fn dispatch_brief_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
+            "properties": {
+                "clean": { "type": "boolean" },
+                "missing": { "type": "array", "items": { "type": "string" } },
+                "unrunnable": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["clean", "missing", "unrunnable"],
+            "additionalProperties": false
+        })
+    }
+
     /// The schema fragment for the facts whose value is ONE constrained scalar
     /// (CLOUD-1170 split this out).
     ///
@@ -2745,37 +2790,9 @@ impl Fact {
             // predicate over it must not hold. Collapsing the two would make
             // `--instant` optional in the worst way: a forgotten flag would date
             // every record to 1970 and report every lease expired.
-            Fact::OwnerQuote => serde_json::json!({
-                "type": ["object", "null"],
-                "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
-                "properties": {
-                    "markers": { "type": "integer", "minimum": 0 },
-                    "unfound": { "type": "integer", "minimum": 0 }
-                },
-                "required": ["markers", "unfound"],
-                "additionalProperties": false
-            }),
-            Fact::DispatchRow => serde_json::json!({
-                "type": ["object", "null"],
-                "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
-                "properties": {
-                    "key": { "type": "string" },
-                    "state": { "enum": ["unread", "unready", "ungroomed", "stale", "ready"] }
-                },
-                "required": ["key", "state"],
-                "additionalProperties": false
-            }),
-            Fact::DispatchBrief => serde_json::json!({
-                "type": ["object", "null"],
-                "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
-                "properties": {
-                    "clean": { "type": "boolean" },
-                    "missing": { "type": "array", "items": { "type": "string" } },
-                    "unrunnable": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["clean", "missing", "unrunnable"],
-                "additionalProperties": false
-            }),
+            Fact::OwnerQuote => Self::owner_quote_schema_fragment(),
+            Fact::DispatchRow => Self::dispatch_row_schema_fragment(),
+            Fact::DispatchBrief => Self::dispatch_brief_schema_fragment(),
             Fact::LandLive => serde_json::json!({
                 "type": ["string", "null"],
                 "description": "Fact::LandLive (CLOUD-2781, CLOUD-2789). The absolute root of a checkout this call WRITES in (a program's directory as its own options move it, an output redirection's target, a write tool's target) whose singleton lock a live `land` lap holds under the per-worktree git dir, by the same reading `land` uses to refuse a second lap (`task::singleton_holder`: the lock names a pid and that pid exists). NULL when no such lap is live or the lock could not be read. A path and nothing else: a module judges an absolute target by whether it lies under it.",
@@ -3362,6 +3379,25 @@ impl Fact {
     /// are exhaustive and the non-family facts return their own fragment, so a new
     /// fact routed here by mistake gets a wrong answer no test would pass rather
     /// than a panic in the field.
+    /// `Fact::Landing`'s fragment, out of [`Fact::git_schema_fragment`] the way
+    /// `worktree_schema_fragment` is, so that match stays a routing table under
+    /// clippy's `too_many_lines` (CLOUD-2980).
+    fn landing_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::Landing (CLOUD-880). Declared target -> whether this branch's work is on it, BY PATCH IDENTITY. `verdict` is the answer, `landed` whether there is no unlanded content, and `unlanded` the head-side commits with no proof on the target -- shas only. A target that does not resolve is ABSENT from this map rather than present with a negative: `nothing landed` and `I could not look` are the two answers a landing gate must never confuse, because the second read as the first passes a gate on ignorance. Ancestry is deliberately not the test -- CLOUD-36 decides merged-ness by patch identity, since a rebased landing is invisible to ancestry.",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "verdict": {"type": "string"},
+                    "landed": {"type": "boolean"},
+                    "unlanded": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": false,
+            },
+        })
+    }
+
     fn git_schema_fragment(self) -> serde_json::Value {
         match self {
             Fact::GitHead => serde_json::json!({
@@ -3398,19 +3434,7 @@ impl Fact {
                 "description": "Fact::GitRef (CLOUD-907). Declared ref -> the commit it names. A ref that does not resolve is ABSENT from this map rather than present with a null: `origin/main` missing in a shallow clone is not an answer about that ref. Reachability is deliberately not here -- CLOUD-36 decides merged-ness by patch identity, because a rebased landing is invisible to ancestry.",
                 "additionalProperties": {"type": "string"},
             }),
-            Fact::Landing => serde_json::json!({
-                "type": ["object", "null"],
-                "description": "Fact::Landing (CLOUD-880). Declared target -> whether this branch's work is on it, BY PATCH IDENTITY. `verdict` is the answer, `landed` whether there is no unlanded content, and `unlanded` the head-side commits with no proof on the target -- shas only. A target that does not resolve is ABSENT from this map rather than present with a negative: `nothing landed` and `I could not look` are the two answers a landing gate must never confuse, because the second read as the first passes a gate on ignorance. Ancestry is deliberately not the test -- CLOUD-36 decides merged-ness by patch identity, since a rebased landing is invisible to ancestry.",
-                "additionalProperties": {
-                    "type": "object",
-                    "properties": {
-                        "verdict": {"type": "string"},
-                        "landed": {"type": "boolean"},
-                        "unlanded": {"type": "array", "items": {"type": "string"}},
-                    },
-                    "additionalProperties": false,
-                },
-            }),
+            Fact::Landing => Self::landing_schema_fragment(),
             Fact::CommitMeta => Self::commit_meta_schema_fragment(),
             Fact::GitHistory => Self::history_schema_fragment(),
             Fact::GitRange => Self::range_schema_fragment(),

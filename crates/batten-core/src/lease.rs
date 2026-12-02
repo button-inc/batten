@@ -7128,15 +7128,15 @@ mod file_remote {
             swap(&remote, &update, &pack_of(&[]).expect("pack")).expect("answered")
         };
         assert!(matches!(delete(&other.id), Outcome::Rejected { .. }));
-        let head = |remote: &str| {
+        let remote_head = |remote: &str| {
             advertise(remote, Service::ReceivePack)
                 .expect("advertised")
                 .head_of("refs/heads/lease")
                 .to_owned()
         };
-        assert_eq!(head(&remote), held.id);
+        assert_eq!(remote_head(&remote), held.id);
         assert_eq!(delete(&held.id), Outcome::Applied);
-        assert_eq!(head(&remote), ZERO);
+        assert_eq!(remote_head(&remote), ZERO);
         assert_eq!(
             delete_ref(&remote, "refs/heads/lease").expect("idempotent"),
             Outcome::Applied
