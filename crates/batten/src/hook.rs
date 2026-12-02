@@ -6579,6 +6579,10 @@ pub struct Facts<'a> {
     /// (CLOUD-2858): `IsNot` for any other call, and could-not-look, like
     /// `IsNot`, raises nothing.
     pub dispatch: &'a crate::facts::Look<crate::brief::Report>,
+    /// The quoted owner answers in this call's judged text and how many cite
+    /// no recorded answer, `(markers, unfound)` (CLOUD-2968): `IsNot` for a
+    /// call that is not judged.
+    pub owner_quote: &'a crate::facts::Look<(usize, usize)>,
     /// The current branch's red-head record, already projected to its policy
     /// shape (CLOUD-2270). Anything but `Is` projects `null`, which a module
     /// reads as "no push over this head owes a read".
@@ -6646,6 +6650,7 @@ impl<'a> Facts<'a> {
             // Could-not-look, never `false`: a caller that resolved nothing has
             // not established that a prompt is uncleared.
             dispatch: &crate::facts::Look::CouldNotLook,
+            owner_quote: &crate::facts::Look::CouldNotLook,
             // Could-not-look, never "no red head": a caller that resolved
             // nothing has not read the branch's record.
             red_head: &crate::facts::Look::CouldNotLook,
@@ -9556,6 +9561,16 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             // THE LINT'S IDS AND NOTHING ELSE (CLOUD-2858): never a byte of the
             // message. `null` for a call that is not a session-management
             // method, which the module reads as nothing to refuse.
+            // COUNTS, NEVER TEXT (CLOUD-2968). `null` for a call not judged.
+            crate::facts::Fact::OwnerQuote => Some(match facts.owner_quote {
+                crate::facts::Look::Is((markers, unfound)) => serde_json::json!({
+                    "markers": markers,
+                    "unfound": unfound,
+                }),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                    serde_json::Value::Null
+                }
+            }),
             crate::facts::Fact::DispatchBrief => Some(match facts.dispatch {
                 crate::facts::Look::Is(report) => serde_json::json!({
                     "clean": report.is_clean(),
@@ -15150,6 +15165,7 @@ mod tests {
                 extracted: &crate::facts::Look::CouldNotLook,
                 pinned: &crate::facts::Look::CouldNotLook,
                 dispatch: &crate::facts::Look::CouldNotLook,
+                owner_quote: &crate::facts::Look::CouldNotLook,
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,
                 shell_introduced: &crate::facts::Look::CouldNotLook,

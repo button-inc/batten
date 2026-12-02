@@ -5521,6 +5521,7 @@ fn fact_value(
         | crate::facts::Fact::Pinned
         // CLOUD-1978: hook-surface; its question is about a call's argument.
         | crate::facts::Fact::DispatchBrief
+        | crate::facts::Fact::OwnerQuote
         // CLOUD-2270: hook-surface; its question is about a push.
         | crate::facts::Fact::RedHead
         | crate::facts::Fact::LandLive

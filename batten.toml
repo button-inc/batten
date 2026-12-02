@@ -7984,6 +7984,17 @@ scope = "mediated_call"
 module = "policy/lap-tree-held.rego"
 severity = "deny"
 
+# AN OWNER ANSWER QUOTED WITHOUT A RECORD (CLOUD-2968). A message to another
+# session, or a tracker row, that quotes an owner answer as `> owner (asked
+# <at>): ...` must cite an entry the question tool wrote to the asked ledger.
+[[rule]]
+id = "call answer unknown"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/owner-quote.rego"
+severity = "deny"
+
 # A SESSION WHOSE SETUP IS NOT DISPATCHED, OR STILL INSTALLING (CLOUD-2840). The
 # hook spawns nothing: it tells the agent to dispatch one install task, in the
 # background where the host can, inline where it cannot. Until it does, every
@@ -12080,6 +12091,7 @@ gates = [
   "admit-ask",
   "script-spawn-opaque",
   "lap-tree-held",
+  "owner-quote",
   "install-gate",
   "crates/batten/src/policy/library/read-only.rego",
   "profile-read-first",
@@ -15374,6 +15386,18 @@ What to do depends on the state the subjects name. `session-setup undispatched`:
 id = "tool install first"
 kind = "command"
 target = "batten startup --repair"
+
+[[verdict]]
+id = "call answer unknown"
+gloss = "a quoted owner answer the asked ledger does not hold"
+class = """
+A `send_message`, `create_session`, `save_comment` or `save_issue` call quotes an owner answer as `> owner (asked <at>): <answer>` (continuation lines `> `-prefixed), and no entry on the asked ledger has that `at` and that answer byte for byte (CLOUD-2968). Only the host's question tool writes the ledger, so a quote it does not hold is words the owner did not give. The subject is the count of unfound quotes. Copy the answer and its `at` from `.batten/asked.jsonl` exactly, or ask the owner through the question tool first; never relay an approval the ledger does not record.
+"""
+
+[[verdict.route]]
+id = "rule read first"
+kind = "document"
+target = "rules/policy-modules.md"
 
 [[verdict]]
 id = "path write held"
