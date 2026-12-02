@@ -21462,10 +21462,14 @@ fn commit_claims(
 const COMMIT_RECEIPTS: &str = "commit-receipts";
 /// The record family `attribution check --range` keeps its receipts in.
 const ATTRIBUTION_RECEIPTS: &str = "attribution-receipts";
-/// The one group both families write under.
-const RECEIPT_GROUP: &str = "check";
-/// How many receipts a family keeps before the oldest is evicted.
-const KEPT_COMMIT_RECEIPTS: usize = 8192;
+/// A commit receipt's row key in the `commit_check` table (CLOUD-2979): the
+/// family, then the key, so the two families never meet.
+fn commit_check_key(family: &str, key: &str) -> Vec<u8> {
+    let mut bytes = family.as_bytes().to_vec();
+    bytes.push(0);
+    bytes.extend_from_slice(key.as_bytes());
+    bytes
+}
 
 /// One range's receipts: which commits hold a passing one and are not judged,
 /// and the key each judged commit earns a receipt under (CLOUD-2962).
@@ -21479,7 +21483,6 @@ const KEPT_COMMIT_RECEIPTS: usize = 8192;
 /// the direction a miss must fail in.
 struct ReceiptLedger {
     family: &'static str,
-    git_dir: Option<std::path::PathBuf>,
     /// Every walked commit by full id, with its key where one exists.
     keys: Vec<(String, Option<String>)>,
     /// The full ids holding a passing receipt.
@@ -21497,17 +21500,21 @@ impl ReceiptLedger {
     ) -> Result<Self> {
         let root = Path::new(".");
         let policy = receipt_policy_digest(overrides)?;
-        let git_dir = crate::git::store_git_dir(root).ok();
+        let units = record::open_units(root);
         let mut keys = Vec::new();
         let mut held = std::collections::BTreeSet::new();
         for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
             let key = policy
                 .as_ref()
                 .map(|policy| commit_receipt_key(&material(&facts), policy, &engine::release()));
-            let hit = match (&git_dir, &key) {
-                (Some(git_dir), Some(key)) => {
-                    record::keyed_group_read(git_dir, family, RECEIPT_GROUP, key).is_some()
-                }
+            let hit = match (&units, &key) {
+                (Some(units), Some(key)) => matches!(
+                    units.get(
+                        batten_facts::unit_store::COMMIT_CHECK,
+                        &commit_check_key(family, key)
+                    ),
+                    Ok(Some(_))
+                ),
                 _ => false,
             };
             if hit {
@@ -21515,19 +21522,13 @@ impl ReceiptLedger {
             }
             keys.push((facts.commit, key));
         }
-        Ok(Self {
-            family,
-            git_dir,
-            keys,
-            held,
-        })
+        Ok(Self { family, keys, held })
     }
 
-    /// Write a receipt for every judged commit no finding names, then evict
-    /// past the cap. Best effort: a receipt not written costs a re-judge, never
-    /// a verdict.
+    /// Write a receipt for every judged commit no finding names. Best effort:
+    /// a receipt not written costs a re-judge, never a verdict.
     fn settle(&self, refused: &std::collections::BTreeSet<String>) {
-        let Some(git_dir) = self.git_dir.as_deref() else {
+        let Some(units) = record::open_units(Path::new(".")) else {
             return;
         };
         let stamp = crate::clock::rfc3339_utc(crate::clock::now_unix());
@@ -21538,21 +21539,14 @@ impl ReceiptLedger {
             if self.held.contains(commit) || refused.contains(&commit_label(commit)) {
                 continue;
             }
-            let _ = record::keyed_group_write(
-                git_dir,
-                self.family,
-                RECEIPT_GROUP,
-                key,
-                &format!("{stamp}\n"),
+            // FILED AT THE COMMIT IT JUDGED, so the landed prune retires it
+            // once that commit is on the trunk, and no count ever evicts one.
+            let _ = units.put(
+                batten_facts::unit_store::COMMIT_CHECK,
+                &commit_check_key(self.family, key),
+                format!("{stamp}\n").as_bytes(),
+                commit,
             );
-        }
-        let entries: Vec<(String, String)> =
-            record::keyed_group_entries(git_dir, self.family, RECEIPT_GROUP)
-                .into_iter()
-                .map(|(name, value)| (name, step::receipt_stamp(&value)))
-                .collect();
-        for name in step::evict(&entries, KEPT_COMMIT_RECEIPTS) {
-            let _ = record::keyed_group_remove(git_dir, self.family, RECEIPT_GROUP, &name);
         }
     }
 
