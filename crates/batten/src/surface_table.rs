@@ -511,6 +511,25 @@ pub(crate) const HOST_RULES: FlagDecl = FlagDecl {
     value: ValueDecl::Str,
 };
 
+/// `--unresolved` on `config lint` (CLOUD-2999).
+///
+/// Judges the one finding a push must refuse — a row the loader dropped — and
+/// nothing else: no base, no admission. A weakening still waiting on its owner's
+/// answer is a landing question, and a draft carrying one must still push.
+pub(crate) const UNRESOLVED: FlagDecl = FlagDecl {
+    id: "unresolved",
+    long: Some("unresolved"),
+    short: None,
+    help: "Judge only the rows the loader dropped, against no base and reading no admission",
+    env: EnvDecl::None,
+    global: false,
+    positional: false,
+    required: false,
+    hidden: false,
+    rung: Rung::None,
+    value: ValueDecl::Bool,
+};
+
 /// `-J`/`--json`, declared **per data-emitting command** (§6).
 ///
 /// Deliberately not global: a global output mode would be silently accepted by
@@ -4406,7 +4425,7 @@ pub const SURFACE: &[CommandDecl] = &[
         // CALLER supplies. Agents fetch, gates decide — nothing here reaches the
         // network, so the verb stays on the derived read-only allowlist.
         effect: Effect::Read,
-        flags: &[JSON, HOST_RULES],
+        flags: &[JSON, HOST_RULES, UNRESOLVED],
     },
     // `lint <kind>` (house-style §2, CLOUD-84): a family of text-shape lints over
     // artifacts that are NOT `batten.toml`. Deliberately a top-level verb rather

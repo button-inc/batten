@@ -1,6 +1,5 @@
 ---
 source: crates/batten/tests/it/snapshots.rs
-assertion_line: 142
 expression: stdout_of(&output)
 ---
 {
@@ -1189,6 +1188,14 @@ expression: stdout_of(&output)
               "takes_value": false,
               "positional": false,
               "help": "Emit byte-stable JSON instead of pointer lines"
+            },
+            {
+              "name": "unresolved",
+              "short": null,
+              "long": "unresolved",
+              "takes_value": false,
+              "positional": false,
+              "help": "Judge only the rows the loader dropped, against no base and reading no admission"
             }
           ],
           "subcommands": []

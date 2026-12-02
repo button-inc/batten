@@ -34091,7 +34091,31 @@ fn run_config(
         ConfigCommand::Deprecations { json, against } => {
             run_config_deprecations(*json, against, out)
         }
-        ConfigCommand::Lint { json, host_rules } => {
+        ConfigCommand::Lint {
+            json,
+            host_rules,
+            unresolved: true,
+        } => {
+            // THE PUSH'S QUESTION ALONE (CLOUD-2999): does the engine resolve every
+            // row? No base and no admission, so a draft whose weakening still waits
+            // on its owner's answer pushes, while a row this engine drops does not.
+            if *json || host_rules.is_some() {
+                writeln!(
+                    err,
+                    "batten: config lint: --unresolved judges dropped rows alone; drop --json and --host-rules"
+                )?;
+                return Ok(ExitCode::Usage);
+            }
+            let dropped: Vec<_> = lint::run(Path::new("."), None, waiver::today()?)?
+                .into_iter()
+                .filter(|smell| smell.id == lint::SmellId::RowUnresolved)
+                .collect();
+            output::lines(out, &dropped)?;
+            Ok(ExitCode::verdict(!dropped.is_empty()))
+        }
+        ConfigCommand::Lint {
+            json, host_rules, ..
+        } => {
             // THE BASE, and who armed it (CLOUD-1896). An explicit `--config-from`
             // wins, exactly as before. Absent one, a CLAIMED branch is armed at its
             // fork point — see `claimed_fork_point` for why that base and not the
