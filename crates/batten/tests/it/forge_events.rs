@@ -40,7 +40,7 @@ fn repo(name: &str, code: i32, extra: &str) -> PathBuf {
         &format!(
             "version = 1\n\n[[hook.handler]]\nid = \"forge-pr\"\non = \"forge\"\n\
              matcher = \"^pull_request\\\\.opened$\"\nrun = [{}]\ntimeout_ms = 5000\n\
-             owner = \"CLOUD-2690\"\nexpires = \"2027-02-28\"\n{extra}",
+             owner = \"CLOUD-2690\"\n{extra}",
             serde_json::to_string(script.to_str().unwrap()).unwrap()
         ),
     );
@@ -258,7 +258,7 @@ fn poll_repo(name: &str, sources: &str) -> PathBuf {
         "batten.toml",
         &format!(
             "version = 1\n\n[[hook.handler]]\nid = \"forge-log\"\non = \"forge\"\nrun = [{}]\n\
-             timeout_ms = 5000\nowner = \"CLOUD-2693\"\nexpires = \"2027-02-28\"\n\n{sources}",
+             timeout_ms = 5000\nowner = \"CLOUD-2693\"\n\n{sources}",
             serde_json::to_string(script.to_str().unwrap()).unwrap()
         ),
     );

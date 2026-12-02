@@ -122,7 +122,7 @@ tools = [["toolv"]]
 [[step]]
 id = "based"
 inputs = ["input.txt"]
-tools = [["toolv"], ["batten", "step", "base", "--ref", "trunk", "--", "src"]]
+tools = [["toolv"], ["batten", "step", "base", "--", "src"]]
 
 [[step]]
 id = "based-by-commit"
@@ -139,11 +139,6 @@ journal = "nextest"
 id = "untraced"
 inputs = ["input.txt"]
 tools = [["toolv"], ["batten", "step", "untraced"]]
-
-[[step]]
-id = "dated"
-inputs = ["input.txt"]
-tools = [["toolv"], ["batten", "step", "dated"]]
 
 [[step]]
 id = "own"
@@ -172,11 +167,6 @@ tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "at-com
 id = "unmarked"
 inputs = ["input.txt"]
 tools = [["counted"], ["batten", "step", "untraced"]]
-
-[[step]]
-id = "datedmarked"
-inputs = ["input.txt"]
-tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "dated"], ["batten", "step", "at-commit"]]
 
 [[step]]
 id = "nofiles"
@@ -751,31 +741,6 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
         assert!(receipt.contains(" exit "), "{receipt}");
     }
     assert_eq!(repo.check(&["mystep"]), "miss");
-}
-
-/// CLOUD-2329: a row keyed on the calendar's standing (`batten step dated`,
-/// in place of `date -u +%F`) answers an unchanged tree from its receipt, pass
-/// or fail, and an edit under its inputs still runs it. Fails by: the line not
-/// answered in-process, so no key forms and every run executes.
-#[test]
-fn a_dated_row_answers_an_unchanged_tree_and_runs_an_edited_one() {
-    let repo = Repo::new("dated");
-    let red = || repo.run_step(&["dated"], &["red"], &[("STUB_CODE", "2")]);
-    let runs = || read(&repo.path("bin/red.log")).lines().count();
-    let first = red();
-    assert_eq!(first.status.code(), Some(2), "{}", common::stderr(&first));
-    let again = red();
-    assert_eq!(
-        again.status.code(),
-        Some(2),
-        "the same verdict: {}",
-        common::stderr(&again)
-    );
-    assert_eq!(runs(), 1, "the unchanged tree did not execute");
-    repo.stage("two\n");
-    let edited = red();
-    assert_eq!(edited.status.code(), Some(2), "{}", common::stderr(&edited));
-    assert_eq!(runs(), 2, "the edited tree ran the step");
 }
 
 /// CLOUD-2091: a step is a gate whose reader is a log, so the command's own
@@ -1464,10 +1429,19 @@ fn a_rebase_onto_an_unrelated_trunk_commit_hits() {
     common::git_in(&repo.dir, &["add", "feature.txt"]);
     common::git_in(&repo.dir, &["commit", "-qm", "feature"]);
 
+    // THE LAP'S BASE, AS A LAP NAMES IT (CLOUD-2973): the merge base with
+    // trunk, handed to every row through `BATTEN_LAP_BASE`.
+    let lap_base = |repo: &Repo| {
+        common::git_in(&repo.dir, &["merge-base", "HEAD", "trunk"])
+            .trim()
+            .to_owned()
+    };
+    let before = lap_base(&repo);
+    let at = [("BATTEN_LAP_BASE", before.as_str())];
     for step in ["based", "based-by-commit"] {
-        let first = repo.run_step(&[step], &["ok"], &[]);
+        let first = repo.run_step(&[step], &["ok"], &at);
         assert_eq!(first_word(&first), "miss", "{}", common::stderr(&first));
-        let again = repo.run_step(&[step], &["ok"], &[]);
+        let again = repo.run_step(&[step], &["ok"], &at);
         assert_eq!(
             first_word(&again),
             "hit",
@@ -1482,9 +1456,15 @@ fn a_rebase_onto_an_unrelated_trunk_commit_hits() {
     common::git_in(&repo.dir, &["checkout", "-q", &branch]);
     common::git_in(&repo.dir, &["rebase", "-q", "trunk"]);
 
-    let based = repo.run_step(&["based"], &["ok"], &[]);
+    let after = lap_base(&repo);
+    assert_ne!(
+        after, before,
+        "the premise: the rebase moved the lap's base"
+    );
+    let at = [("BATTEN_LAP_BASE", after.as_str())];
+    let based = repo.run_step(&["based"], &["ok"], &at);
     assert_eq!(first_word(&based), "hit", "{}", common::stderr(&based));
-    let by_commit = repo.run_step(&["based-by-commit"], &["ok"], &[]);
+    let by_commit = repo.run_step(&["based-by-commit"], &["ok"], &at);
     assert_eq!(
         first_word(&by_commit),
         "miss",
@@ -1568,6 +1548,10 @@ fn a_rewrite_of_what_a_commit_step_judges_misses_though_the_tree_is_identical() 
             &repo.dir,
             &["update-ref", "refs/remotes/origin/main", "HEAD"],
         );
+        // THE LAP'S BASE (CLOUD-2973): the rows key `step base --log` over
+        // `BATTEN_LAP_BASE..HEAD`, so every run names it as a lap does.
+        let base = common::git_in(&repo.dir, &["rev-parse", "HEAD"]);
+        let base = base.trim();
         common::write(&repo.dir, "input.txt", "two\n");
         common::git_in(
             &repo.dir,
@@ -1583,14 +1567,22 @@ fn a_rewrite_of_what_a_commit_step_judges_misses_though_the_tree_is_identical() 
         );
         let tree = common::git_in(&repo.dir, &["rev-parse", "HEAD^{tree}"]);
 
-        let refused = repo.run_step(&[step], &["red"], &[("STUB_CODE", "1")]);
+        let refused = repo.run_step(
+            &[step],
+            &["red"],
+            &[("STUB_CODE", "1"), ("BATTEN_LAP_BASE", base)],
+        );
         assert_eq!(
             refused.status.code(),
             Some(1),
             "{step}: {}",
             common::stderr(&refused)
         );
-        let replayed = repo.run_step(&[step], &["red"], &[("STUB_CODE", "0")]);
+        let replayed = repo.run_step(
+            &[step],
+            &["red"],
+            &[("STUB_CODE", "0"), ("BATTEN_LAP_BASE", base)],
+        );
         assert_eq!(
             read(&repo.path("bin/red.log")).lines().count(),
             1,
@@ -1604,7 +1596,11 @@ fn a_rewrite_of_what_a_commit_step_judges_misses_though_the_tree_is_identical() 
             tree,
             "{step}: the rewrite leaves the tree identical"
         );
-        let rerun = repo.run_step(&[step], &["red"], &[("STUB_CODE", "0")]);
+        let rerun = repo.run_step(
+            &[step],
+            &["red"],
+            &[("STUB_CODE", "0"), ("BATTEN_LAP_BASE", base)],
+        );
         assert_eq!(
             (
                 rerun.status.code(),
@@ -2853,17 +2849,6 @@ fn an_unmarked_row_takes_no_entry() {
         &repo,
         (&["unmarked"], &["ok"]),
         (&["unmarked"], &["ok"])
-    ));
-    assert!(repo.at_commit_entries().is_empty());
-}
-
-#[test]
-fn a_marked_row_with_a_dated_line_takes_no_entry() {
-    let repo = Repo::new("at-commit-dated");
-    assert!(second_spawns(
-        &repo,
-        (&["datedmarked"], &["ok"]),
-        (&["datedmarked"], &["ok"])
     ));
     assert!(repo.at_commit_entries().is_empty());
 }

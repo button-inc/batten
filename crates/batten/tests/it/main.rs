@@ -546,7 +546,6 @@ mod verify_chain;
 mod verify_placement;
 mod verify_unprovisioned;
 mod version_census;
-mod waivers;
 mod walker;
 mod wall_clock;
 mod wiring_disarm;

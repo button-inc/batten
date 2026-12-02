@@ -5502,7 +5502,6 @@ fn fact_value(
         crate::facts::Fact::Receipts
         | crate::facts::Fact::Keys
         | crate::facts::Fact::Stop
-        | crate::facts::Fact::Waived
         | crate::facts::Fact::AgentSourced
         | crate::facts::Fact::Prospective
         // CLOUD-1028: hook-surface, and its question is about a command the

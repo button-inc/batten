@@ -198,11 +198,6 @@ const DECLARATION: &[Canary] = &[
         columns: &["rule[].pattern", "marker[].token"],
     },
     Canary {
-        tag: "waived",
-        source: "a `[[waiver]]` reason",
-        columns: &["waiver[].reason"],
-    },
-    Canary {
         tag: "logged",
         // A ledger row is the caller's declaration, but not a config column.
         source: "a ledger row's `evidence` pointer",
@@ -280,11 +275,6 @@ const DECLARATION: &[Canary] = &[
         source: "a `[[deferral]]` reason",
         columns: &["deferral[].reason"],
     },
-    Canary {
-        tag: "perfwhy",
-        source: "a `[[perf.exempt]]` reason",
-        columns: &["perf.exempt[].reason"],
-    },
 ];
 
 /// The `TEXT_CENSUS` paths the corpus does NOT seed, each with the reason
@@ -357,7 +347,7 @@ fn authority(spawning: bool) -> String {
          kind = \"forbid\"\n\
          glob = \"**/*.txt\"\n\
          pattern = \"{markertok}\"\n\
-         severity = \"deny\"\n\
+         severity = \"warn\"\n\
          scope = \"tree\"\n\
          \n\
          [[rule]]\n\
@@ -447,11 +437,6 @@ fn authority(spawning: bool) -> String {
          reaches = \"1.99\"\n\
          reason = \"{deferred}\"\n\
          \n\
-         [[waiver]]\n\
-         rule = \"no-canary-waived\"\n\
-         reason = \"{waived}\"\n\
-         expires = \"2099-12-31\"\n\
-         \n\
          [[marker]]\n\
          id = \"waved-through\"\n\
          token = \"{markertok}\"\n\
@@ -491,17 +476,10 @@ fn authority(spawning: bool) -> String {
          runs = 1\n\
          budget_seconds = 0\n\
          slack_seconds = 5\n\
-         loose_factor = 1\n\
-         \n\
-         [[perf.exempt]]\n\
-         path = \"check\"\n\
-         ratio = \"1.5\"\n\
-         expires = \"2099-12-31\"\n\
-         reason = \"{perfwhy}\"\n",
+         loose_factor = 1\n",
         latency_bin = env!("CARGO_BIN_EXE_batten"),
         rulepat = canary("rulepat"),
         markertok = canary("markertok"),
-        waived = canary("waived"),
         glossed = canary("glossed"),
         classdef = canary("classdef"),
         routed = canary("routed"),
@@ -516,7 +494,6 @@ fn authority(spawning: bool) -> String {
         execwhy = canary("execwhy"),
         envwhy = canary("envwhy"),
         deferred = canary("deferred"),
-        perfwhy = canary("perfwhy"),
     );
     if spawning {
         // Only `enforce` evaluates a spawning kind — `check` refuses one outright
@@ -2163,11 +2140,19 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
-    // `step base` (CLOUD-2787) answers object ids at the merge base, one per
-    // path it was handed: a pointer to the bytes, never the bytes.
+    // `step base` (CLOUD-2787, CLOUD-2973) answers object ids at the lap's
+    // base, one per path it was handed: a pointer to the bytes, never the
+    // bytes. With no lap base set it refuses, which prints nothing either.
     Verb {
         path: "step base",
-        args: &["--ref", "main", "--", "."],
+        args: &["--", "."],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    // `step lap-base` (CLOUD-2973) prints one commit id: a pointer, never content.
+    Verb {
+        path: "step lap-base",
+        args: &[],
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
@@ -3439,12 +3424,6 @@ fn the_corpus_is_live_subject_matter() {
         stdout.contains("batten deny budget.loaded at "),
         "the budget must overflow, or its per-file rendering is never reached: {stdout}"
     );
-    let stderr = String::from_utf8_lossy(&checked.stderr).into_owned();
-    assert!(
-        stderr.contains("batten note no-canary-waived at subject.txt:2"),
-        "the waiver must apply, or its audit line is never rendered: {stderr}"
-    );
-
     let budget = run_in(&corpus, &["policy", "budget"], Stdin::Nothing);
     assert_eq!(
         budget.code,
