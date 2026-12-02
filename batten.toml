@@ -15451,6 +15451,11 @@ id = "rule read first"
 kind = "document"
 target = "rules/policy-modules.md"
 
+[[verdict.route]]
+id = "path admit first"
+kind = "override"
+precondition = "the owner has withdrawn or restated this ruling and records that answer through the question tool"
+
 [[verdict]]
 id = "path write held"
 gloss = "a write into the checkout while a land lap is live"
@@ -20903,7 +20908,24 @@ group = "ci"
 depends_on = ["config-validator"]
 run = ["batten", "modules", "ratchet", "--record", "modules.lock", "--check"]
 inputs = ["crates", "modules.lock", "batten.toml"]
-tools = [["batten", "step", "at-commit"], ["batten", "step", "config", "--", "forge"], ["rustc", "--version"]]
+tools = [
+  [
+    "batten",
+    "step",
+    "at-commit",
+  ],
+  [
+    "batten",
+    "step",
+    "config",
+    "--",
+    "forge",
+  ],
+  [
+    "rustc",
+    "--version",
+  ],
+]
 
 # THE THREE NARROW `it` TIERS hk reaches by name (CLOUD-1164). Each runs a filter
 # of the one test binary `test:cargo` runs whole, so each is keyed exactly as
