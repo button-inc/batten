@@ -348,6 +348,7 @@ pub const REQUIRED_PATTERNS: &[&str] = &[
     "ready-defer-verb",
     "ready-issue-key",
     "ready-closing-verb",
+    "ready-closing-negation",
     "ready-issue-mention-markup",
 ];
 
