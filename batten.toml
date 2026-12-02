@@ -12334,49 +12334,6 @@ run = ["mise", "run", "-q", "duplicate-close-check"]
 name = "in-progress-drain"
 run = ["batten", "landed", "abandoned", "--gather"]
 
-# ACCEPTED INVOCATION-LATENCY REGRESSIONS (CLOUD-1163 unit 10), transcribed
-# verbatim off the `EXEMPT` heredoc of the retired `mise-tasks/perf-compare.sh`.
-#
-# WHY A TABLE RATHER THAN A RAISED THRESHOLD. A raised `REGRESSION_RATIO` is a
-# repo-wide answer to a one-branch question: it stops the gate asking about every
-# other path on every future PR, and nothing records what it was raised for. Each
-# row accepts ONE path at ONE ratio until ONE date, with the reason attached, so
-# the gate keeps asking everything else at 1.30 and the decision expires by
-# itself. `prebuilt-lint`'s waiver semantics (CLOUD-92), one gate over.
-#
-# WHY THE ROWS ARE HERE AND THE THRESHOLD IS NOT. 1.30 is a property of the
-# EXPERIMENT — a null comparison of one identical binary as both arms spread
-# 0.966 to 1.102, and 1.30 clears that measured maximum — so it names no consumer
-# and stays a constant in `crates/batten/src/perf.rs` beside its measurement.
-# Every row below cites a tracker key, and non-negotiable rule 1 forbids a
-# consumer identifier anywhere in the crate. That is what decides the split; it
-# is not a preference for configurability.
-#
-# EXEMPT ROWS ARE REPORTED ON EVERY RUN, never silently: an accepted regression
-# that stops being visible is a raised threshold with extra steps. A row only ever
-# RAISES its path's bar, so a branch already inside 1.30 is judged at 1.30.
-[[perf.exempt]]
-path = "posttool"
-ratio = "2.20"
-expires = "2026-11-30"
-# THE ONE CASE WHERE THE PAIRING DOES NOT MEASURE A REGRESSION AT ALL, and the
-# ratio says so: 1.806x, far past a noise floor of 1.102x and not remotely a
-# slowdown of the same work. The base binary performs NO capture on a post-tool
-# call — CLOUD-919 is what adds one — so the arm's two sides are "no write" and
-# "an fsync'd small-file write plus a provenance append", and dividing one by the
-# other prices the FEATURE rather than its cost drifting. The number is still
-# gated: `perf-assert` holds the arm to the absolute 100ms budget, where it sits
-# two orders of magnitude inside. The expiry is the point — once CLOUD-919 lands,
-# `main` carries a capturing binary, the next branch's pairing compares write to
-# write, and the ordinary 1.30 applies. A row left standing past that would be
-# exempting a real regression.
-reason = "CLOUD-919 adds a per-call capture write the base binary does not perform, so this arm's pairing measures write-vs-no-write rather than a regression. Measured 1.806x on one container; perf-assert still holds it to the absolute 100ms budget. Lapses once main carries a capturing binary and the pairing compares like with like"
-[[perf.exempt]]
-path = "wired"
-ratio = "1.60"
-expires = "2026-11-30"
-reason = "CLOUD-843: a migrated gate compiles per mediated call. Measured: the same predicate against CLOUD-857's projected input.call.segments is 1.17x, so this expires with that row rather than standing on its own"
-
 # CLOUD-509, retired off `hook-latency-drift.yml`'s inline body by CLOUD-843:
 # does the fast pre-commit tier still cost what its budget claims? `batten perf
 # latency` times this command and reports drift in BOTH directions; the workflow
@@ -12657,7 +12614,6 @@ matcher = "^mcp__"
 timeout_ms = 5000
 preapproves = true
 owner = "CLOUD-312"
-expires = "2027-02-28"
 
 # A ROW THIS BRANCH FILED IS SETTLED BEFORE THE NEXT EDIT, not at the land. The
 # `issue file other` row ran only inside `verify` and `land`, after the work it
@@ -12679,7 +12635,6 @@ matcher = "^(Edit|Write|MultiEdit|NotebookEdit)$"
 tree_only = true
 timeout_ms = 10000
 owner = "CLOUD-514"
-expires = "2027-02-28"
 
 # THE STRANDED-FINDING CHECK, at the end of the turn that stranded it (CLOUD-252),
 # retired off `mise-tasks/finding-sink-check.sh` under CLOUD-1717. A `stop` row is
@@ -12701,7 +12656,6 @@ run = ["mise", "run", "-q", "finding-sink-check"]
 # transcript and for `cargo run`'s freshness check, and a timeout is silence.
 timeout_ms = 10000
 owner = "CLOUD-1717"
-expires = "2027-02-28"
 
 # CLOUD-1650's trigger, and the instance the `command_matcher` column was added
 # for. CLOUD-1630 landed the verdict — `Mediator::BuildBehindSource`, rendered
@@ -12753,7 +12707,6 @@ command_matcher = '\bgit\b.*\b(checkout|switch|rebase|merge|reset|pull|cherry-pi
 # same verb at session start. Same bound as the other tool-event rows.
 timeout_ms = 2000
 owner = "CLOUD-1650"
-expires = "2027-02-28"
 
 # ---------------------------------------------------------------------------
 # CLOUD-312 ROW 10: `.claude/hooks/session-start.sh` RETIRES, AND ITS ORDER
@@ -12823,7 +12776,6 @@ run = ["mise", "run", "session:install"]
 # cache, and it is the step every other one depends on.
 timeout_ms = 600000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-doctor"
 on = "session-start"
@@ -12834,7 +12786,6 @@ run = ["mise", "run", "session:doctor"]
 # itself a symptom of that install being slow enough to race something else.
 timeout_ms = 900000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-batten"
 on = "session-start"
@@ -12845,7 +12796,6 @@ run = ["mise", "run", "session:batten"]
 # the whole graph.
 timeout_ms = 600000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 # CLOUD-2279: tell the session when the engine pin is behind `main`'s, once a
 # day, and write the `engine-fresh` record on the same lookup. Its own row
 # because `session:batten` silences stdout, and a handler's stdout is the advice
@@ -12857,7 +12807,6 @@ run = ["mise", "run", "session:engine-notice"]
 # The lookup bounds itself at three seconds; this is the backstop.
 timeout_ms = 10000
 owner = "CLOUD-2279"
-expires = "2027-04-30"
 [[hook.handler]]
 id = "session-git-hooks"
 on = "session-start"
@@ -12866,7 +12815,6 @@ run = ["mise", "run", "session:git-hooks"]
 # statement: a step that needs ten seconds is broken.
 timeout_ms = 10000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-attribution-identity"
 on = "session-start"
@@ -12883,7 +12831,6 @@ run = ["mise", "run", "session:identity"]
 # a branch whose commits are all already written.
 timeout_ms = 600000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-signing-posture"
 on = "session-start"
@@ -12898,7 +12845,6 @@ run = ["mise", "run", "session:signing"]
 # after the fact leaves signed commits only a rebase can unwind.
 timeout_ms = 600000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-wiring"
 on = "session-start"
@@ -12950,7 +12896,6 @@ run = ["mise", "run", "session:wiring"]
 # rewrites registrations, opening no network and building nothing.
 timeout_ms = 30000
 owner = "CLOUD-1079"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-container-preflight"
 on = "session-start"
@@ -13003,7 +12948,6 @@ run = ["mise", "run", "doctor:egress"]
 # resolves a no-proxy list by string, opening no network and building nothing.
 timeout_ms = 30000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 [[hook.handler]]
 id = "session-credential"
 on = "session-start"
@@ -13023,7 +12967,6 @@ run = ["mise", "run", "gh-preflight"]
 # several endpoints, which is what the retired script's 120s was actually for.
 timeout_ms = 120000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 
 # `mcp-attach-check`, AT SESSION START for its sibling's reason (CLOUD-1946): it
 # reads which configured servers this session attached, a fact the launcher fixes
@@ -13049,7 +12992,6 @@ run = ["mise", "run", "-q", "mcp:posture"]
 # `mise run` costs ~750ms in this checkout before the task starts.
 timeout_ms = 5000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 # WITHHELD UNTIL STEP 14 (CLOUD-2821), WITH ITS TASK (CLOUD-2840, authorized by
 # the bundle's parent session). The pinned v0.0.221 has no `receipt pull`, so
 # the guarded task answered `0` and pulled nothing at every session start: no
@@ -13085,7 +13027,6 @@ expires = "2027-02-28"
 # # no fetch at all when it has not moved (`land::receipts::cache_ref`).
 # timeout_ms = 600000
 # owner = "CLOUD-1544"
-# expires = "2027-05-31"
 #
 # --- the `mise.toml` task ---
 #
@@ -13141,7 +13082,6 @@ run = ["batten", "record", "census", "report", "--once"]
 # about a PAST container is not a provisioning failure.
 timeout_ms = 30000
 owner = "CLOUD-312"
-expires = "2027-02-28"
 
 # ---------------------------------------------------------------------------
 # THE REFUSAL VOCABULARY (CLOUD-1050).
@@ -19671,6 +19611,8 @@ tools = [
     "--exclude",
     "BATTEN_SPEC_BASE",
     "--exclude",
+    "BATTEN_LAP_BASE",
+    "--exclude",
     "BATTEN_CLAIM_CHECK_BYPASS",
     "--exclude",
     "BATTEN_GH_GUARD_BYPASS",
@@ -19753,6 +19695,8 @@ tools = [
     "--exclude",
     "BATTEN_SPEC_BASE",
     "--exclude",
+    "BATTEN_LAP_BASE",
+    "--exclude",
     "BATTEN_CLAIM_CHECK_BYPASS",
     "--exclude",
     "BATTEN_GH_GUARD_BYPASS",
@@ -19816,6 +19760,8 @@ tools = [
     "--exclude",
     "BATTEN_SPEC_BASE",
     "--exclude",
+    "BATTEN_LAP_BASE",
+    "--exclude",
     "BATTEN_CLAIM_CHECK_BYPASS",
     "--exclude",
     "BATTEN_GH_GUARD_BYPASS",
@@ -19833,11 +19779,9 @@ tools = [
 
 # THE PROBE BUILD BEHIND `test cover never` (CLOUD-2789): a `cargo test` of the
 # crate with `probe-evaluator-io` on, 77 s a lap, re-run every lap with nothing
-# moved. Its record is claim-partitioned, so the `step record` line keys the
-# file this branch and claim read it from, and whether it is there: a re-claim or
-# a lost record misses and writes it, where a key on the tree alone would hit and
-# leave the module reading an absent record as silence. UNTRACED: the command
-# writes the store under `.git`, which no tree input declares; the line keys it.
+# moved. NO KEY (CLOUD-2973): its command writes the record a policy reads, and
+# a step keyed on its own output is no function of head, base and host, so the
+# row declares neither `inputs` nor `tools` and runs unreceipted every lap.
 [[step]]
 id = "evaluator-io-record"
 group = "ci"
@@ -19863,49 +19807,6 @@ run = [
   "--",
   "--include-ignored",
 ]
-# TRACED (CLOUD-2784, strace of the command: the row is untraced to the lint):
-# `crates/`, `Cargo.toml`, `Cargo.lock`; `batten.toml` is the config line's.
-inputs = ["crates", "Cargo.toml", "Cargo.lock"]
-tools = [
-  ["batten", "step", "config", "--", "forge"],
-  ["batten", "step", "untraced"],
-  ["batten", "step", "record", "--", "evaluator-io-probe"],
-  ["rustc", "--version"],
-  ["cargo", "--version"],
-  [
-    "batten",
-    "step",
-    "env",
-    "--exclude",
-    "BATTEN_TASK_PID",
-    "--exclude",
-    "BATTEN_GATE_PID",
-    "--exclude",
-    "BATTEN_LAND_LAP",
-    "--exclude",
-    "BATTEN_LAND_GATE",
-    "--exclude",
-    "BATTEN_BOOT_TIME",
-    "--exclude",
-    "BATTEN_SESSION",
-    "--exclude",
-    "BATTEN_SESSION_PARENT",
-    "--exclude",
-    "BATTEN_SPEC_BASE",
-    "--exclude",
-    "BATTEN_CLAIM_CHECK_BYPASS",
-    "--exclude",
-    "BATTEN_GH_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_STEP_RECEIPT_BYPASS",
-    "--",
-    "BATTEN_*",
-    "RUST*",
-    "CARGO_*",
-    "CI",
-    "HOME",
-  ],
-]
 
 # THE DIST LEG (CLOUD-2789): `dist:lap` builds the release binary through
 # cargo-dist, 125 s a lap with nothing moved. Keyed on the tree, the toolchain,
@@ -19923,24 +19824,19 @@ id = "dist:lap"
 group = "dist"
 depends_on = ["tree-clean"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
+# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
+# each reading the last one's output, so a hit answers the check with no binary.
 run = [
-  "env",
-  "CARGO_PROFILE_DIST_LTO=false",
-  "CARGO_PROFILE_DIST_CODEGEN_UNITS=256",
-  "CARGO_PROFILE_DIST_OPT_LEVEL=0",
-  "CARGO_PROFILE_DIST_INCREMENTAL=true",
-  "mise",
-  "run",
-  "dist",
+  "sh",
+  "-c",
+  "env CARGO_PROFILE_DIST_LTO=false CARGO_PROFILE_DIST_CODEGEN_UNITS=256 CARGO_PROFILE_DIST_OPT_LEVEL=0 CARGO_PROFILE_DIST_INCREMENTAL=true mise run dist \"$1\" --build-tool cargo-dist && mise run sbom-binary \"target/$1/dist/batten\" \"$1\" && mise run sbom-binary-check",
+  "sh",
   "${DIST_HOST}",
-  "--build-tool",
-  "cargo-dist",
 ]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--", "forge"],
   ["batten", "step", "untraced"],
-  ["ls", "target/x86_64-unknown-linux-gnu/dist/batten"],
   ["rustc", "--version"],
   ["cargo", "--version"],
   ["dist", "--version"],
@@ -19964,6 +19860,8 @@ tools = [
     "BATTEN_SESSION_PARENT",
     "--exclude",
     "BATTEN_SPEC_BASE",
+    "--exclude",
+    "BATTEN_LAP_BASE",
     "--exclude",
     "BATTEN_CLAIM_CHECK_BYPASS",
     "--exclude",
@@ -20001,12 +19899,10 @@ tools = [
   ["batten", "step", "config", "--raw"],
   ["rustc", "--version"],
   ["cargo", "--version"],
-  # The merge base by CONTENT and the calendar by where today stands against
-  # each declared date (CLOUD-2329): a commit id and the day each moved the key
-  # between laps over one unchanged tree.
-  ["batten", "step", "base", "--ref", "origin/main", "--", "."],
+  # The lap's base by CONTENT (CLOUD-2973): a commit id moved the key between
+  # laps over one unchanged tree.
+  ["batten", "step", "base", "--", "."],
   ["git", "rev-parse", "HEAD^{tree}"],
-  ["batten", "step", "dated"],
   ["batten", "enforce", "--half", "tree", "--inputs-digest"],
 ]
 
@@ -20058,9 +19954,6 @@ run = ["batten", "perf", "gate"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
-  # A lapsed `[[perf.exempt]]` date changes what the gate judges (`perf.rs`
-  # `row.expires`), so the calendar's standing is in the key (CLOUD-2784).
-  ["batten", "step", "dated"],
   [
     "rustc",
     "--version",
@@ -20080,10 +19973,6 @@ tools = [
     "batten",
     "step",
     "base",
-    "--ref",
-    "origin/main",
-    "--ref-env",
-    "BENCH_BASE_REF",
     "--",
     "crates",
     "Cargo.toml",
@@ -20112,8 +20001,25 @@ run = ["batten-pin", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # (CLOUD-2962), and the trace read it undeclared.
 inputs = ["batten.toml", "schema/batten.schema.json"]
 tools = [
-  ["batten", "step", "config", "--", "forge", "commit", "protected", "redirect", "rule", "pattern", "ready"],
-  ["git", "log", "--format=%an%x00%ae%x00%B", "--raw", "origin/main..HEAD"],
+  [
+    "batten",
+    "step",
+    "config",
+    "--",
+    "forge",
+    "commit",
+    "protected",
+    "redirect",
+    "rule",
+    "pattern",
+    "ready",
+  ],
+  [
+    "batten",
+    "step",
+    "base",
+    "--log",
+  ],
 ]
 
 [[step]]
@@ -20125,7 +20031,7 @@ run = ["batten-pin", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
 inputs = ["batten.toml"]
 tools = [
   ["batten", "step", "config", "--", "forge", "attribution"],
-  ["git", "log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", "origin/main..HEAD"],
+  ["batten", "step", "base", "--log"],
 ]
 
 # THE CROSS TARGETS ARE ENSURED, AS `darwin-link`'S ARE (CLOUD-2971): a
@@ -20913,8 +20819,8 @@ tools = [
   ["batten", "step", "exists", "--", "."],
   ["cargo", "semver-checks", "--version"],
   ["rustc", "--version"],
-  ["batten", "step", "base", "--ref", "origin/main", "--", "crates", "Cargo.toml", "Cargo.lock"],
-  ["git", "log", "--format=%B", "origin/main..HEAD"],
+  ["batten", "step", "base", "--", "crates", "Cargo.toml", "Cargo.lock"],
+  ["batten", "step", "base", "--log"],
 ]
 
 # THE BASE-TEST REPLAY (CLOUD-2090), keyed on both revisions it compares. HEAD's
@@ -20954,10 +20860,6 @@ tools = [
     "batten",
     "step",
     "base",
-    "--ref",
-    "origin/main",
-    "--ref-env",
-    "BATTEN_SPEC_BASE",
     "--",
     "crates",
     "fuzz",
@@ -20984,10 +20886,6 @@ tools = [
     "batten",
     "step",
     "base",
-    "--ref",
-    "origin/main",
-    "--ref-env",
-    "BATTEN_SPEC_BASE",
     "--",
     "crates",
     "fuzz",
@@ -21177,7 +21075,7 @@ tools = [
 # reused while its function and its cases' files are unchanged, so a miss here
 # re-judges only what moved, and the trace lint has nothing to add. Its inputs
 # are therefore this declaration: the whole tree, the base the changed set is
-# taken against (`MUTANT_CHANGED_SINCE`, the same override the task reads), the
+# taken against (the lap's `BATTEN_LAP_BASE`, by content), the
 # environment that widens or shards it, and the toolchain that builds and judges.
 # Not `cargo mutants --version`: the hand-back runner is not a cargo subcommand
 # here, a line that answers nothing keys nothing, and the engine that judges is
@@ -21192,7 +21090,7 @@ depends_on = ["tree-clean"]
 run = [
   "sh",
   "-c",
-  "mise run pkl-package || exit $?; since=$MUTANT_CHANGED_SINCE; [ -n \"$since\" ] || since=origin/main; if [ -z \"$MUTANT_WHOLE_TREE\" ]; then rust_since=$since; else rust_since=$MUTANT_CHANGED_SINCE; fi; env MUTANT_CHANGED_SINCE=\"$since\" MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY MUTANT_OVERLAY_FEATURES=preset-overlay MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library batten mutate sweep; declared=$?; env MUTANT_CHANGED_SINCE=\"$rust_since\" NEXTEST_PROFILE=mutants MUTANT_JOB_DISK_MB=6200 MUTANT_JOB_MEMORY_MB=4000 MUTANT_JUDGE_MEMORY_MB=3500 batten mutate cargo; rust=$?; [ \"$declared\" -eq 0 ] && [ \"$rust\" -eq 0 ]",
+  "mise run pkl-package || exit $?; env MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY MUTANT_OVERLAY_FEATURES=preset-overlay MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library batten mutate sweep; declared=$?; env NEXTEST_PROFILE=mutants MUTANT_JOB_DISK_MB=6200 MUTANT_JOB_MEMORY_MB=4000 MUTANT_JUDGE_MEMORY_MB=3500 batten mutate cargo; rust=$?; [ \"$declared\" -eq 0 ] && [ \"$rust\" -eq 0 ]",
 ]
 inputs = ["."]
 tools = [
@@ -21207,7 +21105,6 @@ tools = [
     "step",
     "env",
     "--",
-    "MUTANT_CHANGED_SINCE",
     "MUTANT_WHOLE_TREE",
     "MUTANT_SHARD",
   ],
@@ -21228,10 +21125,6 @@ tools = [
     "batten",
     "step",
     "base",
-    "--ref",
-    "origin/main",
-    "--ref-env",
-    "MUTANT_CHANGED_SINCE",
     "--",
     ".",
   ],
@@ -21376,58 +21269,59 @@ no_fix_reason = "class 3 (a design choice): remove the exception rather than add
 
 [[rule]]
 id = "path key loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "batten.toml"
-pattern = "\"PATH\""
-direction = "non_increasing"
-base = "origin/main"
+regex = '"PAT[H]"'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 took this count to zero"
 
 [[rule]]
 id = "step resolve loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "batten.toml"
-pattern = "\"--ref-env\""
-direction = "non_increasing"
-base = "origin/main"
+regex = '"--ref-en[v]"'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 took this count to zero"
 
 [[rule]]
 id = "config pin late"
-kind = "ratchet"
+kind = "forbid"
 glob = "batten.toml"
-pattern = "expires = \""
-direction = "non_increasing"
-base = "origin/main"
+regex = 'expire[s] = "'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 took this count to zero"
 
 [[rule]]
 id = "step read late"
+kind = "forbid"
+glob = "batten.toml"
+regex = '"step", "date[d]"'
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 took this count to zero"
+
+[[rule]]
+id = "hook add other"
 kind = "ratchet"
 glob = "batten.toml"
-pattern = "\"step\", \"dated\""
+pattern = "[[hook.handler]]"
 direction = "non_increasing"
 base = "origin/main"
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): a handler is retired by the issue its owner names, never by a date (CLOUD-2973); none is added"
 
 [[rule]]
 id = "step read same"
-kind = "ratchet"
+kind = "forbid"
 glob = "batten.toml"
-pattern = "\"step\", \"record\""
-direction = "non_increasing"
-base = "origin/main"
+regex = '"step", "recor[d]"'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 took this count to zero"
 
 [[rule]]
 id = "bound declare loose"
