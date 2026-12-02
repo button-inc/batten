@@ -577,6 +577,32 @@ fn a_held_session_reads_its_instructions_in_every_state() {
     }
 }
 
+/// THE REPOSITORY ATTACH IS NEVER HELD BEFORE THE DISPATCH. Measured
+/// 2026-12-01 on five dispatched sessions: `lease carry blocked` held every
+/// shell call, the dispatch included, until the state repository was attached,
+/// and named the host's `add_repo` as its remedy; this gate held `add_repo`
+/// until the dispatch. Neither remedy could be run and no session started.
+///
+/// Fails by: the attach held before the dispatch — mutant `attach-held`.
+#[test]
+fn a_held_session_attaches_a_repository_before_the_dispatch() {
+    let dir = bench("install-gate-attach");
+    let _ = session_start(&dir);
+    // ANTI-VACUITY: this bench holds another write on the same connector.
+    let said = bare(&dir, "mcp__claude-code-remote__send_message");
+    assert!(
+        held(&said) && said.contains("session-setup undispatched"),
+        "a write on the connector is held before the dispatch: {said}"
+    );
+    for tool in [
+        "mcp__claude-code-remote__add_repo",
+        "mcp__Claude_Code_Remote__add_repo",
+    ] {
+        let said = bare(&dir, tool);
+        assert!(!held(&said), "`{tool}` is admitted: {said}");
+    }
+}
+
 /// Every runnable remedy a refusal prints: each `run <argv>` clause, up to the
 /// clause's end, unescaped from the host's JSON envelope.
 fn remedies(said: &str) -> Vec<String> {

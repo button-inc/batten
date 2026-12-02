@@ -9,6 +9,7 @@
 #MUTANT mcp-read-held|s@^\tinput.call.operation == "mcp"$@\tfalse@|a_held_session_reads_its_instructions_in_every_state
 #MUTANT remedy-cycle|s@^\tnot dispatch_call$@\ttrue@|every_remedy_the_gate_prints_is_admitted_in_its_state
 #MUTANT mcp-read-unjudged|s@^\tdata.batten.library.read_only(input.call)$@\ttrue@|a_held_session_reads_its_instructions_in_every_state
+#MUTANT attach-held|s@^\tnot attaches$@\ttrue@|a_held_session_attaches_a_repository_before_the_dispatch
 #
 # CLOUD-2840, the owner's design (2026-11-25): "implement install as a 10/100ms
 # hook just like every other hook with instructions to agent on how to install as
@@ -154,6 +155,19 @@ reads if {
 	}
 }
 
+# THE HOST'S REPOSITORY ATTACH IS ANOTHER GATE'S REMEDY, so it is admitted here.
+# Measured 2026-12-01 on five dispatched sessions: `lease carry blocked` held
+# every shell call, the dispatch included, until the state repository was
+# attached, and named `add_repo` as its remedy; this gate held `add_repo` until
+# the dispatch. Each refused the other's remedy and no session could start.
+# The call runs no program the install may own: it asks the host for a
+# repository. Keyed on the method name, under whatever name the host gave the
+# session connector.
+attaches if {
+	input.call.operation == "mcp"
+	endswith(input.call.tool, "__add_repo")
+}
+
 read_program(program) if program["reads-only"] == true
 
 read_program(program) if program["batten-effect"] == "read"
@@ -169,6 +183,7 @@ violation contains {
 	undispatched
 	not dispatch_call
 	not reads
+	not attaches
 }
 
 violation contains {
@@ -280,6 +295,14 @@ test_before_the_dispatch_the_instruction_channel_is_admitted if {
 	count(violation) == 0 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "mcp", "tool": "mcp__claude-code-remote__list_events", "programs": []}}
 	count(violation) == 1 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "mcp", "tool": "mcp__claude-code-remote__send_message", "programs": []}}
 	count(violation) == 1 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "other", "tool": "Grep", "programs": []}}
+}
+
+# THE REPOSITORY ATTACH IS ADMITTED BEFORE THE DISPATCH, under either name the
+# host gives the connector; another write on that connector is still held.
+test_before_the_dispatch_the_repository_attach_is_admitted if {
+	count(violation) == 0 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "mcp", "tool": "mcp__claude-code-remote__add_repo", "programs": []}}
+	count(violation) == 0 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "mcp", "tool": "mcp__Claude_Code_Remote__add_repo", "programs": []}}
+	count(violation) == 1 with input as {"facts": {"install-pending": waiting}, "call": {"operation": "mcp", "tool": "mcp__claude-code-remote__archive_session", "programs": []}}
 }
 
 # GIT IS NO READ BEFORE THE DISPATCH, whatever its subcommand (r5): `-c`,
