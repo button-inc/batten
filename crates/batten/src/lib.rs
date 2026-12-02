@@ -14240,11 +14240,15 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         reference,
         branch,
         budget: laps,
+        ..
+    } = run;
+    let Laps {
         pipeline,
         guard,
         mut hold,
         boundary,
         mut start,
+        ..
     } = run;
     // THE CHECKOUT, which no lap writes (CLOUD-2971): each lap below runs in its
     // own worktree and shadows `root` with it.
@@ -14325,18 +14329,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         // THE LAP'S WORKTREE, AT A COMMIT FROZEN NOW (CLOUD-2971). Every step
         // runs there; the guard abandons it on every exit but a confirmed
         // retirement, and a kill is answered by the next lap's provision.
-        let from = match start.clone() {
-            Some(head) => head,
-            None => git::head_commit(owner)?,
-        };
-        let (tree, _) = lap_tree::provision(owner, &from)?;
-        writeln!(
-            out,
-            "land: lap tree {} at {}",
-            short(&from),
-            tree.dir.display()
-        )?;
-        let abandon = lap_tree::Abandon::new(tree);
+        let (from, abandon) = provision_the_lap(owner, start.as_deref(), out)?;
         let root: &Path = &abandon.tree().dir;
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
         // refuses to draft on `None` deliberately — see `land::closes_the_tap`.
@@ -14389,18 +14382,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             }
             // THE NEXT LAP FREEZES FROM WHAT THIS ONE PUBLISHED (CLOUD-2971).
             if step == land::Step::Push && code == ExitCode::Success {
-                start = git::head_commit(root).ok().or(start);
-                // THE CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so
-                // its index is never left at the commit the branch moved off.
-                if let Some(pushed) = start.as_deref()
-                    && gitwrite::follow_branch(owner, branch, &from, pushed).unwrap_or(false)
-                {
-                    writeln!(
-                        out,
-                        "land: the checkout follows {branch} to {}",
-                        short(pushed)
-                    )?;
-                }
+                start = follow_the_push(owner, root, branch, &from, start, out)?;
             }
             // ENTERED ON SUCCESS, OR ON THE ATTEMPT WHERE THE UNDO SAYS SO. The
             // first half is the discrimination the undo rests on: a `Ready` that
@@ -14433,14 +14415,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     // (CLOUD-2996 (c)): the merge happened, so this head is
                     // trunk and `landed_for_real` handed the lease back.
                     Landing::Retired(code) => {
-                        spend_the_carries(root, branch, &land::carries(root, branch))?;
-                        // GREEN ONLY HERE, after the retirement returned `Ok`
-                        // (CLOUD-2971): every other exit leaves it running.
-                        abandon.green(&git::head_commit(root)?)?;
-                        writeln!(
-                            out,
-                            "land: the checkout is left as it was; `git pull --rebase origin {branch}` brings it up to date"
-                        )?;
+                        retire_the_lap(root, branch, &abandon, out)?;
                         return Ok(code);
                     }
                     // The forge says it did NOT merge, so this head is not trunk
@@ -14549,6 +14524,69 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
 /// **CONDITIONAL RATHER THAN APPENDED**, because the two cases want opposite
 /// advice — run it again, versus go and read the failure — and printing both
 /// would be the hedge that leaves a reader no better off.
+/// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
+/// when a push moved it, else the checkout's own head.
+fn provision_the_lap(
+    owner: &Path,
+    start: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(String, lap_tree::Abandon)> {
+    let from = match start {
+        Some(head) => head.to_owned(),
+        None => git::head_commit(owner)?,
+    };
+    let (tree, _) = lap_tree::provision(owner, &from)?;
+    writeln!(
+        out,
+        "land: lap tree {} at {}",
+        short(&from),
+        tree.dir.display()
+    )?;
+    Ok((from, lap_tree::Abandon::new(tree)))
+}
+
+/// After a successful push the next lap starts from what was pushed, and THE
+/// CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so its index is never
+/// left at the commit the branch moved off.
+fn follow_the_push(
+    owner: &Path,
+    root: &Path,
+    branch: &str,
+    from: &str,
+    start: Option<String>,
+    out: &mut dyn Write,
+) -> Result<Option<String>> {
+    let start = git::head_commit(root).ok().or(start);
+    if let Some(pushed) = start.as_deref()
+        && gitwrite::follow_branch(owner, branch, from, pushed).unwrap_or(false)
+    {
+        writeln!(
+            out,
+            "land: the checkout follows {branch} to {}",
+            short(pushed)
+        )?;
+    }
+    Ok(start)
+}
+
+/// A confirmed retirement: spend the carries, then mark the lap tree GREEN —
+/// only here, after the retirement returned `Ok` (CLOUD-2971): every other exit
+/// leaves it running.
+fn retire_the_lap(
+    root: &Path,
+    branch: &str,
+    abandon: &lap_tree::Abandon,
+    out: &mut dyn Write,
+) -> Result<()> {
+    spend_the_carries(root, branch, &land::carries(root, branch))?;
+    abandon.green(&git::head_commit(root)?)?;
+    writeln!(
+        out,
+        "land: the checkout is left as it was; `git pull --rebase origin {branch}` brings it up to date"
+    )?;
+    Ok(())
+}
+
 fn say_the_laps_are_spent(laps: u32, ledger: &land::Ledger, err: &mut dyn Write) -> Result<()> {
     // ONE CLASSED LINE (CLOUD-2078): `lane run spent`, its readings decided in
     // `land::spent_refusal`.
@@ -29487,12 +29525,7 @@ fn mint_suffix(
     root: &Path,
 ) -> Option<String> {
     match mint.key {
-        crate::config_model::MintKey::Named => {
-            let Some(subject) = crate::mint::subject(mint, input, result) else {
-                return None;
-            };
-            Some(subject)
-        }
+        crate::config_model::MintKey::Named => crate::mint::subject(mint, input, result),
         crate::config_model::MintKey::Branch => {
             let Ok(Some(branch)) = git::current_branch(root) else {
                 return None;
@@ -29524,9 +29557,7 @@ fn mint_suffix(
         // taken over uncommitted work attests less than actually happened
         // rather than more. The gitlink defect is its own row.
         crate::config_model::MintKey::Delta => {
-            let Some(base) = mint.key_base.as_deref() else {
-                return None;
-            };
+            let base = mint.key_base.as_deref()?;
             let Ok(Some(delta)) = git::branch_patch_id(root, base) else {
                 return None;
             };
@@ -34596,6 +34627,42 @@ fn release_baseline(root: &Path) -> Result<(String, String)> {
     Ok((tag.clone(), tag))
 }
 
+/// `batten config epoch`: the digest of whichever authority governed the run.
+fn run_config_epoch(
+    json: bool,
+    no_cache: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    // The epoch covers whichever authority governed the run: under
+    // `--config-from` that is the ref's surface, never the working
+    // tree's (CLOUD-31). An epoch attributing a run to a config that
+    // did not govern it would be worse than none.
+    //
+    // The cached path is byte-identical to the cold one or it is a bug
+    // (CLOUD-232); `--no-cache` selects the cold one so a test can hold
+    // the two side by side.
+    let (value, tracked) = if no_cache {
+        epoch::describe(Path::new("."), overrides.config_from.as_deref())?
+    } else {
+        epoch::describe_cached(Path::new("."), overrides.config_from.as_deref())?
+    };
+    if json {
+        // The digest alone cannot say what it covers, and a caller
+        // stamping it onto a record needs both halves — so `-J` adds the
+        // governing surface rather than re-encoding the value. Paths, not
+        // bytes: still a pointer (non-negotiable rule 4).
+        let report = EpochReport {
+            epoch: &value,
+            tracked: &tracked,
+        };
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        writeln!(out, "{value}")?;
+    }
+    Ok(ExitCode::Success)
+}
+
 fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Result<ExitCode> {
     // `latest` NAMES A BASELINE, IT DOES NOT DEFAULT ONE (#1276): the release the
     // tree records ([`release_baseline`]), resolved in-process, and every line
@@ -34900,33 +34967,7 @@ fn run_config(
         // tracked` set is config, so a path it names that cannot be read is
         // unreadable config, which §7 routes to 1 — see `epoch`.
         ConfigCommand::Epoch { json, no_cache } => {
-            // The epoch covers whichever authority governed the run: under
-            // `--config-from` that is the ref's surface, never the working
-            // tree's (CLOUD-31). An epoch attributing a run to a config that
-            // did not govern it would be worse than none.
-            //
-            // The cached path is byte-identical to the cold one or it is a bug
-            // (CLOUD-232); `--no-cache` selects the cold one so a test can hold
-            // the two side by side.
-            let (value, tracked) = if *no_cache {
-                epoch::describe(Path::new("."), overrides.config_from.as_deref())?
-            } else {
-                epoch::describe_cached(Path::new("."), overrides.config_from.as_deref())?
-            };
-            if *json {
-                // The digest alone cannot say what it covers, and a caller
-                // stamping it onto a record needs both halves — so `-J` adds the
-                // governing surface rather than re-encoding the value. Paths, not
-                // bytes: still a pointer (non-negotiable rule 4).
-                let report = EpochReport {
-                    epoch: &value,
-                    tracked: &tracked,
-                };
-                writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
-            } else {
-                writeln!(out, "{value}")?;
-            }
-            Ok(ExitCode::Success)
+            run_config_epoch(*json, *no_cache, overrides, out)
         }
         ConfigCommand::Deprecations { json, against } => {
             run_config_deprecations(*json, against, out)
