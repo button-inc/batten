@@ -98,13 +98,6 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
-    },
-    "waiver": {
-      "description": "Waivers this file adds, for rules the authority does not declare. A\nwaiver over a committed rule lowers that bar and is refused.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Waiver"
-      }
     }
   },
   "additionalProperties": false,
@@ -2250,41 +2243,6 @@
       "additionalProperties": false,
       "required": [
         "program"
-      ]
-    },
-    "Waiver": {
-      "description": "One declared waiver: which rule, why, until when, and optionally where.",
-      "type": "object",
-      "properties": {
-        "expires": {
-          "description": "The last day this waiver applies, `YYYY-MM-DD`. Required — see the module\ndocs on why a waiver with no expiry is the rot rather than a convenience.",
-          "type": "string",
-          "maxLength": 1536
-        },
-        "path": {
-          "description": "A glob narrowing the waiver to some of the rule's findings.\n\nAbsent means the whole rule, which is the widest a waiver can be and\ntherefore the one that must be typed deliberately rather than reached by\nomitting a field nobody noticed. Matched with\n[`crate::selector::glob_match`], so a waiver's path vocabulary is the one the\nrules use and not a second dialect.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 1536
-        },
-        "reason": {
-          "description": "Why the finding is being waived. Required, and required to be non-empty:\nan unjustified waiver is the undesigned hatch this table replaces, and a\nreason nobody had to write is one nobody can review.",
-          "type": "string",
-          "maxLength": 1536
-        },
-        "rule": {
-          "description": "The [`crate::config_model::Rule::id`] this waiver suppresses findings of.",
-          "type": "string",
-          "maxLength": 1536
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "rule",
-        "reason",
-        "expires"
       ]
     },
     "Watched": {

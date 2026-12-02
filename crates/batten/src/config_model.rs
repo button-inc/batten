@@ -1073,7 +1073,7 @@ pub struct Perf {
 
 /// One command's wall-clock budget, in whole seconds.
 ///
-/// CONSUMER DATA, for `[perf.exempt]`'s reason: which command a repository
+/// CONSUMER DATA: which command a repository
 /// times and what it may cost are that repository's facts, and non-negotiable
 /// rule 1 keeps them out of `crates/batten`. The budget is a ceiling DERIVED
 /// from measurement, never a target chosen in advance, and re-deriving it is a
