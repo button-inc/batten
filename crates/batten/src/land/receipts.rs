@@ -1319,7 +1319,7 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
     // EACH FINISHED CASE IS A ROW (CLOUD-2979), archived as the files it was,
     // so a pull unpacks the same record either way.
     if store.is_file()
-        && let Ok(units) = batten_facts::unit_store::open(&store)
+        && let Ok(units) = batten_facts::unit_store::open_shared(&store)
     {
         for row in units
             .scan(batten_facts::unit_store::REACH)
@@ -1458,7 +1458,7 @@ pub fn mutate_additions(
     seconds: i64,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut added = BTreeMap::new();
-    let journal = std::fs::read_to_string(mutate.join(JOURNAL)).unwrap_or_default();
+    let journal = journal_rows(mutate);
     let held = held_lines(theirs);
     let mut seen = std::collections::BTreeSet::new();
     let fresh: String = lines(&journal)
@@ -1704,6 +1704,22 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     Ok(merged)
 }
 
+/// The verdict journal the schema state `mutate` holds, as the text its
+/// lines make: every row of its store's `verdict` table (CLOUD-2979).
+fn journal_rows(mutate: &Path) -> String {
+    let store = mutate.join(batten_facts::unit_store::REACH_FILE);
+    if !store.is_file() {
+        return String::new();
+    }
+    batten_facts::unit_store::open_shared(&store)
+        .ok()
+        .and_then(|units| units.scan(batten_facts::unit_store::VERDICT).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| String::from_utf8_lossy(&row.value).into_owned())
+        .collect()
+}
+
 /// Pull `name`'s mutate state from `remote` into the schema state `mutate`.
 ///
 /// The journal gains every line a chunk holds that it does not: appended, never
@@ -1722,8 +1738,7 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
 pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Result<Moved> {
     let theirs = held_mutate(remote, repo, name)?;
     let mut count = 0;
-    let journal = mutate.join(JOURNAL);
-    let local = std::fs::read_to_string(&journal).unwrap_or_default();
+    let local = journal_rows(mutate);
     let mut have: std::collections::BTreeSet<String> = lines(&local).map(str::to_owned).collect();
     let mut fresh = String::new();
     for (path, bytes) in &theirs.set {
@@ -1739,8 +1754,21 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
         }
     }
     if !fresh.is_empty() {
-        std::fs::create_dir_all(mutate)?;
-        crate::durable::append(&journal, &fresh)?;
+        let units = batten_facts::unit_store::open_shared(
+            &mutate.join(batten_facts::unit_store::REACH_FILE),
+        )
+        .map_err(|error| anyhow::anyhow!("mutate pull: {error:?}"))?;
+        for line in lines(&fresh) {
+            let key = batten_facts::unit_store::verdict_key(line);
+            units
+                .put(
+                    batten_facts::unit_store::VERDICT,
+                    key.as_bytes(),
+                    line.as_bytes(),
+                    "-",
+                )
+                .map_err(|error| anyhow::anyhow!("mutate pull: {error}"))?;
+        }
     }
     count += unpack_reach(&theirs.set, mutate)?;
     Ok(Moved {
