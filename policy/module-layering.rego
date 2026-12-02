@@ -86,6 +86,10 @@ declared_modules := {
 	"session_watch",
 	"register", "spec", "state", "stop", "store", "surface", "transcript", "traversal", "trust", "trust_pin", "uses",
 	"verbs", "verdict", "waiver", "worktree",
+	# `lap_tree` (CLOUD-2971): a lap's linked worktree at a frozen commit. It
+	# reaches `git`, `gitwrite`, `state`, `durable` and `fsio`; `exec`, `land`
+	# and `lib` read it.
+	"lap_tree",
 	# `version` (CLOUD-2906, batten-base): the one semver reader every version
 	# string is parsed through; a leaf.
 	"version",
