@@ -506,7 +506,7 @@ fn a_session_start_records_the_programs_the_pin_composes() {
     // OWED BY EVERY CONSUMER (review of 076a19082): the pin is recorded by the
     // task the door advises, whatever the consumer declares.
     assert!(
-        common::stdout(&door).contains("batten startup --session"),
+        common::stdout(&door).contains("batten startup --repair"),
         "the door advises the dispatch the pin record rides on: {}",
         common::stdout(&door)
     );

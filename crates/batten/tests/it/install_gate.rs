@@ -38,7 +38,7 @@ fn bench(name: &str) -> PathBuf {
              gloss = \"a program this call runs may still be installing\"\n\
              class = \"held while the session's setup task installs\"\n\n\
              [[verdict.route]]\nid = \"tool install first\"\nkind = \"command\"\n\
-             target = \"batten startup --session\"\n\n\
+             target = \"batten startup --repair\"\n\n\
              [[hook.handler]]\nid = \"setup\"\non = \"session-start\"\nrun = [\"true\"]\n\
              timeout_ms = 5000\n",
         )
@@ -210,7 +210,7 @@ fn a_pending_program_is_held_while_the_setup_task_runs() {
     let said = call(&dir, &format!("{ABSENT} --version"));
     assert!(held(&said), "a program nothing resolves is held: {said}");
     assert!(
-        said.contains("session-setup running") && said.contains("batten startup --session"),
+        said.contains("session-setup running") && said.contains("batten startup --repair"),
         "the hold names the task, says it is still running, and names the dispatch: {said}"
     );
     let env = shimmed(&dir);
@@ -246,14 +246,14 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
     assert!(!held(&said), "no session prepared setup yet: {said}");
     let started = session_start(&dir);
     assert!(
-        started.contains("batten startup --session"),
+        started.contains("batten startup --repair"),
         "the door names the dispatch: {started}"
     );
     let said = call(&dir, "cargo build");
     assert!(
         held(&said)
             && said.contains("session-setup undispatched")
-            && said.contains("batten startup --session"),
+            && said.contains("batten startup --repair"),
         "a mutating call is held with the dispatch as its remedy: {said}"
     );
     let target = dir.join("x").display().to_string();
@@ -283,13 +283,13 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
         "a reader that writes a file is not"
     );
     assert!(
-        !held(&call(&dir, "batten startup --session")),
+        !held(&call(&dir, "batten startup --repair")),
         "the dispatch is admitted"
     );
     let foreground = tool_call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "batten startup --session", "run_in_background": false}),
+        &serde_json::json!({"command": "batten startup --repair", "run_in_background": false}),
         &[],
     );
     assert!(
@@ -301,11 +301,11 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
     let inline = tool_call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "batten startup --session"}),
+        &serde_json::json!({"command": "batten startup --repair"}),
         &[],
     );
     assert!(
-        held(&inline) && inline.contains("batten startup --session"),
+        held(&inline) && inline.contains("batten startup --repair"),
         "an inline dispatch is refused with the instruction: {inline}"
     );
 }
@@ -337,7 +337,7 @@ fn a_session_prepared_under_another_state_root_holds_nothing_here() {
         .collect();
     let started = session_start_with(&dir, &pins);
     assert!(
-        started.contains("batten startup --session"),
+        started.contains("batten startup --repair"),
         "the host prepared setup and was told to dispatch it: {started}"
     );
     assert!(
@@ -351,7 +351,7 @@ fn a_session_prepared_under_another_state_root_holds_nothing_here() {
     );
 }
 
-/// Fails by: an inline `batten startup --session` admitted in any state —
+/// Fails by: an inline `batten startup --repair` admitted in any state —
 /// mutant `inline-dispatch-open` — so a dispatch holds the turn for minutes.
 /// `batten` lives outside every install root, so phase (b) alone never named
 /// it, and an `ok` setup judges nothing else.
@@ -363,7 +363,7 @@ fn an_inline_dispatch_is_held_in_every_state() {
         tool_call(
             dir,
             "Bash",
-            &serde_json::json!({"command": "batten startup --session"}),
+            &serde_json::json!({"command": "batten startup --repair"}),
             &[],
         )
     };
@@ -378,11 +378,11 @@ fn an_inline_dispatch_is_held_in_every_state() {
         setup(&dir, pid, phase);
         let said = inline(&dir);
         assert!(
-            held(&said) && said.contains("batten startup --session inline"),
+            held(&said) && said.contains("batten startup --repair inline"),
             "{phase}: an inline dispatch is held: {said}"
         );
         assert!(
-            !held(&call(&dir, "batten startup --session")),
+            !held(&call(&dir, "batten startup --repair")),
             "{phase}: the background dispatch is admitted"
         );
     }
@@ -426,7 +426,7 @@ fn a_host_without_a_background_facility_dispatches_inline() {
     ] {
         let said = host_call(&dir, harness, event, "cargo build");
         assert!(held(&said), "{harness}: a mutating call is held: {said}");
-        let said = host_call(&dir, harness, event, "batten startup --session");
+        let said = host_call(&dir, harness, event, "batten startup --repair");
         assert!(
             !held(&said),
             "{harness}: the inline dispatch is admitted: {said}"
@@ -436,19 +436,14 @@ fn a_host_without_a_background_facility_dispatches_inline() {
         held(&cursor_shell(&dir, "cargo build")),
         "cursor: a mutating call is held"
     );
-    let said = cursor_shell(&dir, "batten startup --session");
+    let said = cursor_shell(&dir, "batten startup --repair");
     assert!(
         !held(&said),
         "cursor: the inline dispatch is admitted: {said}"
     );
-    let said = host_call(
-        &dir,
-        "claude-code",
-        "PreToolUse",
-        "batten startup --session",
-    );
+    let said = host_call(&dir, "claude-code", "PreToolUse", "batten startup --repair");
     assert!(
-        held(&said) && said.contains("batten startup --session inline"),
+        held(&said) && said.contains("batten startup --repair inline"),
         "claude-code: the inline dispatch is still held: {said}"
     );
 }
@@ -635,7 +630,7 @@ fn remedies(said: &str) -> Vec<String> {
 fn every_remedy_the_gate_prints_is_admitted_in_its_state() {
     let dir = bench("install-gate-remedies");
     let _ = session_start(&dir);
-    let inline = serde_json::json!({"command": "batten startup --session"});
+    let inline = serde_json::json!({"command": "batten startup --repair"});
     let mut judged = 0;
     for (state, record) in states() {
         if let Some((pid, phase)) = &record {
@@ -697,7 +692,7 @@ fn the_committed_config_names_the_dispatch_and_the_wait() {
         .skip_while(|word| *word != "command")
         .skip(1);
     assert!(
-        target.eq(["batten", "startup", "--session"]),
+        target.eq(["batten", "startup", "--repair"]),
         "the route's target is the dispatch's argv and nothing else: {route}"
     );
     assert!(
@@ -896,7 +891,7 @@ fn session_call(cwd: &Path, session: &str, command: &str) -> String {
 /// restart moved a held session to the checkout's parent, where the one
 /// command the hold admits failed `not a git repository`.
 ///
-/// Fails by: `startup --session` resolving only the working directory, so it
+/// Fails by: `startup --repair` resolving only the working directory, so it
 /// exits non-zero there and records no finished setup.
 #[test]
 fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
@@ -955,16 +950,16 @@ fn a_hold_from_outside_the_checkout_admits_the_move_back_with_the_dispatch() {
         held(&said) && said.contains("session-setup undispatched"),
         "the hold judges a call from outside the checkout: {said}"
     );
-    let back = format!("cd {} && batten startup --session", root.display());
+    let back = format!("cd {} && batten startup --repair", root.display());
     let said = session_call(&outside, session, &back);
     assert!(
         !held(&said),
         "the move back with the dispatch is admitted: {said}"
     );
     for refused in [
-        format!("cd {} && batten startup --session", outside.display()),
+        format!("cd {} && batten startup --repair", outside.display()),
         format!(
-            "cd {} && batten startup --session && touch made",
+            "cd {} && batten startup --repair && touch made",
             root.display()
         ),
         format!("cd {} && touch made", root.display()),
@@ -1000,7 +995,7 @@ fn a_hold_at_the_checkouts_parent_is_cleared_by_the_admitted_dispatch() {
         &["adjudicate", "--harness", "claude-code"],
         &payload,
     );
-    let said = session_call(&parent, session, "batten startup --session");
+    let said = session_call(&parent, session, "batten startup --repair");
     assert!(!held(&said), "the hold admits its dispatch: {said}");
     let ran = common::batten()
         .env("CLAUDE_CODE_SESSION_ID", session)
