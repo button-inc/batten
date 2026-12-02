@@ -65,7 +65,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("hk.pkl", "mise.toml")
-    check = "batten step run hk-version"
+    check = "\(batten) step run hk-version"
   }
   // CLOUD-266's rule reaches the one budget nobody had looked at (CLOUD-668).
   // The MCP startup budget was the host's 30000ms default, never measured, and
@@ -84,14 +84,14 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List(".claude/settings.json", "policy/mcp-timeout-budget.rego")
-    check = "batten step run mcp-timeout-budget"
+    check = "\(batten) step run mcp-timeout-budget"
   }
   ["no-docs-tree"] {
     // `slow` tier since CLOUD-1991: the task is `batten check` over a module
     // now, so it builds the engine and a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
-    check = "batten step run no-docs-tree"
+    check = "\(batten) step run no-docs-tree"
   }
   // The shipping half of CLOUD-1847's break-glass. `.batten-ripcord` admits the
   // repair floor over a config that LOADS and denies the calls that would fix
@@ -107,7 +107,7 @@ local gate = new Mapping<String, Step> {
     // now, so it builds the engine and a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
-    check = "batten step run no-armed-ripcord"
+    check = "\(batten) step run no-armed-ripcord"
   }
   ["hook-profile-check"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
@@ -115,7 +115,7 @@ local gate = new Mapping<String, Step> {
     profiles = List("slow")
     glob = List("hk.pkl", ".claude/hooks/git-hook.sh")
     // The rule acquires hk's two plans itself (CLOUD-843); nothing is recorded.
-    check = "batten step run hook-profile-check"
+    check = "\(batten) step run hook-profile-check"
   }
   // The adopted runner's own surface contract (CLOUD-947). BOTH ENDS ARE IN THE
   // GLOB, the same shape the surface-derivation gates carry: the projection is a
@@ -128,14 +128,14 @@ local gate = new Mapping<String, Step> {
   ["hk-contract-check"] {
     glob = List("hk.pkl", "mise.toml", "contracts/hk.json")
     profiles = List("slow")
-    check = "batten step run hk-drift"
+    check = "\(batten) step run hk-drift"
   }
   ["mutant-census"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("mise-tasks/**", "policy/*.rego", "mise.toml")
-    check = "batten step run mutant-census"
+    check = "\(batten) step run mutant-census"
   }
   // THE CHANGED DIFF'S MUTANTS, AT ADMISSION (CLOUD-1746). cargo-mutants
   // `--in-diff` over the Rust the branch changed, plus the declared rows of
@@ -160,7 +160,7 @@ local gate = new Mapping<String, Step> {
         ".cargo/mutants.toml",
         ".config/nextest.toml",
       )
-    check = "batten step run mutant-changed"
+    check = "\(batten) step run mutant-changed"
   }
   // The memory glob is CLOUD-770's, and it has to be here rather than only in the
   // task: the gate now walks `.serena/memories/**`, and a step that does not list
@@ -178,7 +178,7 @@ local gate = new Mapping<String, Step> {
         ".claude/settings.json",
         "mise-tasks/**",
       )
-    check = "batten step run rules-drift"
+    check = "\(batten) step run rules-drift"
   }
   // The third surface derivation, and separate from the artifact comparison for
   // the reason `schema-check` is: that comparison's rows are <whole committed
@@ -209,7 +209,7 @@ local gate = new Mapping<String, Step> {
         "batten.toml",
         "policy/harness-wiring.rego",
       )
-    check = "batten step run hooks-wiring-check"
+    check = "\(batten) step run hooks-wiring-check"
   }
   // The adoption claim is token economics, and a benchmark nobody else can
   // reproduce is a marketing artifact rather than a proof (CLOUD-119). This is
@@ -240,7 +240,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/src/outputs.rs",
         "crates/batten/src/exec.rs",
       )
-    check = "batten step run token-bench-check"
+    check = "\(batten) step run token-bench-check"
   }
   // The JSON Schema is derived from the config types (DoR §1), and it is
   // *published* — a released asset and the `.taplo.toml` binding an editor
@@ -258,7 +258,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs")
-    check = "batten step run config-lint"
+    check = "\(batten) step run config-lint"
   }
   // The same question asked of the other committed policy config (CLOUD-655).
   // `ci-parity` decides that Renovate's five cost-and-coverage keys are
@@ -274,7 +274,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("renovate.json5")
-    check = "batten step run renovate-config-validator"
+    check = "\(batten) step run renovate-config-validator"
   }
   // The SBOM is published too, and its failure mode is worse than the schema's: a
   // wrong inventory is a false claim about what shipped, read by whoever is doing
@@ -299,7 +299,7 @@ local gate = new Mapping<String, Step> {
     // `slow` tier: two whole-tree `syft scan dir:.` passes.
     profiles = List("slow")
     glob = List("Cargo.lock", ".github/workflows/*")
-    check = "batten step run sbom-check"
+    check = "\(batten) step run sbom-check"
   }
   // The install path resolves a release asset BY NAME from a machine that has
   // never seen this repository, so a rename in `dist` that forgets one of its
@@ -321,7 +321,7 @@ local gate = new Mapping<String, Step> {
         // The release matrix lives here since CLOUD-2554 (`[ci] release_workflow`).
         ".github/workflows/dist.yml",
       )
-    check = "batten step run install-check"
+    check = "\(batten) step run install-check"
   }
   ["release-tracking-check"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
@@ -333,7 +333,7 @@ local gate = new Mapping<String, Step> {
         ".github/workflows/linear-release-backfill.yml",
         "policy/release-tracking.rego",
       )
-    check = "batten step run release-tracking-check"
+    check = "\(batten) step run release-tracking-check"
   }
   // Completeness of mise.lock, asked of the committed bytes. The old lock-check
   // asked it by running `mise lock` and diffing, which answers "did upstream
@@ -350,14 +350,14 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("mise.lock", "mise.toml", ".github/workflows/*.yml")
-    check = "batten step run lock-complete"
+    check = "\(batten) step run lock-complete"
   }
   ["policy-budget"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("AGENTS.md", ".serena/project.yml", "batten.toml")
-    check = "batten step run policy-budget"
+    check = "\(batten) step run policy-budget"
   }
   // The macOS release artifacts are linked on Linux by zig with no Apple SDK.
   // A dependency that links a system framework breaks that, and `cross-check`
@@ -381,7 +381,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml")
-    check = "batten step run macos-link-check"
+    check = "\(batten) step run macos-link-check"
   }
 
   // The SBOM's NTIA conformance (CLOUD-580). Two `command` rows in batten.toml ran
@@ -406,7 +406,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/src/sbom.rs",
         "policy/ntia.rego",
       )
-    check = "batten step run ntia-check"
+    check = "\(batten) step run ntia-check"
   }
 
   // --- shell: the mise-tasks/ programs --------------------------------------
@@ -465,7 +465,7 @@ local gate = new Mapping<String, Step> {
   ["taplo-schema"] = (Builtins.taplo) {
     profiles = List("slow")
     glob = schema_bound_toml
-    check = "batten step run taplo-schema -- {{files}}"
+    check = "\(batten) step run taplo-schema -- {{files}}"
     check_diff = null
     check_list_files = null
   }
@@ -485,7 +485,7 @@ local gate = new Mapping<String, Step> {
     profiles = List("slow")
     depends = List("taplo-schema")
     glob = schema_bound_toml
-    check = "batten step run taplo-format-schema -- {{files}}"
+    check = "\(batten) step run taplo-format-schema -- {{files}}"
     check_diff = null
     check_list_files = null
   }
@@ -512,7 +512,7 @@ local gate = new Mapping<String, Step> {
     // EVALUATES it — a module that will not evaluate fails that row. A third
     // that nothing evaluates would owe a `[[rule.tools]]` row rather than an
     // argument here.
-    check = "batten step run config-validator"
+    check = "\(batten) step run config-validator"
   }
   ["pkl-format"] = (Builtins.pkl_format) {
     depends = List("pkl")
@@ -583,7 +583,7 @@ local gate = new Mapping<String, Step> {
     // at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("**/*.json", "**/*.jsonc", "**/*.yaml", "**/*.yml")
-    check = "batten step run lint:deno"
+    check = "\(batten) step run lint:deno"
     fix = "mise run fmt:deno"
   }
   // CLOUD-930. `.rego` was the one config format with no formatter, and it is the
@@ -608,7 +608,7 @@ local gate = new Mapping<String, Step> {
   ["engine-pin"] {
     profiles = List("slow")
     glob = List("crates/**", "Cargo.toml", "Cargo.lock", "batten.toml")
-    check = "batten step run engine-pin:check"
+    check = "\(batten) step run engine-pin:check"
     fix = "mise run engine-pin:fix"
   }
   ["rego"] {
@@ -618,7 +618,7 @@ local gate = new Mapping<String, Step> {
     // at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("**/*.rego")
-    check = "batten step run lint:rego"
+    check = "\(batten) step run lint:rego"
     fix = "mise run fmt:rego"
   }
 
@@ -694,7 +694,7 @@ local gate = new Mapping<String, Step> {
     // Upstream lints the default target set at default severity. The
     // workspace lints are only meaningful if every target is checked and a
     // warning fails, so the command — and only the command — is ours.
-    check = "batten step run lint:clippy"
+    check = "\(batten) step run lint:clippy"
   }
   // Tests the whole workspace because a change in one crate can break another.
   ["test"] {
@@ -728,7 +728,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/tests/fixtures/**",
         "batten.toml",
       )
-    check = "batten step run test:cargo"
+    check = "\(batten) step run test:cargo"
   }
   // Consumer #1 in practice: the committed batten.toml, evaluated by the engine
   // it configures, over this repository. Chained after `test` for the same
@@ -778,7 +778,7 @@ local gate = new Mapping<String, Step> {
   ["signing-posture-record"] {
     profiles = List("slow")
     glob = List("**")
-    check = "batten step run signing-posture-record"
+    check = "\(batten) step run signing-posture-record"
   }
   ["batten-check"] {
     // `slow` tier: `cargo run`, so it pays a debug build — 9.47s cold, 133-141ms
@@ -895,7 +895,7 @@ local gate = new Mapping<String, Step> {
         // reaches this step for any commit at all.
         "**",
       )
-    check = "batten step run enforce-tree && batten step run enforce-live"
+    check = "\(batten) step run enforce-tree && \(batten) step run enforce-live"
   }
   // CLOUD-931. `batten policy test` shipped with CLOUD-835 and was invoked by
   // nothing — no task, no step, no CI job — so the load-time tier over every
@@ -918,7 +918,7 @@ local gate = new Mapping<String, Step> {
         "batten.toml",
         "crates/**",
       )
-    check = "batten step run policy-test"
+    check = "\(batten) step run policy-test"
   }
 }
 
@@ -1086,14 +1086,14 @@ hooks {
       ["config-lint-pinned"] {
         profiles = List("slow")
         glob = List("batten.toml", ".batten/asked.jsonl")
-        check = "batten step run config-lint"
+        check = "\(batten) step run config-lint"
       }
       ["cfg-gated-test-pinned"] {
         profiles = List("slow")
         glob = List("**/*.rs")
         // `--staged`: the module reads the staged `.rs` files' lines, never the
         // whole tree's (CLOUD-2789: 4.4 s p50 over every tracked file).
-        check = "batten step run cfg-gated-test-pinned"
+        check = "\(batten) step run cfg-gated-test-pinned"
       }
       // THE STRUCTURAL CENSUSES, AT THE COMMIT THAT MOVES THEM (CLOUD-2803).
       // Measured on #1276: the module cycle went 54 -> 76 over five commits
@@ -1113,7 +1113,7 @@ hooks {
       ["module-census-pinned"] {
         profiles = List("slow")
         glob = List("crates/**/src/**/*.rs", "modules.lock")
-        check = "batten step run modules-ratchet"
+        check = "\(batten) step run modules-ratchet"
       }
       // THE THREE NARROW `it` LANES, AT THE COMMIT ONLY (CLOUD-2789, audit row C10).
       // Each runs a filter of the one `it` binary the `test` step runs whole, and
@@ -1145,7 +1145,7 @@ hooks {
             "crates/batten/src/render.rs",
             "crates/batten/src/spec.rs",
           )
-        check = "batten step run test:reference-coverage"
+        check = "\(batten) step run test:reference-coverage"
       }
       // Every module the derived schemas are reachable from, or the step does not
       // fire on the commit that moved them. `provision.rs` and `waiver.rs` were
@@ -1204,7 +1204,7 @@ hooks {
             "crates/batten/src/preset_catalog.rs",
             "schema/*",
           )
-        check = "batten step run test:config-schema"
+        check = "\(batten) step run test:config-schema"
       }
       // The shipped skill is the dispositional surface of the interaction model, and
       // two of its properties are specification rather than taste: a ~300-line
@@ -1230,7 +1230,7 @@ hooks {
             "crates/batten/src/surface.rs",
             "crates/batten-base/src/exit.rs",
           )
-        check = "batten step run test:skill-contract"
+        check = "\(batten) step run test:skill-contract"
       }
       // A conflict marker is refused at the commit, not first in the slow lap
       // (CLOUD-2813): a merge commit carried six into `skills/profile/SKILL.md`
@@ -1239,7 +1239,7 @@ hooks {
       // definition (plan item 4c; the row keeps `--assume-in-merge`).
       ["merge-conflict-markers"] {
         glob = List("**")
-        check = "batten step run merge-conflict-markers"
+        check = "\(batten) step run merge-conflict-markers"
       }
     }
   }

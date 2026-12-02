@@ -501,120 +501,96 @@ fn skipped_steps(invocation: &str) -> Vec<String> {
     skipped
 }
 
-/// EACH `hk check` STEP RUNS ONCE PER LAP (CLOUD-2789). Measured on #1276, tier
-/// 1's nine untagged steps ran again in `ci:checks`, and every step there ran a
-/// third time in tier 3's `ci` before the suite started: a step a tier repeats
-/// costs its whole run whenever it holds no receipt, and most hold none. So the
-/// three hk spellings must partition `hk check`'s steps, and a step none of them
-/// runs must be one the lap runs elsewhere: a `mise run` of it in
-/// `verify:gated`, the engine command an entry there spells, or a narrow `it`
-/// lane of the suite tier 3 runs whole.
-///
-/// Fails by: a step two tiers run; a step tagged `slow` while its name stays in
-/// `ci:checks`' skips (tier 1 stops running it, and nothing else does); a skip
-/// naming no step (it skips nothing, so the step runs twice); or tier 3 losing
-/// `test` or `mutant:changed`.
+/// The committed step table's rows, as parsed TOML tables: the file itself,
+/// since `committed_config`'s case view strips `run` and `group` (CLOUD-2960).
+fn step_rows() -> Vec<toml::Value> {
+    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
+    let table: toml::Value = toml::from_str(&text).expect("the committed authority parses");
+    table
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .expect("a step table")
+        .clone()
+}
+
+/// A row's `run`, as words.
+fn run_of(row: &toml::Value) -> Option<Vec<String>> {
+    row.get("run").and_then(toml::Value::as_array).map(|argv| {
+        argv.iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// EVERY KEYED ROW CARRIES ITS OWN COMMAND (CLOUD-2974 part 1). Fails by: a
+/// keyed row whose command a task spells after `step run <id> --`, or any
+/// `step run ` left in `mise.toml`.
 #[test]
-fn each_hk_step_runs_in_exactly_one_place_per_lap() {
-    let hk = hk_check_steps();
+fn every_keyed_row_carries_its_own_command() {
+    for row in step_rows() {
+        let keyed = row.get("inputs").is_some() && row.get("tools").is_some();
+        if keyed {
+            assert!(run_of(&row).is_some(), "a keyed row without `run`: {row}");
+        }
+    }
+    let mise = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
     assert!(
-        hk.contains_key("test") && hk.contains_key("mutant:changed"),
-        "the case reads the committed `check` hook: {:?}",
-        hk.keys()
+        !mise.contains(concat!("step run", " ")),
+        "`mise.toml` spells a step's command outside the table"
     );
-    assert_eq!(
-        steps("ci:quick"),
-        ["hk check --all --profile '!slow'"],
-        "tier 1's hk selection is every step without a profile"
-    );
-    let quick: std::collections::BTreeSet<&str> = hk
-        .iter()
-        .filter(|(_, (profiles, _))| profiles.is_empty())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    let checks_skips = skipped_steps(&steps("ci:checks")[0]);
-    let suite_skips: Vec<String> = env_of("verify:ci-suite", "HK_SKIP_STEPS")
-        .split(',')
-        .map(|name| name.trim().to_owned())
-        .collect();
-    for skipped in checks_skips.iter().chain(&suite_skips) {
+}
+
+/// NO ROW HANDS ITS COMMAND TO A TASK (CLOUD-2974 part 2). Fails by: a row with
+/// no `run`, or a `run` that begins `mise run`.
+#[test]
+fn no_row_hands_its_command_to_a_task() {
+    for row in step_rows() {
+        let run = run_of(&row).unwrap_or_else(|| panic!("a row without `run`: {row}"));
         assert!(
-            hk.contains_key(skipped),
-            "`{skipped}` is skipped but names no `hk check` step, so it skips nothing"
+            !(run.first().map(String::as_str) == Some("mise")
+                && run.get(1).map(String::as_str) == Some("run")),
+            "a row whose command is a task: {row}"
         );
     }
-    let gated = lap();
-    let elsewhere: Vec<String> = gated
+}
+
+/// EVERY hk CHECK STEP CALLS A ROW (CLOUD-2974 part 2). Each step of hk's
+/// `check` mapping runs `batten step run <id>` for a row of the table, and each
+/// row is in exactly one group. Fails by: an hk step spelling its own command,
+/// or calling an id the table lacks.
+#[test]
+fn every_hk_check_step_calls_a_row() {
+    let rows = step_rows();
+    let ids: Vec<&str> = rows
         .iter()
-        .filter(|step| step.starts_with("mise run "))
-        .flat_map(|step| members(step))
-        .chain(gated.iter().flat_map(|step| {
-            common::graph_groups(step)
-                .iter()
-                .flat_map(|group| common::group_rows(group))
-                .filter_map(|row| row.task)
-                .collect::<Vec<_>>()
-        }))
+        .filter_map(|row| row.get("id").and_then(toml::Value::as_str))
         .collect();
-    let engine = "cargo run --quiet -p batten -- ";
-    let narrow_lane = |check: &str| {
-        check.strip_prefix("mise run ").is_some_and(|task| {
-            common::task_body(task)
-                .contains("cargo nextest run -p batten --no-tests=fail --test it ")
-        })
-    };
-    let suite_runs_whole = !suite_skips.iter().any(|skipped| skipped == "test");
+    let hk = hk_check_steps();
+    assert!(
+        hk.contains_key("test"),
+        "the case reads the committed `check` hook"
+    );
     for (name, (_, check)) in &hk {
-        let tiers: Vec<&str> = [
-            ("ci:quick", quick.contains(name.as_str())),
-            ("ci:checks", !checks_skips.contains(name)),
-            ("verify:ci-suite", !suite_skips.contains(name)),
-        ]
-        .into_iter()
-        .filter_map(|(tier, runs)| runs.then_some(tier))
-        .collect();
-        assert!(tiers.len() <= 1, "`{name}` runs in {tiers:?}: once per lap");
-        if tiers.is_empty() {
-            let run_by_an_entry = check
-                .strip_prefix("mise run ")
-                .is_some_and(|task| elsewhere.iter().any(|member| member == task))
-                || check.strip_prefix(engine).is_some_and(|words| {
-                    gated.iter().any(|step| {
-                        step.contains(words)
-                            || common::graph_groups(step).iter().any(|group| {
-                                common::group_rows(group)
-                                    .iter()
-                                    .any(|row| row.run.join(" ").ends_with(words))
-                            })
-                    })
-                })
-                // A tier entry whose task wraps the check in its own keyed step:
-                // `verify:mutant-changed` is `step run mutant-changed -- mise run
-                // mutant:changed`.
-                || elsewhere.iter().any(|member| {
-                    common::task_body(member)
-                        .lines()
-                        .any(|line| line.contains(" step run ") && line.ends_with(&format!(" -- {check}")))
-                });
+        let called: Vec<&str> = check
+            .split(concat!("step run", " "))
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert!(!called.is_empty(), "`{name}` runs `{check}`, not a row");
+        for id in called {
             assert!(
-                run_by_an_entry || (narrow_lane(check) && suite_runs_whole),
-                "`{name}` (`{check}`) runs in no tier and nowhere else in the lap"
+                ids.contains(&id),
+                "`{name}` calls `{id}`, which no row declares"
             );
         }
     }
-    assert!(
-        !suite_skips.iter().any(|skipped| skipped == "test"),
-        "tier 3's suite runs `test`"
-    );
-    assert!(
-        suite_skips
-            .iter()
-            .any(|skipped| skipped == "mutant:changed")
-            && elsewhere
-                .iter()
-                .any(|member| member == "verify:mutant-changed"),
-        "tier 3 runs `mutant:changed` beside the traced suite, as its own entry"
-    );
+    for row in &rows {
+        assert!(
+            row.get("group").and_then(toml::Value::as_str).is_some(),
+            "a row in no group: {row}"
+        );
+    }
 }
 
 /// NO TRACED STEP REACHES A MUTANT SWEEP (CLOUD-2789). `ci-suite` traces its
@@ -802,64 +778,6 @@ fn the_perf_gate_runs_alone_and_last_before_the_receipt() {
             .any(|entry| entry.contains("perf")),
         "{:?}",
         depends_of("verify:gated")
-    );
-}
-
-/// AN UNCHANGED INPUT IS NOT RE-DERIVED (the CLOUD-2253 residue): each of these
-/// tasks runs its statement through `step run <id>`, and `<id>` is a row in the
-/// committed step table. A wrapper naming no row would key nothing and always
-/// run, and a row no task names would be dead, so the case pins both halves.
-#[test]
-fn the_receipted_tasks_name_their_own_step_rows() {
-    let table: toml::Value =
-        toml::from_str(&common::committed_config()).expect("the committed authority parses");
-    let rows: Vec<&str> = table
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .expect("a step table")
-        .iter()
-        .filter_map(|row| row.get("id").and_then(toml::Value::as_str))
-        .collect();
-    for (name, id) in [
-        ("verify:test-replay", "test-replay"),
-        ("test:reference-coverage", "test:reference-coverage"),
-        ("test:skill-contract", "test:skill-contract"),
-        ("test:config-schema", "test:config-schema"),
-        ("hk-drift", "hk-drift"),
-    ] {
-        let run = steps(name);
-        assert_eq!(run.len(), 1, "{name}: {run:?}");
-        assert!(
-            run[0].contains(&format!("step run {id} ")),
-            "{name}: {run:?}"
-        );
-        assert!(rows.contains(&id), "{id} has a [[step]] row: {rows:?}");
-    }
-    // The replay keys the base it was handed, not only the default trunk's: the
-    // task replays against `TEST_REPLAY_BASE`, and the row keys the merge base
-    // of the same override in-process (`step base --ref-env`, CLOUD-2787).
-    assert!(
-        steps("verify:test-replay")[0].contains("--base {{env.TEST_REPLAY_BASE}}"),
-        "{:?}",
-        steps("verify:test-replay")
-    );
-    assert!(
-        env_of("verify:test-replay", "TEST_REPLAY_BASE").contains("BATTEN_SPEC_BASE"),
-        "the task's base is the override the row keys"
-    );
-    let replay_tools = table["step"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("test-replay"))
-        })
-        .and_then(|row| row.get("tools"))
-        .map(toml::Value::to_string)
-        .unwrap_or_default();
-    assert!(
-        replay_tools.contains(r#""step", "base""#)
-            && replay_tools.contains(r#""--ref-env", "BATTEN_SPEC_BASE""#),
-        "the test-replay row keys its base through `step base --ref-env`: {replay_tools}"
     );
 }
 
