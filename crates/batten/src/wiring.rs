@@ -253,7 +253,7 @@ fn record_path(git_dir: &Path) -> PathBuf {
 /// Returns an error only when `dir` is not a git repository, since then there is
 /// no store to have looked in.
 pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
-    let path = record_path(&git::git_dir(dir)?);
+    let path = record_path(&crate::store_root::store_git_dir(dir)?);
     let Ok(raw) = crate::fsio::read_to_string(path) else {
         return Ok(None);
     };
@@ -273,7 +273,7 @@ pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
 /// Returns an error when `dir` is not a git repository, or when a record exists
 /// and cannot be removed.
 pub fn clear_at_load(dir: &Path) -> Result<bool> {
-    let path = record_path(&git::git_dir(dir)?);
+    let path = record_path(&crate::store_root::store_git_dir(dir)?);
     if !path.exists() {
         return Ok(false);
     }
@@ -438,7 +438,7 @@ pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
 /// would describe the state after a repair — which is the false green this whole
 /// ordering exists to refuse.
 fn write_at_load(dir: &Path, rows: &[AtLoadRow]) -> Result<bool> {
-    let path = record_path(&git::git_dir(dir)?);
+    let path = record_path(&crate::store_root::store_git_dir(dir)?);
     if path.exists() {
         return Ok(false);
     }

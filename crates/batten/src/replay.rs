@@ -777,7 +777,7 @@ fn admit(
     let admitted = crate::lint::admissions(&smells, &ledger);
     let verdicts: Vec<crate::lint::Admission> = admitted.iter().map(|(_, a)| *a).collect();
     write_rows(findings, &verdicts, json, out)?;
-    let kept = crate::state::repo_state_dir(root)?
+    let kept = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?
         .join("replay")
         .join(BUILD_LOG);
     if !json && !structural && kept.is_file() {
@@ -824,7 +824,8 @@ fn replay(
     after: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
 ) -> Result<Vec<Finding>> {
-    let state = crate::state::repo_state_dir(root)?.join("replay");
+    let state =
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?.join("replay");
     let tree = state.join("tree");
     let head =
         crate::git::resolve_ref(root, "HEAD^{tree}")?.context("test replay: HEAD names no tree")?;

@@ -100,7 +100,8 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
 ///
 /// The state directory, the input digest, or the config cannot be made.
 pub fn journaled(root: &Path, command: &[String]) -> Result<Vec<String>> {
-    let state = crate::state::repo_state_dir(root)?.join("test-run");
+    let state =
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
     let inputs = build_inputs(root, &resources)?;
     retire_legacy(&state)?;
@@ -166,7 +167,8 @@ fn moved(start: &str, now: &std::collections::BTreeMap<String, String>) -> Vec<S
 ///
 /// The checkout cannot be read.
 pub fn moved_since_start(root: &Path) -> Result<Vec<String>> {
-    let state = crate::state::repo_state_dir(root)?.join("test-run");
+    let state =
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?.join("test-run");
     let Ok(start) = crate::fsio::read_to_string(state.join(START)) else {
         return Ok(Vec::new());
     };
@@ -177,7 +179,9 @@ pub fn moved_since_start(root: &Path) -> Result<Vec<String>> {
 /// and how many it ran.
 #[must_use]
 pub fn closing(root: &Path) -> (usize, usize) {
-    let Ok(state) = crate::state::repo_state_dir(root).map(|dir| dir.join("test-run")) else {
+    let Ok(state) = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+        .map(|dir| dir.join("test-run"))
+    else {
         return (0, 0);
     };
     counts(&state)
@@ -474,7 +478,7 @@ pub fn held_census(
     env: &str,
 ) -> Result<(HeldCases, Census)> {
     let mut held = std::collections::BTreeMap::new();
-    let base = crate::state::repo_state_dir(root)?
+    let base = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?
         .join("mutate")
         .join("schema")
         .join("reach");
@@ -1065,7 +1069,8 @@ fn retire_legacy(state: &Path) -> Result<()> {
 ///
 /// The state cannot be read or written.
 pub fn promote(root: &Path) -> Result<usize> {
-    let state = crate::state::repo_state_dir(root)?.join("test-run");
+    let state =
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?.join("test-run");
     let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(root)
         .map(|ids| schema::tree_ids_digest(&ids))
@@ -1149,7 +1154,9 @@ pub fn seed(root: &Path) -> Seeded {
     if nested(|name| std::env::var_os(name)) {
         return Seeded::Nested;
     }
-    let Ok(state) = crate::state::repo_state_dir(root).map(|dir| dir.join("test-run")) else {
+    let Ok(state) = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+        .map(|dir| dir.join("test-run"))
+    else {
         return Seeded::Covered;
     };
     if owed(&state).is_empty() {
@@ -1208,7 +1215,7 @@ fn nested(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 
 /// Spawn the seed, or leave it owed while a lap holds the land singleton.
 fn request_seed(root: &Path) -> Seeded {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return Seeded::Covered;
     };
     if lap_live(root) {
@@ -1232,13 +1239,15 @@ fn request_seed(root: &Path) -> Seeded {
 /// does, the seed is left owed ([`lap_ended`] spawns it).
 #[must_use]
 pub fn lap_live(root: &Path) -> bool {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return false;
     };
     if batten_base::task::singleton_holder(&git_dir, LAND_TASK).is_none() {
         return false;
     }
-    if let Ok(state) = crate::state::repo_state_dir(root).map(|dir| dir.join("test-run")) {
+    if let Ok(state) = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+        .map(|dir| dir.join("test-run"))
+    {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
     }
@@ -1249,7 +1258,9 @@ pub fn lap_live(root: &Path) -> bool {
 /// the seed a run during it left owed. `None` when none was owed.
 #[must_use]
 pub fn lap_ended(root: &Path) -> Option<Seeded> {
-    let state = crate::state::repo_state_dir(root).ok()?.join("test-run");
+    let state = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+        .ok()?
+        .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
     if ci_named(std::env::var_os("CI").as_deref()) {
         return Some(Seeded::NotOnCi);
@@ -1266,7 +1277,7 @@ pub fn lap_ended(root: &Path) -> Option<Seeded> {
 /// `carry_forward` keeps what the ended seed finished.
 #[must_use]
 pub fn preempt(root: &Path) -> bool {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
         return false;
     };
     let Some(holder) = batten_base::task::singleton_holder(&git_dir, SEED_TASK) else {
@@ -1277,7 +1288,9 @@ pub fn preempt(root: &Path) -> bool {
     let ended = crate::exec::terminate_group(&holder);
     batten_base::task::unregister(&git_dir, &holder);
     batten_base::task::singleton_release(&git_dir, SEED_TASK);
-    if let Ok(state) = crate::state::repo_state_dir(root).map(|dir| dir.join("test-run")) {
+    if let Ok(state) = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+        .map(|dir| dir.join("test-run"))
+    {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
     }
@@ -1567,7 +1580,8 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(root: &Path) -> Result<usize> {
-    let state = crate::state::repo_state_dir(root)?.join("test-run");
+    let state =
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?.join("test-run");
     let Ok(env) = crate::fsio::read_to_string(state.join(RUN_ENV)) else {
         return Ok(0);
     };

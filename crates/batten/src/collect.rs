@@ -1816,7 +1816,7 @@ pub(crate) fn collect_toward_max_in(
     // table said: a window of `None` (no writer alive at the scan) let a pass
     // remove a fixture a suite created after it looked.
     let scanned = std::time::SystemTime::now();
-    let git_dir = crate::git::git_dir(repo).ok();
+    let git_dir = crate::store_root::store_git_dir(repo).ok();
     let pass = collect(&Request {
         traces: git_dir.as_deref(),
         copies: deadline.is_none().then_some(temp),

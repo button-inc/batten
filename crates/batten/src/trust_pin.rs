@@ -288,7 +288,7 @@ impl Pin {
     /// [`crate::state::derive_repo_name`] would refuse it.
     fn path(dir: &Path) -> Option<std::path::PathBuf> {
         let absolute = std::fs::canonicalize(dir).ok()?;
-        crate::state::repo_state_dir(&absolute)
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(&absolute))
             .ok()
             .map(|state| state.join(PIN_FILE))
     }

@@ -582,7 +582,7 @@ pub fn rebase_resolving(
     onto: &str,
     resolutions: &[String],
 ) -> Result<Rebase> {
-    replay_range(dir, branch, onto, onto, resolutions, None, true).map(|(rebase, _)| rebase)
+    replay_range(dir, branch, branch, onto, onto, resolutions, None, true).map(|(rebase, _)| rebase)
 }
 
 /// One conflicted path's candidate, if a shape covered every region of it
@@ -620,7 +620,16 @@ pub fn rebase_proposing(
     resolutions: &[String],
     into: &Path,
 ) -> Result<(Rebase, Vec<Candidate>)> {
-    replay_range(dir, branch, onto, onto, resolutions, Some(into), true)
+    replay_range(
+        dir,
+        branch,
+        branch,
+        onto,
+        onto,
+        resolutions,
+        Some(into),
+        true,
+    )
 }
 
 /// Replay `upstream..branch` onto `onto`, and update the worktree to match.
@@ -641,7 +650,22 @@ pub fn rebase_proposing(
 ///
 /// As [`rebase`].
 pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Result<Rebase> {
-    replay_range(dir, branch, upstream, onto, &[], None, false).map(|(rebase, _)| rebase)
+    replay_range(dir, branch, branch, upstream, onto, &[], None, false).map(|(rebase, _)| rebase)
+}
+
+/// Replay `upstream..tip` onto `onto` in the linked worktree `dir`, moving only
+/// that worktree's detached `HEAD` (CLOUD-2971).
+///
+/// A lap freezes its commit here: the worktree shares every ref with the
+/// checkout it was linked from, so the replay must name no branch, or the
+/// checkout's branch would move under the agent. `dir`'s `HEAD` must already be
+/// at `tip`, as [`link_detached`] or [`move_detached`] leave it.
+///
+/// # Errors
+///
+/// As [`rebase`].
+pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Result<Rebase> {
+    replay_range(dir, tip, "HEAD", upstream, onto, &[], None, false).map(|(rebase, _)| rebase)
 }
 
 /// The replay every entry point above funnels into.
@@ -649,9 +673,11 @@ pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Resu
 /// `resolutions` is [`rebase_resolving`]'s and is empty for every other caller,
 /// which is what makes the added parameter behaviour-preserving rather than a
 /// second replay to keep in step.
+#[allow(clippy::too_many_arguments)]
 fn replay_range(
     dir: &Path,
     branch: &str,
+    target: &str,
     upstream: &str,
     onto: &str,
     resolutions: &[String],
@@ -862,7 +888,7 @@ fn replay_range(
         }
     }
 
-    finish(dir, &repo, branch, tip, cursor, replayed).map(|rebase| (rebase, Vec::new()))
+    finish(dir, &repo, target, tip, cursor, replayed).map(|rebase| (rebase, Vec::new()))
 }
 
 /// Move `branch` to the replayed head and make the worktree match.
@@ -1543,24 +1569,7 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
             deref: false,
         })
         .map_err(|err| anyhow::anyhow!("worktree: {branch} will not write: {err}"))?;
-        std::fs::create_dir_all(&admin)
-            .map_err(|err| anyhow::anyhow!("worktree: admin dir will not write: {err}"))?;
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| anyhow::anyhow!("worktree: directory will not write: {err}"))?;
-        let admin_files = [
-            ("HEAD", format!("ref: {branch}\n")),
-            ("commondir", "../..\n".to_owned()),
-            ("gitdir", format!("{}\n", dir.join(".git").display())),
-        ];
-        for (file, body) in admin_files {
-            crate::durable::replace(admin.join(file), body)
-                .map_err(|err| anyhow::anyhow!("worktree: admin {file} will not write: {err}"))?;
-        }
-        crate::durable::replace(dir.join(".git"), format!("gitdir: {}\n", admin.display()))
-            .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
-        let linked = crate::git::open_for_write(&dir)?;
-        let empty = gix::ObjectId::empty_tree(linked.object_hash());
-        checkout_between(&linked, empty, tree_of(&linked, head)?)
+        write_link(&admin, &dir, &format!("ref: {branch}"), head)
     })();
     if let Err(why) = written {
         let _ = std::fs::remove_dir_all(&dir);
@@ -1608,6 +1617,140 @@ pub fn unlink_worktree(worktree: &Path) -> Result<(std::path::PathBuf, Option<St
     std::fs::remove_dir_all(&admin)
         .map_err(|err| anyhow::anyhow!("worktree: admin dir will not remove: {err}"))?;
     Ok((common, branch))
+}
+
+/// Write the admin directory and `.git` pointer of a linked worktree at `dir`
+/// whose admin `HEAD` reads `head`, then check `commit` out from the empty tree.
+/// [`link_worktree`] and [`link_detached`] share it; the caller undoes on error.
+fn write_link(admin: &Path, dir: &Path, head: &str, commit: gix::ObjectId) -> Result<()> {
+    std::fs::create_dir_all(admin)
+        .map_err(|err| anyhow::anyhow!("worktree: admin dir will not write: {err}"))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|err| anyhow::anyhow!("worktree: directory will not write: {err}"))?;
+    let admin_files = [
+        ("HEAD", format!("{head}\n")),
+        ("commondir", "../..\n".to_owned()),
+        ("gitdir", format!("{}\n", dir.join(".git").display())),
+    ];
+    for (file, body) in admin_files {
+        crate::durable::replace(admin.join(file), body)
+            .map_err(|err| anyhow::anyhow!("worktree: admin {file} will not write: {err}"))?;
+    }
+    crate::durable::replace(dir.join(".git"), format!("gitdir: {}\n", admin.display()))
+        .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
+    let linked = crate::git::open_for_write(dir)?;
+    let empty = gix::ObjectId::empty_tree(linked.object_hash());
+    checkout_between(&linked, empty, tree_of(&linked, commit)?)
+}
+
+/// Link a worktree at `dir`, detached at `commit`, under the admin id `id`
+/// (CLOUD-2971). No branch is made: a lap's worktree judges a frozen commit and
+/// must move no ref the checkout shares. A failure removes what it wrote.
+///
+/// # Errors
+///
+/// An `id` that is not one path segment, an existing `dir` or admin entry, a
+/// commit that will not resolve, or any write that fails.
+pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Result<()> {
+    if id.is_empty() || id.contains('/') || id == ".." || id == "." {
+        return Err(anyhow::anyhow!(
+            "worktree id {id:?} is not one path segment"
+        ));
+    }
+    let admin = common.join("worktrees").join(id);
+    if dir.exists() || admin.exists() {
+        return Err(anyhow::anyhow!("worktree {id} exists"));
+    }
+    let repo = gix::open(common)
+        .map_err(|err| anyhow::anyhow!("worktree: {} will not open: {err}", common.display()))?;
+    let head = repo
+        .rev_parse_single(commit)
+        .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
+        .detach();
+    let written = write_link(&admin, dir, &head.to_hex().to_string(), head);
+    if let Err(why) = written {
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&admin);
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// Move the detached worktree `id` to `commit` in place (CLOUD-2971): the admin
+/// `HEAD` is rewritten, then the files that differ between the two trees are
+/// written, so an unchanged file keeps its mtime and cargo its fingerprint.
+///
+/// # Errors
+///
+/// An admin entry with no readable `HEAD` or `gitdir`, a commit that will not
+/// resolve, or a write that fails.
+pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
+    let admin = common.join("worktrees").join(id);
+    let gitdir = crate::fsio::read_to_string(admin.join("gitdir"))
+        .map_err(|err| anyhow::anyhow!("worktree: {id} has no gitdir: {err}"))?;
+    let dir = Path::new(gitdir.trim())
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("worktree: {id}'s gitdir has no parent"))?
+        .to_path_buf();
+    let linked = crate::git::open_for_write(&dir)?;
+    let was = linked
+        .head_id()
+        .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not resolve: {err}"))?
+        .detach();
+    let now = linked
+        .rev_parse_single(commit)
+        .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
+        .detach();
+    crate::durable::replace(admin.join("HEAD"), format!("{}\n", now.to_hex()))
+        .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not write: {err}"))?;
+    checkout_between(&linked, tree_of(&linked, was)?, tree_of(&linked, now)?)
+}
+
+/// Remove the worktree `id`: `dir` if present, then `<common>/worktrees/<id>`
+/// if present (CLOUD-2971). Unlike [`unlink_worktree`] it reads neither the
+/// `.git` file nor the admin files, so a link a kill cut short still removes.
+///
+/// # Errors
+///
+/// A removal the filesystem refuses.
+pub fn remove_worktree(common: &Path, id: &str, dir: &Path) -> Result<()> {
+    for target in [dir.to_path_buf(), common.join("worktrees").join(id)] {
+        match std::fs::remove_dir_all(&target) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(anyhow::anyhow!(
+                    "worktree: {} will not remove: {err}",
+                    target.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prune the admin entry `id` when it is dead: its `gitdir` file is missing or
+/// names a path that does not exist (CLOUD-2971). A `locked` entry is kept, and
+/// no other entry is read, so another checkout's lap is never touched. Answers
+/// whether it pruned.
+///
+/// # Errors
+///
+/// A removal the filesystem refuses.
+pub fn prune_worktrees(common: &Path, id: &str) -> Result<bool> {
+    let admin = common.join("worktrees").join(id);
+    if !admin.is_dir() || admin.join("locked").exists() {
+        return Ok(false);
+    }
+    let alive = crate::fsio::read_to_string(admin.join("gitdir"))
+        .ok()
+        .is_some_and(|gitdir| Path::new(gitdir.trim()).exists());
+    if alive {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&admin)
+        .map_err(|err| anyhow::anyhow!("worktree: {id} will not prune: {err}"))?;
+    Ok(true)
 }
 
 /// Unlink every deleted path, then prune the directories the base deleted.
@@ -1885,16 +2028,28 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
         let Ok(meta) = std::fs::symlink_metadata(&full) else {
             continue;
         };
-        if !meta.is_file() {
+        // A symlink commits as git does: its target path as a `Link` blob.
+        let (kind, body) = if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&full).map_err(|err| {
+                anyhow::anyhow!("gitwrite: cannot read link {}: {err}", full.display())
+            })?;
+            (
+                gix::objs::tree::EntryKind::Link,
+                target.to_string_lossy().into_owned().into_bytes(),
+            )
+        } else if meta.is_file() {
+            let body = crate::fsio::read(&full).map_err(|err| {
+                anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display())
+            })?;
+            (executable_kind(&meta), body)
+        } else {
             continue;
-        }
-        let body = crate::fsio::read(&full)
-            .map_err(|err| anyhow::anyhow!("gitwrite: cannot read {}: {err}", full.display()))?;
+        };
         let id = repo
             .write_blob(&body)
             .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not write: {err}"))?
             .detach();
-        root.insert(path, (executable_kind(&meta), id));
+        root.insert(path, (kind, id));
     }
     let tree = root.write(&repo)?;
     let parents: Vec<gix::ObjectId> = repo
@@ -3104,6 +3259,185 @@ mod tests {
         assert_eq!(answered, crate::git::canonical(&common));
         assert_eq!(branch.as_deref(), Some("refs/heads/worktree-feat"));
         assert!(!dir.exists());
+    }
+
+    /// A seeded repository with one file, one executable and one symlink.
+    fn seeded(name: &str) -> (std::path::PathBuf, String) {
+        let top = crate::scratch::scratch(name);
+        init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("run"), "#!/bin/sh\n").unwrap_or_else(|err| panic!("{err}"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(top.join("run"), std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|err| panic!("{err}"));
+            std::os::unix::fs::symlink("plain", top.join("link"))
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        let paths = ["plain", "run", "link"].map(str::to_owned);
+        commit_paths(&top, &paths, "seed").unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        (top, head)
+    }
+
+    /// Fails by: a branch made, a mode or symlink lost, or `HEAD` anything but
+    /// the commit (CLOUD-2971).
+    #[test]
+    fn link_detached_checks_out_the_commit_with_modes_and_symlinks() {
+        let (top, head) = seeded("gitwrite-link-detached");
+        let common = top.join(".git");
+        let dir = top.with_extension("lap");
+        link_detached(&common, &dir, &head, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            head
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(common.join("worktrees/batten-lap-0/HEAD"))
+                .unwrap_or_else(|err| panic!("{err}")),
+            format!("{head}\n")
+        );
+        assert!(!common.join("refs/heads/worktree-batten-lap-0").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("run"))
+                .unwrap_or_else(|err| panic!("{err}"))
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111);
+            assert_eq!(
+                std::fs::read_link(dir.join("link")).unwrap_or_else(|err| panic!("{err}")),
+                std::path::PathBuf::from("plain")
+            );
+        }
+        assert_eq!(
+            crate::git::uncommitted(&dir).unwrap_or_else(|err| panic!("{err}")),
+            0
+        );
+    }
+
+    /// Fails by: an unchanged file rewritten, or a changed one not (CLOUD-2971).
+    #[test]
+    fn move_detached_keeps_unchanged_mtimes() {
+        let (top, first) = seeded("gitwrite-move-detached");
+        let common = top.join(".git");
+        let dir = top.with_extension("lap");
+        link_detached(&common, &dir, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        let before = std::fs::metadata(dir.join("plain"))
+            .and_then(|meta| meta.modified())
+            .unwrap_or_else(|err| panic!("{err}"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(top.join("run"), "#!/bin/sh\nexit 0\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let all = ["plain", "run", "link"].map(str::to_owned);
+        commit_paths(&top, &all, "two").unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        move_detached(&common, "batten-lap-0", &second).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            second
+        );
+        let after = std::fs::metadata(dir.join("plain"))
+            .and_then(|meta| meta.modified())
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(before, after);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("run")).unwrap_or_else(|err| panic!("{err}")),
+            "#!/bin/sh\nexit 0\n"
+        );
+    }
+
+    /// Fails by: a removal that needs the `.git` file a kill left unwritten
+    /// (CLOUD-2971).
+    #[test]
+    fn remove_worktree_tolerates_a_missing_git_file() {
+        let (top, head) = seeded("gitwrite-remove-worktree");
+        let common = top.join(".git");
+        let dir = top.with_extension("lap");
+        link_detached(&common, &dir, &head, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::remove_file(dir.join(".git")).unwrap_or_else(|err| panic!("{err}"));
+        remove_worktree(&common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
+        assert!(!dir.exists());
+        assert!(!common.join("worktrees/batten-lap-0").exists());
+        remove_worktree(&common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// Fails by: a live, a locked or another checkout's entry pruned, or this
+    /// checkout's dead one kept (CLOUD-2971).
+    #[test]
+    fn prune_worktrees_removes_only_this_checkouts_dead_entry_and_keeps_a_locked_one() {
+        let (top, head) = seeded("gitwrite-prune-worktrees");
+        let common = top.join(".git");
+        let ours = top.with_extension("ours");
+        let other = top.with_extension("other");
+        link_detached(&common, &ours, &head, "batten-lap-a").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(&common, &other, &head, "batten-lap-b").unwrap_or_else(|err| panic!("{err}"));
+        assert!(!prune_worktrees(&common, "batten-lap-a").unwrap_or_else(|err| panic!("{err}")));
+        std::fs::remove_dir_all(&ours).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::remove_dir_all(&other).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(common.join("worktrees/batten-lap-a/locked"), "")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(!prune_worktrees(&common, "batten-lap-a").unwrap_or_else(|err| panic!("{err}")));
+        std::fs::remove_file(common.join("worktrees/batten-lap-a/locked"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(prune_worktrees(&common, "batten-lap-a").unwrap_or_else(|err| panic!("{err}")));
+        assert!(!common.join("worktrees/batten-lap-a").exists());
+        assert!(common.join("worktrees/batten-lap-b").exists());
+    }
+
+    /// Fails by: the replay moving any branch, or not moving the worktree's
+    /// detached `HEAD` onto the base (CLOUD-2971).
+    #[test]
+    fn replay_detached_moves_no_branch_ref() {
+        let (top, base) = seeded("gitwrite-replay-detached");
+        let common = top.join(".git");
+        let config = crate::fsio::read_to_string(common.join("config")).unwrap_or_default();
+        std::fs::write(
+            common.join("config"),
+            format!("{config}[user]\n\tname = t\n\temail = t@localhost\n"),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let seed = ["plain", "run", "link"].map(str::to_owned);
+        // The trunk moves on from the base in a side worktree.
+        let trunk = top.with_extension("trunk");
+        link_detached(&common, &trunk, &base, "trunk").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(trunk.join("other"), "o\n").unwrap_or_else(|err| panic!("{err}"));
+        let mut with_other = seed.to_vec();
+        with_other.push("other".to_owned());
+        commit_paths(&trunk, &with_other, "trunk").unwrap_or_else(|err| panic!("{err}"));
+        let moved = crate::git::head_commit(&trunk).unwrap_or_else(|err| panic!("{err}"));
+        // The branch adds a feature on the base.
+        std::fs::write(top.join("feature"), "f\n").unwrap_or_else(|err| panic!("{err}"));
+        let mut with_feature = seed.to_vec();
+        with_feature.push("feature".to_owned());
+        commit_paths(&top, &with_feature, "feature").unwrap_or_else(|err| panic!("{err}"));
+        let tip = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let branch_ref = crate::fsio::read_to_string(common.join("refs/heads/main"))
+            .unwrap_or_else(|err| panic!("{err}"));
+        let dir = top.with_extension("lap");
+        link_detached(&common, &dir, &tip, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        let answer =
+            replay_detached(&dir, &tip, &base, &moved).unwrap_or_else(|err| panic!("{err}"));
+        let Rebase::Replayed { head, commits } = answer else {
+            panic!("expected a replay, got {answer:?}");
+        };
+        assert_eq!(commits, 1);
+        assert_eq!(
+            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            head
+        );
+        assert!(dir.join("other").is_file() && dir.join("feature").is_file());
+        assert_eq!(
+            crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}")),
+            tip
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(common.join("refs/heads/main"))
+                .unwrap_or_else(|err| panic!("{err}")),
+            branch_ref
+        );
     }
 }
 

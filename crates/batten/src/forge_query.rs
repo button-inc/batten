@@ -701,7 +701,7 @@ pub fn run(
     };
     let inputs = crate::record::inputs_of(VERB, inputs)?;
     let root = Path::new(".");
-    let git_dir = crate::git::git_dir(root)?;
+    let git_dir = crate::store_root::store_git_dir(root)?;
     let slug = crate::race::repo_slug(root);
     let transport = |path: &str, etag: Option<&str>| crate::rest::get(path, etag);
     let produced = match &query.each {

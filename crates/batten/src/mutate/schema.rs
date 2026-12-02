@@ -13012,9 +13012,11 @@ pub struct Swept {
 ///
 /// The repository state directory cannot be resolved.
 fn mirror_state(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(crate::state::repo_state_dir(root)?
-        .join("mutate")
-        .join("schema"))
+    Ok(
+        crate::state::repo_state_dir(&crate::store_root::state_checkout(root))?
+            .join("mutate")
+            .join("schema"),
+    )
 }
 
 /// The file under the mirror's state directory a sweep holds ([`hold`]).
