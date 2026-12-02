@@ -21,8 +21,8 @@ rust = { version = "1.100.1", components = "rustfmt,clippy" }
 hk = "1.56.1"                                                 # git-hook runner (see hk.pkl)
 "aqua:cli/cli" = "2.106.0"                                    # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
 "aqua:EmbarkStudios/cargo-deny" = "0.20"                      # dependency license/advisory policy (deny.toml)
-"aqua:anchore/syft" = "1.51.1"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
-"aqua:release-plz/release-plz" = "0.3"                        # conventional-commit-driven semver + changelog
+"aqua:anchore/syft" = "1.57.2"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
+"aqua:release-plz/release-plz" = "0.4"                        # conventional-commit-driven semver + changelog
 "aqua:jqlang/jq" = "1.8.2"                                    # JSON for shell tasks — the board gates parse `get_issue` payloads with it
 # The measurement instrument for `mise run perf` (CLOUD-207). Batten runs as a
 # PreToolUse hook, so its startup cost is paid on every mediated tool call, and
@@ -85,7 +85,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 #
 # aqua, and mise verifies its SLSA provenance on install — measured, "✓ SLSA
 # provenance verified" — so `lock-complete` can hold every required platform.
-"aqua:ossf/scorecard" = "5.5.0"
+"aqua:ossf/scorecard" = "5.7.0"
 # NOTE: the fuzz driver (`mise run fuzz`, CLOUD-112) deliberately pins NO tool
 # here, for the same shape of reason cargo-msrv does not — and it is upstream's
 # constraint twice over, not a preference. cargo-fuzz 0.13.2 publishes x86_64
@@ -116,7 +116,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # crate, not of the floor — and since CLOUD-593 the floor tracks the pin above,
 # so this tool's own requirement is the only number in play. Reasoning in
 # `mise-tasks/semver.sh`.
-"github:obi1kenobi/cargo-semver-checks" = "0.50.0"
+"github:obi1kenobi/cargo-semver-checks" = "0.51.0"
 # The Rego type checker, and the ONLY thing that refuses a rule reading a field
 # the engine never emits (CLOUD-876). regorus evaluates at runtime and has no
 # static undefined-field check; `opa check -s` has one, so the corpus is type
@@ -264,7 +264,7 @@ zig = "0.16" # the linker for the macOS release build and the darwin-link gate: 
 # (CLOUD-281). Prebuilt either way, so its own MSRV never constrains this repo's
 # pin — the property is that nothing here builds it from source, which held at
 # the old 1.85 floor and holds unchanged at the pin the floor now tracks.
-"github:rust-cross/cargo-zigbuild" = "0.23.2"
+"github:rust-cross/cargo-zigbuild" = "0.24.1"
 # The workspace test runner (CLOUD-813). `github:`, not `ubi:`, for the reason
 # stated three lines above — ubi locks a bare version and no checksum, which is
 # how the one unverified download got in (CLOUD-281). The tag is the whole
@@ -297,16 +297,16 @@ zig = "0.16" # the linker for the macOS release build and the darwin-link gate: 
 # (+3.5%). `cargo auditable zigbuild` composes; the `cross` legs are NOT wrapped,
 # because Docker was unavailable in the probe container and an unproven build
 # wrapper does not go into the matrix that shipped six empty releases.
-"github:rust-secure-code/cargo-auditable" = "0.7.5"
+"github:rust-secure-code/cargo-auditable" = "0.7.8"
 # cargo-dist (CLOUD-2297): builds, archives and checksums each release leg, and
 # generates the shell and PowerShell installers from their manifests, so no
 # installer is hand-rolled here. `dist-workspace.toml` is its config;
 # `cargo-dist-version` there must equal this pin.
-"aqua:axodotdev/cargo-dist" = "0.33.0"
+"aqua:axodotdev/cargo-dist" = "0.34.0"
 # nfpm (CLOUD-2298): the .deb, .rpm and .apk channels, from `nfpm.yaml` over the
 # binary cargo-dist built. Chosen over cargo-deb, whose releases ship only its own
 # .deb and no binary `[tools]` can pin (`no-source-built-tool` forbids the build).
-"aqua:goreleaser/nfpm" = "2.48.0"
+"aqua:goreleaser/nfpm" = "2.49.0"
 zizmor = "1.33.1"                 # GitHub Actions static analysis; run via `mise run zizmor` (in `verify` and CI)
 uv = "0.13.10"                    # the installer the pipx: backend runs; ntia-conformance-checker below, and mise.agent.toml's Serena
 # NO AGENT TOOLING HERE (CLOUD-2553). This file is the build, test and release
