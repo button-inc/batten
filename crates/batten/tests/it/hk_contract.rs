@@ -466,16 +466,14 @@ fn the_commit_time_formatter_reads_exactly_the_staged_rs_files() {
         step["check_list_files"].is_null(),
         "a row lists no files; hk falls back to `check` (CLOUD-2974): {step}"
     );
-    for key in ["fix"] {
-        let command = row_command(&step.get(key).and_then(command_text).unwrap_or_default());
-        assert!(
-            command.starts_with("rustfmt ")
-                && command.ends_with(" {{files}}")
-                && command.contains(&format!("--edition {edition} "))
-                && command.contains("--config skip_children=true"),
-            "cargo-fmt's {key} formats the staged files as `check` does: `{command}`"
-        );
-    }
+    let command = row_command(&step.get("fix").and_then(command_text).unwrap_or_default());
+    assert!(
+        command.starts_with("rustfmt ")
+            && command.ends_with(" {{files}}")
+            && command.contains(&format!("--edition {edition} "))
+            && command.contains("--config skip_children=true"),
+        "cargo-fmt's fix formats the staged files as `check` does: `{command}`"
+    );
 }
 
 /// The schema-bound TOML is linted at landing, every other TOML at the commit,
