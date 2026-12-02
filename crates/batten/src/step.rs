@@ -1539,7 +1539,7 @@ pub fn run_step(
         .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
         .and_then(|strace| Some((strace, run_trace_file(step)?)));
     let (ran, trace_files) = run_miss(
-        &running,
+        (step, &running),
         (journaled.as_ref(), archive, shards),
         traced.as_ref(),
         (&settings, &published, &mut report, held.as_ref()),
@@ -1939,10 +1939,95 @@ type MissPlan<'run> = (
     Option<u32>,
 );
 
+/// `run` with [`watch_progress`] alive beside it where `root` names a
+/// journaled run; `run` alone elsewhere.
+fn with_progress<T>(step: &str, root: Option<&Path>, run: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "linux")]
+    if let Some(root) = root
+        && let Ok(stop) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
+    {
+        return std::thread::scope(|scope| {
+            scope.spawn(|| watch_progress(step, root, &stop));
+            let ran = run();
+            let _ = rustix::io::write(&stop, &1_u64.to_ne_bytes());
+            ran
+        });
+    }
+    let _ = (step, root);
+    run()
+}
+
+/// Print [`crate::mutate::resume::progress_line`] each time another
+/// [`crate::mutate::schema::PROGRESS_EVERY`] cases of `root`'s journaled run
+/// have finished, until `ended` is written.
+///
+/// WOKEN BY THE FINISHES THEMSELVES, never a clock (CLOUD-1177): an inotify
+/// watch on the journal's two directories, and the stop's eventfd.
+#[cfg(target_os = "linux")]
+fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
+    use rustix::event::{PollFd, PollFlags};
+    use rustix::fs::inotify;
+    let every = crate::mutate::schema::PROGRESS_EVERY;
+    let Some(dirs) = crate::mutate::resume::progress_dirs(root) else {
+        return;
+    };
+    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
+        return;
+    };
+    if dirs
+        .iter()
+        .any(|dir| inotify::add_watch(&watch, dir, inotify::WatchFlags::CREATE).is_err())
+    {
+        return;
+    }
+    let mut events = [0_u8; 4096];
+    let mut printed = 0;
+    loop {
+        if let Some(counts) = crate::mutate::resume::progress(root) {
+            let done = (counts.0 + counts.1) / every;
+            if done > printed {
+                printed = done;
+                let line = crate::mutate::resume::progress_line(step, counts);
+                let _ = writeln!(std::io::stderr(), "{line}");
+            }
+        }
+        let mut fds = [
+            PollFd::new(&watch, PollFlags::IN),
+            PollFd::new(ended, PollFlags::IN),
+        ];
+        match rustix::event::poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return,
+        }
+        if fds[1].revents().contains(PollFlags::IN) {
+            return;
+        }
+        if fds[0].revents().contains(PollFlags::IN)
+            && rustix::io::read(&watch, &mut events).is_err()
+        {
+            return;
+        }
+    }
+}
+
 /// A miss's command run: sharded where `shards` asks for more than one and the
 /// command is a journaled nextest run ([`run_sharded`]), else once as
 /// `running`, under the tracer where one answers; with the trace files to lint.
 fn run_miss(
+    (step, running): (&str, &[String]),
+    plan: MissPlan<'_>,
+    traced: Option<&(String, std::path::PathBuf)>,
+    io: MissIo<'_>,
+    err: &mut dyn Write,
+) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
+    // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
+    // part 11): a journaled step was silent for its whole run.
+    let root = plan.0.map(|(_, root)| root.as_path());
+    with_progress(step, root, || run_unwatched(running, plan, traced, io, err))
+}
+
+/// [`run_miss`] without its progress watcher.
+fn run_unwatched(
     running: &[String],
     (journaled, archive, shards): MissPlan<'_>,
     traced: Option<&(String, std::path::PathBuf)>,

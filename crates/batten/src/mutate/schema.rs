@@ -11649,7 +11649,7 @@ impl<'a> Judging<'a> {
 }
 
 /// How many verdicts pass between two progress lines.
-const PROGRESS_EVERY: usize = 100;
+pub(crate) const PROGRESS_EVERY: usize = 100;
 
 /// Judge every mutant in `todo` on `jobs` workers, reusing a stored kill whose
 /// key still holds. NO BARRIER: each run owns its scratch (`run_cases`) and

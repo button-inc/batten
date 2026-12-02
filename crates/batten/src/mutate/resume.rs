@@ -197,6 +197,39 @@ fn archived_inputs(
     ))
 }
 
+/// A journaled run's progress as its own directories hold it (CLOUD-2970 part
+/// 11): cases reported from a pass, cases run, and cases selected. `None` when
+/// the run state cannot be named.
+#[must_use]
+pub fn progress(root: &Path) -> Option<(usize, usize, usize)> {
+    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
+        .ok()?
+        .join("test-run");
+    let count =
+        |name: &str| std::fs::read_dir(state.join(name)).map_or(0, std::iter::Iterator::count);
+    Some((count(HIT), count(SPAWNED), count(EXPECT)))
+}
+
+/// The two directories a case's finish is written into, created so a watch
+/// can be put on each before the first case finishes.
+#[must_use]
+pub fn progress_dirs(root: &Path) -> Option<[std::path::PathBuf; 2]> {
+    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
+        .ok()?
+        .join("test-run");
+    let dirs = [state.join(HIT), state.join(SPAWNED)];
+    dirs.iter()
+        .all(|dir| std::fs::create_dir_all(dir).is_ok())
+        .then_some(dirs)
+}
+
+/// The line a journaled step prints as it runs: reused, ran, remaining.
+#[must_use]
+pub fn progress_line(step: &str, (hit, spawned, expect): (usize, usize, usize)) -> String {
+    let remaining = expect.saturating_sub(hit + spawned);
+    format!("stage {step} reused {hit}, ran {spawned}, remaining {remaining}")
+}
+
 /// Under the run state: each path's content id as the run started
 /// ([`id_lines`]), read back at its end by [`moved_since_start`].
 const START: &str = "start";
