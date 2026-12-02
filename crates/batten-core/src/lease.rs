@@ -254,7 +254,13 @@ pub fn discovery_status(remote: &str, service: Service) -> Result<u16> {
 /// (CLOUD-2993). Split by scheme at the entry, as `provision::fetch` splits, so
 /// every https path stays byte-identical.
 fn local_remote(remote: &str) -> Option<&std::path::Path> {
-    remote.strip_prefix("file://").map(std::path::Path::new)
+    // A BARE ABSOLUTE PATH IS THE SAME REMOTE as its `file://` spelling, as git
+    // reads it (CLOUD-2971): a clone of a path records the path, and sending it
+    // to the HTTP client failed every fetch with `UserAbsoluteUriRequired`.
+    remote
+        .strip_prefix("file://")
+        .map(std::path::Path::new)
+        .or_else(|| Some(std::path::Path::new(remote)).filter(|path| path.is_absolute()))
 }
 
 /// The two writes the `file://` arm needs, supplied by the caller so this module
@@ -4205,6 +4211,22 @@ pub fn identity(root: &Path) -> std::result::Result<(Local, String), String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Fails by: a remote spelled as a bare absolute path sent to the HTTP
+    /// client, which refuses it with `UserAbsoluteUriRequired` (CLOUD-2971).
+    #[test]
+    fn a_bare_absolute_path_is_a_local_remote() {
+        assert_eq!(
+            local_remote("/srv/repo.git"),
+            Some(std::path::Path::new("/srv/repo.git"))
+        );
+        assert_eq!(
+            local_remote("file:///srv/repo.git"),
+            Some(std::path::Path::new("/srv/repo.git"))
+        );
+        assert_eq!(local_remote("https://example.com/repo.git"), None);
+        assert_eq!(local_remote("relative/repo"), None);
+    }
 
     /// A ref the caller named and the remote does not carry is the caller's error,
     /// exit 1, never the engine's (CLOUD-2066). `origin/main` is the measured
