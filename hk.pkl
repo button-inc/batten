@@ -128,7 +128,7 @@ local gate = new Mapping<String, Step> {
   ["hk-contract-check"] {
     glob = List("hk.pkl", "mise.toml", "contracts/hk.json")
     profiles = List("slow")
-    check = "mise run hk-drift"
+    check = "batten step run hk-drift"
   }
   ["mutant-census"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
@@ -890,7 +890,7 @@ local gate = new Mapping<String, Step> {
         "batten.toml",
         "crates/**",
       )
-    check = "mise run policy-test"
+    check = "batten step run policy-test"
   }
 }
 
@@ -1117,7 +1117,7 @@ hooks {
             "crates/batten/src/render.rs",
             "crates/batten/src/spec.rs",
           )
-        check = "mise run test:reference-coverage"
+        check = "batten step run test:reference-coverage"
       }
       // Every module the derived schemas are reachable from, or the step does not
       // fire on the commit that moved them. `provision.rs` and `waiver.rs` were
@@ -1176,7 +1176,7 @@ hooks {
             "crates/batten/src/preset_catalog.rs",
             "schema/*",
           )
-        check = "mise run test:config-schema"
+        check = "batten step run test:config-schema"
       }
       // The shipped skill is the dispositional surface of the interaction model, and
       // two of its properties are specification rather than taste: a ~300-line
@@ -1202,7 +1202,7 @@ hooks {
             "crates/batten/src/surface.rs",
             "crates/batten-base/src/exit.rs",
           )
-        check = "mise run test:skill-contract"
+        check = "batten step run test:skill-contract"
       }
       // A conflict marker is refused at the commit, not first in the slow lap
       // (CLOUD-2813): a merge commit carried six into `skills/profile/SKILL.md`
