@@ -65,3 +65,16 @@ test_a_call_not_judged_raises_nothing if {
 		"facts": {"owner-quote": null},
 	}
 }
+
+# A compound shell line is a call too, and it is never judged (the case
+# `module-tested-bare-only` asks every mediated module for).
+test_a_compound_shell_call_raises_nothing if {
+	count(violation) == 0 with input as {
+		"call": {
+			"event": "pre-tool", "tool": "Bash",
+			"command": "git status && batten lint brief",
+			"segments": [{"words": ["git", "status"], "terminator": "&&"}, {"words": ["batten", "lint", "brief"]}],
+		},
+		"facts": {"owner-quote": null},
+	}
+}
