@@ -1155,10 +1155,28 @@ impl Journal {
         Some(hasher.finalize().to_hex().to_string())
     }
 
+    /// The unit store the journal lives in (CLOUD-2979): one `replay` row per
+    /// entry, in the store beside where `journal/` held one file each. A read
+    /// never makes one.
+    fn store(&self, create: bool) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+        let store = self
+            .dir
+            .parent()?
+            .join(batten_facts::unit_store::REACH_FILE);
+        if !create && !store.is_file() {
+            return None;
+        }
+        batten_facts::unit_store::open_shared(&store).ok()
+    }
+
     /// The verdict journaled for `test` in `path`, if any.
     fn read(&self, path: &str, test: &Modified) -> Option<Verdict> {
-        let word = crate::fsio::read_to_string(self.dir.join(self.key(path, test)?)).ok()?;
-        Verdict::read(&word)
+        let key = self.key(path, test)?;
+        let bytes = self
+            .store(false)?
+            .get(batten_facts::unit_store::REPLAY, key.as_bytes())
+            .ok()??;
+        Verdict::read(&String::from_utf8(bytes).ok()?)
     }
 
     /// Journal `verdict` for `test` in `path`, durably. An economy: an entry
@@ -1168,8 +1186,13 @@ impl Journal {
         let Some(key) = self.key(path, test) else {
             return;
         };
-        if std::fs::create_dir_all(&self.dir).is_ok() {
-            let _ = crate::durable::replace(self.dir.join(key), verdict.word());
+        if let Some(units) = self.store(true) {
+            let _ = units.put(
+                batten_facts::unit_store::REPLAY,
+                key.as_bytes(),
+                verdict.word().as_bytes(),
+                "-",
+            );
         }
     }
 
@@ -2568,7 +2591,7 @@ mod tests {
     type Splices = BTreeMap<String, (String, Vec<Modified>)>;
 
     /// `kept`'s base body at the start of the journal's fixtures.
-    const KEPT_BASE: &str = "assert_eq!(1, 1);\n        assert_eq!(2, 2);";
+    const UNCHANGED_BASE: &str = "assert_eq!(1, 1);\n        assert_eq!(2, 2);";
 
     /// Two modified tests in `src/x.rs`: `kept`, whose base body is `kept_base`
     /// and passes, and `narrowed`, whose base body names a helper HEAD's code
@@ -2649,7 +2672,7 @@ mod tests {
     /// Judge both fixtures to the end into `journal`: `narrowed` charged,
     /// `kept` passed, in the two runs that takes.
     fn judge_all(tree: &Path, journal: &Journal) {
-        let (splices, helper_line) = two_modified(KEPT_BASE);
+        let (splices, helper_line) = two_modified(UNCHANGED_BASE);
         let runs = std::cell::Cell::new(0);
         let run = |_: &Splices| {
             runs.set(runs.get() + 1);
@@ -2669,7 +2692,7 @@ mod tests {
     /// test run again.
     #[test]
     fn a_stopped_replay_resumes_by_running_only_the_rest() {
-        let (splices, helper_line) = two_modified(KEPT_BASE);
+        let (splices, helper_line) = two_modified(UNCHANGED_BASE);
         let tree = judged_tree("replay-stopped");
         let journal = journal("replay-stopped-journal");
         let runs = std::cell::Cell::new(0);
@@ -2709,7 +2732,7 @@ mod tests {
         let tree = judged_tree("replay-unchanged");
         let journal = journal("replay-unchanged-journal");
         judge_all(&tree, &journal);
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let runs = std::cell::Cell::new(0);
         let none = |_: &Splices| {
             runs.set(runs.get() + 1);
@@ -2746,7 +2769,7 @@ mod tests {
     /// where the build cannot be read.
     #[test]
     fn a_journal_key_moves_with_what_decides_the_verdict() {
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let (path, (_, modified)) = splices.iter().next().unwrap();
         let with = |base: &str, build: Option<&str>, tree: &str, dep: bool| Journal {
             dir: PathBuf::from("journal"),
@@ -2788,7 +2811,7 @@ mod tests {
     /// same of all of them.
     #[test]
     fn a_union_journal_key_moves_with_what_the_union_builds() {
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let (moved, _) = two_modified("assert_eq!(1, 1);\n        assert_eq!(4, 4);");
         let one = union_key("b", "t", "c", "f", &splices);
         assert_eq!(one, union_key("b", "t", "c", "f", &splices));
@@ -3034,7 +3057,7 @@ mod tests {
     /// that cannot run answers nothing, so the old answer stands.
     #[test]
     fn only_a_compile_refusal_no_body_holds_is_the_unions() {
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let tree = judged_tree("replay-unattributed");
         let unplaced_journal = journal("replay-unattributed-journal");
         let passed_journal = journal("replay-unattributed-passed");
@@ -3080,7 +3103,7 @@ mod tests {
     /// unrestored for that build.
     #[test]
     fn a_union_refusal_heads_own_build_shares_is_could_not_look() {
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let tree = judged_tree("replay-head-broken");
         let broken_journal = journal("replay-head-broken-journal");
         let unplaced =
@@ -3153,7 +3176,7 @@ mod tests {
     /// over what is left.
     #[test]
     fn every_body_one_build_names_is_charged_in_that_round() {
-        let (splices, _) = two_modified(KEPT_BASE);
+        let (splices, _) = two_modified(UNCHANGED_BASE);
         let errors: String = splices
             .iter()
             .flat_map(|(path, (head_text, modified))| {
