@@ -1558,9 +1558,14 @@ fn claimed_paths(
 /// `pointer-unresolved` and `pointer-line-past-end` (CLOUD-2969).
 ///
 /// Resolved at the claims object's `ref` when it declares one — a commit never
-/// moves, so a pinned row cannot drift — and otherwise at `origin/main`, falling
-/// back to `HEAD`. A declared ref that does not resolve is could-not-look, never
-/// a pass; so is any read that errors. The path never reaches the finding.
+/// moves, so a row about a fixed commit can say so — and otherwise at `HEAD`.
+///
+/// `HEAD`, NOT THE TRUNK. A row is linted and claimed in the checkout that will
+/// build it, and on a branch ahead of the trunk its code is not on `origin/main`
+/// yet: defaulting there refused fifteen rows on 2 Dec until each was stamped
+/// with a commit id, and a tree state is not what a ticket is about. A declared
+/// ref that does not resolve is could-not-look, never a pass; so is any read
+/// that errors. The path never reaches the finding.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
     let claims = compiled(CLAIMS_FENCE)
         .captures(&payload.description)
@@ -1597,9 +1602,9 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
         let path = span.split(':').next().unwrap_or_default();
         !exempt.iter().any(|exempt| exempt == path)
     });
-    let Some(&(first_line, _)) = found.first() else {
+    if found.is_empty() {
         return;
-    };
+    }
 
     let unjudgeable = |line: usize, report: &mut Report| {
         report.unjudgeable += 1;
@@ -1607,14 +1612,7 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             report.unjudged_line = line;
         }
     };
-    let reference = match declared {
-        Some(declared) => declared,
-        None => match crate::git::resolve_ref(root, "origin/main") {
-            Ok(Some(_)) => "origin/main".to_owned(),
-            Ok(None) => "HEAD".to_owned(),
-            Err(_) => return unjudgeable(first_line, report),
-        },
-    };
+    let reference = declared.unwrap_or_else(|| "HEAD".to_owned());
 
     for (line, span) in found {
         let mut parts = span.splitn(2, ':');
