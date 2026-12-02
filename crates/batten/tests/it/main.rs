@@ -534,6 +534,7 @@ mod traversal_chain;
 mod truncate_handle;
 mod trunk_name;
 mod trunk_watch;
+mod unit_store;
 mod use_graph;
 mod vendored_skew;
 mod verdict;

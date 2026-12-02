@@ -900,7 +900,7 @@ pub fn run(
                 // AT THE LATEST WHEN THE STEP ENDS (CLOUD-1544): what the step
                 // recorded leaves this container now, not when the lap does.
                 if !crate::step::under_ci() {
-                    carry_quietly(true, err);
+                    carry_quietly(Path::new("."), true, err);
                 }
                 ran
             }
@@ -7391,7 +7391,7 @@ fn run_receipt(
         // reach gets the line the land lap gets, and exit `0`. The plain verb
         // keeps its exit `3` for a caller asking on purpose.
         ReceiptCommand::Pull { advisory: true } => {
-            carry_quietly(false, out);
+            carry_quietly(Path::new("."), false, out);
             Ok(ExitCode::Success)
         }
         ReceiptCommand::Pull { advisory: false } => run_receipt_transfer(false, overrides, out),
@@ -7569,7 +7569,19 @@ fn publish_in_flight(reach: &Path, k: usize) {
 /// a step ends. It never changes the step's verdict — a carry that fails costs
 /// the next session a re-run, not this one a gate — so it says one line on
 /// `err` and returns. Silent where the feature is off.
-fn carry_quietly(publish: bool, err: &mut dyn Write) {
+fn carry_quietly(root: &Path, publish: bool, err: &mut dyn Write) {
+    // THE PRUNE FIRST, ON EVERY CALL (CLOUD-2979): records at a commit the
+    // trunk landed go, before the carry and before its detached-HEAD refusal,
+    // so a repository that never lands still prunes. Best-effort: it never
+    // changes a verdict.
+    if let Some(units) = record::open_units(root)
+        && record::prune_landed(root, &units)
+    {
+        let _ = writeln!(
+            err,
+            "receipt prune: a record's ancestry could not be read; it is kept"
+        );
+    }
     let verb = if publish { "publish" } else { "pull" };
     let line = match carry(publish, &Overrides::default()) {
         Ok(Carried::Off) => return,
@@ -13898,7 +13910,7 @@ fn run_land_lap(
     // branch already proved — its step receipts, its claim, its verdict
     // journal and reach record — is here before the claim gate and before
     // verify, so neither re-asks what is already answered.
-    carry_quietly(false, err);
+    carry_quietly(root, false, err);
     if let Some(code) = run_land_entry_gates(root, branch, out, err)? {
         return Ok(code);
     }
@@ -13980,7 +13992,7 @@ fn run_land_lap(
         }
         // AND AFTER THE LAST: the receipts the lap's own verbs wrote outside a
         // step (`receipt record verify`, the claim) leave with it.
-        carry_quietly(true, err);
+        carry_quietly(root, true, err);
         ended
     })
 }
