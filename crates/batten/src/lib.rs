@@ -28187,10 +28187,17 @@ fn filed_rows_message(
         )));
     }
     for key in &said.independents {
-        subjects.push(verdict::artifact(&format!(
-            "{key} independent {parent}; message the parent what the row is, \
-             what this session did toward it, and what was verified"
-        )));
+        // A session with no recorded parent has no one to message: the row
+        // stays on the board, which is its hand-off.
+        let text = if parent == "-" {
+            format!("{key} independent -; no parent session: the row stays on the board")
+        } else {
+            format!(
+                "{key} independent {parent}; message the parent what the row is, \
+                 what this session did toward it, and what was verified"
+            )
+        };
+        subjects.push(verdict::artifact(&text));
     }
     refusal::Refusal::engine(
         crate::error::Native::IssueListUnclear,
