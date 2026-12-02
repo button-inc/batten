@@ -2684,11 +2684,11 @@ fn lint_traces(
     for file in trace_files {
         let _ = std::fs::remove_file(file);
     }
-    let gravest = if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
+    let gravest = if stops.iter().any(|each| matches!(each, LintStop::Fail)) {
         LintStop::Fail
     } else if stops
         .iter()
-        .any(|stop| matches!(stop, LintStop::Unrecorded))
+        .any(|each| matches!(each, LintStop::Unrecorded))
     {
         LintStop::Unrecorded
     } else {
@@ -4473,6 +4473,87 @@ mod tests {
         let raw = |text: &str| crate::config::config_raw(text).unwrap();
         assert_eq!(raw(base), raw(&base.replace("\"1\"", "\"2\"")));
         assert_ne!(raw(base), raw(&base.replace("\"x\"", "\"y\"")));
+    }
+
+    /// The named config parts the committed step table narrows its rows to
+    /// (CLOUD-2784), each row's list as its `step config --` line names it.
+    const NARROWED: [&[&str]; 5] = [
+        &["forge"],
+        &["forge", "must_land_on"],
+        &["forge", "attribution"],
+        &[
+            "forge",
+            "commit",
+            "protected",
+            "redirect",
+            "rule",
+            "pattern",
+            "ready",
+        ],
+        &["forge", "rule"],
+    ];
+
+    /// Fails by: an edit to a part not moving a row that names it
+    /// (`an_edit_to_<part>_moves_<row>`), or an edit to another table moving
+    /// one that does not (`an_edit_to_another_table_does_not_move_<row>`), for
+    /// every row list of [`NARROWED`] and every part one of them names.
+    #[test]
+    fn an_edit_to_a_part_moves_exactly_the_rows_that_name_it() {
+        let tables = [
+            ("forge", "[forge]\nkind = \"github\"\n", "github", "gitlab"),
+            (
+                "must_land_on",
+                "must_land_on = \"origin/main\"\n",
+                "main",
+                "trunk",
+            ),
+            (
+                "attribution",
+                "[attribution]\nidentity_deny = [\"a\"]\n",
+                "\"a\"",
+                "\"b\"",
+            ),
+            ("commit", "[commit]\nmax = 72\n", "72", "73"),
+            (
+                "protected",
+                "[[protected]]\npath = \"p\"\n",
+                "\"p\"",
+                "\"q\"",
+            ),
+            ("redirect", "[[redirect]]\nfrom = \"f\"\n", "\"f\"", "\"g\""),
+            ("rule", "[[rule]]\nid = \"r\"\n", "\"r\"", "\"s\""),
+            ("pattern", "[[pattern]]\nid = \"t\"\n", "\"t\"", "\"u\""),
+            ("ready", "[ready]\nlabel = \"x\"\n", "\"x\"", "\"y\""),
+            ("other", "[other]\nv = 1\n", "1", "2"),
+        ];
+        let base: String = {
+            let mut top: Vec<&str> = tables
+                .iter()
+                .filter(|(_, text, _, _)| !text.starts_with('['))
+                .map(|(_, text, _, _)| *text)
+                .collect();
+            top.extend(
+                tables
+                    .iter()
+                    .filter(|(_, text, _, _)| text.starts_with('['))
+                    .map(|(_, text, _, _)| *text),
+            );
+            top.join("\n")
+        };
+        for names in NARROWED {
+            let parts: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            let before = config_digest(&base, &parts).expect("the base parses");
+            for (table, text, from, to) in &tables {
+                let edited = base.replacen(text, &text.replacen(from, to, 1), 1);
+                assert_ne!(edited, base, "{table} is edited");
+                let after = config_digest(&edited, &parts).expect("the edit parses");
+                assert_eq!(
+                    before != after,
+                    names.contains(table),
+                    "an edit to {table} under {names:?}"
+                );
+            }
+        }
     }
 
     #[test]
