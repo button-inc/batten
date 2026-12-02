@@ -55,9 +55,17 @@ fn a_rule_declaring_bypass_env_is_refused_at_load() {
          scope = \"mediated_call\"\nseverity = \"deny\"\npattern = \"touch guarded.txt\"\n\
          reason = \"the fixture declares a hatch\"\nbypass_env = \"BATTEN_FIXTURE_HATCH\"\n",
     );
-    let err = batten::config::load(&root.join("batten.toml"))
-        .expect_err("a row declaring a hatch does not load");
-    assert!(format!("{err:#}").contains("bypass_env"), "{err:#}");
+    // THE ROW IS REFUSED, NOT THE FILE: the loader drops a row it cannot read
+    // and records it as unresolvable by id, so a row a variable could have
+    // switched off never reaches the policy.
+    let config =
+        batten::config::load(&root.join("batten.toml")).expect("the file itself still reads");
+    assert!(config.rules.is_empty(), "the hatched row is not loaded");
+    assert!(
+        format!("{:?}", config.unresolvable).contains("no-touching"),
+        "the refused row is named: {:?}",
+        config.unresolvable
+    );
 }
 
 /// THE REMOVED GLOBAL HATCH OPENS NOTHING, asserted on the compiled binary.

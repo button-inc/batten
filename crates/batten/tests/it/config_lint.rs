@@ -1029,20 +1029,20 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
     );
 
     // And the counterexample the ranking is DECLARED rather than inferred for:
-    // an optional key, absent before and absence-preserving, that the ranking
-    // does not declare is charged, never inferred a narrowing.
+    // `key_shape` is optional, absent before and absence-preserving, and it
+    // resolves a non-matching subject to could-not-look, which allows.
     let undeclared = pr_fixture(
         "lint-1394-undeclared",
         &row(""),
-        &row("policy_url = \"https://example.com\"\n"),
+        &row("key_shape = \"^[A-Z]+-[0-9]+$\"\n"),
     );
     let output = lint(&undeclared, &["--config-from", "origin/main"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stdout(&output),
-        "batten.toml:rule[ready-receipt].policy_url rule-predicate-changed\n\
+        "batten.toml:rule[ready-receipt].key_shape rule-predicate-changed\n\
          config-lint: 1 smell(s)\n\
-         config-lint: refused rule-predicate-changed rule[ready-receipt].policy_url (not-asked)\n"
+         config-lint: refused rule-predicate-changed rule[ready-receipt].key_shape (not-asked)\n"
     );
 }
 
