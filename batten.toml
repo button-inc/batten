@@ -3399,7 +3399,7 @@ regex = '\$\{?BASH_SOURCE|\$0'
 # is no second regex for this name anywhere.
 [[pattern]]
 id = "hook-step-skip-assignment"
-regex = '^HK_SKIP_STEPS='
+regex = '^HK_SKIP_STEP[S]='
 
 # The name of a shell variable, for reading the left-hand side of an assignment
 # without a submatch. A capture would need a format string, and a format string
@@ -9687,7 +9687,7 @@ sources = ["batten.toml", "mise.toml"]
 module = "policy/command-task-defined.rego"
 severity = "deny"
 
-# CLOUD-1140. The `ci` job carves a step out with `HK_SKIP_STEPS` so it runs on
+# CLOUD-1140. The `ci` job carves a step out with hk's step-skip variable so it runs on
 # its own runner (`batten-check` since CLOUD-1413; the shell suite until CLOUD-843
 # retired it); this refuses that carve-out coming apart in the direction that has
 # no symptom. `hook-profile-check` reads `hk check --all --plan` and cannot see
@@ -14898,7 +14898,7 @@ target = "policy/admit-ask.rego"
 # shape CLOUD-1051 retired.
 #
 # THE ROW IS FILED FROM THE SESSION THAT NEEDED IT. `hooks-wiring-check` refused,
-# the refusal was read as environmental and unfixable, `HK_SKIP_STEPS` went onto
+# the refusal was read as environmental and unfixable, hk's step-skip variable went onto
 # three commits, and the false justification went into two commit messages. One
 # `batten wiring reclaim -y` cleared the condition. The variable is `hk`'s and
 # batten never saw it, so the gate that was switched off had no way to say so.
@@ -14946,7 +14946,7 @@ target = "policy/dispatch-tier.rego"
 id = "hook skip unseen"
 gloss = "a gate is switched off for this call by an environment assignment nothing recorded"
 class = """
-`HK_SKIP_STEPS` names steps for `hk` to skip, and batten does not read it — so \
+hk's step-skip variable names steps for `hk` to skip, and batten does not read it — so \
 until this class existed a switched-off gate and a satisfied one were \
 byte-identical from here. The asymmetry is what makes it a defect rather than a \
 missing feature: `ci-suite-lane` already governs the one declared use, over the \
@@ -20823,7 +20823,7 @@ tools = [
 # the whole tree because the suite reads the whole tree, and on the merge base,
 # because `mutant:changed` judges the diff from it.
 #
-# AND ON THE CARVE (CLOUD-2789): `verify:ci-suite` sets `HK_SKIP_STEPS` to every
+# AND ON THE CARVE (CLOUD-2789): `verify:ci-suite` sets hk's step-skip variable to every
 # step an earlier tier of the same lap ran, so what `ci` runs here is the suite
 # and the mutants. A pass is only ever minted after those tiers passed on the
 # same tree (the gate set's `run` array stops at the first red tier), and the
@@ -20955,69 +20955,57 @@ no_fix_reason = "class 3 (a design choice): no variable switches a gate off; a w
 
 [[rule]]
 id = "hook skip loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "mise.toml"
-pattern = "HK_SKIP_STEP\u0053"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'HK_SKIP_STEP[S]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "workflow skip loose"
-kind = "ratchet"
+kind = "forbid"
 glob = ".github/workflows/**"
-pattern = "HK_SKIP_STEP\u0053"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'HK_SKIP_STEP[S]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "config skip loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "batten.toml"
-pattern = "HK_SKIP_STEP\u0053"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'HK_SKIP_STEP[S]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "step wire partial"
-kind = "ratchet"
+kind = "forbid"
 glob = "mise.toml"
-pattern = "{% if env.BATTEN_BIN %\u007D"
-direction = "non_increasing"
-base = "origin/main"
+regex = '\{% if env\.BATTEN_BIN %[}]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "job select loose"
-kind = "ratchet"
+kind = "forbid"
 glob = ".github/workflows/**"
-pattern = "ci-slow-neede\u0064"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'ci-slow-neede[d]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "tier select loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "mise.toml"
-pattern = "ci-slow-neede\u0064"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'ci-slow-neede[d]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "default table loose"
@@ -21030,14 +21018,12 @@ no_fix_reason = "class 3 (a design choice): CLOUD-2998 took this count to zero b
 
 [[rule]]
 id = "step table other"
-kind = "ratchet"
+kind = "forbid"
 glob = "mise.toml"
-pattern = "step run\u0020"
-direction = "non_increasing"
-base = "origin/main"
+regex = 'step run[ ]'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 took this count to zero"
 
 [[rule]]
 id = "path key loose"

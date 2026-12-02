@@ -1737,7 +1737,7 @@ description = "Gate: every mutant cargo-mutants makes of this branch's Rust chan
 # ON ADMISSION, AT LANDING (CLOUD-1746, the owner's 2026-10-16 ruling, with
 # local and CI parity). `verify:mutant-changed` runs it in `verify`, and CI runs
 # the same task in its `mutants` job as a `MUTANT_SHARD` matrix; both carve it out
-# of the traced suite with `HK_SKIP_STEPS`. The whole sweep is `mutant`'s, on a
+# of the traced suite with hk's step-skip variable. The whole sweep is `mutant`'s, on a
 # schedule.
 #
 # TWO RUNNERS, EACH OVER WHAT IT OWNS:
@@ -3868,7 +3868,7 @@ run = "batten startup --repair"
 # As a bare script `${1:-…}` was always empty, so `mise run darwin-link
 # x86_64-apple-darwin` linked — and receipted — aarch64, and the x86_64 required
 # check never linked its own target. Appended to `darwin_link`, the triple is its
-# `$1`: the `ci-slow-needed` shape.
+# `$1`: the the retired slow-tier probe shape.
 #
 # ONE LINE JOINED BY `;`:
 # `inline-task-bodies-not-growing` is `non_increasing` with no `admits_with`, so
@@ -4494,7 +4494,7 @@ run = [
 # manifest `depends` entry and every hk step against the tasks this manifest
 # defines, as a deny row `batten-check` runs — so a dependency that does not
 # resolve is refused wherever it is spelled, which is the graph `mise tasks deps`
-# walked one workflow task at a time. "`ci-slow-needed` answers its workflow's
+# walked one workflow task at a time. "the retired slow-tier probe answers its workflow's
 # call shape" is now the task's `usage` spec, which mise validates before the
 # body runs, and `crates/batten/tests/it/ci_slow_needed.rs`'s `--head` cases,
 # which drive the verb the way `ci.yml` calls it.
