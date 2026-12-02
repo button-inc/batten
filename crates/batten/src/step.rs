@@ -2073,10 +2073,11 @@ pub fn expand_run(
             rest = &after[close + 1..];
         }
         expanded.push_str(rest);
-        if at == 0 && expanded == "batten" {
-            if let Some(engine) = engine() {
-                expanded = engine;
-            }
+        if at == 0
+            && expanded == "batten"
+            && let Some(engine) = engine()
+        {
+            expanded = engine;
         }
         argv.push(expanded);
     }

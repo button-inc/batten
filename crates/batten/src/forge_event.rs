@@ -534,10 +534,7 @@ pub fn ring_path(common_dir: &std::path::Path) -> std::path::PathBuf {
 pub fn unseen(ring_file: &std::path::Path, key: &str) -> std::io::Result<bool> {
     let ring = read_ring(ring_file)?;
     let key = key.to_owned();
-    if ring.contains(&key) {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!ring.contains(&key))
 }
 
 /// Append `key` to the ring, keeping the last [`SEEN_RING_KEYS`], written

@@ -1943,7 +1943,7 @@ pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 /// of the same clone left in one (CLOUD-2970 part 1).
 ///
 /// A PROCESS GROUP CANNOT HOLD A LAP: nextest gives every test its own group
-/// and a body may `setsid`, so a SIGKILLed lap's [`kill_group`] reaches its
+/// and a body may `setsid`, so a `SIGKILLed` lap's [`kill_group`] reaches its
 /// direct group only. A cgroup holds every descendant whatever group or
 /// session it moves to, and `cgroup.kill` ends them all in one write. The
 /// leaf is named by the clone and this process's pid, so a start kills only a

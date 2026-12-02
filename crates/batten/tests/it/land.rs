@@ -564,7 +564,7 @@ fn alive(pid: &str) -> bool {
 /// **A SIGKILLED LAP LEAVES NOTHING RUNNING ONCE THE NEXT ONE STARTS**
 /// (CLOUD-2970 part 1). The gate starts a child in a session of its own
 /// (`setsid`), as nextest does for every test, so no signal to the lap's
-/// process group reaches it; the verify is then SIGKILLed with no chance to
+/// process group reaches it; the verify is then `SIGKILLed` with no chance to
 /// clean up, and the next start answers by the boundary it armed (CLOUD-2991).
 ///
 /// ON `cgroup` the escaped child is dead once that start returns. ON `group`
