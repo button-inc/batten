@@ -29476,6 +29476,65 @@ pub fn mint_receipts_for_test(
     mint_receipts(declared, tool, input, result, root, grammar);
 }
 
+/// The receipt suffix one mint row keys to, or `None` when the row cannot key
+/// this call. The branch is resolved only for a row that asked, which is the
+/// same economy `receipt::verdicts` states one channel over: a caller must not
+/// pay a git invocation for a question it never asks.
+fn mint_suffix(
+    mint: &crate::config_model::MintDeclared,
+    input: &serde_json::Value,
+    result: &serde_json::Value,
+    root: &Path,
+) -> Option<String> {
+    match mint.key {
+        crate::config_model::MintKey::Named => {
+            let Some(subject) = crate::mint::subject(mint, input, result) else {
+                return None;
+            };
+            Some(subject)
+        }
+        crate::config_model::MintKey::Branch => {
+            let Ok(Some(branch)) = git::current_branch(root) else {
+                return None;
+            };
+            Some(branch.replace('/', "-"))
+        }
+        // KEYED TO THE CHANGE (CLOUD-1484).
+        //
+        // `branch_patch_id` reads COMMITTED bytes — `HEAD` against the merge
+        // base — so an uncommitted edit cannot move the key, which is what
+        // makes the receipt survive the landing loop's per-lap rebase.
+        //
+        // THIS ASKED `uncommitted == 0` AND THE CONJUNCT WAS UNSATISFIABLE
+        // IN THIS REPOSITORY, which is worth recording rather than quietly
+        // deleting. The intent was sound: a receipt keyed to committed bytes
+        // should not be taken in a session looking at something else. What it
+        // ran into is that `git::uncommitted` reimplements status and does not
+        // skip a GITLINK, where `walk_blob_ids` explicitly does — so an
+        // uninitialised submodule is counted as changed forever, `Ok(0)` never
+        // holds, and the mint could never fire. Measured here: `git status`
+        // reports the tree clean while `changed_paths` returns
+        // `{"tests/bats"}`, a mode-160000 entry.
+        //
+        // So the condition is withdrawn rather than repaired in place, on two
+        // grounds beyond the defect. It was a SECOND AUTHORITY over a question
+        // `tree-clean` already owns for the landing path, and nothing reaches
+        // `main` without passing that. And it was the wrong subject anyway: a
+        // reviewer reads the WORKING TREE, so refusing to record a dispatch
+        // taken over uncommitted work attests less than actually happened
+        // rather than more. The gitlink defect is its own row.
+        crate::config_model::MintKey::Delta => {
+            let Some(base) = mint.key_base.as_deref() else {
+                return None;
+            };
+            let Ok(Some(delta)) = git::branch_patch_id(root, base) else {
+                return None;
+            };
+            Some(delta)
+        }
+    }
+}
+
 /// Write every receipt these rows mint from one already-unframed result.
 ///
 /// **ONE minting authority, reached from two boundaries** (CLOUD-1264). The
@@ -29548,55 +29607,9 @@ fn mint_receipts(
         if !crate::mint::selects(mint, input) {
             continue;
         }
-        // The branch is resolved only for a row that asked, which is the same
-        // economy `receipt::verdicts` states one channel over: a caller must not
-        // pay a git invocation for a question it never asks.
-        let suffix = match mint.key {
-            crate::config_model::MintKey::Named => {
-                let Some(subject) = crate::mint::subject(mint, input, result) else {
-                    continue;
-                };
-                subject
-            }
-            crate::config_model::MintKey::Branch => {
-                let Ok(Some(branch)) = git::current_branch(root) else {
-                    continue;
-                };
-                branch.replace('/', "-")
-            }
-            // KEYED TO THE CHANGE (CLOUD-1484).
-            //
-            // `branch_patch_id` reads COMMITTED bytes — `HEAD` against the merge
-            // base — so an uncommitted edit cannot move the key, which is what
-            // makes the receipt survive the landing loop's per-lap rebase.
-            //
-            // THIS ASKED `uncommitted == 0` AND THE CONJUNCT WAS UNSATISFIABLE
-            // IN THIS REPOSITORY, which is worth recording rather than quietly
-            // deleting. The intent was sound: a receipt keyed to committed bytes
-            // should not be taken in a session looking at something else. What it
-            // ran into is that `git::uncommitted` reimplements status and does not
-            // skip a GITLINK, where `walk_blob_ids` explicitly does — so an
-            // uninitialised submodule is counted as changed forever, `Ok(0)` never
-            // holds, and the mint could never fire. Measured here: `git status`
-            // reports the tree clean while `changed_paths` returns
-            // `{"tests/bats"}`, a mode-160000 entry.
-            //
-            // So the condition is withdrawn rather than repaired in place, on two
-            // grounds beyond the defect. It was a SECOND AUTHORITY over a question
-            // `tree-clean` already owns for the landing path, and nothing reaches
-            // `main` without passing that. And it was the wrong subject anyway: a
-            // reviewer reads the WORKING TREE, so refusing to record a dispatch
-            // taken over uncommitted work attests less than actually happened
-            // rather than more. The gitlink defect is its own row.
-            crate::config_model::MintKey::Delta => {
-                let Some(base) = mint.key_base.as_deref() else {
-                    continue;
-                };
-                let Ok(Some(delta)) = git::branch_patch_id(root, base) else {
-                    continue;
-                };
-                delta
-            }
+        // Keyed per row: see [`mint_suffix`].
+        let Some(suffix) = mint_suffix(mint, input, result, root) else {
+            continue;
         };
         // `root` is the ANCHOR the block above resolved, never the cwd — a
         // `{authority:…}` piece reads the workspace version from it, and reading
