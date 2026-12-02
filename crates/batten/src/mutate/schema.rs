@@ -4248,7 +4248,9 @@ fn failed_records(base: &std::path::Path) -> BTreeSet<Case> {
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|dir| {
-            crate::fsio::read_to_string(dir.join(DONE)).is_ok_and(|code| code.trim() != "0")
+            CaseRecord::at(&dir)
+                .read(DONE)
+                .is_some_and(|code| code.trim() != "0")
         })
         .filter_map(|dir| kept_case(&dir))
         .collect()
@@ -4654,8 +4656,8 @@ fn packed_built(
     tree: &str,
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let dir = state.join("reuse");
-    (crate::fsio::read_to_string(dir.join(PACKED_TREE)).ok()? == tree).then_some(())?;
-    serde_json::from_str(&crate::fsio::read_to_string(dir.join(PACKED_BUILT)).ok()?).ok()
+    (CaseRecord::at(&dir).read(PACKED_TREE)? == tree).then_some(())?;
+    serde_json::from_str(&CaseRecord::at(&dir).read(PACKED_BUILT)?).ok()
 }
 
 /// The reuse record under `state`, its packed binaries put back where they
@@ -4664,7 +4666,7 @@ fn packed_built(
 /// the run to record afresh.
 fn restore(state: &std::path::Path, tree: &str) -> Option<Reuse> {
     let dir = state.join("reuse");
-    if crate::fsio::read_to_string(dir.join(PACKED_TREE)).ok()? != tree {
+    if CaseRecord::at(&dir).read(PACKED_TREE)? != tree {
         return None;
     }
     let binaries = dir.join("binaries.json");
@@ -4713,8 +4715,8 @@ fn prebuilt(
     let Ok(packed) = crate::fsio::read_to_string(dir.join(PACKED_TREE)) else {
         return Ok(None);
     };
-    let recorded: Option<Known> = crate::fsio::read_to_string(dir.join(PACKED_KNOWN))
-        .ok()
+    let recorded: Option<Known> = CaseRecord::at(&dir)
+        .read(PACKED_KNOWN)
         .and_then(|text| serde_json::from_str(&text).ok());
     for sets in std::iter::once(known).chain(recorded.as_ref()) {
         let skip: BTreeSet<u32> = sets.unviable.union(&sets.handed).copied().collect();
@@ -6618,9 +6620,9 @@ pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
         .filter(|dir| {
             dir.is_dir()
                 && finished_passing(dir)
-                && dir.join(DEPENDS).is_file()
+                && CaseRecord::at(&dir).has(DEPENDS)
                 && tree.is_some()
-                && crate::fsio::read_to_string(dir.join(OVER)).ok() == tree
+                && CaseRecord::at(&dir).read(OVER) == tree
         })
         .collect();
     records.sort();
@@ -6637,8 +6639,9 @@ fn red_records(base: &std::path::Path) -> Red {
         .map(|entry| entry.path())
         .filter(|dir| finished(dir) && !finished_passing(dir))
         .filter_map(|dir| {
-            let line = crate::fsio::read_to_string(dir.join(FAILURE))
-                .unwrap_or_else(|_| String::from("red as recorded; no failure line stored"));
+            let line = CaseRecord::at(&dir)
+                .read(FAILURE)
+                .unwrap_or_else(|| String::from("red as recorded; no failure line stored"));
             kept_case(&dir).map(|case| (case, line))
         })
         .collect()
@@ -6659,7 +6662,7 @@ fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
         let Some(line) = kept_case(&dir).and_then(|case| red.get(&case).cloned()) else {
             continue;
         };
-        if dir.join(DONE).is_file() && !finished_passing(&dir) {
+        if CaseRecord::at(&dir).has(DONE) && !finished_passing(&dir) {
             crate::durable::replace(dir.join(FAILURE), line)?;
         }
     }
@@ -6859,7 +6862,7 @@ fn dropped_because(
     dir: &std::path::Path,
     held: (bool, Option<Carried>, Option<Case>),
 ) -> &'static str {
-    let exit = crate::fsio::read_to_string(dir.join(DONE)).ok();
+    let exit = CaseRecord::at(&dir).read(DONE);
     match (exit, held) {
         (None, _) | (_, (_, _, None)) | (Some(_), (false, None, Some(_))) => "unsealed",
         (Some(_), (_, Some(_), Some(_))) => "function-gone",
@@ -7076,7 +7079,7 @@ fn digests_now(
     let mut executed = std::collections::BTreeMap::new();
     let mut read = std::collections::BTreeMap::new();
     for (dir, case, record, _) in candidates {
-        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
+        if let Some(listing) = CaseRecord::at(dir).read(READ) {
             read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
         }
         if skip.contains(case) {
@@ -7129,14 +7132,12 @@ fn carry_indexed(
         if !dir.is_dir() {
             continue;
         }
-        let depends = crate::fsio::read_to_string(dir.join(DEPENDS)).ok();
+        let depends = CaseRecord::at(&dir).read(DEPENDS);
         let record = depends.as_deref().and_then(carried);
-        let case = crate::fsio::read_to_string(dir.join("case"))
-            .ok()
-            .map(|head| {
-                let (name, binary) = head.split_once('\t').unwrap_or((head.as_str(), ""));
-                (name.to_owned(), binary.to_owned())
-            });
+        let case = CaseRecord::at(&dir).read("case").map(|head| {
+            let (name, binary) = head.split_once('\t').unwrap_or((head.as_str(), ""));
+            (name.to_owned(), binary.to_owned())
+        });
         // A RED RECORD IS A CANDIDATE LIKE A PASS (CLOUD-2959): carried while
         // its dependency digest holds, so the same red verdict is not paid for
         // again on every lap. Deleted here, it was always due.
@@ -7235,13 +7236,11 @@ fn retest_carried(
     let due: Vec<&(std::path::PathBuf, Case, Ran)> = carried
         .iter()
         .filter(|(dir, _, _)| {
-            crate::fsio::read_to_string(dir.join(TESTED))
-                .ok()
-                .is_none_or(|held| {
-                    held.trim_end()
-                        .split_once('\t')
-                        .is_none_or(|(read_in, _)| read_in == key)
-                })
+            CaseRecord::at(&dir).read(TESTED).is_none_or(|held| {
+                held.trim_end()
+                    .split_once('\t')
+                    .is_none_or(|(read_in, _)| read_in == key)
+            })
         })
         .collect();
     if due.is_empty() {
@@ -7265,7 +7264,7 @@ fn retest_carried(
         };
         // THE WRITER THAT ESTABLISHED A DIGEST KEEPS ITS NAME: a line already
         // holding this key and digest, with provenance, is left as it stands.
-        let held = crate::fsio::read_to_string(dir.join(TESTED)).ok();
+        let held = CaseRecord::at(&dir).read(TESTED);
         let standing = held.as_deref().and_then(read_tested).is_some_and(
             |(read_in, held_digest, provenance)| {
                 read_in == key && held_digest == digest && provenance.is_some()
@@ -7360,22 +7359,22 @@ fn collect_dirs(
         let Some(case) = kept_case(&dir) else {
             continue;
         };
-        if dir.join(SKIPPED).is_file() {
+        if CaseRecord::at(&dir).has(SKIPPED) {
             reach.skipped.insert(case.clone());
         }
-        if let Some(reason) = crate::fsio::read_to_string(dir.join(UNTRACED))
-            .ok()
+        if let Some(reason) = CaseRecord::at(&dir)
+            .read(UNTRACED)
             .and_then(|text| Untraced::parsed(&text))
         {
             *reach.untraced.entry(reason).or_default() += 1;
         }
-        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
+        if let Some(listing) = CaseRecord::at(&dir).read(READ) {
             reach
                 .read
                 .insert(case.clone(), listing.lines().map(str::to_owned).collect());
         }
-        if let Some(record) = crate::fsio::read_to_string(dir.join(DEPENDS))
-            .ok()
+        if let Some(record) = CaseRecord::at(&dir)
+            .read(DEPENDS)
             .and_then(|text| carried(&text))
         {
             let executed = reach.executed.entry(case.clone()).or_default();
@@ -7559,8 +7558,8 @@ fn seal_dir(
     let from = Provenance {
         writer: String::from("seal_dir"),
         engine: engine_id().to_owned(),
-        tree: crate::fsio::read_to_string(dir.join(OVER))
-            .ok()
+        tree: CaseRecord::at(&dir)
+            .read(OVER)
             .filter(|over| !over.is_empty() && !over.contains(char::is_whitespace))
             .unwrap_or_else(|| String::from("-")),
         run: run_id().to_owned(),
@@ -7735,8 +7734,8 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
         let dir = entry?.path();
         if dir.is_dir()
             && finished_passing(&dir)
-            && !dir.join(DEPENDS).exists()
-            && crate::fsio::read_to_string(dir.join(OVER)).ok() == tree
+            && !CaseRecord::at(&dir).has(DEPENDS)
+            && CaseRecord::at(&dir).read(OVER) == tree
         {
             dirs.push(dir);
         }
@@ -7789,7 +7788,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
             None,
             &identity,
         )?;
-        if dir.join(DEPENDS).exists() {
+        if CaseRecord::at(&dir).has(DEPENDS) {
             sealed += 1;
         }
     }
