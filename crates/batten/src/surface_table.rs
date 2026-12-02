@@ -5829,6 +5829,27 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Unclassified,
         flags: &[SESSION_WATCH_SERVER, SESSION_WATCH_SESSION],
     },
+    // CLOUD-3003's shim delivery: a reviewer on a host whose subagent event does
+    // not carry its report pipes the JSON document here. `write`, because it
+    // appends the claim's `filed-row-review` receipt.
+    CommandDecl {
+        path: "review",
+        id: "review",
+        about: "A subagent's filed-row review, delivered where the host cannot carry it",
+        data_channel: false,
+        exits: EXITS_DISPATCHES,
+        effect: Effect::Unclassified,
+        flags: &[],
+    },
+    CommandDecl {
+        path: "review submit",
+        id: "review.submit",
+        about: "Record a filed-row review document from stdin: 0 recorded, 2 refused with its pointer",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Write,
+        flags: &[],
+    },
     CommandDecl {
         path: "singleton",
         id: "singleton",
