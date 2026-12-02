@@ -16,7 +16,7 @@
         },
         "command": {},
         "commit-stamp": {
-          "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. NULL where the call's directories could not be placed.",
+          "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. Always an array: empty where nothing was judged or the directories could not be placed, which `commit-unplaced` tells apart.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -44,10 +44,11 @@
             },
             "type": "object"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
+        },
+        "commit-unplaced": {
+          "description": "True where the call runs a commit-creating git program in a directory that could not be placed (a `cd` the engine cannot follow, or a command that does not parse), so where a commit lands is unknown.",
+          "type": "boolean"
         },
         "cwd": {
           "type": [

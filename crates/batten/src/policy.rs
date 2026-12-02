@@ -5482,8 +5482,8 @@ fn lap_held_schema() -> serde_json::Value {
 /// program would stamp and sign with where it acts.
 fn commit_stamp_schema() -> serde_json::Value {
     serde_json::json!({
-        "type": ["array", "null"],
-        "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. NULL where the call's directories could not be placed.",
+        "type": "array",
+        "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. Always an array: empty where nothing was judged or the directories could not be placed, which `commit-unplaced` tells apart.",
         "items": {
             "type": "object",
             "additionalProperties": false,
@@ -5551,6 +5551,15 @@ fn extend_call_schema(document: &mut serde_json::Value) {
         call.insert("forge".to_owned(), forge);
         call.insert("lap-held".to_owned(), lap_held_schema());
         call.insert("commit-stamp".to_owned(), commit_stamp_schema());
+        // CLOUD-2999: unplaced as its own boolean, so `commit-stamp` is never
+        // `null` and no module faults iterating it.
+        call.insert(
+            "commit-unplaced".to_owned(),
+            serde_json::json!({
+                "type": "boolean",
+                "description": "True where the call runs a commit-creating git program in a directory that could not be placed (a `cd` the engine cannot follow, or a command that does not parse), so where a commit lands is unknown.",
+            }),
+        );
         // CLOUD-2709: the kind of machine, as the environment declared it —
         // `disposable` where `BATTEN_ENVIRONMENT` says so, `machine` otherwise.
         call.insert(

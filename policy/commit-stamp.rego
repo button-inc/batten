@@ -1,7 +1,7 @@
 #MUTANT-SUITE crates/batten/tests/it/attribution.rs
 #MUTANT denied-half-admitted|s@^\tentry.denied_half != "none"$@\tfalse@|a_commit_in_a_clone_with_a_denied_identity_is_refused
 #MUTANT refused-signer-admitted|s@^\tentry.signer_refused == true$@\tfalse@|a_commit_with_signing_on_and_a_refused_signer_is_refused
-#MUTANT unplaced-commit-admitted|s@^\tinput.call\["commit-stamp"\] == null$@\tfalse@|a_commit_whose_cd_cannot_be_placed_is_refused
+#MUTANT unplaced-commit-admitted|s@^\tinput.call\["commit-unplaced"\] == true$@\tfalse@|a_commit_whose_cd_cannot_be_placed_is_refused
 #
 # CLOUD-2976. A commit made in a clone outside the checkout, or in a checkout
 # whose session setup never ran, takes the container's global git identity and
@@ -17,8 +17,9 @@
 # `-c`, env-prefix, `--author` and signing overrides, and hands one entry per
 # program in `input.call["commit-stamp"]`: which half `identity_deny` matches
 # (never the identity's text), whether a half resolves to nothing, and whether
-# signing is on with a signer the posture refuses. `null` where a `cd` cannot
-# be placed: refused as could-not-look, never judged in the working directory.
+# signing is on with a signer the posture refuses. Always an array; where a `cd`
+# cannot be placed, `input.call["commit-unplaced"]` is true and the call is
+# refused as could-not-look, never judged in the working directory (CLOUD-2999).
 #
 # STATED GAP, not built: a push of a range that already holds a denied commit
 # is judged by `commit-attribution` at pre-push, in the checkout; a clone has no
@@ -56,7 +57,7 @@ unsafe contains entry.dir if {
 }
 
 unplaced if {
-	input.call["commit-stamp"] == null
+	input.call["commit-unplaced"] == true
 	some program in input.call.programs
 	program.name == "git"
 	program.subcommand in verbs
@@ -104,7 +105,7 @@ test_a_refused_signer_is_commit_key_unsafe if {
 }
 
 test_an_unplaced_commit_is_commit_place_unclear if {
-	some v in violation with input as {"call": {"commit-stamp": null, "programs": [{"name": "git", "subcommand": "commit"}]}}
+	some v in violation with input as {"call": {"commit-stamp": [], "commit-unplaced": true, "programs": [{"name": "git", "subcommand": "commit"}]}}
 	v.verdict == "commit place unclear"
 }
 
@@ -113,7 +114,26 @@ test_an_accountable_commit_is_admitted if {
 }
 
 test_an_unplaced_call_that_commits_nothing_is_admitted if {
-	count(violation) == 0 with input as {"call": {"commit-stamp": null, "programs": [{"name": "git", "subcommand": "status"}]}}
+	count(violation) == 0 with input as {"call": {"commit-stamp": [], "commit-unplaced": true, "programs": [{"name": "git", "subcommand": "status"}]}}
+}
+
+# A compound line: the commit in a later segment is placed and judged like a
+# bare one (CLOUD-857's shape).
+test_a_later_segment_commit_with_a_denied_half_is_refused if {
+	some v in violation with input as {"call": {
+		"command": "cd /work/clone && git commit -m x",
+		"segments": [{"words": ["cd", "/work/clone"]}, {"words": ["git", "commit", "-m", "x"]}],
+		"programs": [{"name": "cd", "arguments": ["/work/clone"]}, {"name": "git", "subcommand": "commit", "arguments": ["commit", "-m", "x"]}],
+		"commit-stamp": [stamp({"denied_half": "committer"})],
+		"commit-unplaced": false,
+	}}
+	v.verdict == "commit name wrong"
+}
+
+# Nothing judged (another surface, `config lint`'s sweep): an empty array and
+# not unplaced, so the module admits rather than faulting (CLOUD-2999).
+test_a_call_nothing_judged_is_admitted if {
+	count(violation) == 0 with input as {"call": {"commit-stamp": [], "commit-unplaced": false, "programs": [{"name": "git", "subcommand": "commit"}]}}
 }
 
 # An engine older than the fact sends no key: nothing is judged, never refused.
