@@ -929,7 +929,7 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         describe_cached(&dir, None).unwrap();
         let entry = cache_path(&state_dir(&dir).unwrap()).unwrap();
-        assert!(entry.is_file(), "{}", entry.display());
+        assert!(crate::cache::held(&entry), "{}", entry.display());
         // Whichever case contained the process first, the entry lies under it.
         let contained = crate::testing::contained_data_dir().unwrap();
         assert!(entry.starts_with(contained), "{}", entry.display());
