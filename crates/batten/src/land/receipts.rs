@@ -1136,8 +1136,6 @@ pub const MUTATE_PREFIX: &str = "refs/heads/batten/mutate/";
 const VERDICTS: &str = "verdicts";
 /// Sealed reach archives, in parts.
 const REACH: &str = "reach";
-/// The journal's file name under the schema state (`mutate::schema`'s).
-const JOURNAL: &str = "verdicts";
 /// The reach record's directory under the schema state.
 const REACH_DIR: &str = "reach";
 /// The file a finished reach run writes, holding the tree digest it sealed.
