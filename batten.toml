@@ -8002,6 +8002,16 @@ scope = "mediated_call"
 module = "policy/lap-tree-held.rego"
 severity = "deny"
 
+# A DISPATCHED SESSION MOVES NO PIN (CLOUD-3000). On a branch several sessions
+# share, one pin move reaches every sibling, so the pin is the dispatcher's.
+[[rule]]
+id = "pin write refused"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's route is the message"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/pin-is-the-dispatchers.rego"
+severity = "deny"
+
 # AN OWNER ANSWER QUOTED WITHOUT A RECORD (CLOUD-2968). A message to another
 # session, or a tracker row, that quotes an owner answer as `> owner (asked
 # <at>): ...` must cite an entry the question tool wrote to the asked ledger.
@@ -12124,6 +12134,7 @@ gates = [
   "lap-tree-held",
   "owner-quote",
   "install-gate",
+  "pin-is-the-dispatchers",
   "crates/batten/src/policy/library/read-only.rego",
   "profile-read-first",
   "profile-stripped",
@@ -15441,6 +15452,16 @@ A `land` lap's gate dispatches every stage against the working tree, so a write 
 id = "rule read first"
 kind = "document"
 target = "rules/toolchain.md"
+
+[[verdict]]
+id = "pin write refused"
+gloss = "a dispatched session tried to move the engine pin"
+class = "On a branch several sessions share, one pin move reaches every sibling, so the pin is the dispatching session's. A dispatched session that needs a newer engine pushes its engine change and says so."
+
+[[verdict.route]]
+id = "pin write first"
+kind = "issue"
+target = "message your dispatching session: it moves the pin for every session on the branch"
 
 [[verdict]]
 id = "commit name wrong"
