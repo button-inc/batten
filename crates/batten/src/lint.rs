@@ -333,7 +333,9 @@ impl SmellId {
                  suppress."
             }
             SmellId::RowUnresolved => {
-                "The loader could not resolve a row and dropped it, so the gate it declares is off."
+                "The loader could not resolve a row and dropped it, so the gate it declares is off. \
+                 Where the row needs engine code newer than the pin: push the engine change first, \
+                 move the pin to a build that carries it, then push the config."
             }
             SmellId::RemedyUndeclared => {
                 "A rule declares neither `fix` nor `no_fix_reason`, so it condemns without saying \
