@@ -454,7 +454,15 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // first would need the very engine the verb is about to change or install
     // (measured: `engine pin version` over a pin no host served died at the
     // fetch). Circular, so they run as the build they are.
-    let own_surface = raw.verb.as_deref() == Some(ENGINE_VERB);
+    //
+    // AND A VERB THAT DESCRIBES THE RUNNING BINARY IS ITS OWN SURFACE TOO
+    // (CLOUD-2985): `artifacts write` and `generate` render this build's schema,
+    // completions, man pages and reference. Handed to the pin, a branch that adds
+    // a config field regenerates the pinned engine's schema instead of its own.
+    let own_surface = raw
+        .verb
+        .as_deref()
+        .is_some_and(|verb| SELF_DESCRIBING_VERBS.contains(&verb));
     let may_follow = !own_surface && std::env::var_os(ENGINE_UPDATED).is_none();
     // ON THE HOOK PATH A FOLLOW THAT ERRS IS NOTHING TO FOLLOW (CLOUD-2376), and
     // it is decided here, once, rather than at each fallible call inside. A
@@ -504,6 +512,10 @@ const HOOK_VERB: &str = "adjudicate";
 /// The verb family that reads, writes and installs the pin, as argv spells it:
 /// `Command::Engine`'s.
 const ENGINE_VERB: &str = "engine";
+
+/// The verbs that run as the build they are and never follow the pin: the
+/// pin's own surface, and the two that describe the running binary.
+const SELF_DESCRIBING_VERBS: [&str; 3] = [ENGINE_VERB, "artifacts", "generate"];
 
 /// Execute a parsed [`Cli`], writing any data output to `out`, and return the
 /// [`ExitCode`] to hand back to the OS.
