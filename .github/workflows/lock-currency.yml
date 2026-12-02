@@ -54,3 +54,16 @@ jobs:
       # The lockfile rewrite this performs is fine here and only here: the
       # checkout is disposable, and no commit is being judged by it.
       - run: mise run lock-check
+      # Currency of the pins themselves (CLOUD-2980), red apart from lock-check.
+      # The cache is ci.yml's warm x64 build, restored and never saved:
+      # `{{vars.batten}}` is `cargo run` when BATTEN_BIN is unset.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ !cancelled() }}
+        with:
+          shared-key: ci-
+          save-if: false
+      # The token keeps `aqua:`/`github:` lookups from a 403, which would exit 3.
+      - run: mise run tools-current
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

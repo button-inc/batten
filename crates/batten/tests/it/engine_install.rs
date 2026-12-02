@@ -2374,3 +2374,22 @@ mod repair {
         );
     }
 }
+
+/// Fails by: `engine outdated` or `engine tools-outdated` declaring an exit set
+/// without the `Violation` it returns when something is behind (CLOUD-2980).
+/// Read from `SURFACE` itself, as the census's `declaring_row` reads it, because
+/// `batten spec` emits no `exits` key.
+#[test]
+fn engine_outdated_declares_the_violation_it_returns() {
+    for path in ["engine outdated", "engine tools-outdated"] {
+        let row = batten::surface_table::SURFACE
+            .iter()
+            .find(|row| row.path == path)
+            .unwrap_or_else(|| panic!("a surface row for {path}"));
+        assert!(
+            row.exits.contains(&batten::exit::ExitCode::Violation),
+            "{path} declares {:?}",
+            row.exits
+        );
+    }
+}
