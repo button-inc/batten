@@ -781,6 +781,47 @@ fn a_write_into_the_checkout_is_held_while_a_lap_is_live() {
     );
 }
 
+/// **A LAP IN ITS OWN WORKTREE HOLDS THAT TREE, NEVER THE CHECKOUT THAT
+/// STARTED IT** (CLOUD-2971).
+///
+/// The lap tree shares the owner's store, so the `land` lock is read the same
+/// from both; the hold follows the tree the lap's stages read.
+///
+/// Fails by: the hold keyed on the shared lock alone, so every write and commit
+/// in the owner checkout is refused for the whole lap.
+#[test]
+fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
+    let dir = lap_tree_bench("land-lap-tree-held-own-tree");
+    let _ = common::scratch_state_root();
+    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision the lap tree");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let lap = abandon.tree().dir.clone();
+    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let in_checkout = dir.join("src/a.rs").to_string_lossy().into_owned();
+    let in_lap = lap.join("src/a.rs").to_string_lossy().into_owned();
+    assert!(
+        !held(&dir, &in_checkout),
+        "a write in the checkout is admitted while the lap runs in its own tree"
+    );
+    assert!(
+        !bash_held(&dir, "git commit -qm work"),
+        "a commit in the checkout is admitted while the lap runs in its own tree"
+    );
+    assert!(
+        held(&dir, &in_lap),
+        "a write into the lap's own tree is still held"
+    );
+    batten::task::singleton_release(&git_dir, "land");
+}
+
 /// Whether `answer` refused under `path write held`: the row named AND a deny
 /// on the host's contract, so an advisory naming the row is not read as a hold.
 fn held_answer(answer: &std::process::Output) -> bool {

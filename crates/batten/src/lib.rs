@@ -22221,15 +22221,22 @@ fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<Str
         .filter(|dir| dir.is_dir())
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    let dirs = hook::acting_dirs(envelope, &start)
-        .unwrap_or_else(|| vec![hook_authority_root().to_path_buf()]);
+    // PLACED WRITES ARE JUDGED BY THE TREE THE LAP READS; an unplaced call (a
+    // tracker or forge tool, a `cd` that cannot be placed) keeps the judging
+    // root as before, so the board and pull-request holds still fire for it.
+    let placed = hook::acting_dirs(envelope, &start);
+    let judged = placed.is_some();
+    let dirs = placed.unwrap_or_else(|| vec![hook_authority_root().to_path_buf()]);
     dirs.iter().find_map(|dir| {
         // A target not yet written: the nearest directory that exists.
         let dir = dir.ancestors().find(|ancestor| ancestor.is_dir())?;
         let git_dir = crate::git::store_git_dir(dir).ok()?;
         live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours.as_deref())?;
+        // A LAP IN ITS OWN WORKTREE HOLDS THAT TREE ONLY (CLOUD-2971): the
+        // checkout that started it shares the lock and keeps writing.
         git::worktree_root(dir)
             .ok()
+            .filter(|root| !judged || lap_tree::holds(root))
             .map(|root| root.display().to_string())
     })
 }
