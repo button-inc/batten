@@ -3297,6 +3297,17 @@ pub enum Step {
     Wait,
     /// Ask the bot to land this head, and read the keyed answer.
     FastForward,
+    /// **STOP-ONLY** (CLOUD-2996): cancel the forge's CI runs on the head the
+    /// lap is leaving. Skipped on a `Red` or `Unread` verdict
+    /// ([`abandons_the_runs`]). Appears only in a row's `on_stop`.
+    CancelRuns,
+    /// **STOP-ONLY**: put the pull request back to draft, where
+    /// [`closes_the_tap`] answers yes — CI skips drafts, so the next push buys
+    /// no runner while the failure is fixed locally.
+    Redraft,
+    /// **STOP-ONLY**: hand the landing lease back, so the next branch does not
+    /// wait out a TTL. Last in every stop that names it.
+    HandBackLease,
 }
 
 /// What the lap does once a step has answered.
@@ -3393,7 +3404,223 @@ impl Step {
             Self::Push => "push",
             Self::Wait => "wait",
             Self::FastForward => "fast-forward",
+            Self::CancelRuns => "cancel-runs",
+            Self::Redraft => "redraft",
+            Self::HandBackLease => "hand-back-lease",
         }
+    }
+
+    /// Whether this step runs only inside a stop, never as a row a lap walks.
+    #[must_use]
+    pub const fn is_stop_only(self) -> bool {
+        matches!(self, Self::CancelRuns | Self::Redraft | Self::HandBackLease)
+    }
+
+    /// The stop-only step a carry line's token names.
+    #[must_use]
+    pub fn stop_only_from(token: &str) -> Option<Self> {
+        [Self::CancelRuns, Self::Redraft, Self::HandBackLease]
+            .into_iter()
+            .find(|step| step.as_str() == token)
+    }
+}
+
+/// What an unconfirmed landing owes the next stop, carried in the branch's lap
+/// record (CLOUD-2996).
+///
+/// **ON DISK, NEVER IN MEMORY**: the lap that could not confirm its landing
+/// laps on, and a kill between the two laps would otherwise lose the ready
+/// pull request and the live runs it still owes. The line is
+/// `carry <sha> <verdict> <steps,...>`; a later `carry-spent <sha>` closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carry {
+    /// The head the carrying lap left, which a carried `CancelRuns` cancels.
+    pub sha: String,
+    /// The verdict that lap's wait saw — the guard for a carried `CancelRuns`.
+    pub verdict: Option<TapVerdict>,
+    /// The stop it owes, in order.
+    pub steps: Vec<Step>,
+}
+
+const CARRY: &str = "carry";
+const CARRY_SPENT: &str = "carry-spent";
+
+impl Carry {
+    /// The record line for this carry.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let steps: Vec<&str> = self.steps.iter().map(|step| step.as_str()).collect();
+        format!(
+            "{CARRY} {} {} {}",
+            self.sha,
+            self.verdict.map_or("-", TapVerdict::token),
+            if steps.is_empty() {
+                String::from("-")
+            } else {
+                steps.join(",")
+            }
+        )
+    }
+
+    /// The line that marks this carry spent.
+    #[must_use]
+    pub fn spent_line(&self) -> String {
+        format!("{CARRY_SPENT} {}", self.sha)
+    }
+}
+
+/// The carries still open in `lines`, oldest first: each `carry` line no later
+/// `carry-spent` for its sha follows. A malformed line is skipped.
+#[must_use]
+pub fn open_carries(lines: &[String]) -> Vec<Carry> {
+    let mut open: Vec<Carry> = Vec::new();
+    for line in lines {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some(CARRY), Some(sha)) => {
+                let (Some(verdict), Some(steps)) = (words.next(), words.next()) else {
+                    continue;
+                };
+                let steps: Option<Vec<Step>> = if steps == "-" {
+                    Some(Vec::new())
+                } else {
+                    steps.split(',').map(Step::stop_only_from).collect()
+                };
+                let Some(steps) = steps else {
+                    continue;
+                };
+                open.push(Carry {
+                    sha: sha.to_owned(),
+                    verdict: TapVerdict::from_token(verdict),
+                    steps,
+                });
+            }
+            (Some(CARRY_SPENT), Some(sha)) => open.retain(|carry| carry.sha != sha),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The carries still open on this branch's lap record.
+#[must_use]
+pub fn carries(root: &Path, branch: &str) -> Vec<Carry> {
+    open_carries(&branch_lap_lines(root, branch))
+}
+
+/// What a stop does with the carries it finds, given the merge re-read
+/// (CLOUD-2996 Q1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarryFate {
+    /// The merge happened: mark every carry spent and run none of it.
+    Retire,
+    /// The forge says not merged: run the carried steps with this stop's own.
+    Run,
+    /// Nobody could say: run none of it and keep it carried. Lapping is the
+    /// cheap direction, and cancelling on an unread answer may cancel trunk's
+    /// own post-merge runs.
+    Keep,
+}
+
+/// The fate of the open carries, from what the forge said about the merge.
+#[must_use]
+pub const fn carry_fate(merged: &crate::fast_forward::Merged) -> CarryFate {
+    match merged {
+        crate::fast_forward::Merged::Yes => CarryFate::Retire,
+        crate::fast_forward::Merged::No => CarryFate::Run,
+        crate::fast_forward::Merged::Unreadable(_) => CarryFate::Keep,
+    }
+}
+
+/// One act a stop decided on, in the order it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopAct {
+    /// Cancel the runs on this head.
+    Cancel(String),
+    /// The head is red: its other runs report, so none is cancelled.
+    CancelSkippedRed,
+    /// No CI reading was taken, so this head's runs are left alone.
+    CancelSkippedUnread(String),
+    /// Re-draft the pull request.
+    Redraft,
+    /// The tap stays open; prints nothing (`closes_the_tap` answered no).
+    RedraftDeclined,
+    /// Hand the landing lease back.
+    HandBackLease,
+}
+
+impl StopAct {
+    /// The line printed for an act that is decided rather than performed —
+    /// `None` for one whose line depends on the forge's answer.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Self::CancelSkippedRed => Some(String::from(
+                "land: cancel skipped — the head is red, so its other runs are not cancelled; a ready push to this branch would supersede them",
+            )),
+            Self::CancelSkippedUnread(sha) => Some(format!(
+                "land: cancel skipped — no CI reading was taken, so {sha} stays ready and its runs are left alone"
+            )),
+            Self::Cancel(_) | Self::Redraft | Self::RedraftDeclined | Self::HandBackLease => None,
+        }
+    }
+}
+
+/// The facts a stop reads before it acts, gathered once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopFacts {
+    /// This lap's verdict.
+    pub seen: Option<TapVerdict>,
+    /// This clone's head now, if it read.
+    pub live_head: Option<String>,
+    /// The tap as read live: lease held, draft state, this lap's verdict.
+    pub tap: Tap,
+}
+
+/// Decide each act of a stop, in order (CLOUD-2996 Q2).
+///
+/// `own` is the last entered row's `on_stop`; `carried` the open carries this
+/// stop runs (fate [`CarryFate::Run`]). A step in both runs once under THIS
+/// lap's guard. A `CancelRuns` only a carry owes runs once per carry, against
+/// the carried sha under the carried verdict. `Redraft` always reads this lap's
+/// verdict and the live tap: a carried `Green` could never re-draft.
+#[must_use]
+pub fn stop_plan(own: &[Step], carried: &[Carry], facts: &StopFacts) -> Vec<StopAct> {
+    let carried_steps: Vec<Step> = carried
+        .iter()
+        .flat_map(|carry| carry.steps.iter().copied())
+        .collect();
+    let mut acts = Vec::new();
+    for step in crate::pipeline::merge_on_stop(&carried_steps, own) {
+        match step {
+            Step::CancelRuns if own.contains(&Step::CancelRuns) => {
+                acts.push(cancel_act(facts.seen, facts.live_head.clone()));
+            }
+            Step::CancelRuns => {
+                for carry in carried.iter().filter(|carry| carry.steps.contains(&step)) {
+                    acts.push(cancel_act(carry.verdict, Some(carry.sha.clone())));
+                }
+            }
+            Step::Redraft => acts.push(if closes_the_tap(&facts.tap) {
+                StopAct::Redraft
+            } else {
+                StopAct::RedraftDeclined
+            }),
+            Step::HandBackLease => acts.push(StopAct::HandBackLease),
+            _ => {}
+        }
+    }
+    acts
+}
+
+fn cancel_act(verdict: Option<TapVerdict>, sha: Option<String>) -> StopAct {
+    if abandons_the_runs(verdict) {
+        return StopAct::Cancel(sha.unwrap_or_default());
+    }
+    if verdict == Some(TapVerdict::Unread) {
+        StopAct::CancelSkippedUnread(sha.unwrap_or_default())
+    } else {
+        StopAct::CancelSkippedRed
     }
 }
 
@@ -3580,6 +3807,9 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
             Success,
         ) => Progress::Proceed,
         (Step::FastForward, Success) => Progress::Landed,
+        // STOP-ONLY STEPS ARE NEVER WALKED: `Pipeline::validate` refuses one in
+        // `steps`, so no lap reaches these cells. Stop, should one ever be.
+        (Step::CancelRuns | Step::Redraft | Step::HandBackLease, _) => Progress::Stop,
 
         // LAPS. A raced push is the first place the base can move under a lap
         // that had already replayed — receive-pack's CAS is what noticed, and the
@@ -4548,6 +4778,34 @@ pub enum TapVerdict {
     /// re-drafts nor cancels: a forge nobody could read is no reason to stop a
     /// head or its runs.
     Unread,
+}
+
+impl TapVerdict {
+    /// The lap record's token for this verdict (a carry line's column).
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Red => "red",
+            Self::Pending => "pending",
+            Self::DeadEnd => "dead-end",
+            Self::Unread => "unread",
+        }
+    }
+
+    /// The verdict a record token names.
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        [
+            Self::Green,
+            Self::Red,
+            Self::Pending,
+            Self::DeadEnd,
+            Self::Unread,
+        ]
+        .into_iter()
+        .find(|verdict| verdict.token() == token)
+    }
 }
 
 impl TapVerdict {
