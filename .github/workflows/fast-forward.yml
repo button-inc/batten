@@ -48,7 +48,7 @@ run-name: "fast-forward #${{ github.event.issue.number }} @${{ github.event.comm
 # ruleset is the thing measured not to hold.
 
 on:
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 # Keyed by ISSUE, not by `github.ref`, and that is the whole decision: an
