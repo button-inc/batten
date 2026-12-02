@@ -972,9 +972,14 @@ than its producer, which writes whole or removes, and reads the same way.",
     // session's own setup dispatch is no write to the tree while setup has not
     // said `ok` (CLOUD-2840). 1.0.0 refused it, and the install gate held
     // `ExitPlanMode`, so a restarted plan-mode session could leave neither.
+    //
+    // VERSION 1.2.0, a minor bump (admits what it refused): in plan mode the
+    // state-repository attach is admitted while the state repository is
+    // unattached (CLOUD-3001). 1.1.0 refused it, and the state gate held
+    // `ExitPlanMode`.
     Manifest {
         name: "claude-code-cloud",
-        version: semver::Version::new(1, 1, 0),
+        version: semver::Version::new(1, 2, 0),
         suggested: true,
         install: None,
         modules: &[
@@ -1065,7 +1070,8 @@ than its producer, which writes whole or removes, and reads the same way.",
                 class: "Plan mode is a promise that nothing changes until the plan is approved. The \
 host enforces it by asking the operator, and a session halted on a prompt is the failure this \
 preset exists to remove — so the call is refused instead, and nobody has to answer anything. A \
-read, the plan file itself, and leaving plan mode are never refused.",
+read, the plan file itself, and leaving plan mode are never refused, nor are the two remedies \
+other gates name while they hold the session: its setup dispatch and its state-repository attach.",
                 routes: &[run("plan run first", "ExitPlanMode, then make the call")],
                 applicability: Applicability::Advice,
             },
