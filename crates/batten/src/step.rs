@@ -1414,7 +1414,42 @@ pub(crate) fn stored_key(value: &str) -> Option<String> {
 /// The key one family holds for `step`, or `None` — absent, unreadable and
 /// malformed all read as nothing, which every caller treats as "run".
 fn read_key(git_dir: Option<&Path>, family: &str, step: &str) -> Option<String> {
-    stored_key(&crate::record::keyed_read(git_dir?, family, step)?)
+    stored_key(&slot_read(git_dir?, family, step)?)
+}
+
+/// A per-checkout slot's row key in the `step` table (CLOUD-2979): the step,
+/// then the family and the checkout's own git dir, so the pending key one
+/// checkout's `check` files is never the one another checkout's `record`
+/// meets, and no slot can collide with a content key, which is hex.
+fn slot_key(git_dir: &Path, family: &str, step: &str) -> Vec<u8> {
+    crate::record::receipt_key(step, &format!("{family}@{}", git_dir.display()))
+}
+
+/// What the `family` slot of `step` holds for the checkout at `git_dir`.
+fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
+    let units = crate::record::open_units(Path::new("."))?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::STEP,
+            &slot_key(git_dir, family, step),
+        )
+        .ok()??;
+    String::from_utf8(bytes).ok()
+}
+
+/// Write `value` into the `family` slot of `step` for the checkout at
+/// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
+fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
+    let here = Path::new(".");
+    if let Some(units) = crate::record::open_units(here) {
+        let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+        let _ = units.put(
+            batten_facts::unit_store::STEP,
+            &slot_key(git_dir, family, step),
+            value.as_bytes(),
+            &commit,
+        );
+    }
 }
 
 /// Decide hit or miss, filing the pending key on a miss.
@@ -1450,7 +1485,7 @@ fn check(
         // Best-effort: a store that will not take it leaves a `record` that
         // recomputes and refuses anyway.
         if let Some(git_dir) = &git_dir {
-            let _ = crate::record::keyed_write(git_dir, PENDING, step, "\n");
+            slot_write(git_dir, PENDING, step, "\n");
         }
         return Answer::NoKey;
     };
@@ -1481,7 +1516,7 @@ fn check(
     // The pending key is what a later `record` must match. A store that will not
     // take it costs the economy, never the verdict: `record` then refuses.
     if let Some(git_dir) = &git_dir {
-        let _ = crate::record::keyed_write(git_dir, PENDING, step, &format!("{key}\n"));
+        slot_write(git_dir, PENDING, step, &format!("{key}\n"));
     }
     if suspect {
         return Answer::Suspect(key);
@@ -2605,7 +2640,7 @@ fn record_pass(step: &str) {
     ) else {
         return;
     };
-    let _ = crate::record::keyed_write(&git_dir, PASSES, step, &format!("{tree}\n"));
+    slot_write(&git_dir, PASSES, step, &format!("{tree}\n"));
 }
 
 /// A KNOWN FAILURE IS ANSWERED, NOT RE-RUN (CLOUD-2253): its code, the pointer
@@ -2987,7 +3022,7 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
         writeln!(err, "step cover: HEAD names no tree")?;
         return Ok(ExitCode::Internal);
     };
-    let one = |step: &str| crate::record::keyed_read(&git_dir, PASSES, step);
+    let one = |step: &str| slot_read(&git_dir, PASSES, step);
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.

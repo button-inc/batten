@@ -304,6 +304,7 @@ impl Repo {
             .scan(batten_facts::unit_store::STEP)
             .unwrap()
             .into_iter()
+            .filter(|row| crate::unit_store::is_receipt(&row.key))
             .map(|row| String::from_utf8(row.value).unwrap())
             .collect()
     }
@@ -2727,8 +2728,7 @@ fn a_files_row_with_no_matching_inputs_exits_zero_and_records_only_a_pass() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(!repo.path("marker").exists(), "the command never ran");
     assert!(stderr.contains("no files — nofiles:"), "{stderr}");
-    let passes = std::fs::read_dir(repo.path(".git/batten-records/step-passes"))
-        .map_or_default(Iterator::count);
+    let passes = crate::unit_store::step_passes(&repo.dir);
     assert_eq!(passes, 1, "a pass at HEAD's tree: {stderr}");
     assert!(
         repo.receipts().is_empty(),
