@@ -1296,6 +1296,15 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // `land head-is` (CLOUD-2970) prints at most one line: the pull request
+    // number, two shas and an arm token. The comment body it reads is never
+    // rendered, only the sha parsed out of it.
+    Verb {
+        path: "land head-is",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // `land placed` (CLOUD-2707) prints at most one line naming a short sha and
     // the next step, on stderr. No field it renders can carry a payload.
     Verb {
@@ -3109,6 +3118,15 @@ const CENSUS: &[Verb] = &[
     // config's `[task] program_root` (CLOUD-2370), so the row passes no argument.
     Verb {
         path: "task alive",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    // `review submit` (CLOUD-3003) reads a review document on stdin and
+    // answers 0 or 2 with one pointer: the document's text is filed as a
+    // receipt, never rendered.
+    Verb {
+        path: "review submit",
         args: &[],
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,

@@ -577,6 +577,9 @@ mod tests {
         // The adopted runner's drift gate (CLOUD-947): a `read`, where its
         // generator sibling writes the artifact and so is not here.
         "hk drift",
+        // `land head-is` (CLOUD-2970) compares two values from its environment
+        // and writes nothing.
+        "land head-is",
         // `land placed` (CLOUD-2707) compares the tree with HEAD and HEAD with
         // the remote-tracking refs, writes nothing and always exits 0: it is
         // advice on stderr. Sorted before `landed`, since a space precedes `e`.
@@ -1062,6 +1065,7 @@ mod tests {
             // the fleet can see, and the bot acts on it. `lap` is the driver, so
             // it inherits the widest effect of the steps it sequences.
             "land fast-forward".to_owned(),
+            "land head-is".to_owned(),
             "land lap".to_owned(),
             // CLOUD-1991: the `linear-check` task body's question, through the
             // fetch the lap already makes. `write` for that fetch, and so absent
