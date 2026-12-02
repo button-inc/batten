@@ -27620,9 +27620,29 @@ fn stop_nudges(
     // declared handler was never spawned and whatever it does was dropped. The
     // run is unconditional; only WHICH ONE THING IS SAID stays the ladder's call.
     let handler_said = stop_handler_advice(overrides, raw);
-    if envelope.stop_active == Some(true) {
-        return Vec::new();
-    }
+    // A CONTINUED STOP IS REFUSED BY NOTHING BUT A RUNG BOUNDED BY ITS OWN
+    // RECEIPTS (CLOUD-3003). The earlier rungs, the handler advice and the
+    // `issue file same` rung still run only on a Stop that is not continued;
+    // the filed-row rung runs on every Stop, because `stop_hook_active` resets
+    // whenever a system reminder lands and its bound is its receipts.
+    let mut rungs = if envelope.stop_active == Some(true) {
+        Vec::new()
+    } else {
+        ladder_rungs(policy, overrides, envelope, block, handler_said)
+    };
+    filed_rows_rung(policy, overrides, envelope, block, &mut rungs);
+    rungs
+}
+
+/// The ladder on a Stop that is not continued: everything [`stop_nudges`]
+/// says but the filed-row rung.
+fn ladder_rungs(
+    policy: &hook::Policy,
+    overrides: &Overrides,
+    envelope: &hook::Envelope,
+    block: &mut Option<refusal::Refusal>,
+    handler_said: Vec<refusal::Refusal>,
+) -> Vec<refusal::Refusal> {
     // NO ADVISORY WHOSE REMEDY THIS TURN MAY NOT PERFORM (CLOUD-895).
     //
     // Every rule below ends in a write — "Land it", "file it", "Finish it now",
@@ -27779,6 +27799,145 @@ fn stop_nudges(
     // set `filed_here_rows` returns is still computed, unread here: CLOUD-3003
     // brings the rung back deciding, over that set. Do not re-add it as advice.
     rungs
+}
+
+/// The filed-row rung (CLOUD-3003): at every Stop, decide each row the claim
+/// filed at its current `updated`, and speak once.
+///
+/// On iff `[filed_rows] review_brief` is set. Silent, writing nothing, on a Stop
+/// an earlier rung refused, in plan mode, or while `land` holds its lock. The
+/// receipts are written before anything is said, and a Stop whose appends fail
+/// says nothing. A refusal holds the Stop only where the host honours one
+/// ([`refused_stop`]); elsewhere the same message is advice.
+fn filed_rows_rung(
+    policy: &hook::Policy,
+    overrides: &Overrides,
+    envelope: &hook::Envelope,
+    block: &mut Option<refusal::Refusal>,
+    rungs: &mut Vec<refusal::Refusal>,
+) {
+    if envelope.event != crate::config_model::Event::Stop
+        || block.is_some()
+        || !envelope.writes_available()
+        || land_under_way().held
+    {
+        return;
+    }
+    let root = &hook_session_home();
+    let Ok(config) = resolve::resolve(root, overrides) else {
+        return;
+    };
+    let Some(brief) = config
+        .filed_rows
+        .as_ref()
+        .and_then(|rows| rows.review_brief.clone())
+    else {
+        return;
+    };
+    let (Some(store), Ok(git_dir)) = (
+        subagent_report::Store::for_checkout(root),
+        crate::store_root::store_git_dir(root),
+    ) else {
+        return;
+    };
+    let Some(branch) = git::current_branch(root).ok().flatten() else {
+        return;
+    };
+    let Some(claim) = claim::claimed_token(&git_dir.join("batten-receipts"), &branch) else {
+        return;
+    };
+    let Some((_, filed)) = filed_here_rows(overrides, root) else {
+        return;
+    };
+    let read = |name: &str| {
+        crate::fsio::read_to_string(recorder::record_path(&git_dir, name, &branch, Some(&claim)))
+            .unwrap_or_default()
+    };
+    let closed = subagent_report::pr_closed_keys(&read("pr-closes"));
+    let keys: Vec<String> = filed
+        .into_iter()
+        .filter(|key| !closed.contains(key))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    let changed = worktree::declared_trunk(root)
+        .ok()
+        .flatten()
+        .and_then(|trunk| git::paths_changed_between(root, &trunk.tracking, "HEAD").ok())
+        .unwrap_or_default();
+    let rows = subagent_report::board_rows(&read(BOARD_RECORD), &keys, &changed);
+    let delivery = match policy.harness().capabilities().subagent_report {
+        hook::SubagentDelivery::Native => Some(subagent_report::Source::Native),
+        hook::SubagentDelivery::Shim => Some(subagent_report::Source::Shim),
+        hook::SubagentDelivery::None => None,
+    };
+    let Ok(said) = subagent_report::decide_stop(&store, &rows, &claim, delivery) else {
+        return;
+    };
+    if said.is_empty() {
+        return;
+    }
+    let parent = envelope
+        .session
+        .as_deref()
+        .and_then(|session| session_setup::parent_record(&git_dir, session))
+        .and_then(|record| {
+            record
+                .pointer("/ccr/parent_session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "-".to_owned());
+    let message = filed_rows_message(&said, &brief, delivery, &parent);
+    if said.refuses() {
+        *block = Some(message);
+    } else {
+        rungs.push(message);
+    }
+}
+
+/// The rung's one message, as `issue list unclear` subjects: `<KEY> punt
+/// <path>` lines, the request, and `<KEY> independent <parent>` lines.
+fn filed_rows_message(
+    said: &subagent_report::StopSaid,
+    brief: &str,
+    delivery: Option<subagent_report::Source>,
+    parent: &str,
+) -> refusal::Refusal {
+    let mut subjects: Vec<verdict::Subject> = said
+        .punts
+        .iter()
+        .map(|(key, path)| verdict::artifact(&format!("{key} punt {path}")))
+        .collect();
+    if let Some((token, pairs)) = &said.request {
+        let how = match delivery {
+            Some(subagent_report::Source::Shim) => {
+                "pipe the JSON document to `batten review submit`"
+            }
+            _ => "end with the JSON document as your final message",
+        };
+        let asked: Vec<String> = pairs
+            .iter()
+            .map(|(key, updated)| format!("{key} {updated}"))
+            .collect();
+        subjects.push(verdict::artifact(&format!(
+            "review {token} {}; dispatch one background subagent that edits no file, \
+             briefed by {brief}, to label each row; it must {how}",
+            asked.join(", ")
+        )));
+    }
+    for key in &said.independents {
+        subjects.push(verdict::artifact(&format!(
+            "{key} independent {parent}; message the parent what the row is, \
+             what this session did toward it, and what was verified"
+        )));
+    }
+    refusal::Refusal::engine(
+        crate::error::Native::IssueListUnclear,
+        &subjects,
+        refusal::Fix::None,
+    )
 }
 
 /// Point the committed transcript path at the session the host just named.
