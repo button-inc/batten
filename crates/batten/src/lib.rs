@@ -22877,17 +22877,12 @@ fn dispatch_envelope(
     //
     // [`recoverable_without_rules`] carries the argument for which two shapes
     // pass and why every other one still refuses.
-    let (loaded, floored) = if adjudicable {
-        // Built in the arm that uses it: the handoff is the config load's input,
-        // and the other arm loads nothing.
-        let handoff = Handoff::new(raw, ran);
-        match hook_config_or_floor(overrides, harness, &envelope, handoff, mode, out, err)? {
+    let handoff = adjudicable.then(|| Handoff::new(raw, ran));
+    let (loaded, floored) =
+        match config_for_dispatch(handoff, overrides, harness, &envelope, mode, out, err)? {
             Ok(loaded) => loaded,
             Err(code) => return Ok(HookDispatch::undenied(code)),
-        }
-    } else {
-        (std::rc::Rc::new(nothing_to_judge(harness)), false)
-    };
+        };
     // BORROWED FROM THE CALL'S ONE LOAD, never cloned out of it: the memo
     // holds the same `Rc` its table readers share.
     let (policy, waivers, pruning) = (&loaded.0, &loaded.1, &loaded.2);
@@ -23698,6 +23693,26 @@ type HookConfig = (
     Vec<crate::config_model::Waiver>,
     Option<crate::config_model::Prune>,
 );
+
+/// The config one dispatch judges against: loaded (or floored) when the
+/// envelope is adjudicable, which is exactly when a [`Handoff`] was built — the
+/// handoff is the load's input, and a non-adjudicable envelope loads nothing.
+fn config_for_dispatch(
+    handoff: Option<Handoff<'_>>,
+    overrides: &Overrides,
+    harness: crate::config_model::Harness,
+    envelope: &hook::Envelope,
+    mode: Mode,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Result<(std::rc::Rc<HookConfig>, bool), ExitCode>> {
+    match handoff {
+        Some(handoff) => {
+            hook_config_or_floor(overrides, harness, envelope, handoff, mode, out, err)
+        }
+        None => Ok(Ok((std::rc::Rc::new(nothing_to_judge(harness)), false))),
+    }
+}
 
 /// The hook's config, or the floor over a config that will not load: a read
 /// and the repair write pass with no rules, and everything else is refused
