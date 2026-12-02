@@ -732,7 +732,7 @@ pub trait RuleExt: Sized {
     /// about all of them makes that failure impossible, and
     /// [`tests::every_optional_rule_field_is_classified_by_every_kind`] fails if
     /// a column is added here without being placed.
-    fn columns(&self) -> [(&'static str, bool); 64];
+    fn columns(&self) -> [(&'static str, bool); 63];
 
     /// What makes this row fire, with the pinned default applied — the one place
     /// absence is resolved, so no call site reads it a second way.
@@ -1985,7 +1985,7 @@ impl RuleExt for Rule {
         )))
     }
 
-    fn columns(&self) -> [(&'static str, bool); 64] {
+    fn columns(&self) -> [(&'static str, bool); 63] {
         [
             // In the census because it is now per-kind, which is what makes
             // "required by every kind but the judge" a fact the existing
@@ -2024,7 +2024,6 @@ impl RuleExt for Rule {
             ("requires_key", self.requires_key.is_some()),
             ("reason", self.reason.is_some()),
             ("policy_url", self.policy_url.is_some()),
-            ("bypass_env", self.bypass_env.is_some()),
             ("verbatim", self.verbatim.is_some()),
             ("identity_key", self.identity_key.is_some()),
             ("direction", self.direction.is_some()),
@@ -2653,10 +2652,6 @@ pub const COLUMN_CENSUS: &[ColumnCensus] = &[
     ColumnCensus {
         field: "policy_url",
         declares: Declares::NotFactBearing("a pointer a refusal carries"),
-    },
-    ColumnCensus {
-        field: "bypass_env",
-        declares: Declares::NotFactBearing("names this row's hatch"),
     },
     ColumnCensus {
         field: "check",

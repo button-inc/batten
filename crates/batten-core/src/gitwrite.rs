@@ -506,8 +506,7 @@ pub fn rebase(dir: &Path, branch: &str, onto: &str) -> Result<Rebase> {
 /// rebase in progress, where `git add` and `git rebase --continue` are the route;
 /// this engine leaves a clean tree and a refusal. For a while the only way back
 /// to a resolvable state was re-creating the rebase by hand — which this
-/// repository's own hand-stepping row denies, with no `bypass_env` and a general
-/// hatch that is only readable in the adjudicating process's environment.
+/// repository's own hand-stepping row denies, with no hatch of any kind.
 /// Measured on #848 twice: the loop stopped, and no route it named was open.
 ///
 /// **This function is that route, and since CLOUD-1537 the stop names it.**

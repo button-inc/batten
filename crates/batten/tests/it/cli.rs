@@ -159,42 +159,6 @@ fn run_hook_in_promoted(
     child.streamed_wait().expect("run batten hook")
 }
 
-/// `batten hook` with named environment variables set, for the per-row hatches
-/// (CLOUD-437).
-///
-/// [`run_hook_in`]'s `bypass` flag sets the GENERAL hatch and nothing else, which
-/// cannot express "this row's hatch is set and no other's" — the distinction the
-/// whole column exists to make. Both names are scrubbed first for the same reason
-/// every other harness here scrubs them: `BATTEN_GH_GUARD_BYPASS` is a live row
-/// hatch now, so a leaked one would disarm the four `gh` rows and their
-/// assertions would pass for the wrong reason.
-fn run_hook_with_env(
-    dir: &std::path::Path,
-    harness: &str,
-    payload: &str,
-    env: &[(&str, &str)],
-) -> Output {
-    let mut command = common::batten();
-    command
-        .current_dir(dir)
-        .args(["adjudicate", "--harness", harness])
-        .env_remove("BATTEN_GH_GUARD_BYPASS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
-}
-
 /// `batten -v hook`, for the ladder-gated notes a default run withholds.
 fn run_hook_verbose(dir: &std::path::Path, harness: &str, payload: &str) -> Output {
     let mut command = batten();
@@ -10653,128 +10617,6 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
     );
 }
 
-/// CLOUD-437's fixture: two rows, one declaring its own hatch and one not.
-///
-/// The pair is the point. A suite with only a hatched row could not tell "the
-/// hatch worked" from "the deny never fired", and a suite with only an unhatched
-/// one could not tell the general name from a row's own.
-const HATCH_POLICY_CONFIG: &str = r#"version = 1
-[[rule]]
-id = "owns-its-hatch"
-kind = "shape"
-scope = "mediated_call"
-severity = "deny"
-pattern = "gh pr merge"
-bypass_env = "BATTEN_GH_GUARD_BYPASS"
-reason = "use `mise run land`"
-
-[[rule]]
-id = "takes-the-general-hatch"
-kind = "shape"
-scope = "mediated_call"
-severity = "deny"
-pattern = "danger-zone"
-reason = "do not"
-"#;
-
-fn hatch_call(command: &str) -> String {
-    serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": { "command": command },
-    })
-    .to_string()
-}
-
-#[test]
-fn no_deny_advertises_a_hatch_on_the_hot_path() {
-    // CLOUD-437 CLOSED RATHER THAN NARROWED (CLOUD-1286). That row's defect was
-    // a deny pointing at another subsystem's variable, and the fix at the time
-    // was to advertise the RIGHT one. The fix now is to advertise none: the
-    // sentence was byte-identical on every firing of every row, so it was pure
-    // per-firing cost carrying no per-firing information, and naming the wrong
-    // variable was only the most visible symptom of printing it at all.
-    //
-    // The hatch is not removed and this is not a weakening — `the_hatch_a_deny_
-    // advertises_actually_suppresses_that_deny` below still proves each row's
-    // own variable suppresses its own deny, which was always the load-bearing
-    // half. What is gone is the advertisement.
-    let dir = repo_with_config("hatch-named", HATCH_POLICY_CONFIG);
-
-    let owned = run_hook_with_env(&dir, "claude-code", &hatch_call("gh pr merge 42"), &[]);
-    let owned_text = String::from_utf8_lossy(&owned.stdout).into_owned();
-    assert!(
-        owned_text.contains("owns-its-hatch"),
-        "the row that refused is still named: {owned_text}"
-    );
-    assert!(
-        !owned_text.contains("BATTEN_GH_GUARD_BYPASS"),
-        "but it does not advertise its hatch: {owned_text}"
-    );
-
-    let general = run_hook_with_env(&dir, "claude-code", &hatch_call("danger-zone --now"), &[]);
-    let general_text = String::from_utf8_lossy(&general.stdout).into_owned();
-    assert!(
-        !general_text.contains("BYPASS"),
-        "and neither does a row declaring no hatch: {general_text}"
-    );
-    assert!(
-        !general_text.contains("GH_GUARD"),
-        "no deny names a hatch belonging to a subsystem it did not come from: {general_text}"
-    );
-}
-
-#[test]
-fn the_hatch_a_deny_advertises_actually_suppresses_that_deny() {
-    // THE LOAD-BEARING HALF (CLOUD-437 §7). A suite asserting only the string
-    // would pass on a hatch nothing reads, and a refusal pointing at a variable
-    // the boundary ignores is worse than one pointing nowhere.
-    let dir = repo_with_config("hatch-works", HATCH_POLICY_CONFIG);
-    let call = hatch_call("gh pr merge 42");
-
-    let denied = run_hook_with_env(&dir, "claude-code", &call, &[]);
-    assert!(
-        String::from_utf8_lossy(&denied.stdout).contains("owns-its-hatch"),
-        "the row denies when its hatch is unset"
-    );
-
-    let hatched = run_hook_with_env(
-        &dir,
-        "claude-code",
-        &call,
-        &[("BATTEN_GH_GUARD_BYPASS", "1")],
-    );
-    assert!(
-        !String::from_utf8_lossy(&hatched.stdout).contains("owns-its-hatch"),
-        "setting the advertised hatch suppresses that deny: {:?}",
-        String::from_utf8_lossy(&hatched.stdout)
-    );
-}
-
-#[test]
-fn one_rows_hatch_leaves_every_other_row_live() {
-    // The fidelity bar this column exists for. The bash guards were separate
-    // programs, so suppressing `memory-guard` left `ready-guard` live; one global
-    // hatch silently widens the blast radius of every bypass, invisibly, because
-    // the deny text cannot say what else it just switched off.
-    //
-    // Fails by: suppressing the REFUSAL post-hoc instead of removing the row —
-    // adjudication would stop at the hatched row and every row behind it would
-    // go unevaluated.
-    let dir = repo_with_config("hatch-narrow", HATCH_POLICY_CONFIG);
-    let output = run_hook_with_env(
-        &dir,
-        "claude-code",
-        &hatch_call("danger-zone --now"),
-        &[("BATTEN_GH_GUARD_BYPASS", "1")],
-    );
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        text.contains("takes-the-general-hatch"),
-        "another row's hatch must not disarm this one: {text}"
-    );
-}
-
 #[test]
 fn a_repository_declaring_no_actions_spawns_nothing_and_is_unaffected() {
     // Absent is not empty, and it is certainly not an error: the overwhelming
@@ -13816,7 +13658,7 @@ fn every_rule_kind_is_classified_and_only_one_approximates() {
 //
 // CHANGED — one behaviour diverges deliberately.
 //
-// changed: "honours the bypass" crates/batten/tests/it/guardrail_bypass.rs BATTEN_READY_GUARD_BYPASS is gone; a mediated deny takes the engine's own hatch, which is the consolidation CLOUD-442 and CLOUD-444 made when memory-guard and claim-guard retired, and CLOUD-437's `bypass_env` column is where a row that wants its own name back declares one
+// changed: "honours the bypass" crates/batten/tests/it/guardrail_bypass.rs BATTEN_READY_GUARD_BYPASS is gone; a mediated deny takes the engine's own hatch, which is the consolidation CLOUD-442 and CLOUD-444 made when memory-guard and claim-guard retired; CLOUD-2984 removed the per-row hatch column as well
 //
 // WITHDRAWN — the two predicates the row cannot express, and the carve-out that
 // inverted under it. Each names CLOUD-1275, which is the row that owns them.

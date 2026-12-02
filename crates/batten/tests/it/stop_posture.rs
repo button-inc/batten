@@ -1071,16 +1071,15 @@ fn an_unreadable_transcript_manufactures_no_advisory() {
     );
 }
 
-/// THE BYPASS IS ONE HATCH FOR THE SET, exactly as the retired hook had it:
-/// these are five readings of one question, and a per-rule switch would let the
-/// surface be dismantled a rule at a time with nothing reporting it.
+/// NO VARIABLE SILENCES THE END-OF-TURN SURFACE (CLOUD-2984): the hatch that
+/// once did is gone, and setting its old name changes nothing.
 // UNIX-ONLY, per CLOUD-113: this case spawns a `#!/bin/sh` stub, and the
 // Windows ladder's third rung resolves the interpreter a shebang names — which
 // `/bin/sh` is not on a Windows runner. `bundle.rs` gates its whole suite for
 // exactly this reason. The rules above spawn nothing and stay cross-platform.
 #[cfg(unix)]
 #[test]
-fn the_stop_guard_bypass_silences_the_whole_surface() {
+fn the_stop_surface_cannot_be_silenced_by_a_variable() {
     let dir = repo("stop-bypass");
     stub(&dir, 1, "turn 12");
     let mut command = batten();
@@ -1102,8 +1101,8 @@ fn the_stop_guard_bypass_silences_the_whole_surface() {
     let output = child.streamed_wait().expect("run batten hook");
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(
-        !stdout.contains("turn 12"),
-        "the hatch silences the set: {stdout}"
+        stdout.contains("turn 12"),
+        "the retired hatch silences nothing: {stdout}"
     );
 }
 

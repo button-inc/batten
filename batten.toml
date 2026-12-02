@@ -490,21 +490,9 @@ sha256 = "5a698a0852ccfebdd0218284a7cf51d87b02127964b609c8a13d1c00d4536032"
 # reaches a model as the entire explanation, so a refusal that named only its id
 # would be un-actionable (CLOUD-122). It is the row's remedy, which the refusal
 # reaches through `batten policy explain '<id>'`.
-# THESE FOUR WOULD DECLARE `bypass_env = "BATTEN_GH_GUARD_BYPASS"` AND DO NOT YET
-# (CLOUD-437, deferred to CLOUD-1027). They are the ported `gh-guard`, so that
-# name is TRUE of them where it was a fossil everywhere else, and declaring it
-# here is behaviour-PRESERVING: the same variable already suppressed these rows
-# back when it was the engine's global hatch.
-#
-# `config-lint` cannot see that argument. It compares `batten.toml` against
-# `origin/main` and reads a new `bypass_env` on a rule as `rule-predicate-changed`
-# — correctly, in its own terms, since the key makes a row suppressible. The
-# admissible route is a groomed `Weakens:` clause in the Ready block plus a
-# matching commit trailer, and CLOUD-437's block was groomed on 2026-08-14 without
-# one. Asserting it in the change that performs it is the exact shape §8 refuses.
-#
-# So until that row is groomed, these four declare no per-row hatch. That is a
-# statement about the column, NOT a remedy: their class, `call name refused`,
+# THESE FOUR DECLARE NO PER-ROW HATCH, and no row can: CLOUD-2984 removed the
+# column and its engine read, so a config naming one is refused at load. That is
+# a statement about the column, NOT a remedy: their class, `call name refused`,
 # declares an override route (CLOUD-1806). A reader looking for the way past a
 # refusal reads the row's remedy with `batten policy explain '<id>'`, and where that
 # remedy cannot perform the change, walks `batten override request`/`spend` —
@@ -7471,11 +7459,9 @@ severity = "deny"
 # there, Rego reads an undefined path as *does not hold*, and the predicate is
 # silent — so the scope is wider than the moment and the moment is what decides.
 #
-# NO `bypass_env`. `stop-guard` carried `BATTEN_STOP_GUARD_BYPASS` for all five of
-# its rules at once; a module is one rule, and the engine's own hatch already
-# suppresses the whole mediated path. A per-rule off-switch for an advisory that
-# refuses nothing would only make the channel quieter, which is the direction
-# nobody can detect.
+# NO PER-ROW HATCH, and since CLOUD-2984 none exists to declare. A per-rule
+# off-switch for an advisory that refuses nothing would only make the channel
+# quieter, which is the direction nobody can detect.
 # CLOUD-514's gate, ported off `mise-tasks/filed-here-check.sh` under CLOUD-1051.
 #
 # `delta_sources = ["**"]` for `prose-only`'s reason: the shell read
@@ -19522,10 +19508,6 @@ tools = [
     "BATTEN_GH_GUARD_BYPASS",
     "--exclude",
     "BATTEN_STEP_RECEIPT_BYPASS",
-    "--exclude",
-    "BATTEN_STOP_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_UNLANDED_CHECK_BYPASS",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -19582,10 +19564,6 @@ tools = [
     "BATTEN_GH_GUARD_BYPASS",
     "--exclude",
     "BATTEN_STEP_RECEIPT_BYPASS",
-    "--exclude",
-    "BATTEN_STOP_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_UNLANDED_CHECK_BYPASS",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -19633,10 +19611,6 @@ tools = [
     "BATTEN_GH_GUARD_BYPASS",
     "--exclude",
     "BATTEN_STEP_RECEIPT_BYPASS",
-    "--exclude",
-    "BATTEN_STOP_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_UNLANDED_CHECK_BYPASS",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -19692,10 +19666,6 @@ tools = [
     "BATTEN_GH_GUARD_BYPASS",
     "--exclude",
     "BATTEN_STEP_RECEIPT_BYPASS",
-    "--exclude",
-    "BATTEN_STOP_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_UNLANDED_CHECK_BYPASS",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -19753,10 +19723,6 @@ tools = [
     "BATTEN_GH_GUARD_BYPASS",
     "--exclude",
     "BATTEN_STEP_RECEIPT_BYPASS",
-    "--exclude",
-    "BATTEN_STOP_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_UNLANDED_CHECK_BYPASS",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -20971,14 +20937,12 @@ no_fix_reason = "class 2 (the fsio codemod, `skills/codemod`): call `crate::fsio
 # rule's own line never holds its literal and the rule does not count itself.
 [[rule]]
 id = "gate skip silent"
-kind = "ratchet"
+kind = "forbid"
 glob = "crates/**/src/**"
-pattern = "_BYPASS: &str = \""
-direction = "non_increasing"
-base = "origin/main"
+regex = '_BYPASS: &str = "'
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2984 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): no variable switches a gate off; a wrong refusal is waived or admitted, both of which leave a record (CLOUD-2984)"
 
 [[rule]]
 id = "hook skip loose"
