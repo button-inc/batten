@@ -65,7 +65,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("hk.pkl", "mise.toml")
-    check = "mise run hk-version"
+    check = "batten step run hk-version"
   }
   // CLOUD-266's rule reaches the one budget nobody had looked at (CLOUD-668).
   // The MCP startup budget was the host's 30000ms default, never measured, and
@@ -91,7 +91,7 @@ local gate = new Mapping<String, Step> {
     // now, so it builds the engine and a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
-    check = "mise run no-docs-tree"
+    check = "batten step run no-docs-tree"
   }
   // The shipping half of CLOUD-1847's break-glass. `.batten-ripcord` admits the
   // repair floor over a config that LOADS and denies the calls that would fix
@@ -107,7 +107,7 @@ local gate = new Mapping<String, Step> {
     // now, so it builds the engine and a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
-    check = "mise run no-armed-ripcord"
+    check = "batten step run no-armed-ripcord"
   }
   ["hook-profile-check"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
@@ -135,7 +135,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("mise-tasks/**", "policy/*.rego", "mise.toml")
-    check = "mise run mutant-census"
+    check = "batten step run mutant-census"
   }
   // THE CHANGED DIFF'S MUTANTS, AT ADMISSION (CLOUD-1746). cargo-mutants
   // `--in-diff` over the Rust the branch changed, plus the declared rows of
@@ -178,7 +178,7 @@ local gate = new Mapping<String, Step> {
         ".claude/settings.json",
         "mise-tasks/**",
       )
-    check = "mise run rules-drift"
+    check = "batten step run rules-drift"
   }
   // The third surface derivation, and separate from the artifact comparison for
   // the reason `schema-check` is: that comparison's rows are <whole committed
@@ -209,7 +209,7 @@ local gate = new Mapping<String, Step> {
         "batten.toml",
         "policy/harness-wiring.rego",
       )
-    check = "mise run hooks-wiring-check"
+    check = "batten step run hooks-wiring-check"
   }
   // The adoption claim is token economics, and a benchmark nobody else can
   // reproduce is a marketing artifact rather than a proof (CLOUD-119). This is
@@ -240,7 +240,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/src/outputs.rs",
         "crates/batten/src/exec.rs",
       )
-    check = "mise run token-bench-check"
+    check = "batten step run token-bench-check"
   }
   // The JSON Schema is derived from the config types (DoR §1), and it is
   // *published* — a released asset and the `.taplo.toml` binding an editor
@@ -258,7 +258,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs")
-    check = "mise run config-lint"
+    check = "batten step run config-lint"
   }
   // The same question asked of the other committed policy config (CLOUD-655).
   // `ci-parity` decides that Renovate's five cost-and-coverage keys are
@@ -321,7 +321,7 @@ local gate = new Mapping<String, Step> {
         // The release matrix lives here since CLOUD-2554 (`[ci] release_workflow`).
         ".github/workflows/dist.yml",
       )
-    check = "mise run install-check"
+    check = "batten step run install-check"
   }
   ["release-tracking-check"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
@@ -333,7 +333,7 @@ local gate = new Mapping<String, Step> {
         ".github/workflows/linear-release-backfill.yml",
         "policy/release-tracking.rego",
       )
-    check = "mise run release-tracking-check"
+    check = "batten step run release-tracking-check"
   }
   // Completeness of mise.lock, asked of the committed bytes. The old lock-check
   // asked it by running `mise lock` and diffing, which answers "did upstream
@@ -350,14 +350,14 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("mise.lock", "mise.toml", ".github/workflows/*.yml")
-    check = "mise run lock-complete"
+    check = "batten step run lock-complete"
   }
   ["policy-budget"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("AGENTS.md", ".serena/project.yml", "batten.toml")
-    check = "mise run policy-budget"
+    check = "batten step run policy-budget"
   }
   // The macOS release artifacts are linked on Linux by zig with no Apple SDK.
   // A dependency that links a system framework breaks that, and `cross-check`
@@ -381,7 +381,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml")
-    check = "mise run macos-link-check"
+    check = "batten step run macos-link-check"
   }
 
   // The SBOM's NTIA conformance (CLOUD-580). Two `command` rows in batten.toml ran
@@ -406,7 +406,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/src/sbom.rs",
         "policy/ntia.rego",
       )
-    check = "mise run ntia-check"
+    check = "batten step run ntia-check"
   }
 
   // --- shell: the mise-tasks/ programs --------------------------------------
@@ -512,7 +512,7 @@ local gate = new Mapping<String, Step> {
     // EVALUATES it — a module that will not evaluate fails that row. A third
     // that nothing evaluates would owe a `[[rule.tools]]` row rather than an
     // argument here.
-    check = "\(batten) record validate config-validator"
+    check = "batten step run config-validator"
   }
   ["pkl-format"] = (Builtins.pkl_format) {
     depends = List("pkl")
@@ -583,7 +583,7 @@ local gate = new Mapping<String, Step> {
     // at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("**/*.json", "**/*.jsonc", "**/*.yaml", "**/*.yml")
-    check = "mise run lint:deno"
+    check = "batten step run lint:deno"
     fix = "mise run fmt:deno"
   }
   // CLOUD-930. `.rego` was the one config format with no formatter, and it is the
@@ -608,7 +608,7 @@ local gate = new Mapping<String, Step> {
   ["engine-pin"] {
     profiles = List("slow")
     glob = List("crates/**", "Cargo.toml", "Cargo.lock", "batten.toml")
-    check = "mise run engine-pin:check"
+    check = "batten step run engine-pin:check"
     fix = "mise run engine-pin:fix"
   }
   ["rego"] {
@@ -618,7 +618,7 @@ local gate = new Mapping<String, Step> {
     // at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("**/*.rego")
-    check = "mise run lint:rego"
+    check = "batten step run lint:rego"
     fix = "mise run fmt:rego"
   }
 
@@ -778,7 +778,7 @@ local gate = new Mapping<String, Step> {
   ["signing-posture-record"] {
     profiles = List("slow")
     glob = List("**")
-    check = "mise run signing-posture-record"
+    check = "batten step run signing-posture-record"
   }
   ["batten-check"] {
     // `slow` tier: `cargo run`, so it pays a debug build — 9.47s cold, 133-141ms
@@ -895,7 +895,7 @@ local gate = new Mapping<String, Step> {
         // reaches this step for any commit at all.
         "**",
       )
-    check = "mise run batten-check"
+    check = "batten step run enforce-tree && batten step run enforce-live"
   }
   // CLOUD-931. `batten policy test` shipped with CLOUD-835 and was invoked by
   // nothing — no task, no step, no CI job — so the load-time tier over every
@@ -1086,7 +1086,7 @@ hooks {
       ["config-lint-pinned"] {
         profiles = List("slow")
         glob = List("batten.toml", ".batten/asked.jsonl")
-        check = "batten config lint"
+        check = "batten step run config-lint"
       }
       ["cfg-gated-test-pinned"] {
         profiles = List("slow")
@@ -1113,7 +1113,7 @@ hooks {
       ["module-census-pinned"] {
         profiles = List("slow")
         glob = List("crates/**/src/**/*.rs", "modules.lock")
-        check = "env MISE_TASK_TIMINGS=0 mise run -q modules-ratchet:check"
+        check = "batten step run modules-ratchet"
       }
       // THE THREE NARROW `it` LANES, AT THE COMMIT ONLY (CLOUD-2789, audit row C10).
       // Each runs a filter of the one `it` binary the `test` step runs whole, and
@@ -1292,7 +1292,7 @@ hooks {
     steps = (gate) {
       ["memories-check"] {
         glob = List("**/*.md")
-        check = "mise run memories-check"
+        check = "batten step run memories-check"
       }
     }
   }
