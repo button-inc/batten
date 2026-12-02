@@ -284,6 +284,42 @@ fn an_explicit_timeout_is_left_alone() {
     );
 }
 
+/// CLOUD-2963: a `land` lap that names a timeout below the host's ceiling runs
+/// with the ceiling. Measured 29 Nov: a lap named 14400000 was killed 4 h in.
+#[test]
+fn a_backgrounded_lap_with_a_short_timeout_takes_the_maximum() {
+    let call = serde_json::json!({
+        "command": "mise run land --hold",
+        "run_in_background": true,
+        "timeout": 14_400_000,
+        "description": "Land the branch",
+    });
+    let payload = background(&call);
+    let mut hook = common::batten();
+    hook.env("BASH_MAX_TIMEOUT_MS", "604800000");
+    let updated =
+        updated_in(documents_from(&mut hook, &payload)).expect("the grant carries the rewrite");
+    assert_eq!(updated["timeout"], 604_800_000, "{updated}");
+    for key in ["command", "run_in_background", "description"] {
+        assert_eq!(
+            updated[key], call[key],
+            "{key} is the call's own: {updated}"
+        );
+    }
+}
+
+/// The ceiling where no `BASH_MAX_TIMEOUT_MS` is set is the two-hour floor, so a
+/// lap that names exactly that is already at the maximum and is not rewritten.
+#[test]
+fn a_backgrounded_lap_at_the_maximum_is_not_rewritten() {
+    let payload = background(&serde_json::json!({
+        "command": "mise run land --hold",
+        "run_in_background": true,
+        "timeout": 7_200_000,
+    }));
+    assert_eq!(updated_input(&payload), None, "{payload}");
+}
+
 #[test]
 fn a_foreground_call_is_not_rewritten() {
     // A GRANTED foreground call: the rewrite rides only a grant, so a call this
