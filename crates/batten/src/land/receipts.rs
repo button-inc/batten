@@ -986,6 +986,14 @@ fn publish_with(
     ))
 }
 
+/// Whether a pulled step receipt's `value` parses as a receipt for `key`.
+fn body_names_key(value: &[u8], key: &[u8]) -> bool {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(crate::step::stored_key)
+        .is_some_and(|stored| stored.as_bytes() == key)
+}
+
 /// File a pulled `step/<step>.<key>` entry into the step table, where no row
 /// holds that key: a step receipt is content-keyed, so one already here is the
 /// same fact. Whether a row was written.
@@ -1002,6 +1010,12 @@ fn step_into(units: &batten_facts::unit_store::Units, path: &str, bytes: &[u8]) 
     let (Ok(commit), value) = (std::str::from_utf8(&bytes[..at]), &bytes[at + 1..]) else {
         return false;
     };
+    // THE BODY MUST BE A RECEIPT FOR THE KEY ITS NAME CARRIES (CLOUD-2970
+    // part 7): admitted on the name's shape alone, a body naming another key
+    // was filed under this one and read as its hit's record.
+    if !body_names_key(value, &key) {
+        return false;
+    }
     let mut row = step;
     row.push(0);
     row.extend_from_slice(&key);
@@ -1784,6 +1798,34 @@ mod tests {
             ""
         };
         std::fs::write(dir.join("depends"), format!("D{marker}\nFf\n{from}")).unwrap();
+    }
+
+    /// **A PULLED STEP RECEIPT WHOSE BODY NAMES ANOTHER KEY IS DROPPED**
+    /// (CLOUD-2970 part 7).
+    ///
+    /// Fails by: a step receipt admitted on its name's shape alone, so a body
+    /// for one key is filed, and hit, under another.
+    #[test]
+    fn a_pulled_step_receipt_whose_body_names_another_key_is_dropped() {
+        assert!(body_names_key(b"1700000000 abc\n", b"abc"));
+        assert!(!body_names_key(b"1700000000 other\n", b"abc"));
+        assert!(!body_names_key(b"", b"abc"));
+        assert!(!body_names_key(&[0xff, 0xfe], b"abc"));
+        let root = crate::scratch::scratch("receipts-step-key");
+        let units = batten_facts::unit_store::open(&root.join("units")).unwrap();
+        let hex = |text: &str| {
+            text.bytes().fold(String::new(), |mut out, b| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+                out
+            })
+        };
+        let path = format!("{STEP}/{}.{}", hex("lint"), hex("abc"));
+        assert!(
+            !step_into(&units, &path, b"c0ffee\n1700000000 other\n"),
+            "a body naming another key is not filed"
+        );
+        assert!(step_into(&units, &path, b"c0ffee\n1700000000 abc\n"));
     }
 
     /// **A PULLED ARCHIVE WITHOUT PROVENANCE IS RE-RUN AND COUNTED**
