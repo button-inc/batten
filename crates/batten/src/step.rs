@@ -3933,34 +3933,6 @@ fn ancestor_of(dir: &str, spec: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// A receipt's stamp: the first field of its first line, RFC 3339 in UTC, so
-/// it orders as text. A receipt without one sorts first, as the oldest.
-pub(crate) fn receipt_stamp(value: &str) -> String {
-    value
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().next())
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// The names to drop so at most `cap` of `entries` remain: the oldest by stamp,
-/// ties broken by name, first in first out. A hit writes nothing, so recency
-/// is the write, never a read, and the read path stays write-free under
-/// concurrent runs of one step.
-pub(crate) fn evict(entries: &[(String, String)], cap: usize) -> Vec<String> {
-    let mut ranked: Vec<&(String, String)> = entries.iter().collect();
-    ranked.sort_by(|(a_name, a_stamp), (b_name, b_stamp)| {
-        a_stamp.cmp(b_stamp).then_with(|| a_name.cmp(b_name))
-    });
-    let excess = ranked.len().saturating_sub(cap);
-    ranked
-        .into_iter()
-        .take(excess)
-        .map(|(name, _)| name.clone())
-        .collect()
-}
-
 /// `batten step graph run <group>... [--jobs N]` (CLOUD-2785): every row of
 /// each group, each as a child process from its `run` argv, a row starting only
 /// once every `depends_on` exited 0, at most `jobs` at once (or the group's own
@@ -4942,28 +4914,6 @@ mod tests {
     // FIRST IN, FIRST OUT, AND EXACTLY THE EXCESS (CLOUD-2784): an off-by-one
     // keeps 33 or drops 2, newest-first drops the receipt just written, and an
     // unstable tie drops whichever the directory listed first.
-    #[test]
-    fn evict_drops_only_the_oldest_past_the_cap() {
-        let stamp = |n: usize| format!("2026-11-18T10:{:02}:{:02}Z", n / 60, n % 60);
-        let entries: Vec<(String, String)> = (0..33)
-            .rev()
-            .map(|n| (format!("r{n:02}"), stamp(n)))
-            .collect();
-        assert_eq!(super::evict(&entries, 32), vec!["r00".to_owned()]);
-        assert!(
-            super::evict(&entries[..32], 32).is_empty(),
-            "at the cap, none"
-        );
-
-        let tied = vec![
-            ("b".to_owned(), stamp(0)),
-            ("a".to_owned(), stamp(0)),
-            ("c".to_owned(), stamp(5)),
-        ];
-        assert_eq!(super::evict(&tied, 2), vec!["a".to_owned()]);
-        assert_eq!(super::evict(&tied, 1), vec!["a".to_owned(), "b".to_owned()]);
-    }
-
     // EACH RULE OF THE TRACE LINT, ONE PATH APIECE (CLOUD-2784): dropping any
     // clause turns its path undeclared, or declares the one that is not.
     #[test]
@@ -5380,15 +5330,6 @@ mod tests {
             None,
             "a schedule-only node keys nothing"
         );
-    }
-
-    #[test]
-    fn a_receipts_stamp_is_its_first_field() {
-        assert_eq!(
-            super::receipt_stamp("2026-11-18T10:00:00Z 12ms abc\n"),
-            "2026-11-18T10:00:00Z"
-        );
-        assert_eq!(super::receipt_stamp(""), "");
     }
 
     #[test]
