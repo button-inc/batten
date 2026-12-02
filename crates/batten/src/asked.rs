@@ -220,7 +220,7 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
             let options = asked
                 .get("options")
                 .and_then(serde_json::Value::as_array)
-                .map(|options| {
+                .map_or_default(|options| {
                     options
                         .iter()
                         .filter_map(|option| {
@@ -234,8 +234,7 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
                             })
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             Some(Entry {
                 question: question.to_owned(),
                 options,

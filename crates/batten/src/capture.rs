@@ -1567,8 +1567,7 @@ fn coalesced(index: &[ViewField]) -> Vec<ViewField> {
         let mut segments = field.pointer.split('/').skip(1).peekable();
         let lead = segments
             .next_if(|segment| segment.parse::<usize>().is_ok())
-            .map(|index| format!("/{index}"))
-            .unwrap_or_default();
+            .map_or_default(|index| format!("/{index}"));
         let address: String = segments
             .take_while(|segment| segment.parse::<usize>().is_err())
             .take(2)
@@ -2770,9 +2769,7 @@ pub fn record_escape(repo_root: &Path, handle: &Handle, selected: usize) -> Resu
         repo_root,
         &CallRow {
             order: 0,
-            session: crate::session::declared()
-                .map(|declared| declared.key)
-                .unwrap_or_default(),
+            session: crate::session::declared().map_or_default(|declared| declared.key),
             source: RAW_ESCAPE.to_owned(),
             host: "batten".to_owned(),
             // The SELECTION is what was spent, and it is a count rather than a

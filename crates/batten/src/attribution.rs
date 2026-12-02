@@ -502,8 +502,7 @@ fn stamped_pair(dir: &Path) -> Result<(String, String)> {
     for stamped in [&author, &committer] {
         let (name, email) = stamped
             .rsplit_once(" <")
-            .map(|(name, email)| (name.trim(), email.trim_end_matches('>').trim()))
-            .unwrap_or_default();
+            .map_or_default(|(name, email)| (name.trim(), email.trim_end_matches('>').trim()));
         if name.is_empty() || email.is_empty() {
             return Err(UsageError::raise(
                 "could not resolve the identity git would stamp".to_owned(),
@@ -555,13 +554,12 @@ fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
     let (mut name, mut email) = base
         .as_deref()
         .and_then(|it| it.rsplit_once(" <"))
-        .map(|(name, email)| {
+        .map_or_default(|(name, email)| {
             (
                 Some(name.trim().to_owned()),
                 Some(email.trim_end_matches('>').trim().to_owned()),
             )
-        })
-        .unwrap_or_default();
+        });
     for (field, slot) in [("name", &mut name), ("email", &mut email)] {
         let env_key = format!("GIT_{}_{}", half.to_uppercase(), field.to_uppercase());
         // The hook's own environment is the shell's, and outranks `-c`.

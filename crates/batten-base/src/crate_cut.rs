@@ -722,8 +722,7 @@ fn workspace_sources(root: &std::path::Path) -> std::io::Result<Vec<std::path::P
             let path = entry?.path();
             let name = path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|name| name.to_string_lossy().into_owned());
             if path.is_dir() {
                 if name != "target" && name != "fixtures" && !name.starts_with('.') {
                     pending.push(path);

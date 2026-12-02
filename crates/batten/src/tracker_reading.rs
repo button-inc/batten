@@ -304,7 +304,7 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
         .iter()
         .filter_map(|issue| {
             let id = id_of(issue)?;
-            let status = issue.get("status").map(text_of).unwrap_or_default();
+            let status = issue.get("status").map_or_default(text_of);
             let token = if status == done_status {
                 "done"
             } else {

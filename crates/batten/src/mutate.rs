@@ -402,8 +402,7 @@ impl Suite {
     pub fn declared(path: &str) -> Option<Self> {
         let file = Path::new(path)
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         let path = path.to_owned();
         if file.ends_with(".tftest.hcl") {
             return Some(Suite::Tofu { path });
@@ -858,14 +857,12 @@ fn declared(lines: &[String], marker: &str) -> Option<String> {
 /// applies them (CLOUD-2255): a malformed row is the sweep's to report.
 #[must_use]
 pub fn rows_of(root: &Path, source: &str) -> Vec<Row> {
-    lines_of(root, source)
-        .map(|lines| {
-            rows_in(&lines, source)
-                .into_iter()
-                .filter_map(std::result::Result::ok)
-                .collect()
-        })
-        .unwrap_or_default()
+    lines_of(root, source).map_or_default(|lines| {
+        rows_in(&lines, source)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .collect()
+    })
 }
 
 /// Why [`rows_in`] refuses a three-field row whose case field is not one case.
@@ -952,7 +949,7 @@ pub fn sources_for(root: &Path, name: &str) -> Vec<String> {
                 .ok()
                 .map(|entries| (presets, entries))
         })
-        .map(|(presets, entries)| {
+        .map_or_default(|(presets, entries)| {
             entries
                 .filter_map(std::result::Result::ok)
                 .filter_map(|entry| {
@@ -960,8 +957,7 @@ pub fn sources_for(root: &Path, name: &str) -> Vec<String> {
                     has_extension(&file, "rego").then(|| format!("{presets}/{name}/{file}"))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     // Sorted so the sweep is byte-stable: a directory read has no order, and a
     // report whose row order varies per run cannot be diffed.
     found.sort();
@@ -2974,10 +2970,7 @@ fn orphaned(parent: rustix::process::Pid) -> ! {
             parent.as_raw_nonzero()
         ),
     );
-    let live = LIVE_SUITES
-        .lock()
-        .map(|live| live.clone())
-        .unwrap_or_default();
+    let live = LIVE_SUITES.lock().map_or_default(|live| live.clone());
     // NEXTEST LEADS A GROUP PER TEST, so the TERM it answers by ending them all
     // comes first, as in `wait_bounded`; the KILL follows within the grace.
     let (send, exits) = std::sync::mpsc::channel();
@@ -3796,8 +3789,7 @@ fn tofu_module(path: &str) -> (PathBuf, String) {
     let file = Path::new(path);
     let name = file
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let Some(parent) = file
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -3805,7 +3797,7 @@ fn tofu_module(path: &str) -> (PathBuf, String) {
         return (PathBuf::new(), name);
     };
     if parent.file_name().is_some_and(|dir| dir == "tests") {
-        let module = parent.parent().map(Path::to_path_buf).unwrap_or_default();
+        let module = parent.parent().map_or_default(Path::to_path_buf);
         return (module, format!("tests/{name}"));
     }
     (parent.to_path_buf(), name)
@@ -4421,16 +4413,16 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
         return found;
     }
     let modules: std::collections::BTreeSet<String> =
-        crate::resolve::resolve(root, &crate::resolve::Overrides::default())
-            .map(|config| {
+        crate::resolve::resolve(root, &crate::resolve::Overrides::default()).map_or_default(
+            |config| {
                 config
                     .rules
                     .iter()
                     .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
                     .filter_map(|rule| rule.module.clone())
                     .collect()
-            })
-            .unwrap_or_default();
+            },
+        );
     if let Ok(mut held) = index.lock() {
         held.insert(root.to_path_buf(), modules.clone());
     }
@@ -4883,24 +4875,22 @@ fn recorded_caught(record: &Path) -> std::collections::HashSet<String> {
 /// Every row verdict recorded, the latest per key: `caught`, or `survived`
 /// with the case it wanted. A bare key is a caught one.
 fn recorded_rows(record: &Path) -> std::collections::HashMap<String, Verdict> {
-    crate::fsio::read_to_string(record)
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| {
-                    let mut columns = line.split('\t');
-                    let key = columns.next().filter(|key| !key.is_empty())?;
-                    let verdict = match (columns.next(), columns.next()) {
-                        (None | Some("caught"), _) => Verdict::Caught,
-                        (Some("survived"), Some(want)) => Verdict::Survived {
-                            want: want.to_owned(),
-                        },
-                        _ => return None,
-                    };
-                    Some((key.to_owned(), verdict))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::fsio::read_to_string(record).map_or_default(|text| {
+        text.lines()
+            .filter_map(|line| {
+                let mut columns = line.split('\t');
+                let key = columns.next().filter(|key| !key.is_empty())?;
+                let verdict = match (columns.next(), columns.next()) {
+                    (None | Some("caught"), _) => Verdict::Caught,
+                    (Some("survived"), Some(want)) => Verdict::Survived {
+                        want: want.to_owned(),
+                    },
+                    _ => return None,
+                };
+                Some((key.to_owned(), verdict))
+            })
+            .collect()
+    })
 }
 
 /// The row verdicts a sweep reads: the state directory's record, over the one a
@@ -8253,10 +8243,7 @@ mod tests {
             let Some(row) = gate.rows.iter().find(|row| row.slug == slug) else {
                 panic!("row {slug} is declared");
             };
-            gate.suite_for(row)
-                .map(Suite::path)
-                .unwrap_or_default()
-                .to_owned()
+            gate.suite_for(row).map_or_default(Suite::path).to_owned()
         };
         assert_eq!(suite_of("one"), "tests/it/a.rs");
         assert_eq!(suite_of("two"), "tests/it/b.rs");
@@ -8392,8 +8379,7 @@ mod tests {
         let text = crate::fsio::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         text.split_once('\n')
-            .map(|(_, rest)| rest.to_owned())
-            .unwrap_or_default()
+            .map_or_default(|(_, rest)| rest.to_owned())
     }
 
     /// The three states each reader must tell apart, over the real tools'

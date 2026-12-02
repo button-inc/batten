@@ -389,8 +389,7 @@ fn this_repository_declares_the_names_its_guard_translates() {
     let aliases: Vec<&str> = mcp
         .get("permission_aliases")
         .and_then(toml::Value::as_array)
-        .map(|names| names.iter().filter_map(toml::Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|names| names.iter().filter_map(toml::Value::as_str).collect());
     assert!(
         !aliases.is_empty(),
         "batten.toml declares no [mcp] permission_aliases, so the committed guard translates nothing"

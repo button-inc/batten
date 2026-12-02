@@ -7074,8 +7074,7 @@ fn subject_facts(
         }
         let subject = base_text
             .get(path)
-            .map(|text| declared_subject(text, token))
-            .unwrap_or_default();
+            .map_or_default(|text| declared_subject(text, token));
         if !files.iter().any(|have| have == path) {
             facts.gone.insert(path.clone());
         }
@@ -14973,7 +14972,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// The text of a refusal, or empty for a pass.
     fn refusal(result: anyhow::Result<()>) -> String {
-        result.err().map(|err| err.to_string()).unwrap_or_default()
+        result.err().map_or_default(|err| err.to_string())
     }
 
     /// Only a `native` row grades a native gate.

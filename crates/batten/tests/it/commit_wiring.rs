@@ -213,8 +213,7 @@ fn the_accountable_identity_is_config_too_and_not_compiled_in() {
         .and_then(|table| table.get("identity"))
         .and_then(|identity| identity.get("name"))
         .and_then(toml::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_default();
+        .map_or_default(str::to_owned);
     assert!(!name.is_empty(), "[attribution.identity] names nobody");
     let root = root();
     let hits: Vec<String> = tracked_under_crates(&root)

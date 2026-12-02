@@ -425,8 +425,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         .collect();
     let raw = args
         .as_deref()
-        .map(|args| raw_args(args, |name| std::env::var(name).ok()))
-        .unwrap_or_default();
+        .map_or_default(|args| raw_args(args, |name| std::env::var(name).ok()));
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
     // The hook path's parse cache is on from the first read of the authority,
     // the prologue's included (CLOUD-2315, `config::declare_for_process`).
@@ -1138,8 +1137,7 @@ fn intake_one(
     let key = envelope
         .forge
         .as_ref()
-        .map(|forge| forge.key.clone())
-        .unwrap_or_default();
+        .map_or_default(|forge| forge.key.clone());
     match forge_event::unseen(ring, &key) {
         Ok(true) => {}
         Ok(false) => return Ok(Intake::Seen),
@@ -3681,8 +3679,7 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
     let (handlers, actions) = resolved
         .hook
         .as_ref()
-        .map(|table| (table.handlers.clone(), table.actions.clone()))
-        .unwrap_or_default();
+        .map_or_default(|table| (table.handlers.clone(), table.actions.clone()));
     // THE PIN ADOPTION THE HOOK USED TO MAKE (CLOUD-2595 §2c), here because it
     // may fetch a release's sums over the network, and the hook does in-process
     // work only (CLOUD-2840). A config that already pins is untouched.
@@ -3831,9 +3828,7 @@ impl ProvisionSite {
 
 /// The directories on this process's `PATH`, in order; empty when it is unset.
 fn path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default()
+    std::env::var_os("PATH").map_or_default(|path| std::env::split_paths(&path).collect())
 }
 
 /// The [`ProvisionSite`] for the checkout in the working directory, shared by
@@ -5729,7 +5724,7 @@ fn file_and_report(
         repo,
         &capture::CallRow {
             order: 0,
-            session: session::declared().map(|it| it.key).unwrap_or_default(),
+            session: session::declared().map_or_default(|it| it.key),
             source: "mcp-dispatch".to_owned(),
             host: "batten".to_owned(),
             tool: method.to_owned(),
@@ -6787,8 +6782,7 @@ fn run_landed_check(
         let suffix = finding
             .asserted_by
             .as_ref()
-            .map(|reference| format!("  (asserted by --landed-by: {reference})"))
-            .unwrap_or_default();
+            .map_or_default(|reference| format!("  (asserted by --landed-by: {reference})"));
         // THE REMEDY IS OMITTED RATHER THAN GUESSED when the consumer has not
         // named the column it would send the reader to (CLOUD-1623). The finding
         // — key, column held, reason class — needs no vocabulary and is always
@@ -6797,8 +6791,7 @@ fn run_landed_check(
         let wants = finding
             .reason
             .wants(&columns)
-            .map(|column| format!(" -> {column}"))
-            .unwrap_or_default();
+            .map_or_default(|column| format!(" -> {column}"));
         output::message(
             mode,
             Verbosity::Normal,
@@ -8918,8 +8911,7 @@ fn run_claim_race(
         let carrier = race
             .commit
             .as_deref()
-            .map(|sha| format!(" in commit {}", sha.get(..12).unwrap_or(sha)))
-            .unwrap_or_default();
+            .map_or_default(|sha| format!(" in commit {}", sha.get(..12).unwrap_or(sha)));
         writeln!(
             err,
             "claim race: {} is already claimed by open pull request #{} ({}){carrier}{unconfirmed}",
@@ -9502,8 +9494,7 @@ fn run_board_sweep(
     let gates = config
         .board
         .as_ref()
-        .map(|board| board.sweep.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|board| board.sweep.as_slice());
     if let Some(why) = sweep::malformed(gates) {
         return Err(UsageError::raise(format!("board sweep: {why}")));
     }
@@ -12519,7 +12510,7 @@ fn run_perf_latency(
 /// regression is the ordinary case, and it must not have to say so.
 fn exempt_rows(overrides: &Overrides) -> Result<Vec<crate::config_model::PerfExempt>> {
     let config = resolve::resolve(Path::new("."), overrides)?;
-    Ok(config.perf.map(|perf| perf.exempt).unwrap_or_default())
+    Ok(config.perf.map_or_default(|perf| perf.exempt))
 }
 
 /// Today, as `YYYY-MM-DD`, resolved HERE rather than inside the predicate.
@@ -13729,8 +13720,7 @@ fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
 fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
     lap_engine(root)
         .and_then(|(engine, _)| engine)
-        .map(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
-        .unwrap_or_default()
+        .map_or_default(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
 }
 
 fn run_land_lap(
@@ -16645,8 +16635,7 @@ fn run_land_verify_gate(
     // because the two could disagree.
     let mut published: Vec<(String, String)> = bet
         .published()
-        .map(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())])
-        .unwrap_or_default();
+        .map_or_default(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())]);
     published.extend(lap_markers());
     // BUILT ONCE PER LAP, NEVER PER STEP (CLOUD-2783): the record says which.
     if let Some((engine, used)) = lap_engine(root) {
@@ -16813,7 +16802,7 @@ fn lap_ceiling(
     };
     Some(land::Ceiling {
         scenario,
-        git_dir: git_dir.map(Path::to_path_buf).unwrap_or_default(),
+        git_dir: git_dir.map_or_default(Path::to_path_buf),
         pid: git_dir.filter(|_| readable).map(|_| pid),
         limits,
     })
@@ -16886,8 +16875,7 @@ fn verify_environment(root: &Path) -> Vec<crate::config_model::OutputPattern> {
     let site = config::authority_site(&anchor, None);
     config::load_site(&site)
         .ok()
-        .map(|(loaded, _)| loaded.verify_environment_patterns)
-        .unwrap_or_default()
+        .map_or_default(|(loaded, _)| loaded.verify_environment_patterns)
 }
 
 /// One tick between reads of the cancelled run, in seconds. `pr_watch::pause`
@@ -17136,9 +17124,8 @@ fn fast_forward_lane(
     branch: &str,
     out: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
-    let prefixes = lease_config(root, overrides)
-        .map(|lease| lease.fast_forward_branches)
-        .unwrap_or_default();
+    let prefixes =
+        lease_config(root, overrides).map_or_default(|lease| lease.fast_forward_branches);
     if !lease::lands_by_fast_forward(branch, &prefixes) {
         return Ok(None);
     }
@@ -17211,9 +17198,7 @@ fn lease_staleness(
     repo: &str,
     head: &str,
 ) -> lease::Carries {
-    let paths = lease_config(root, overrides)
-        .map(|lease| lease.landing_paths)
-        .unwrap_or_default();
+    let paths = lease_config(root, overrides).map_or_default(|lease| lease.landing_paths);
     lease_trunk(root).map_or_else(no_lease_trunk, |trunk| {
         lease::carries(repo, &trunk, head, &paths)
     })
@@ -17272,9 +17257,7 @@ fn run_lease_carries(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let paths = lease_config(root, overrides)
-        .map(|lease| lease.landing_paths)
-        .unwrap_or_default();
+    let paths = lease_config(root, overrides).map_or_default(|lease| lease.landing_paths);
     let repo = repo_or_placeholder(root);
     let trunk = lease_trunk(root);
     let reading = trunk.as_deref().map_or_else(no_lease_trunk, |trunk| {
@@ -17390,8 +17373,7 @@ fn run_land_ready(
             // in an environment for no reader.
             .and_then(|argv| exec::piped_argv(root, argv, "", exec::Diagnostics::Drop, &[]))
             .filter(|(code, _)| *code == 0)
-            .map(|(_, body)| body)
-            .unwrap_or_default();
+            .map_or_default(|(_, body)| body);
 
         // THE SAME PUBLICATION `run_land_verify` MAKES, and for the same reason
         // one step later (CLOUD-1770). `Bet::published` is `None` with no bet
@@ -19726,9 +19708,7 @@ fn run_registered_runner(
         gates: run.sources,
     };
     let code = sweep.code();
-    let shard = shard
-        .map(|(k, n)| format!(" (shard {k}/{n})"))
-        .unwrap_or_default();
+    let shard = shard.map_or_default(|(k, n)| format!(" (shard {k}/{n})"));
     if code == ExitCode::Success {
         // A command runner reports no count, so none is printed (CLOUD-2211).
         writeln!(
@@ -20433,8 +20413,7 @@ fn run_declared_sweep(
         let base = narrowed
             .change
             .as_ref()
-            .map(|(base, _)| base.as_str())
-            .unwrap_or_default();
+            .map_or_default(|(base, _)| base.as_str());
         writeln!(
             out,
             "mutate sweep: no enforced gate's source or suite changed since {base}"
@@ -20720,8 +20699,7 @@ fn semver_commits(root: &Path, baseline: &str) -> Vec<semver::Commit> {
         .into_iter()
         .map(|found| semver::Commit {
             body: crate::git::commit_record(root, &found.commit)
-                .map(|record| record.body)
-                .unwrap_or_default(),
+                .map_or_default(|record| record.body),
             sha: found.commit.chars().take(8).collect(),
             subject: found.subject,
         })
@@ -21374,18 +21352,12 @@ fn run_commit_check(
                     commit_receipt_material,
                 )?);
             }
-            let passed = ledger
-                .as_ref()
-                .map(|kept| kept.held.clone())
-                .unwrap_or_default();
+            let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
             commit::read_range(Path::new("."), base, head, &passed)?
         }
         (None, Some(message)) => vec![commit::read_message(Path::new(message))?],
     };
-    let passed = ledger
-        .as_ref()
-        .map(|kept| kept.held.clone())
-        .unwrap_or_default();
+    let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
 
     let policy = commit_policy(overrides)?;
     let mut findings = policy.judge(&subjects)?;
@@ -21540,10 +21512,7 @@ fn run_attribution_check(
                     attribution_receipt_material,
                 )?);
             }
-            let passed = ledger
-                .as_ref()
-                .map(|kept| kept.held.clone())
-                .unwrap_or_default();
+            let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
             attribution::read_range(Path::new("."), base, head, &passed)?
         }
         (None, Some(message)) => {
@@ -21586,17 +21555,15 @@ fn run_attribution_check(
                 // claim from any host's row and must not read as one.
                 None => decision::Caller::undeclared(),
             },
-            expects: harness
-                .map(|harness| {
-                    attribution::expectations(harness)
-                        .into_iter()
-                        .map(|(capability, declares)| Expectation {
-                            capability,
-                            declares,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            expects: harness.map_or_default(|harness| {
+                attribution::expectations(harness)
+                    .into_iter()
+                    .map(|(capability, declares)| Expectation {
+                        capability,
+                        declares,
+                    })
+                    .collect()
+            }),
             findings: &findings,
         };
         writeln!(out, "{}", serde_json::to_string_pretty(&document)?)?;
@@ -27371,11 +27338,7 @@ fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
     if found.is_empty() {
         return facts::Look::Is((0, 0));
     }
-    let roots = envelope
-        .cwd
-        .as_deref()
-        .map(asked::ledger_roots)
-        .unwrap_or_default();
+    let roots = envelope.cwd.as_deref().map_or_default(asked::ledger_roots);
     let ledger = asked::ledger_entries(&roots);
     facts::Look::Is((found.len(), asked::unfound(&found, &ledger).len()))
 }
@@ -29030,18 +28993,16 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
     let record = recorder::record_path(&git_dir, BOARD_RECORD, &branch, claim.as_deref());
     let mut seen = std::collections::BTreeSet::new();
-    let filed: Vec<String> = crate::fsio::read_to_string(record)
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| {
-                    let mut columns = line.split(' ');
-                    (columns.next()? == "issue").then(|| columns.next())?
-                })
-                .filter(|id| seen.insert((*id).to_owned()))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let filed: Vec<String> = crate::fsio::read_to_string(record).map_or_default(|text| {
+        text.lines()
+            .filter_map(|line| {
+                let mut columns = line.split(' ');
+                (columns.next()? == "issue").then(|| columns.next())?
+            })
+            .filter(|id| seen.insert((*id).to_owned()))
+            .map(str::to_owned)
+            .collect()
+    });
     // A CLOSED ROW NEEDS NO RE-EVALUATION: a row the tracker last said was
     // canceled, a duplicate or completed is off the checklist. The store's
     // newest read answers it, so the Stop path never calls the tracker; a row
@@ -29060,8 +29021,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
                     .flatten()
                     .and_then(|trunk| git::log_messages(root, &trunk.tracking).ok().flatten()),
             )
-            .map(|(grammar, log)| race::closes(&log, &grammar).into_iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|(grammar, log)| race::closes(&log, &grammar).into_iter().collect());
     let filed = filed
         .into_iter()
         .filter(|id| !row_closed(root, id) && !closed_here.contains(id))
@@ -35073,8 +35033,7 @@ fn run_doctor_forge(overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCo
     let probes = config
         .forge
         .as_ref()
-        .map(|forge| forge.probe.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|forge| forge.probe.as_slice());
     let slug = repo_slug(Path::new("."));
     preflight::run(probes, slug.as_deref(), &|path| rest::get(path, None), out)
 }
@@ -35297,8 +35256,7 @@ fn run_ci_slow_needed(
     let inert = resolved
         .ci
         .as_ref()
-        .map(|ci| ci.slow_inert.clone())
-        .unwrap_or_default();
+        .map_or_default(|ci| ci.slow_inert.clone());
 
     let root = git::repo_root(Path::new("."))?;
     let Some(delta) = git::base_delta(Path::new(&root), base, &[String::from("**")], false)? else {

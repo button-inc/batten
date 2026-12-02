@@ -164,14 +164,13 @@ fn depends_of(name: &str) -> Vec<String> {
     task(name)
         .get("depends")
         .and_then(toml::Value::as_array)
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .iter()
                 .filter_map(toml::Value::as_str)
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -414,15 +413,12 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
         .expect("hk.pkl declares a `check` hook with steps")
         .iter()
         .map(|(name, step)| {
-            let profiles = step["profiles"]
-                .as_array()
-                .map(|all| {
-                    all.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let profiles = step["profiles"].as_array().map_or_default(|all| {
+                all.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            });
             let check = step["check"].as_str().unwrap_or_default().to_owned();
             (name.clone(), (profiles, check))
         })
@@ -721,8 +717,7 @@ fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
     let keys: Vec<&str> = verify_gated
         .get("env")
         .and_then(toml::Value::as_table)
-        .map(|env| env.keys().map(String::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|env| env.keys().map(String::as_str).collect());
     assert_eq!(
         keys,
         ["BATTEN_BIN"],

@@ -611,14 +611,13 @@ impl<'a> Row<'a> {
         let blocked_by = relations
             .and_then(|relations| relations.get("blockedBy"))
             .and_then(Value::as_array)
-            .map(|edges| {
+            .map_or_default(|edges| {
                 edges
                     .iter()
                     .filter_map(|edge| edge.get("id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Some(Self {
             id,
             status,

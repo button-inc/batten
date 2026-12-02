@@ -1081,14 +1081,12 @@ fn out_dir(repo: &Path) -> Result<PathBuf> {
 /// what lets [`arms_suspect`] tell a clean head from an inherited one.
 fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Result<bool> {
     let args = build_args(profile, dir);
-    let env: Vec<(String, String)> = target_dir
-        .map(|dir| {
-            vec![(
-                String::from("CARGO_TARGET_DIR"),
-                dir.to_string_lossy().into_owned(),
-            )]
-        })
-        .unwrap_or_default();
+    let env: Vec<(String, String)> = target_dir.map_or_default(|dir| {
+        vec![(
+            String::from("CARGO_TARGET_DIR"),
+            dir.to_string_lossy().into_owned(),
+        )]
+    });
     // THE SHARED DIR HOLDS ONE `batten` UNIT FOR BOTH ARMS (CLOUD-2060). The two
     // trees are the same package at the same relative paths, so cargo gives
     // their units one identity, and its mtime fingerprint then reads the arm
@@ -4267,10 +4265,7 @@ mod tests {
     #[test]
     fn the_sweep_refuses_only_a_missing_build() -> Result<()> {
         let repo = crate::scratch::scratch("perf-acquire");
-        let refused = acquire(&repo)
-            .err()
-            .map(|err| err.to_string())
-            .unwrap_or_default();
+        let refused = acquire(&repo).err().map_or_default(|err| err.to_string());
         assert!(refused.contains("is missing"), "{refused}");
         // Inside the scratch repository by construction: a path the runner's
         // `BENCH_BIN` named could be a real build this case must never write.

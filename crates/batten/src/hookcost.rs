@@ -676,8 +676,7 @@ mod tests {
                 call: call.to_owned(),
                 tokens: 7,
                 findings: key
-                    .map(|key| vec![(key.to_owned(), crate::refusal::Arm::Full)])
-                    .unwrap_or_default(),
+                    .map_or_default(|key| vec![(key.to_owned(), crate::refusal::Arm::Full)]),
                 routes: Vec::new(),
             },
         }

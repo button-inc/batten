@@ -690,8 +690,7 @@ pub fn plan(request: &Backfill, root: &Path) -> Result<Vec<String>> {
         let listed = crate::git::tag_facts(root, std::slice::from_ref(&request.pattern))?;
         tags = listed
             .get(&request.pattern)
-            .map(|facts| facts.iter().map(|fact| fact.tag.clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|facts| facts.iter().map(|fact| fact.tag.clone()).collect());
         tags = releases_in_order(tags, &request.pattern);
     }
     if tags.is_empty() {

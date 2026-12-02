@@ -1072,9 +1072,7 @@ pub fn disarm(home: &Path, declared: &[Disarm], dry_run: bool) -> Result<Disarme
 /// [`committed_events`] exists to make unwritable one surface over.
 #[must_use]
 pub fn disarmed(home: &Path, declared: &[Disarm]) -> Vec<DisarmedRow> {
-    disarm(home, declared, true)
-        .map(|out| out.rows)
-        .unwrap_or_default()
+    disarm(home, declared, true).map_or_default(|out| out.rows)
 }
 
 /// Link this clone's two commit hooks to `body`, a hook body the repository

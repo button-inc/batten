@@ -555,16 +555,17 @@ pub struct Nonverdict {
 
 /// One failed job's classification: `verdict` or `nonverdict`, and the step.
 fn classify(job: &Value, verdict_steps: &[String]) -> (&'static str, String) {
-    let mut failed: Vec<&Value> = job
-        .get("steps")
-        .and_then(Value::as_array)
-        .map(|steps| {
-            steps
-                .iter()
-                .filter(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut failed: Vec<&Value> =
+        job.get("steps")
+            .and_then(Value::as_array)
+            .map_or_default(|steps| {
+                steps
+                    .iter()
+                    .filter(|step| {
+                        step.get("conclusion").and_then(Value::as_str) == Some("failure")
+                    })
+                    .collect()
+            });
     failed.sort_by_key(|step| step.get("number").and_then(Value::as_i64).unwrap_or(0));
     let name = |step: &&Value| step.get("name").and_then(Value::as_str).map(str::to_owned);
     // THE PREDICATE IS CLOSED: a job rendered a verdict iff one of its failed

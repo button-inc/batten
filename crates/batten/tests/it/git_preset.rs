@@ -213,8 +213,7 @@ fn an_everyday_git_call_is_granted() {
         // non-destructive shell line too, and would hide the git grant's loss.
         let reason = decision("auto", call)
             .filter(|(word, _)| word == "allow")
-            .map(|(_, reason)| reason)
-            .unwrap_or_default();
+            .map_or_default(|(_, reason)| reason);
         assert!(
             reason.contains("program grant now"),
             "must be pre-approved by the git preset: {call}: {reason}"

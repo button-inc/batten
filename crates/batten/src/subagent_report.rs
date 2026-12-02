@@ -666,13 +666,12 @@ pub fn pr_closed_keys(pr_closes: &str) -> BTreeSet<String> {
                 .and_then(|value| value.split_once(':'))
                 .map(|(_, keys)| keys.to_owned())
         })
-        .map(|keys| {
+        .map_or_default(|keys| {
             keys.split(',')
                 .filter(|key| !key.is_empty())
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// The request token: the first 16 hex digits of the blake3 digest of the claim

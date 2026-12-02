@@ -174,8 +174,7 @@ impl Stop {
         let ending: Vec<_> = self
             .helpers
             .lock()
-            .map(|mut helpers| helpers.drain().collect())
-            .unwrap_or_default();
+            .map_or_default(|mut helpers| helpers.drain().collect());
         drop(ending);
     }
 

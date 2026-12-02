@@ -1699,10 +1699,7 @@ pub fn vendored(id: &str) -> Doc {
         }
         index
     });
-    BY_ID
-        .get(id)
-        .map(|entry| entry.to_doc())
-        .unwrap_or_default()
+    BY_ID.get(id).map_or_default(|entry| entry.to_doc())
 }
 
 /// The sections after the gloss as the full arm prints them, each a sentence.

@@ -219,7 +219,7 @@ fn segments(path: &ast::Path) -> Vec<String> {
 
 /// A `use` tree's [`Shape`], or `None` for one that names nothing.
 fn shape(tree: &ast::UseTree) -> Option<Shape> {
-    let segments = tree.path().map(|path| segments(&path)).unwrap_or_default();
+    let segments = tree.path().map_or_default(|path| segments(&path));
     let end = if let Some(list) = tree.use_tree_list() {
         End::Group(list.use_trees().collect())
     } else if tree.star_token().is_some() {
