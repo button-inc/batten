@@ -643,8 +643,13 @@ fs4 = "1.1"
 # leader, and `kill_process_group` is the teardown. Already in the tree
 # transitively under `fs4` above, so the direct declaration vendors nothing new —
 # it only stops the version being decided by a transitive edge. `process` is the
-# one feature this needs; the default `std`/`use-libc-auxv` come with it.
-rustix = { version = "1.1", features = ["event", "fs", "param", "process"] }
+# one feature this needs; the default is `std` alone (1.1.6).
+#
+# `use-libc-auxv` reads the aux vector through libc's `getauxval` instead of
+# `/proc/self/auxv` (CLOUD-2975). Under valgrind the file's `AT_SYSINFO_EHDR`
+# names the real kernel's vDSO, which the guest never mapped, so
+# `clock_ticks_per_second` faulted and the `wired` arm could not be counted.
+rustix = { version = "1.1", features = ["event", "fs", "param", "process", "use-libc-auxv"] }
 # The disk watcher's filesystem mark (CLOUD-2782), Linux only. rustix marks
 # `fanotify_init` and `fanotify_mark` `not_implemented!`, and `unsafe_code` is
 # forbidden, so the safe wrapper is nix's; 0.31.3 was already in the lock

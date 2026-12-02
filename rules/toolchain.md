@@ -832,19 +832,20 @@ composes those two and is the one name `verify` calls. Do not confuse this with
 `hook-latency-drift`, which measures the hk gate's own pre-commit tier (CLOUD-509)
 rather than the binary's startup.
 
-**Wall clock, paired — instruction counts are not available.** CLOUD-172
-specified callgrind with wall clock as a fallback. `mise registry valgrind`
-reports "tool not found in registry", so it cannot be pinned, and
-`no-source-built-tool` forbids compiling one; the fallback is the only branch.
-What rescues wall clock is not a better clock but a better experiment — machine
-noise is common-mode across a pair measured seconds apart, so it divides out.
-Hence a ratio, never an absolute, and `perf-record` stamps `metric=wall-clock`
-into every series entry so a later instruction-count series can never be diffed
-against this one and read as a step change. The threshold is derived, not chosen:
-a null comparison (identical binary as both arms, n=30) spread 0.966–1.102, and
-`perf-compare`'s 1.30 clears that measured maximum. Re-measure with `mise run
-perf-pair --null`; a bats case fails if the constant is tightened below the
-recorded floor.
+**Instruction counts decide, wall clock is reported (CLOUD-2975).** Pairing did
+not divide a shared container's noise out of wall time: one path's p50 ratio
+moved from 1.107x to 1.426x between two runs of the same code. So `perf-pair`
+counts each arm with cachegrind — the host's `valgrind` on PATH, installed from
+the distribution as CI installs `strace` — and `perf-compare` decides
+`head.ir / base.ir`. Without valgrind the pair exits 3; there is no wall-time
+fallback. Every compared path's wall p50 ratio is printed and decides nothing; a
+base arm with no count prints `<path> base uncountable` and refuses nothing.
+`perf-record` still stamps `metric=wall-clock` on the trunk series, which stays
+wall time. The threshold stays 1.30; the noise floor is derived, not chosen: the
+largest identical-binary instruction ratio observed was 1.000890, so
+`NOISE_FLOOR` is 1.001. Re-measure with `mise run perf-pair -- --null`;
+`the_threshold_clears_the_measured_noise_floor` fails if the floor falls below
+the recorded null pairs.
 
 **In `verify` AND as a CI job, and the second is not redundant.** `verify` is
 where it catches a regression earliest: `ready-guard` refuses `gh pr ready`

@@ -12471,6 +12471,11 @@ fn report_comparison(
     for line in &comparison.accepted {
         writeln!(err, "::warning:: {line}")?;
     }
+    // Wall time and uncountable bases: printed on every run, deciding nothing
+    // (CLOUD-2975).
+    for line in &comparison.reported {
+        writeln!(err, "{line}")?;
+    }
     if comparison.regressed.is_empty() {
         output::line(out, &comparison)?;
         return Ok(ExitCode::Success);
