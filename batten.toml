@@ -7527,6 +7527,18 @@ delta_sources = ["**"]
 module = "policy/filed-here.rego"
 severity = "deny"
 
+# CLOUD-3003: the unrefined-row refusal under its own rule, so the pre-edit
+# guard prices it alone and the proximity refusals stay with the lap.
+[[rule]]
+id = "issue file unclear"
+no_fix_reason = "class 3 (a board, forge or history action): the subject is state outside this tree, which no file edit changes; the refusal's remedy names the action"
+kind = "policy"
+scope = "tree"
+base = "origin/main"
+delta_sources = ["**"]
+module = "policy/filed-unrefined.rego"
+severity = "deny"
+
 # CLOUD-1423's ratchet: a verb this branch ADDS that nothing reaches.
 #
 # `delta_sources` is the verb table and its former path, and that is the whole

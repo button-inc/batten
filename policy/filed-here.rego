@@ -58,7 +58,6 @@
 # is none here to leak, and only a path this repository tracks can reach the
 # overlap column at all.
 #MUTANT-SUITE crates/batten/tests/it/filed_here.rs
-#MUTANT unrefined-row-unread|s@^\tlatest\[id\].verdict == "unready"$@\tfalse@|an_unready_create_stops_the_lap
 #MUTANT closing-row-still-priced|s@^\tnot id in closes$@\ttrue@|a_row_the_pr_closes_is_exempt
 #MUTANT blocked-recorder-still-priced|s@^\tnot closes_unreadable$@\ttrue@|a_blocked_closes_recorder_withholds_the_proximity_refusal
 #MUTANT left-open-arm-unpartitioned|s@^\tcites_only(id)$@\ttrue@|a_row_recorded_after_the_base_whose_sec1_names_the_diff_still_refuses
@@ -78,8 +77,6 @@
 package batten.filed_here
 
 import rego.v1
-
-rules contains "issue file unclear"
 
 rules contains "issue file same"
 
@@ -210,17 +207,9 @@ body_read if {
 	count(measured_closes) > 0
 }
 
-# `filed-unrefined`: a row this branch created was never groomed to Ready.
-#
-# `ready` passes and so does `-`; only the tracker's own `unready` refuses.
-violation contains {
-	"rule": "issue file unclear",
-	"verdict": "issue file unclear",
-	"subjects": [{"artifact": id}],
-} if {
-	some id
-	latest[id].verdict == "unready"
-}
+# `filed-unrefined` (a row this branch created was never groomed to Ready) is
+# judged by `policy/filed-unrefined.rego` under its own `[[rule]]`, so the
+# pre-edit guard can price it alone (CLOUD-3003).
 
 # The overlap column is `<count>,<path>...`, and only a count with at least one
 # path after it is a reading to judge. `-` is could-not-look and `0` is a
@@ -382,11 +371,6 @@ with_diff(record, closes_record, changed_paths, base) := {"tree": {
 	"records": {"board-writes": record, "pr-closes": closes_record},
 	"base-delta": {"added": changed_paths, "edited": [], "deleted": [], "code-changed": [], "base-date": base},
 }}
-
-test_an_unready_row_is_refused if {
-	some v in violation with input as board(["issue CLOUD-1 2026-01-01T00:00:00Z unready - - -"])
-	v.verdict == "issue file unclear"
-}
 
 # The class's first route: a row closed after it was filed carries the tracker's
 # own closed status as its latest verdict, which is not `unready`.
@@ -682,12 +666,12 @@ test_an_unresolvable_base_date_still_judges_the_row if {
 }
 
 # BOTH REFUSALS AT ONCE, because neither subsumes the other.
-test_a_row_can_earn_both_refusals if {
+test_an_unrefined_row_over_the_diff_earns_only_the_proximity_refusal_here if {
 	verdicts := {v.verdict | some v in violation} with input as with_diff(
 		["issue CLOUD-1 2026-02-01T00:00:00Z unready 1,src/a.rs - 1,src/a.rs"],
 		["closes 0"],
 		["src/a.rs"],
 		"2026-01-01T00:00:00Z",
 	)
-	verdicts == {"issue file unclear", "issue file same"}
+	verdicts == {"issue file same"}
 }
