@@ -1070,7 +1070,23 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
 /// and runs the work, so a missing store costs time, never a verdict.
 #[must_use]
 pub fn open_units(root: &Path) -> Option<batten_facts::unit_store::Units> {
-    batten_facts::unit_store::open(&units_path(root).ok()?).ok()
+    try_open_units(root).ok().flatten()
+}
+
+/// The unit store of the repository at `root`, keeping why it would not open
+/// (CLOUD-2997): `Ok(None)` where `root` is no repository, so there is no
+/// store to skip, and `Err` where the store exists to open and will not.
+///
+/// # Errors
+///
+/// The store's own open error, for the caller to name in its pointer line.
+pub fn try_open_units(
+    root: &Path,
+) -> Result<Option<batten_facts::unit_store::Units>, batten_facts::unit_store::OpenError> {
+    let Ok(path) = units_path(root) else {
+        return Ok(None);
+    };
+    batten_facts::unit_store::open(&path).map(Some)
 }
 
 /// Drop every record written at a commit the trunk has landed (CLOUD-2979):

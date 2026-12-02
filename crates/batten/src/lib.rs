@@ -7594,13 +7594,20 @@ fn carry_quietly(root: &Path, publish: bool, err: &mut dyn Write) {
     // trunk landed go, before the carry and before its detached-HEAD refusal,
     // so a repository that never lands still prunes. Best-effort: it never
     // changes a verdict.
-    if let Some(units) = record::open_units(root)
-        && record::prune_landed(root, &units)
-    {
-        let _ = writeln!(
-            err,
-            "receipt prune: a record's ancestry could not be read; it is kept"
-        );
+    // A store that will not open skips the prune and says so once (CLOUD-2997).
+    match record::try_open_units(root) {
+        Ok(Some(units)) => {
+            if record::prune_landed(root, &units) {
+                let _ = writeln!(
+                    err,
+                    "receipt prune: a record's ancestry could not be read; it is kept"
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = writeln!(err, "prune skipped: {error}");
+        }
     }
     let verb = if publish { "publish" } else { "pull" };
     let line = match carry(publish, &Overrides::default()) {
