@@ -710,7 +710,8 @@ mod tests {
     #[test]
     #[ignore = "child writer for two_processes_write_the_store_at_once"]
     fn child_writes_alongside() {
-        let Some(path) = child_path() else { return };
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
         let units = open(&path).expect("a unit-store fixture step");
         let mut out = std::io::stdout();
         writeln!(out, "opened").expect("a unit-store fixture step");
@@ -766,7 +767,8 @@ mod tests {
     #[test]
     #[ignore = "child holder for an_exclusively_held_file_is_refused_at_once"]
     fn child_holds_exclusively() {
-        let Some(path) = child_path() else { return };
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
         let _held =
             open_in(&path, ConcurrencyMode::ExclusiveWriter).expect("a unit-store fixture step");
         let mut out = std::io::stdout();
@@ -803,7 +805,8 @@ mod tests {
     #[test]
     #[ignore = "child writer for a_facts_entry_written_by_one_process_is_a_hit_in_another"]
     fn child_writes_a_facts_entry() {
-        let Some(path) = child_path() else { return };
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
         let units = open(&path).expect("a unit-store fixture step");
         units
             .put(FACTS, b"policy", b"compiled", "-")

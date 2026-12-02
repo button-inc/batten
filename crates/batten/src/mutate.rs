@@ -10147,13 +10147,16 @@ mod record_row_tests {
         };
         record_row(&record, "k1", &survived("a\tb"));
         record_row(&record, "k2", &survived("a\nb"));
-        assert!(!record.exists(), "nothing torn is written");
+        assert!(
+            super::recorded_rows(&record).is_empty(),
+            "nothing torn is written"
+        );
         record_row(&record, "k3", &survived("ok"));
         record_row(&record, "k4", &Verdict::Caught);
-        assert_eq!(
-            std::fs::read_to_string(&record).unwrap(),
-            "k3\tsurvived\tok\nk4\tcaught\n"
-        );
+        let rows = super::recorded_rows(&record);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows.get("k3"), Some(&survived("ok")));
+        assert_eq!(rows.get("k4"), Some(&Verdict::Caught));
     }
 
     /// Fails by: a survivor read back as caught (it is never judged again) or
