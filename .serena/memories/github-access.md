@@ -32,6 +32,20 @@ directory, through the proxy, lock unchanged. An UNLOCKED resolve
 remedy is a lock entry, never a token. The fence-and-PAT design this memory
 used to describe is retired (CLOUD-2688).
 
+**That holds only for an entry that demands no attestation (CLOUD-2980).** A
+lock entry carrying `provenance = "github-attestations"` is verified at install
+time through `api.github.com` for the tool's own repository, which the proxy
+refuses 403. A fresh `mise exec` on the hook path then fails before the hook's
+first step, for every session on the branch. A plain `mise lock` writes that
+line wherever upstream publishes attestations: gh, uv and zizmor all gained it on
+2 Dec. It went unseen because the older versions were already installed in each
+container, not because they verified. The provisioning rows set
+`MISE_AQUA_GITHUB_ATTESTATIONS=false` and `MISE_GITHUB_GITHUB_ATTESTATIONS=false`,
+but the hook path does not. So **a lock edit made here drops that line**, and
+the proof is a `mise uninstall` of the tool followed by a flagless `mise exec`.
+scorecard's `provenance.slsa` tables are different: measured, its SLSA step
+verified without the refused API.
+
 ## Fixed preference order (fall through only on an observed failure)
 
 1. **`gh` through mise — default for everything.** `mise exec -- gh <…>`. PR
