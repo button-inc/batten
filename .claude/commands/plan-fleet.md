@@ -215,13 +215,13 @@ Each prompt is standalone — the child starts from nothing — and carries:
    shared clone has no local config, so it takes the container's global
    config: the vendor identity, with signing on. `identity_deny` and the
    signing-posture check refuse every commit made with it, and five commits on
-   one bundle had to be rewritten (CLOUD-2888). Copy `user.name`, `user.email`
-   and `commit.gpgsign` one key per call, then confirm with
-   `git -C /<scratchpad>/cp var GIT_AUTHOR_IDENT`:
+   one bundle had to be rewritten (CLOUD-2888). Run the two repair verbs in
+   the clone; `commit name refused` refuses a commit there until they have
+   (CLOUD-2976):
 
    ```sh
-   git -C /home/user/batten config --local --get <key>
-   git -C /<scratchpad>/cp config --local <key> <value>
+   cd /<scratchpad>/cp && batten attribution identity
+   cd /<scratchpad>/cp && batten attribution signing
    ```
 
    The hold places a call by the repository it targets. A path it cannot

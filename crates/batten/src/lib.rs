@@ -21675,6 +21675,43 @@ fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<serde_json:
     Some(held)
 }
 
+/// What each commit-creating `git` program of this call would stamp and sign
+/// with where it acts (CLOUD-2976), presented as `input.call["commit-stamp"]`:
+/// one [`attribution::commit_stamp`] per [`hook::commit_sites`] entry. `None`
+/// where the call's directories could not be placed, so the module refuses as
+/// could-not-look; an empty list where no row reads it, the call commits
+/// nothing, or the checkout declares no `[attribution]`.
+fn commit_stamp_for(
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> Option<Vec<serde_json::Value>> {
+    if envelope.event != crate::config_model::Event::PreTool || !policy.reads_pinned(envelope) {
+        return Some(Vec::new());
+    }
+    let start = envelope
+        .cwd
+        .clone()
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let sites = hook::commit_sites(envelope, &start)?;
+    if sites.is_empty() {
+        return Some(Vec::new());
+    }
+    let Some(attribution) = resolve::resolve(hook_authority_root(), &Overrides::default())
+        .ok()
+        .and_then(|config| config.attribution.clone())
+    else {
+        return Some(Vec::new());
+    };
+    Some(
+        sites
+            .iter()
+            .filter_map(|site| attribution::commit_stamp(site, &attribution).ok())
+            .collect(),
+    )
+}
+
 /// The live lap a call is held for, or `None` (CLOUD-2783).
 ///
 /// A CALL MADE FROM INSIDE THE LAP'S OWN GATE IS THE LAP. The gate runs under
@@ -21887,6 +21924,7 @@ struct CallFacts {
     install_pending: Option<serde_json::Value>,
     state_repo: Option<serde_json::Value>,
     lap_held: Option<Vec<serde_json::Value>>,
+    commit_stamp: Option<Vec<serde_json::Value>>,
     unread_history: facts::Look<Vec<String>>,
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
@@ -21917,6 +21955,7 @@ fn call_facts(
         install_pending: install_pending_for(policy, envelope, harness),
         state_repo: state_repo_for(policy, envelope),
         lap_held,
+        commit_stamp: commit_stamp_for(policy, envelope),
         unread_history: unread_history(envelope),
         dispatch: dispatch_facts(envelope),
         owner_quote: owner_quote_facts(envelope),
@@ -22530,6 +22569,7 @@ fn dispatch_envelope(
         install_pending: &call.install_pending,
         state_repo: &call.state_repo,
         lap_held: &call.lap_held,
+        commit_stamp: &call.commit_stamp,
         discards: &call.discards,
         unread_history: &call.unread_history,
         commit_subject: &call.commit_subject,

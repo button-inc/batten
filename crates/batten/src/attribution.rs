@@ -513,6 +513,125 @@ fn stamped_pair(dir: &Path) -> Result<(String, String)> {
     Ok((author, committer))
 }
 
+/// What a commit-creating call would stamp and sign with where it acts
+/// (CLOUD-2976), as the `commit-stamp` fact: the directory, which half
+/// `identity_deny` matches (`none`, `author`, `committer` or `both`; never the
+/// identity's text), whether a half resolves to nothing, and whether signing
+/// is on with a signer the posture refuses. The call's own overrides apply.
+///
+/// # Errors
+///
+/// Returns an error when the deny list does not compile.
+pub fn commit_stamp(
+    site: &crate::hook::CommitSite,
+    attribution: &Attribution,
+) -> Result<serde_json::Value> {
+    let deny = Matchers::compile("identity_deny", &attribution.identity_deny)?;
+    let author = stamped_half(site, "author");
+    let committer = stamped_half(site, "committer");
+    let denied = |half: &Option<String>| half.as_deref().is_some_and(|it| deny.matches(it));
+    let denied_half = match (denied(&author), denied(&committer)) {
+        (true, true) => "both",
+        (true, false) => "author",
+        (false, true) => "committer",
+        (false, false) => "none",
+    };
+    Ok(serde_json::json!({
+        "dir": site.dir.display().to_string(),
+        "placed": true,
+        "denied_half": denied_half,
+        "unresolved": author.is_none() || committer.is_none(),
+        "signer_refused": signer_refused(site),
+    }))
+}
+
+/// One half git would stamp for `site`, as `Name <email>`, applying the
+/// call's overrides field by field in git's order: config, then `-c`
+/// (`<half>.<field>` over `user.<field>`), then the env prefix, then
+/// `--author` for the author. `None` where a field resolves to nothing.
+fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
+    let var = format!("GIT_{}_IDENT", half.to_uppercase());
+    let base = git::stamped_identity(&site.dir, &var).ok();
+    let (mut name, mut email) = base
+        .as_deref()
+        .and_then(|it| it.rsplit_once(" <"))
+        .map(|(name, email)| {
+            (
+                Some(name.trim().to_owned()),
+                Some(email.trim_end_matches('>').trim().to_owned()),
+            )
+        })
+        .unwrap_or_default();
+    for (field, slot) in [("name", &mut name), ("email", &mut email)] {
+        let env_key = format!("GIT_{}_{}", half.to_uppercase(), field.to_uppercase());
+        // The hook's own environment is the shell's, and outranks `-c`.
+        if std::env::var_os(&env_key).is_none() {
+            let configured = |key: String| {
+                site.config
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                    .map(|(_, v)| v.clone())
+            };
+            if let Some(value) = configured(format!("{half}.{field}"))
+                .or_else(|| configured(format!("user.{field}")))
+            {
+                *slot = Some(value);
+            }
+        }
+        if let Some((_, value)) = site.env.iter().rev().find(|(k, _)| *k == env_key) {
+            *slot = Some(value.clone());
+        }
+    }
+    if half == "author"
+        && let Some((n, e)) = site.author.as_deref().and_then(|it| it.rsplit_once('<'))
+    {
+        name = Some(n.trim().to_owned());
+        email = Some(e.trim_end_matches('>').trim().to_owned());
+    }
+    match (name, email) {
+        (Some(name), Some(email)) if !name.is_empty() && !email.is_empty() => {
+            Some(format!("{name} <{email}>"))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `site` signs, with the call's overrides, and its signer is one
+/// [`batten_core::signer_posture::posture`] refuses.
+fn signer_refused(site: &crate::hook::CommitSite) -> bool {
+    let value = |key: &str| {
+        site.config
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.clone())
+            .or_else(|| git::config_value(&site.dir, key).ok().flatten())
+    };
+    let on = site.sign.unwrap_or_else(|| {
+        value("commit.gpgsign").is_some_and(|it| {
+            matches!(
+                it.trim().to_ascii_lowercase().as_str(),
+                "true" | "yes" | "on" | "1"
+            )
+        })
+    });
+    if !on {
+        return false;
+    }
+    let key = site
+        .signing_key
+        .clone()
+        .filter(|key| !key.is_empty())
+        .or_else(|| value("user.signingkey"))
+        .unwrap_or_default();
+    let program = value("gpg.ssh.program").unwrap_or_default();
+    matches!(
+        batten_core::signer_posture::posture(&key, &program),
+        batten_core::signer_posture::Posture::Broken(_)
+    )
+}
+
 /// Whether either stamped identity is still denied after the write.
 fn still_denied(dir: &Path, deny: &Matchers) -> Result<bool> {
     let (author, committer) = stamped_pair(dir)?;
