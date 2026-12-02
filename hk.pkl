@@ -1234,6 +1234,14 @@ hooks {
       ["commit-attribution"] {
         check = "batten attribution check origin/main..HEAD"
       }
+      // AND WHETHER THE PINNED ENGINE RESOLVES EVERY ROW (CLOUD-2999): a pushed
+      // `batten.toml` carrying a row newer than the pin holds every sibling that
+      // pulls it. The installed engine is the pin, judging the working tree's
+      // config with no base and no admission, so a draft still waiting on an
+      // owner's answer pushes and a row this engine drops does not.
+      ["config-loads"] {
+        check = "batten config lint --unresolved"
+      }
     }
   }
   // Read-only variant driven by `hk check --all` (via `mise run hooks`) in CI.
