@@ -577,6 +577,10 @@ pub fn run(
         config_in,
         command,
     } = cli;
+    batten_core::lease::supply_local_writes(batten_core::lease::LocalWrites {
+        write_objects: batten_core::gitwrite::write_objects,
+        compare_and_swap_ref: batten_core::gitwrite::compare_and_swap_ref,
+    });
     // The flag layer of the §8 precedence chain; every config read in this run
     // resolves through it, so a flag can never apply to one verb and not another.
     let overrides = Overrides {
