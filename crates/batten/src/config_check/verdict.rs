@@ -1249,6 +1249,16 @@ whose refinement came before this session. The subject is the issue and the reas
         routes: &[run("claim check first", "batten claim check")],
         applicability: Applicability::Advice,
     },
+    VendoredVerdict {
+        id: "turn report unread",
+        gloss: "the final message names a session by id that this turn never read",
+        class: "A statement about another session's state is true only when written from a \
+read of that session. The subjects are the ids the final message names with no `list_events` or \
+`get_session` call on them since the operator last spoke. Read each one, then restate; one \
+refusal per id, so a second Stop passes.",
+        routes: &[read("rule read first", "AGENTS.md")],
+        applicability: Applicability::Advice,
+    },
 ];
 
 /// Every class the binary ships, as the registry carries them.
