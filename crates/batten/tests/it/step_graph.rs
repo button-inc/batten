@@ -131,6 +131,46 @@ fn node_in(group: &str, id: &str, code: u8, after: &[&str]) -> String {
     )
 }
 
+/// A GROUPED KEYED ROW IS ANSWERED FROM ITS RECEIPT (CLOUD-2974): a second
+/// graph run is a hit, so the node starts once.
+#[test]
+fn a_grouped_keyed_row_is_answered_from_its_receipt() {
+    let rows = "[[step]]\nid = \"k\"\ngroup = \"g\"\ninputs = [\".gitignore\"]\n\
+                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"untraced\"]]\n\
+                run = [\"bin/node\", \"k\"]\n\n";
+    let graph = Graph::new("keyed", rows);
+    for _ in 0..2 {
+        let out = graph.run(&["g"]);
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    }
+    let starts = graph.events().iter().filter(|e| *e == "start k").count();
+    assert_eq!(starts, 1, "the second run is answered from the receipt");
+}
+
+/// A `${FILES}` ROW WHOSE INPUTS MATCH NOTHING PASSES WITHOUT RUNNING
+/// (CLOUD-2974, held question 5): exit 0, never `SKIPPED`, a pass recorded.
+#[test]
+fn a_files_row_whose_inputs_match_nothing_passes_without_running() {
+    let rows = "[[step]]\nid = \"a\"\ngroup = \"g\"\ninputs = [\"*.zzz\"]\n\
+                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"untraced\"]]\n\
+                run = [\"sh\", \"-c\", \"touch marker\", \"sh\", \"${FILES}\"]\n\n";
+    let graph = Graph::new("nofiles", rows);
+    let out = graph.run(&["g"]);
+    let stderr = common::stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!graph.dir.join("marker").exists(), "the command never ran");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("step graph: ok g a 0 ") && line.ends_with(" no-files")),
+        "{stderr}"
+    );
+    let passes = std::fs::read_dir(graph.dir.join(".git/batten-records/step-passes"))
+        .map(Iterator::count)
+        .unwrap_or_default();
+    assert_eq!(passes, 1, "{stderr}");
+}
+
 /// A [`SLOW`] node of group `group`, depending on nothing.
 fn slow_in(group: &str, id: &str) -> String {
     format!(
@@ -678,7 +718,7 @@ fn a_lap_after_a_killed_one_hits_what_the_killed_one_recorded() {
 const STAGE: &str = "[[step]]\nid = \"hold\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
     run = [\"bin/hold\"]\n\n\
     [[step]]\nid = \"lap\"\ngroup = \"outer\"\n\
-    run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step run hold -- bin/hold; :\"]\n\n";
+    run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step run hold; :\"]\n\n";
 
 /// Fails by: a stage's `step run`, started outside any inner graph, running
 /// its body on to the end once the lap that started it gets `SIGKILL` — the
@@ -720,7 +760,7 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
     // a pid is always below it.
     let owner: u32 = 1 << 22;
     let out = common::batten()
-        .args(["step", "run", "hold", "--", "bin/hold"])
+        .args(["step", "run", "hold"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)
         .env("TICK", "/dev/null")

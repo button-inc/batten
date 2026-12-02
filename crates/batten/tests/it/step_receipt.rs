@@ -145,6 +145,30 @@ tools = [["toolv"], ["batten", "step", "dated"]]
 id = "recorded"
 inputs = ["input.txt"]
 tools = [["toolv"], ["batten", "step", "untraced"], ["batten", "step", "record", "--", "probe-fam"]]
+
+[[step]]
+id = "own"
+inputs = ["input.txt"]
+tools = [["toolv"], ["batten", "step", "untraced"]]
+run = ["ok"]
+
+[[step]]
+id = "envd"
+inputs = ["input.txt"]
+tools = [["toolv"], ["batten", "step", "untraced"]]
+run = ["sh", "-c", "echo \"$1\" >>bin/env.log", "sh", "pre-${STUB_VAR}-post"]
+
+[[step]]
+id = "files"
+inputs = ["*.txt"]
+tools = [["toolv"], ["batten", "step", "untraced"]]
+run = ["sh", "-c", "echo \"$@\" >>bin/files.log", "sh", "${FILES}"]
+
+[[step]]
+id = "nofiles"
+inputs = ["*.zzz"]
+tools = [["toolv"], ["batten", "step", "untraced"]]
+run = ["sh", "-c", "touch marker", "sh", "${FILES}"]
 "#;
 
 /// Where the keyed family keeps its records.
@@ -2502,5 +2526,108 @@ fn no_test_reads_the_checkout_config_but_through_the_helper() {
         "{} read(s) of the checkout's config outside common::committed_config:\n{}",
         offenders.len(),
         offenders.join("\n")
+    );
+}
+
+/// `step run <step>`, with `-- <after>` only when `after` is non-empty.
+fn run_own(repo: &Repo, step: &str, after: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut args = vec!["step", "run", step];
+    if !after.is_empty() {
+        args.push("--");
+        args.extend_from_slice(after);
+    }
+    repo.batten(&args, env)
+}
+
+/// A KEYED ROW RUNS ITS OWN COMMAND (CLOUD-2974): nothing after `--` runs the
+/// row's `run`, and a second run is a hit.
+#[test]
+fn a_keyed_row_runs_its_own_command() {
+    let repo = Repo::new("own-run");
+    let out = run_own(&repo, "own", &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1, "the row's `run` ran");
+    let again = run_own(&repo, "own", &[], &[]);
+    assert_eq!(first_word(&again), "hit", "{}", common::stderr(&again));
+    assert_eq!(repo.runs(), 1, "a hit runs nothing");
+}
+
+/// The receipt covers the row's `run`: editing it turns a hit into a miss.
+#[test]
+fn the_receipt_covers_the_rows_run_argv() {
+    let repo = Repo::new("own-argv");
+    assert_eq!(run_own(&repo, "own", &[], &[]).status.code(), Some(0));
+    let table = read(&repo.path("batten.toml")).replace(
+        "id = \"own\"\ninputs = [\"input.txt\"]\ntools = [[\"toolv\"], [\"batten\", \"step\", \"untraced\"]]\nrun = [\"ok\"]",
+        "id = \"own\"\ninputs = [\"input.txt\"]\ntools = [[\"toolv\"], [\"batten\", \"step\", \"untraced\"]]\nrun = [\"ok\", \"edited\"]",
+    );
+    common::write(&repo.dir, "batten.toml", &table);
+    common::git_in(&repo.dir, &["commit", "-qam", "edit run"]);
+    let out = run_own(&repo, "own", &[], &[]);
+    assert_eq!(first_word(&out), "miss", "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2);
+}
+
+/// An unset `${NAME}` in `run` is a usage refusal, never an empty string.
+#[test]
+fn an_unset_variable_in_run_is_refused() {
+    let repo = Repo::new("own-unset");
+    let out = run_own(&repo, "envd", &[], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", common::stderr(&out));
+    assert!(
+        common::stderr(&out).contains("STUB_VAR"),
+        "{}",
+        common::stderr(&out)
+    );
+    assert!(!repo.path("bin/env.log").exists(), "nothing ran");
+}
+
+/// `${NAME}` expands as a substring of an argv element.
+#[test]
+fn a_variable_expands_inside_an_argument() {
+    let repo = Repo::new("own-var");
+    let out = run_own(&repo, "envd", &[], &[("STUB_VAR", "mid")]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(read(&repo.path("bin/env.log")), "pre-mid-post\n");
+}
+
+/// Paths after `--` are accepted only on a row whose `run` spells `${FILES}`.
+#[test]
+fn paths_after_the_separator_are_refused_unless_the_row_takes_files() {
+    let repo = Repo::new("own-paths");
+    let out = run_own(&repo, "own", &["input.txt"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 0, "nothing ran");
+    let taken = run_own(&repo, "files", &["input.txt"], &[]);
+    assert_eq!(taken.status.code(), Some(0), "{}", common::stderr(&taken));
+    assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
+}
+
+/// A `${FILES}` row with no paths runs over its tracked inputs.
+#[test]
+fn a_files_row_with_no_paths_runs_over_its_inputs() {
+    let repo = Repo::new("own-files");
+    let out = run_own(&repo, "files", &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
+}
+
+/// A `${FILES}` row whose set is empty starts nothing, records a pass at
+/// `HEAD`'s tree, and takes no receipt (held question 5).
+#[test]
+fn a_files_row_with_no_matching_inputs_exits_zero_and_records_only_a_pass() {
+    let repo = Repo::new("own-nofiles");
+    let out = run_own(&repo, "nofiles", &[], &[]);
+    let stderr = common::stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!repo.path("marker").exists(), "the command never ran");
+    assert!(stderr.contains("no files — nofiles:"), "{stderr}");
+    let passes = std::fs::read_dir(repo.path(".git/batten-records/step-passes"))
+        .map(Iterator::count)
+        .unwrap_or_default();
+    assert_eq!(passes, 1, "a pass at HEAD's tree: {stderr}");
+    assert!(
+        repo.receipts().is_empty(),
+        "no receipt for a run that never happened"
     );
 }
