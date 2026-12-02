@@ -52,8 +52,10 @@ const BIN: &str = "bin";
 /// [`expect_name`], rewritten at every run's start.
 const EXPECT: &str = "expect";
 
-/// Under the run state: every dependency key a run passed over an unmoved
-/// tree, one empty file each, outliving the run and the head.
+/// Under the run state: the directory every dependency key a run passed over
+/// an unmoved tree was once kept in, one empty file each. Now each is a row
+/// of the `test_case` table ([`has_pass`]); the name stays so a run still
+/// knows the directory as its own.
 const PASS: &str = "pass";
 
 /// Under the run state: the dependency keys this run passed, promoted into
@@ -63,8 +65,47 @@ const PENDING: &str = "pending";
 /// Under the run state: the tree the run started on ([`schema::tree_ids_digest`]).
 const RUN: &str = "run";
 
-/// How long a dependency pass nothing reads stays: every hit renews it.
-const PASS_LIFETIME: std::time::Duration = std::time::Duration::from_hours(30 * 24);
+/// The unit store the run state `state` keeps its dependency passes in
+/// (CLOUD-2979). A read never makes one.
+fn pass_store(
+    state: &Path,
+    create: bool,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    let store = state.join(batten_facts::unit_store::REACH_FILE);
+    if !create && !store.is_file() {
+        return None;
+    }
+    batten_facts::unit_store::open_shared(&store).ok()
+}
+
+/// Whether a run under `state` passed dependency key `key`: one row of the
+/// `test_case` table, kept until the commit it names lands, never by age.
+fn has_pass(state: &Path, key: &str) -> bool {
+    pass_store(state, false).is_some_and(|units| {
+        matches!(
+            units.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
+            Ok(Some(_))
+        )
+    })
+}
+
+/// Keep dependency key `key` as passed under `state`.
+///
+/// # Errors
+///
+/// The store will not open or take the row.
+fn put_pass(state: &Path, key: &str) -> Result<()> {
+    let units = pass_store(state, true)
+        .ok_or_else(|| anyhow::anyhow!("pass: the unit store will not open"))?;
+    units
+        .put(
+            batten_facts::unit_store::TEST_CASE,
+            key.as_bytes(),
+            b"",
+            "-",
+        )
+        .map_err(|error| anyhow::anyhow!("pass: {error}"))
+}
 
 /// As the run-wrapper: run the case unless its pass is journaled under its key,
 /// and journal the pass. `None` when this process is not the wrapper.
@@ -501,7 +542,6 @@ fn select(
     let _ = std::fs::remove_file(state.join(RUN_ENV));
     std::fs::create_dir_all(&expect)?;
     std::fs::create_dir_all(state.join(PENDING))?;
-    collect_passes(&state.join(PASS), PASS_LIFETIME)?;
     crate::durable::replace(state.join(RUN), now)?;
     if !builds_as_swept(command) {
         return Ok(Census {
@@ -1114,43 +1154,6 @@ pub fn env_digest(
     hasher.finalize().to_hex().to_string()
 }
 
-/// Remove every pass under `pass` unread for longer than `lifetime`.
-///
-/// # Errors
-///
-/// The directory cannot be read.
-fn collect_passes(pass: &Path, lifetime: std::time::Duration) -> Result<()> {
-    collect_passes_at(pass, lifetime, std::time::SystemTime::now())
-}
-
-/// [`collect_passes`] as of `now`: a pass is stale only once its age EXCEEDS
-/// `lifetime`.
-///
-/// # Errors
-///
-/// The directory cannot be read.
-fn collect_passes_at(
-    pass: &Path,
-    lifetime: std::time::Duration,
-    now: std::time::SystemTime,
-) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(pass) else {
-        return Ok(());
-    };
-    for entry in entries {
-        let path = entry?.path();
-        let stale = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|at| now.duration_since(at).ok())
-            .is_some_and(|age| age > lifetime);
-        if stale {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-    Ok(())
-}
-
 /// Remove what an earlier layout left directly under `state`: a binary
 /// journal named by its input state, which [`prune_others`] no longer sees.
 ///
@@ -1207,13 +1210,11 @@ pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
     let Ok(entries) = std::fs::read_dir(&pending) else {
         return Ok(0);
     };
-    let pass = state.join(PASS);
-    std::fs::create_dir_all(&pass)?;
     let mut promoted = 0;
     for entry in entries {
         let path = entry?.path();
-        if stood && let Some(name) = path.file_name() {
-            std::fs::rename(&path, pass.join(name))?;
+        if stood && let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+            put_pass(state, name)?;
             promoted += 1;
         }
     }
@@ -1621,15 +1622,8 @@ fn case(args: &[String]) -> Result<u8> {
     }
     let dependency = state.and_then(|state| dependency_key(state, program, test));
     if let (Some(state), Some(key)) = (state, dependency.as_deref()) {
-        let pass = state.join(PASS).join(key);
-        if pass.is_file() {
+        if has_pass(state, key) {
             tally(HIT);
-            // RENEWED ON EVERY HIT, so a pass still in use outlives the
-            // collection of passes nothing reads.
-            let _ = std::fs::File::options()
-                .write(true)
-                .open(&pass)
-                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
             return Ok(0);
         }
     }
@@ -1715,8 +1709,6 @@ fn key_ran_passes(
     tree: &str,
     held: &std::collections::BTreeMap<(String, String), String>,
 ) -> Result<usize> {
-    let pass = state.join(PASS);
-    std::fs::create_dir_all(&pass)?;
     let mut keyed = 0;
     for ((name, binary), expected) in held {
         let Ok(ran) = crate::fsio::read_to_string(state.join(RAN).join(expect_name(name, binary)))
@@ -1734,7 +1726,7 @@ fn key_ran_passes(
         if !args.is_empty() {
             test.extend(args.split('\x1f').map(str::to_owned));
         }
-        crate::durable::replace(pass.join(case_key(Key::Dep(expected), &test)), "")?;
+        put_pass(state, &case_key(Key::Dep(expected), &test))?;
         keyed += 1;
     }
     Ok(keyed)
@@ -1881,10 +1873,7 @@ mod tests {
         assert_eq!(key_ran_passes(&state, "tree-1", &sealed).unwrap(), 3);
         let failing = vec![String::new(), "--exact".to_owned(), "f".to_owned()];
         assert!(
-            !state
-                .join(PASS)
-                .join(case_key(Key::Dep("dep-f"), &failing))
-                .exists(),
+            !has_pass(&state, &case_key(Key::Dep("dep-f"), &failing)),
             "the failing case has no record"
         );
     }
@@ -2256,10 +2245,7 @@ mod tests {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
             let promoted = promote_pending(&state, stood).unwrap();
-            assert_eq!(
-                (promoted == 1, state.join(PASS).join("k").is_file()),
-                (kept, kept)
-            );
+            assert_eq!((promoted == 1, has_pass(&state, "k")), (kept, kept));
             assert!(!state.join(PENDING).exists(), "pending outlives its run");
         }
     }
@@ -2282,7 +2268,7 @@ mod tests {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
             select(&state, &state, &ids(now), &[]).unwrap();
-            assert_eq!(state.join(PASS).join("k").is_file(), kept, "tree {now}");
+            assert_eq!(has_pass(&state, "k"), kept, "tree {now}");
             assert!(
                 !state.join(PENDING).join("k").exists(),
                 "a killed run's pass is pending again"
@@ -2338,87 +2324,26 @@ mod tests {
         let keyed = |name: &str, test: &[&str]| {
             let test: Vec<String> = test.iter().map(|word| (*word).to_owned()).collect();
             let dep = format!("dep-{name}");
-            state
-                .join(PASS)
-                .join(case_key(Key::Dep(&dep), &test))
-                .is_file()
+            has_pass(&state, &case_key(Key::Dep(&dep), &test))
         };
         assert!(keyed("a", &["", "--exact", "a"]));
         assert!(keyed("b", &[""]));
         assert!(!keyed("c", &["", "--exact", "c"]), "another tree");
-        assert_eq!(std::fs::read_dir(state.join(PASS)).unwrap().count(), 2);
+        let held = pass_store(&state, false)
+            .and_then(|units| units.scan(batten_facts::unit_store::TEST_CASE).ok())
+            .unwrap_or_default();
+        assert_eq!(held.len(), 2);
     }
 
-    /// Fails by: a pass older than its lifetime kept (the store grows a head
-    /// at a time), or a fresh one collected.
+    /// RETENTION IS ONE RULE, NEVER AN AGE (CLOUD-2979): a pass is a row,
+    /// held however long nothing reads it, and the `pass/` directory is gone.
     #[test]
-    fn a_pass_nothing_reads_is_collected() {
-        let pass = crate::scratch::scratch("test-run-collect");
-        std::fs::write(pass.join("old"), "").unwrap();
-        std::fs::write(pass.join("new"), "").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options()
-            .write(true)
-            .open(pass.join("old"))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        collect_passes(&pass, std::time::Duration::from_secs(60)).unwrap();
-        assert!(!pass.join("old").exists());
-        assert!(pass.join("new").is_file());
-    }
-
-    /// Fails by: a pass exactly its lifetime old collected (the bound is
-    /// "older than"), or one a second past it kept.
-    #[test]
-    fn a_pass_is_collected_only_past_its_lifetime() {
-        let pass = crate::scratch::scratch("test-run-collect-edge");
-        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
-        for name in ["edge", "past"] {
-            std::fs::write(pass.join(name), "").unwrap();
-        }
-        let stamp = |name: &str, when: std::time::SystemTime| {
-            std::fs::File::options()
-                .write(true)
-                .open(pass.join(name))
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
-        };
-        stamp("edge", at);
-        stamp("past", at - std::time::Duration::from_secs(1));
-        collect_passes_at(
-            &pass,
-            std::time::Duration::from_secs(60),
-            at + std::time::Duration::from_secs(60),
-        )
-        .unwrap();
-        assert!(pass.join("edge").is_file(), "exactly the lifetime is kept");
-        assert!(
-            !pass.join("past").exists(),
-            "past the lifetime is collected"
-        );
-    }
-
-    /// Fails by: the shipped lifetime shorter than a month (`30 * 24` hours
-    /// read as `30 / 24`), so a pass a few days unread is collected and its
-    /// case runs again (CLOUD-2789).
-    #[test]
-    fn a_pass_lasts_a_month_unread() {
-        let pass = crate::scratch::scratch("test-run-collect-month");
-        let at = std::time::SystemTime::now();
-        std::fs::write(pass.join("pass"), "").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(pass.join("pass"))
-            .unwrap()
-            .set_modified(at)
-            .unwrap();
-        let day = std::time::Duration::from_hours(24);
-        collect_passes_at(&pass, PASS_LIFETIME, at + day * 29).unwrap();
-        assert!(pass.join("pass").is_file(), "29 days unread is kept");
-        collect_passes_at(&pass, PASS_LIFETIME, at + day * 31).unwrap();
-        assert!(!pass.join("pass").exists(), "31 days unread is collected");
+    fn a_pass_is_a_row_and_no_age_collects_it() {
+        let state = crate::scratch::scratch("test-run-pass-row");
+        assert!(!has_pass(&state, "k"));
+        put_pass(&state, "k").unwrap();
+        assert!(has_pass(&state, "k"));
+        assert!(!state.join(PASS).exists(), "no file per pass");
     }
 
     /// Fails by: an unknown tree read as one that stood, or two different
