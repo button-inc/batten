@@ -21164,7 +21164,7 @@ group = "ci"
 run = ["sh", "-c", "f=$(shfmt -l --apply-ignore \"$@\"); [ -z \"$f\" ] || { echo \"$f\"; exit 1; }", "sh", "${FILES}"]
 inputs = ["*.sh"]
 exclude = ["completions/"]
-tools = [["shfmt", "--version"]]
+tools = [["shfmt", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "shellcheck"
@@ -21172,7 +21172,7 @@ group = "ci"
 run = ["shellcheck", "--severity=style", "--external-sources", "${FILES}"]
 inputs = ["*.sh"]
 exclude = ["completions/"]
-tools = [["shellcheck", "--version"]]
+tools = [["shellcheck", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "taplo"
@@ -21180,14 +21180,14 @@ group = "ci"
 run = ["taplo", "lint", "${FILES}"]
 inputs = ["*.toml"]
 exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
-tools = [["taplo", "--version"]]
+tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "taplo-schema"
 group = "ci"
 run = ["taplo", "lint", "${FILES}"]
 inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
-tools = [["taplo", "--version"]]
+tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "taplo-format"
@@ -21195,28 +21195,28 @@ group = "ci"
 run = ["taplo", "format", "--check", "--diff", "${FILES}"]
 inputs = ["*.toml"]
 exclude = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
-tools = [["taplo", "--version"]]
+tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "taplo-format-schema"
 group = "ci"
 run = ["taplo", "format", "--check", "--diff", "${FILES}"]
 inputs = ["batten.toml", "batten.example.toml", "crates/batten/src/starter.toml", "batten.local.toml"]
-tools = [["taplo", "--version"]]
+tools = [["taplo", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "pkl-format"
 group = "ci"
 run = ["pkl", "format", "--diff-name-only", "${FILES}"]
 inputs = ["*.pkl", "PklProject"]
-tools = [["pkl", "--version"]]
+tools = [["pkl", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "prettier"
 group = "ci"
 run = ["prettier", "--check", "${FILES}"]
 inputs = ["*.md", "action.yml"]
-tools = [["prettier", "--version"]]
+tools = [["prettier", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "actionlint"
@@ -21225,7 +21225,7 @@ run = ["actionlint", "${FILES}"]
 # `.github` whole and `-`: actionlint probes `.github/actionlint.yaml`, a
 # `.github/.github/workflows`, and a literal `-` (the trace, CLOUD-2974).
 inputs = [".github", "-"]
-tools = [["actionlint", "--version"]]
+tools = [["actionlint", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "cargo-fmt"
