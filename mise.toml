@@ -23,7 +23,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 "aqua:EmbarkStudios/cargo-deny" = "0.20"                      # dependency license/advisory policy (deny.toml)
 "aqua:anchore/syft" = "1.51.1"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
 "aqua:release-plz/release-plz" = "0.3"                        # conventional-commit-driven semver + changelog
-"aqua:jqlang/jq" = "1.7"                                      # JSON for shell tasks — the board gates parse `get_issue` payloads with it
+"aqua:jqlang/jq" = "1.8.2"                                    # JSON for shell tasks — the board gates parse `get_issue` payloads with it
 # The measurement instrument for `mise run perf` (CLOUD-207). Batten runs as a
 # PreToolUse hook, so its startup cost is paid on every mediated tool call, and
 # that number is only defensible if the thing producing it is fixed: a change in
@@ -147,7 +147,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 "aqua:mvdan/sh" = "3.15.0"            # shfmt
 "aqua:rhysd/actionlint" = "1.7.12"    # workflow mistakes (zizmor covers workflow security)
 "aqua:tamasfe/taplo" = "0.10.0"       # TOML lint + format — mise.toml is edited constantly
-pkl = "0.32.1"                        # evaluates hk.pkl as a check, not only when hk runs it
+pkl = "0.33.1"                        # evaluates hk.pkl as a check, not only when hk runs it
 # `deno fmt` is the formatter for every hand-authored format except TOML:
 # Markdown, JSON/JSONC, and the YAML no other tool owns. One statically-linked
 # binary that VENDORS the engines rather than fetching them — dprint's markdown
