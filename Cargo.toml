@@ -101,6 +101,10 @@ anyhow = "1"
 # `sha2` share, and a third crate resolving its own `digest` is exactly the
 # split that row exists to refuse.
 blake3 = { version = "1", default-features = false, features = ["std"] }
+# The one embedded transactional store every unit-of-work result lives in
+# (CLOUD-2979). Pure Rust, so every cross target builds it without a C
+# toolchain; opened in `MultiWriter` mode, which needs 4.5 or later.
+redb = "5.0.0"
 # nextest's JUnit report, read as XML (#1276): the mutant judge classified a run
 # by a word in its text output, and every caught mutant whose output carried a
 # compiler snippet naming `TIMEOUT_MULTIPLIER` was filed a timeout. Read-only,
