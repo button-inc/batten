@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn a_forward_step_in_a_documents_on_stop_is_refused() {
         let doc = "[[stage]]\nstep = \"ready\"\neffectful = true\non_stop = [\"push\"]\n\n[[stage]]\nstep = \"fast-forward\"\neffectful = true\n";
-        let loaded: Pipeline = toml::from_str(doc).expect("loads");
+        let loaded: Pipeline = toml::from_str(doc).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(loaded.validate(), vec![Invalid::StepOutOfPlace(Step::Push)]);
     }
 
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn a_composition_not_ending_in_fast_forward_is_refused() {
         let doc = "[[stage]]\nstep = \"fast-forward\"\neffectful = true\n\n[[stage]]\nstep = \"push\"\neffectful = true\nprecheck = \"bet-live\"\n";
-        let loaded: Pipeline = toml::from_str(doc).expect("loads");
+        let loaded: Pipeline = toml::from_str(doc).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             loaded.validate(),
             vec![Invalid::CommitPointNotLast(Step::Push)]

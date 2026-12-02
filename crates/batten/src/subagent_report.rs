@@ -321,6 +321,12 @@ pub struct FiledRowReport<'a> {
     asked: &'a AskedRecord,
 }
 
+impl std::fmt::Debug for FiledRowReport<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FiledRowReport").finish_non_exhaustive()
+    }
+}
+
 impl<'a> FiledRowReport<'a> {
     /// Validate against `asked`.
     #[must_use]
@@ -624,10 +630,9 @@ pub fn board_rows(board: &str, keys: &[String], changed: &BTreeSet<String>) -> V
             let columns: Vec<&str> = board
                 .lines()
                 .map(|line| line.split(' ').collect::<Vec<&str>>())
-                .filter(|columns| {
+                .rfind(|columns| {
                     columns.first() == Some(&"issue") && columns.get(1) == Some(&key.as_str())
-                })
-                .next_back()?;
+                })?;
             let updated = (*columns.get(2)?).to_owned();
             let obligation = columns
                 .get(7)
@@ -656,10 +661,9 @@ pub fn pr_closed_keys(pr_closes: &str) -> BTreeSet<String> {
     pr_closes
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<&str>>())
-        .filter(|columns| {
+        .rfind(|columns| {
             columns.first() == Some(&"closes") && columns.get(1).is_some_and(|value| *value != "-")
         })
-        .next_back()
         .and_then(|columns| {
             columns
                 .get(1)

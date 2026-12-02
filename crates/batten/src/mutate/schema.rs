@@ -6506,6 +6506,14 @@ pub struct InFlight<'a> {
     pub handed: &'a (dyn Fn(&std::path::Path, usize) + Sync),
 }
 
+impl std::fmt::Debug for InFlight<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InFlight")
+            .field("floor", &self.floor)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Whether a watcher seals at `finished` records, its last seal made at
 /// `last_seal` (0 before any): at the floor, and then each time the count
 /// doubles from where the last seal actually landed, an overshoot kept.
@@ -6541,6 +6549,11 @@ fn polled(
         if stopped() {
             over = true;
         } else {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a poll bounded by a terminal state, `stopped()`: the suite's end ends \
+                          the iterator, and `pause` only spaces the reads of `done_count`"
+            )]
             std::thread::sleep(pause);
         }
         Some(read())
@@ -6902,8 +6915,14 @@ pub struct Index<'r> {
     pub values: &'r dyn Fn(&BTreeSet<String>) -> std::collections::BTreeMap<String, String>,
     /// The names a case reads, given the function digests it ran and the
     /// paths it read (`None` untraced).
-    pub names: &'r dyn Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String>,
+    pub names: &'r NamesOf<'r>,
 }
+
+/// [`Index::names`]'s shape: a case, the function digests it ran and the
+/// paths it read (`None` untraced), to the names it reads. Borrowing for
+/// `'r`, as the closures an index is built from capture the run's locals.
+pub type NamesOf<'r> =
+    dyn Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String> + 'r;
 
 impl std::fmt::Debug for Index<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -6926,7 +6945,7 @@ fn unopened(
     ) else {
         return BTreeSet::new();
     };
-    let mut named: std::collections::BTreeMap<(Case, &str), BTreeSet<&str>> =
+    let mut by_digest: std::collections::BTreeMap<(Case, &str), BTreeSet<&str>> =
         std::collections::BTreeMap::new();
     for line in names.lines() {
         let mut parts = line.split('\t');
@@ -6937,7 +6956,7 @@ fn unopened(
             parts.next(),
             parts.next(),
         ) {
-            named
+            by_digest
                 .entry(((case.to_owned(), binary.to_owned()), digest))
                 .or_default()
                 .insert(name);
@@ -6950,7 +6969,7 @@ fn unopened(
     let held: Vec<(&Case, &BTreeSet<&str>)> = candidates
         .iter()
         .filter_map(|(_, case, record, _)| {
-            named
+            by_digest
                 .get(&(case.clone(), record.digest.as_str()))
                 .map(|names| (case, names))
         })
@@ -6995,14 +7014,17 @@ fn write_index(
             if name.contains(['\t', '\n']) {
                 continue;
             }
-            names.push_str(&format!("{name}\t{}\t{}\t{digest}\n", case.0, case.1));
+            let _ = writeln!(names, "{name}\t{}\t{}\t{digest}", case.0, case.1);
             every.insert(name);
         }
     }
-    let table: String = (index.values)(&every)
-        .into_iter()
-        .map(|(name, value)| format!("{name}\t{value}\n"))
-        .collect();
+    let table =
+        (index.values)(&every)
+            .into_iter()
+            .fold(String::new(), |mut table, (name, value)| {
+                let _ = writeln!(table, "{name}\t{value}");
+                table
+            });
     crate::durable::replace(base.join(NAMES), names)?;
     crate::durable::replace(base.join(TABLE), table)?;
     Ok(())

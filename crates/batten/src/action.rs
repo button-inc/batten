@@ -49,10 +49,6 @@
 
 use std::io::Write;
 use std::path::Path;
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: an action IS a program the operator declared in `[[hook.action]]`, so there is no in-process form of it to prefer (CLOUD-320)"
-)]
 use std::process::{Command, Stdio};
 
 #[cfg(test)]
