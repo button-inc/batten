@@ -12138,7 +12138,6 @@ gates = [
   "sweep-exit-table",
   "tracker-hygiene",
   "task-duplicate-close-check",
-  "task-cross-check",
   "release-hygiene",
   "hook-profile",
   "finding-sink",
@@ -20019,6 +20018,8 @@ tools = [
   ["git", "log", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", "origin/main..HEAD"],
 ]
 
+#MUTANT-SUITE crates/batten/tests/it/cross_check.rs
+#MUTANT short-format-dropped|s@, "--message-format=short"\]$@]@|the_cross_check_asks_the_compiler_for_one_line_per_diagnostic
 [[step]]
 id = "cross-check"
 group = "cross"

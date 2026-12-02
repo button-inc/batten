@@ -15,9 +15,9 @@
 //! # Read as commands, whichever way the task is spelled
 //!
 //! The retired suite read a shell body with `awk`. CLOUD-843 moves task bodies to
-//! argv lists one package at a time, so this reads the task's COMMANDS through
-//! [`common::task_commands`]: every `cargo check` the task runs is held to the
-//! same flags, whether it arrives as a line of a body or an entry of a list.
+//! argv lists one package at a time; CLOUD-2974 moves the task to the
+//! `cross-check` step row, so this reads the row's `run` through `step_run`:
+//! every `cargo check` it runs is held to the same flags.
 
 // CLOUD-1268's fifth arm: `mise.toml` does not die, so every arm names it.
 //
@@ -36,14 +36,35 @@ use crate::common;
 ///
 /// Asserted non-empty by every caller, so a task that stopped type-checking
 /// altogether reads as a failure rather than as nothing to hold to a flag.
+/// A step row's `run`, joined into one command line; empty when the row is absent.
+fn step_run(id: &str) -> Vec<String> {
+    let table = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
+    let parsed: toml::Value = toml::from_str(&table).expect("batten.toml parses as TOML");
+    parsed
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .filter_map(|row| row.get("run").and_then(toml::Value::as_array))
+        .map(|run| {
+            run.iter()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
 fn checks() -> Vec<String> {
-    let checks: Vec<String> = common::task_commands("cross-check")
+    // THE `cross-check` STEP ROW (CLOUD-2974): the task it replaced is gone.
+    let checks: Vec<String> = step_run("cross-check")
         .into_iter()
         .filter(|command| command.contains("cargo check"))
         .collect();
     assert!(
         !checks.is_empty(),
-        "[tasks.cross-check] runs no `cargo check` at all"
+        "the `cross-check` step row runs no `cargo check` at all"
     );
     checks
 }
@@ -159,8 +180,11 @@ fn it_stays_a_check_never_a_build() {
     // build` or `cargo test` here would need a target linker, and the Darwin
     // triples' real link is `darwin-link`'s job by design.
     let build = regex::Regex::new(r"cargo (build|test|run)").expect("a valid expression");
-    let commands = common::task_commands("cross-check");
-    assert!(!commands.is_empty(), "[tasks.cross-check] runs nothing");
+    let commands = step_run("cross-check");
+    assert!(
+        !commands.is_empty(),
+        "the `cross-check` step row runs nothing"
+    );
     // The engine's own launcher is not the gate: a body spells batten through
     // `{{vars.batten}}`, rendered as `cargo run … --` when `BATTEN_BIN` is
     // unset, and what this pins is the command the step then runs.
