@@ -1446,8 +1446,19 @@ fn summary_count(text: &str) -> Option<u64> {
 
 /// An arm's count stands only for a run that exited 0 with a parsed summary:
 /// a crash, a signal (`code() == None`) or any non-zero exit has no count.
-fn counted(status: std::process::ExitStatus, ir: Option<u64>) -> Option<u64> {
-    if status.success() { ir } else { None }
+fn counted(code: Option<i32>, ir: Option<u64>) -> Option<u64> {
+    if code == Some(0) { ir } else { None }
+}
+
+/// One arm as `count` counts it: the path, the arm's label, its stdin, its own
+/// invocation, and the posttool capture store emptied before each run.
+#[derive(Clone, Copy)]
+struct CountedArm<'a> {
+    id: &'a str,
+    label: &'a str,
+    input: Option<&'a Path>,
+    invocation: &'a Invocation,
+    store: Option<&'a Path>,
 }
 
 /// Count one arm's instructions: one unmeasured warm-up, then one cachegrind
@@ -1457,20 +1468,19 @@ fn counted(status: std::process::ExitStatus, ir: Option<u64>) -> Option<u64> {
 /// # Errors
 ///
 /// The counter cannot be run, or the counted program is not the arm's binary.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is one fact `bench` already holds per arm; a struct would only rename them"
-)]
 fn count(
     dir: &Path,
     out: &Path,
-    id: &str,
-    label: &str,
-    input: Option<&Path>,
-    invocation: &Invocation,
+    arm: &CountedArm<'_>,
     state: &[(String, String)],
-    store: Option<&Path>,
 ) -> Result<Option<u64>> {
+    let CountedArm {
+        id,
+        label,
+        input,
+        invocation,
+        store,
+    } = *arm;
     let file = out.join(format!("{id}.{label}.cg"));
     let warm = out.join(format!("{id}.{label}.warm.cg"));
     let env = cachegrind_env(state, invocation);
@@ -1512,7 +1522,7 @@ fn count(
             cmd.trim()
         );
     }
-    Ok(counted(status, summary_count(&text)))
+    Ok(counted(status.code(), summary_count(&text)))
 }
 
 /// Whether a cachegrind `cmd:` line names the arm's own binary first.
@@ -2518,16 +2528,15 @@ fn bench(
             if count {
                 // THE NUMBER THE PAIR IS DECIDED ON (CLOUD-2975), taken after
                 // the wall run so the two never share the machine.
-                measured.ir = self::count(
-                    dir,
-                    out,
+                let invocation = Invocation::from_rendered(cmd);
+                let arm = CountedArm {
                     id,
                     label,
                     input,
-                    &Invocation::from_rendered(cmd),
-                    &shared,
-                    arm_stores.get(index).map(PathBuf::as_path),
-                )?;
+                    invocation: &invocation,
+                    store: arm_stores.get(index).map(PathBuf::as_path),
+                };
+                measured.ir = self::count(dir, out, &arm, &shared)?;
             }
             Ok(measured)
         })
@@ -2927,11 +2936,7 @@ pub fn compare(input: &str) -> Result<Comparison> {
                 .push(format!("perf-compare: {} base uncountable", head.path));
             continue;
         };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an instruction count is far below 2^52, so the ratio is exact to the three places it is rounded to"
-        )]
-        let ratio = round3(head_ir as f64 / base_ir as f64);
+        let ratio = ir_ratio(head_ir, base_ir);
         if ratio > threshold {
             decided.regressed.push(format!(
                 "  {}: base ir={base_ir} -> head ir={head_ir} ({ratio}x); wall p50 {}ms -> {}ms",
@@ -3107,6 +3112,15 @@ pub struct Sweep {
     ratios: Vec<(String, f64)>,
     nulls: Vec<f64>,
     per_document: Option<(f64, usize)>,
+}
+
+/// `head / base` rounded half up to three places, in integers so no count is
+/// cast to a float; a ratio past `u32::MAX` thousandths saturates, which is a
+/// regression at any threshold.
+fn ir_ratio(head: u64, base: u64) -> f64 {
+    let base = u128::from(base.max(1));
+    let thousandths = (u128::from(head) * 1000 + base / 2) / base;
+    f64::from(u32::try_from(thousandths).unwrap_or(u32::MAX)) / 1000.0
 }
 
 fn round3(value: f64) -> f64 {
@@ -5592,13 +5606,12 @@ mod tests {
 
     /// Fails by: `counted` keeping a count for a run that did not exit 0, or
     /// `compare` passing a head that has none.
-    #[cfg(unix)]
     #[test]
     fn a_head_that_crashes_has_no_count_and_the_gate_exits_3() {
-        use std::os::unix::process::ExitStatusExt as _;
-        let ok = std::process::ExitStatus::from_raw(0);
-        let signalled = std::process::ExitStatus::from_raw(11);
-        let exit3 = std::process::ExitStatus::from_raw(3 << 8);
+        // A signal has no exit code: `ExitStatus::code` answers `None`.
+        let ok = Some(0);
+        let signalled = None;
+        let exit3 = Some(3);
         assert_eq!(counted(ok, Some(7)), Some(7));
         assert_eq!(counted(ok, None), None);
         assert_eq!(counted(signalled, Some(7)), None);
