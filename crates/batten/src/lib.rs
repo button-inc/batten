@@ -239,6 +239,7 @@ pub mod store;
 /// The per-suite cost corpus, derived from the report the runner already wrote.
 pub use batten_base::suites;
 pub use batten_core::stream_input;
+pub mod subagent_report;
 pub mod surface;
 pub mod surface_table;
 pub mod sweep;
@@ -743,6 +744,7 @@ pub fn run(
         // reason: the lock is the git dir's, and no config key could layer over
         // "is a second one of these already running here".
         Some(Command::Singleton { command }) => run_singleton(command, out, err),
+        Some(Command::Review { command }) => run_review(command, out, err),
         // The ledger is a committed file the consumer declares; the §8 config
         // chain supplies its path and taxonomy and nothing else layers.
         Some(Command::Defects { command }) => match command {
@@ -7638,6 +7640,36 @@ fn run_task(command: TaskCommand, out: &mut dyn Write, err: &mut dyn Write) -> R
 }
 
 /// One task per clone (CLOUD-428), ported off `mise-tasks/singleton.sh`.
+/// `batten review submit` (CLOUD-3003): the reviewer's document on stdin, no
+/// flags. `0` recorded; `2` refused with its pointer, writing nothing; `1` no
+/// claim to record it under.
+fn run_review(
+    command: crate::cli::ReviewCommand,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let crate::cli::ReviewCommand::Submit = command;
+    let Some(store) = subagent_report::Store::for_checkout(Path::new(".")) else {
+        writeln!(
+            err,
+            "batten: review submit: no claim on this branch, so there is no request to answer"
+        )?;
+        return Ok(ExitCode::Usage);
+    };
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    match subagent_report::submit(&store, &raw) {
+        Ok(written) => {
+            writeln!(out, "{written}")?;
+            Ok(ExitCode::Success)
+        }
+        Err(refused) => {
+            writeln!(err, "{refused}")?;
+            Ok(ExitCode::Violation)
+        }
+    }
+}
+
 fn run_singleton(
     command: SingletonCommand,
     out: &mut dyn Write,
@@ -22598,6 +22630,7 @@ fn boundary_prologue(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     mode: Mode,
+    out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Option<HookDispatch>> {
     if let Some(note) = undeclared_event_note(harness, &harness.capabilities(), envelope.event) {
@@ -22606,7 +22639,93 @@ fn boundary_prologue(
     }
     rearm_unlanded(envelope);
     record_directive(&harness.capabilities(), envelope);
-    Ok(None)
+    subagent_report_boundary(harness, envelope, out, err)
+}
+
+/// The filed-row report's compiled writer (CLOUD-3003): observe the main
+/// thread's spawn naming an asked token, and read a Native host's subagent
+/// report off the event carrying `agent_id` — recorded when valid, refused with
+/// its pointer when not, within [`subagent_report::REFUSAL_BOUND`].
+///
+/// Compiled rather than a `[[recorder]]`: a recorder runs only on a post-tool
+/// result, selects by tool name, and cannot compare an input with a recorded
+/// value. Every receipt append a refusal depends on precedes it, and a refusal
+/// whose `refused` line could not be written is not issued.
+fn subagent_report_boundary(
+    harness: crate::config_model::Harness,
+    envelope: &hook::Envelope,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<HookDispatch>> {
+    use crate::config_model::Event;
+    let capabilities = harness.capabilities();
+    let Some(store) = envelope.cwd.as_deref().map_or_else(
+        || subagent_report::Store::for_checkout(Path::new(".")),
+        subagent_report::Store::for_checkout,
+    ) else {
+        return Ok(None);
+    };
+    let Some(agent) = envelope.agent.as_deref() else {
+        if envelope.event == Event::PreTool {
+            subagent_report::observe_dispatch(&store, &envelope.input);
+        }
+        return Ok(None);
+    };
+    if capabilities.subagent_report != hook::SubagentDelivery::Native {
+        return Ok(None);
+    }
+    let text = match envelope.event {
+        Event::PreTool
+            if capabilities
+                .handback_tool
+                .is_some_and(|tool| tool == envelope.raw_tool) =>
+        {
+            envelope
+                .input
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        }
+        Event::SubagentStop => envelope.last_message.clone(),
+        _ => None,
+    };
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let continued = envelope.stop_active == Some(true);
+    let subagent_report::Outcome::Refuse(reason) =
+        subagent_report::on_subagent_text(&store, &text, agent, continued)
+    else {
+        return Ok(None);
+    };
+    let in_band = capabilities
+        .subagent_refusal_in_band
+        .contains(&envelope.event)
+        || (harness == crate::config_model::Harness::ClaudeCode
+            && envelope.event == Event::SubagentStop);
+    if in_band {
+        writeln!(
+            out,
+            "{}",
+            serde_json::json!({"decision": "block", "reason": reason})
+        )?;
+    }
+    writeln!(err, "{reason}")?;
+    // A host whose deny is not otherwise in-band reads this event's refusal
+    // from the stdout document alone, on a successful exit (Copilot's
+    // `SubagentStop`); every other host's refusal is exit 2.
+    let code = if capabilities
+        .subagent_refusal_in_band
+        .contains(&envelope.event)
+    {
+        ExitCode::Success
+    } else {
+        ExitCode::Violation
+    };
+    Ok(Some(HookDispatch {
+        rendered: Ok(code),
+        deny: Some(reason),
+    }))
 }
 
 /// `run_hook`'s tail, extracted (CLOUD-2690): everything from settling the
@@ -22637,7 +22756,7 @@ fn dispatch_envelope(
     //
     // The note rides the ladder above `normal`, because on the hosts where this
     // is reachable it is the ordinary state rather than news.
-    if let Some(done) = boundary_prologue(harness, &envelope, mode, err)? {
+    if let Some(done) = boundary_prologue(harness, &envelope, mode, out, err)? {
         return Ok(done);
     }
     // The advisory drain rides the BATCH boundary (CLOUD-79), and which event

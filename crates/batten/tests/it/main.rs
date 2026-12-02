@@ -200,6 +200,7 @@ mod fact_record_keying;
 mod facts;
 mod fail_on_warning;
 mod filed_here;
+mod filed_row_review;
 #[cfg(unix)]
 mod finding_sink;
 mod fix_declared;
