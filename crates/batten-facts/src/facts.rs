@@ -832,6 +832,11 @@ pub enum Fact {
     /// receipts. `null` on every call that is not a session-management method
     /// carrying a `row:` line, which raises nothing.
     DispatchRow,
+    /// The owner-ruling markers a `save_issue` with an `id` keeps from the row
+    /// as last read (CLOUD-2966): `{recorded, kept, patch}`, counts only, from
+    /// the `issue-read` receipt's rulings field and the call's arguments. `null`
+    /// with no receipt, or when the receipt records no marker.
+    RowRulings,
     /// The root of a checkout the call writes in whose singleton a live `land`
     /// lap holds, or `null` when no such lap is live (CLOUD-2781, CLOUD-2789).
     /// One lock read and a pid probe under each written checkout's per-worktree
@@ -1649,6 +1654,9 @@ pub const OWNER_QUOTE: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::DispatchRow`] — two receipt reads, asked only of a dispatch whose
 /// message names its row (CLOUD-2965). Receipts are hook-surface.
 pub const DISPATCH_ROW: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::RowRulings`] — one receipt read, asked only of a keyed `save_issue`
+/// (CLOUD-2966).
+pub const ROW_RULINGS: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::LandLive`]: one lock read and a pid probe under `$GIT_DIR`, asked
 /// of the mediated call it would refuse (CLOUD-2781).
 pub const LAND_LIVE: Class = Class::new(Cost::Read, Surface::Hook);
@@ -1733,6 +1741,7 @@ impl Fact {
         Fact::DispatchBrief,
         Fact::OwnerQuote,
         Fact::DispatchRow,
+        Fact::RowRulings,
         Fact::LandLive,
         Fact::InstallPending,
         Fact::SessionParent,
@@ -1796,6 +1805,7 @@ impl Fact {
             Fact::DispatchBrief => "dispatch-brief",
             Fact::OwnerQuote => "owner-quote",
             Fact::DispatchRow => "dispatch-row",
+            Fact::RowRulings => "row-rulings",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
             Fact::SessionParent => "session-parent",
@@ -1867,6 +1877,7 @@ impl Fact {
             Fact::DispatchBrief => DISPATCH_BRIEF,
             Fact::OwnerQuote => OWNER_QUOTE,
             Fact::DispatchRow => DISPATCH_ROW,
+            Fact::RowRulings => ROW_RULINGS,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
             Fact::SessionParent => SESSION_PARENT,
@@ -1968,6 +1979,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::SessionParent
@@ -2153,6 +2165,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             // CLOUD-2781. Hook-only: whether a lap is live is asked of the call
             // it would refuse, and a tree walk has none.
             | Fact::LandLive
@@ -2236,6 +2249,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::SessionParent
@@ -2339,6 +2353,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::SessionParent
@@ -2740,6 +2755,21 @@ impl Fact {
         })
     }
 
+    /// `Fact::RowRulings`'s fragment, out of the same match for the same reason.
+    fn row_rulings_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::RowRulings (CLOUD-2966). For a pre-tool `save_issue` naming its row by key in `id`: `recorded` counts the owner-ruling markers the row's `issue-read` receipt holds (one per marker, duplicates kept), `kept` the size of the multiset intersection of those digests with the digests of the markers in the call's `description` (equal to `recorded` when the call carries no `description`), and `patch` whether the call carries a partial description edit. NULL with no receipt, or when the receipt records no marker or could not read the body.",
+            "properties": {
+                "recorded": { "type": "integer", "minimum": 1 },
+                "kept": { "type": "integer", "minimum": 0 },
+                "patch": { "type": "boolean" }
+            },
+            "required": ["recorded", "kept", "patch"],
+            "additionalProperties": false
+        })
+    }
+
     /// `Fact::DispatchRow`'s fragment, out of the same match for the same reason.
     fn dispatch_row_schema_fragment() -> serde_json::Value {
         serde_json::json!({
@@ -2792,6 +2822,7 @@ impl Fact {
             // every record to 1970 and report every lease expired.
             Fact::OwnerQuote => Self::owner_quote_schema_fragment(),
             Fact::DispatchRow => Self::dispatch_row_schema_fragment(),
+            Fact::RowRulings => Self::row_rulings_schema_fragment(),
             Fact::DispatchBrief => Self::dispatch_brief_schema_fragment(),
             Fact::LandLive => serde_json::json!({
                 "type": ["string", "null"],
@@ -2980,6 +3011,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::SessionParent
@@ -3208,6 +3240,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3485,6 +3518,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3536,6 +3570,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::RowRulings
             | Fact::GitRef
             | Fact::GitRange
             | Fact::CommitMeta

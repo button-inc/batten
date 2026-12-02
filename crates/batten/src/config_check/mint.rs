@@ -27,7 +27,7 @@ impl Authority {
 
 /// One element of a body template.
 ///
-/// A **closed** vocabulary: eight forms, each an engine primitive over a
+/// A **closed** vocabulary: nine forms, each an engine primitive over a
 /// consumer-supplied path. Closed rather than open for the reason every other
 /// axis in this crate is — an unrecognised placeholder is a load error, never a
 /// value that silently renders as itself and writes a receipt nobody can read.
@@ -64,6 +64,11 @@ pub(crate) enum Piece {
     /// call's bare `Launching skill: <name>`) record what was last read about
     /// its subject.
     Field(String, usize),
+    /// `{rulings:path}` — one git blob hash per owner-ruling marker in the
+    /// string there (CLOUD-2966), each over `<at>\n<answer>` as
+    /// [`crate::asked::markers`] reads it, sorted and joined by `,`; `none`
+    /// when the string holds no marker.
+    Rulings(String),
 }
 
 impl Piece {
@@ -78,6 +83,7 @@ impl Piece {
             | Piece::Digest(_)
             | Piece::Slug(_)
             | Piece::Join(_)
+            | Piece::Rulings(_)
             | Piece::Authority(_) => true,
             // `{field:…}` reads a receipt, not the result, so a non-JSON result
             // still mints a row whose body is only receipts and the clock.
@@ -134,6 +140,7 @@ pub(crate) fn piece_for(token: &str) -> Result<Piece, String> {
         "slug" => Ok(Piece::Slug(argument.to_owned())),
         "join" => Ok(Piece::Join(argument.to_owned())),
         "git" => Ok(Piece::Git(argument.to_owned())),
+        "rulings" => Ok(Piece::Rulings(argument.to_owned())),
         "field" => argument
             .rsplit_once(':')
             .and_then(|(mint, index)| {
@@ -152,7 +159,7 @@ pub(crate) fn piece_for(token: &str) -> Result<Piece, String> {
             }),
         other => Err(format!(
             "`{{{token}}}` names `{other}`, which is not one of `digest`, `slug`, `join`, `git`, \
-             `field` or `authority`"
+             `rulings`, `field` or `authority`"
         )),
     }
 }

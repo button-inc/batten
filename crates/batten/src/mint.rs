@@ -192,6 +192,31 @@ fn blob_hash(text: &str) -> String {
     crate::git::blob_id(text).unwrap_or_else(|| String::from(ABSENT))
 }
 
+/// The rulings token over a row body (CLOUD-2966): one blob hash per marker, over
+/// `<at>\n<answer>`, sorted and `,`-joined with duplicates kept, or `none`.
+fn rulings(text: &str) -> String {
+    let digests = ruling_digests(text);
+    if digests.is_empty() {
+        return String::from(NO_RULING);
+    }
+    digests.join(",")
+}
+
+/// One blob hash per owner-ruling marker in `text`, over `<at>\n<answer>`,
+/// sorted, duplicates kept (CLOUD-2966). The mint and the `row-rulings` fact
+/// both call this, so the receipt and the call are digested one way.
+pub(crate) fn ruling_digests(text: &str) -> Vec<String> {
+    let mut digests: Vec<String> = crate::asked::markers(text)
+        .iter()
+        .map(|marker| blob_hash(&format!("{}\n{}", marker.at, marker.answer)))
+        .collect();
+    digests.sort_unstable();
+    digests
+}
+
+/// The rulings token for a body that carries no marker.
+pub(crate) const NO_RULING: &str = "none";
+
 /// Lowercase with runs of non-alphanumerics folded to a single `-`.
 ///
 /// The receipt is space-delimited and half the values this renders carry a space,
@@ -283,6 +308,9 @@ pub fn render(
                 });
                 out.push_str(joined.as_deref().unwrap_or(ABSENT));
             }
+            Piece::Rulings(path) => out.push_str(
+                &scalar(result, &path).map_or_else(|| ABSENT.to_owned(), |text| rulings(&text)),
+            ),
             // `-` on a ref that does not resolve, and the reader treats that as
             // unproven — a record whose base could not be established is exactly
             // as unproven as one taken against something that has since moved.
@@ -717,6 +745,7 @@ mod tests {
             Piece::Digest("id".to_owned()),
             Piece::Slug("id".to_owned()),
             Piece::Join("id".to_owned()),
+            Piece::Rulings("description".to_owned()),
             Piece::Authority(Authority::Ready),
         ] {
             assert!(piece.reads_the_result(), "{piece:?}");
@@ -1015,5 +1044,60 @@ mod tests {
             let said = refused(columns.clone());
             assert!(said.contains(refusal), "{columns} was refused as {said:?}");
         }
+    }
+
+    /// Render `{rulings:description}` over `result`, as the `issue-read` row will.
+    fn render_rulings(result: &serde_json::Value, case: &str) -> Option<String> {
+        let declared: Declared = serde_json::from_value(serde_json::json!({
+            "name": "issue-read", "tool": "get_issue", "key": "named", "key_from": "id",
+            "requires": ["id"], "mode": "replace", "body": "{rulings:description}",
+        }))
+        .expect("the row's shape loads");
+        let root = &crate::fixture_root::fixture_root(case);
+        render(&declared, result, 0, &|_| None, &|_, _| None, None, root)
+    }
+
+    /// Each marker gets its own digest over `<at>\n<answer>`, duplicates kept and
+    /// sorted (CLOUD-2966).
+    ///
+    /// Fails by: hashing the answer alone (a moved `at` would read as the same
+    /// ruling), deduplicating (dropping one of two identical markers would keep
+    /// the count), or not sorting (the field would move with marker order).
+    #[test]
+    fn the_rulings_placeholder_digests_each_marker() {
+        let body = "intro\n> owner (asked 7): yes\n> and more\n\n> owner (asked 3): no\n\
+                    > owner (asked 3): no\n";
+        let mut expected = [
+            blob_hash("7\nyes\nand more"),
+            blob_hash("3\nno"),
+            blob_hash("3\nno"),
+        ];
+        expected.sort_unstable();
+        let result = serde_json::json!({ "id": "CLOUD-1", "description": body });
+        assert_eq!(
+            render_rulings(&result, "the_rulings_placeholder_digests_each_marker").as_deref(),
+            Some(format!("{}\n", expected.join(",")).as_str())
+        );
+        assert_ne!(blob_hash("7\nyes\nand more"), blob_hash("8\nyes\nand more"));
+    }
+
+    /// A body with no marker renders the `none` token, never an empty field.
+    #[test]
+    fn a_body_with_no_marker_renders_none() {
+        let result = serde_json::json!({ "id": "CLOUD-1", "description": "> owner said yes\n" });
+        assert_eq!(
+            render_rulings(&result, "a_body_with_no_marker_renders_none").as_deref(),
+            Some("none\n")
+        );
+    }
+
+    /// A result with no body renders could-not-look, distinct from `none`.
+    #[test]
+    fn a_bodyless_result_renders_the_absent_token() {
+        let result = serde_json::json!({ "id": "CLOUD-1" });
+        assert_eq!(
+            render_rulings(&result, "a_bodyless_result_renders_the_absent_token").as_deref(),
+            Some("-\n")
+        );
     }
 }
