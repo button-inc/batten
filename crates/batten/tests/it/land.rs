@@ -1592,3 +1592,81 @@ fn an_unpushed_commit_on_top_still_lands() {
     .expect("record the replay");
     assert!(land::admitted(&repo, &branch, &pushed, &after));
 }
+
+/// A full `feature` clone whose COMMITTED `batten.toml` declares `stages` and
+/// whose committed gate passes, with origin's `main` one commit ahead of it
+/// (CLOUD-2998). Returns the clone and the head it starts at.
+fn staged_clone(name: &str, stages: &str) -> (std::path::PathBuf, String) {
+    let clone = feature_clone_asserted(name, false);
+    std::fs::write(
+        clone.join("batten.toml"),
+        format!("version = 1\n\n{stages}"),
+    )
+    .expect("write batten.toml");
+    let _gate = gate(&clone, "pass", 0);
+    common::git_in(&clone, &["add", "batten.toml", "pass"]);
+    common::git_in(&clone, &["commit", "-q", "-m", "stages"]);
+    let head = common::git_in(&clone, &["rev-parse", "HEAD"]);
+    let seed = clone.parent().expect("the scratch dir").join("seed");
+    let origin = clone.parent().expect("the scratch dir").join("origin");
+    let url = format!("file://{}", origin.display());
+    common::git_in(&seed, &["checkout", "-q", "main"]);
+    common::git_in(&seed, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    common::git_in(&seed, &["push", "-q", &url, "main"]);
+    (clone, head)
+}
+
+/// `batten land lap --hold`, with no entry gates and the committed gate.
+fn held_lap(clone: &Path) -> (i32, String, String) {
+    let output = batten()
+        .args(["land", "lap", "refs/heads/main", "--hold"])
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", clone.join("pass").display().to_string())
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(clone)
+        .streamed_output()
+        .expect("run batten land lap");
+    (
+        output.status.code().expect("exit code"),
+        stdout(&output),
+        stderr(&output),
+    )
+}
+
+/// **A SECOND REPOSITORY LAPS WITH ITS OWN TABLE** (CLOUD-2998): its
+/// `[[stage]]` rows `verify` then `fast-forward` replace the shipped list, so
+/// the held lap verifies and never replays onto origin's moved `main`.
+#[test]
+fn a_second_repository_laps_with_its_own_table() {
+    let (clone, head) = staged_clone(
+        "land-own-stages",
+        "[[stage]]\nstep = \"verify\"\neffectful = false\n\n[[stage]]\nstep = \"fast-forward\"\neffectful = true\n",
+    );
+    let (code, out, err) = held_lap(&clone);
+    assert_eq!(code, 0, "{out}{err}");
+    let record = lap_record(&clone, "feature");
+    let held = record
+        .lines()
+        .find(|line| line.starts_with(&format!("held {head}")))
+        .unwrap_or_else(|| panic!("a held line for {head}: {record}"));
+    assert!(held.contains("verify-ms="), "{held}");
+    assert!(!held.contains("replay-ms="), "no replay ran: {held}");
+    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
+}
+
+/// **AN INVALID COMPOSITION REFUSES BEFORE ANY STAGE**: `verify` then `push`
+/// has no commit point, so the lap exits `Usage` naming it, records nothing and
+/// moves nothing.
+#[test]
+fn an_invalid_composition_refuses_before_any_stage() {
+    let (clone, head) = staged_clone(
+        "land-bad-stages",
+        "[[stage]]\nstep = \"verify\"\neffectful = false\n\n[[stage]]\nstep = \"push\"\neffectful = true\n",
+    );
+    let (code, out, err) = held_lap(&clone);
+    assert_eq!(code, batten::exit::ExitCode::Usage.code(), "{out}{err}");
+    assert!(err.contains("NoCommitPoint"), "{err}");
+    assert_eq!(lap_record(&clone, "feature"), "");
+    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
+}

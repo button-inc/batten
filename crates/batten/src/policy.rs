@@ -9016,6 +9016,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     const MIXED: crate::preset_catalog::Manifest = crate::preset_catalog::Manifest {
         name: "mixed",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
