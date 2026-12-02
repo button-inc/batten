@@ -15836,6 +15836,37 @@ kind = "document"
 target = ".github/workflows"
 
 [[verdict]]
+id = "job table missing"
+gloss = "a CI job runs a check that is not a group of the step table"
+class = """
+The step table is the one definition of every check, and CI runs it the way \
+the lap does: a judged job's `run:` line that starts a check names groups of \
+the table through `step graph run`. A `mise run <task>` or a single `step run` \
+in a job is a second list of checks the lap cannot see, and a group the table \
+lacks runs nothing. Setup lines and the forge seal are not checks and are not \
+judged (CLOUD-2974).
+"""
+
+[[verdict.route]]
+id = "job table first"
+kind = "command"
+target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+
+[[verdict]]
+id = "step run unseen"
+gloss = "the lap runs a group of the step table that no CI job runs"
+class = """
+A group `verify` runs and no judged CI job runs is checked locally and never \
+confirmed, unless `LAP_ONLY_GROUPS` declares it a lap-only group: a check whose \
+exit can only be decided where the lap runs (CLOUD-2974).
+"""
+
+[[verdict.route]]
+id = "step run first"
+kind = "command"
+target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+
+[[verdict]]
 id = "task run missing"
 gloss = "CI runs a task `verify` does not, so CI is where that failure is discovered"
 class = """
