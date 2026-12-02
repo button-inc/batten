@@ -5,6 +5,33 @@
 use crate::common;
 use crate::step_receipt::Repo;
 
+/// Whether a `step` row is a receipt, keyed `<step> 0x00 <content key>`, and
+/// not a per-checkout slot, whose content part names its family and checkout.
+pub(crate) fn is_receipt(key: &[u8]) -> bool {
+    key.split(|byte| *byte == 0)
+        .nth(1)
+        .is_some_and(|rest| !rest.contains(&b'@'))
+}
+
+/// How many steps hold a pass slot in the repository at `dir`.
+pub(crate) fn step_passes(dir: &std::path::Path) -> usize {
+    let path = dir.join(".git/batten-records/units.redb");
+    let Ok(units) = batten_facts::unit_store::open(&path) else {
+        return 0;
+    };
+    units
+        .scan(batten_facts::unit_store::STEP)
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            row.key
+                .split(|byte| *byte == 0)
+                .nth(1)
+                .is_some_and(|rest| rest.starts_with(b"step-passes@"))
+        })
+        .count()
+}
+
 /// The commits the fixture's `step` table holds records at, sorted.
 fn recorded_at(repo: &Repo) -> Vec<String> {
     let path = repo.dir.join(".git/batten-records/units.redb");
@@ -15,6 +42,7 @@ fn recorded_at(repo: &Repo) -> Vec<String> {
         .scan(batten_facts::unit_store::STEP)
         .unwrap()
         .into_iter()
+        .filter(|row| is_receipt(&row.key))
         .map(|row| row.commit)
         .collect();
     commits.sort();
