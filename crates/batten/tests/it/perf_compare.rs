@@ -296,10 +296,13 @@ fn the_threshold_is_a_boundary_not_a_suggestion() {
     assert_eq!(past.status.code(), Some(2), "{}", stderr(&past));
 }
 
-/// The worst identical-binary instruction-count pair per path, 2 Dec on
-/// `bcd545c83` (row CLOUD-2975): (path, first, second). `wired` carries its
-/// single-pass pair and its same-binary ASLR-off extreme, the largest observed.
-const NULL_IR: [(&str, u64, u64); 10] = [
+/// The worst identical-binary instruction-count pair per path: (path, first,
+/// second), smaller count first. The first ten are 2 Dec on `bcd545c83`, hand
+/// counted (row CLOUD-2975); `wired` carries its single-pass pair and its
+/// same-binary ASLR-off extreme, 1.000890, the largest observed. The last eight
+/// are the re-derivation through the shipped `perf pair --null` and `count`,
+/// five runs, 40 pairs, all counted, worst 1.0006204 (`wired`).
+const NULL_IR: [(&str, u64, u64); 18] = [
     ("noop", 9_670_244, 9_670_686),
     ("check", 8_738_785, 8_739_216),
     ("hook", 5_693_289, 5_693_924),
@@ -310,6 +313,14 @@ const NULL_IR: [(&str, u64, u64); 10] = [
     ("wired", 53_014_270, 53_050_831),
     ("wired", 53_013_070, 53_060_278),
     ("session-start", 5_621_663, 5_621_884),
+    ("noop", 9_972_177, 9_972_261),
+    ("check", 9_016_202, 9_016_995),
+    ("hook", 5_999_841, 6_000_610),
+    ("passthrough", 5_580_854, 5_581_197),
+    ("posttool", 6_242_271, 6_242_634),
+    ("stop", 17_878_935, 17_879_559),
+    ("wired", 53_750_630, 53_783_977),
+    ("session-start", 5_957_454, 5_957_805),
 ];
 
 #[test]
