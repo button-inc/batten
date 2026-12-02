@@ -3117,6 +3117,7 @@ fn run_one(
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
     let forwarding = Forwarding::arm(decision)?;
+    let lap_tree = crate::lap_tree::is_lap_tree(repo_root);
     #[expect(
         clippy::disallowed_types,
         reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
@@ -3131,6 +3132,11 @@ fn run_one(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .envs(published.iter().map(|(name, value)| (name, value)));
+        // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), never in the
+        // checkout the landing process stands in; every other run inherits.
+        if lap_tree {
+            builder.current_dir(repo_root);
+        }
         group_at_spawn(&mut builder, decision);
         builder.spawn()
     });
