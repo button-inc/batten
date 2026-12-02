@@ -1914,6 +1914,106 @@ pub fn push(root: &Path, remote: &str, branch: &str) -> Result<Pushed> {
     push_commit(root, remote, branch, head)
 }
 
+/// How many pushes a landing's entry publish attempts before it stops
+/// (CLOUD-1353): one push, then up to three replay-and-retry rounds. Replaying
+/// once per sibling push is cheap; an unbounded loop against a fleet is not.
+pub const ENTRY_PUSH_ATTEMPTS: u32 = 4;
+
+/// What a landing's entry publish did with this clone's commits (CLOUD-1353).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryPublish {
+    /// The remote's branch now reads this sha.
+    Pushed(String),
+    /// This many attempts raced, or a replay over an unmoved tip made no
+    /// progress: the commits are still only local.
+    Raced(u32),
+    /// Replaying onto the branch's own remote conflicted: the lap's one stop.
+    Conflicted {
+        /// The original commit that would not replay.
+        commit: String,
+        /// The paths that would not merge.
+        paths: Vec<String>,
+    },
+    /// A transport error: the push, the fetch or the replay got no answer.
+    Unreached(String),
+}
+
+/// What a raced entry push does next, by [`after_race`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRace {
+    /// Push again.
+    Retry,
+    /// Stop: another attempt cannot make progress.
+    Stop,
+}
+
+//MUTANT-SUITE crates/batten/src/land.rs
+//MUTANT current-unmoved-retries|s@Replay::Current if !tip_moved => AfterRace::Stop,@Replay::Current if false => AfterRace::Stop,@|a_current_replay_over_an_unmoved_tip_stops_at_once
+
+/// After a raced push and a replay onto the branch's own remote, whether to
+/// push again. A `Replayed` branch has something new to offer; a `Current` one
+/// only when the remote tip moved since the previous attempt, because otherwise
+/// the head already contains the remote the push lost to and no retry can do
+/// better. `Conflicted` is the caller's stop before this is asked.
+#[must_use]
+pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
+    match replay {
+        Replay::Current if !tip_moved => AfterRace::Stop,
+        Replay::Current | Replay::Replayed { .. } | Replay::Conflicted { .. } => AfterRace::Retry,
+    }
+}
+
+//MUTANT-SUITE crates/batten/tests/it/land_entry_publish.rs
+//MUTANT raced-entry-push-not-replayed|s@Ok(Pushed::Raced) => {}@Ok(Pushed::Raced) => return Ok(EntryPublish::Raced(0)),@|a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote
+//MUTANT entry-race-bound-unbounded|s@if attempts >= ENTRY_PUSH_ATTEMPTS {@if attempts > ENTRY_PUSH_ATTEMPTS {@|an_entry_push_raced_past_its_bound_stops_and_says_so
+
+/// Put this clone's committed `branch` on `remote` before any lap verifies
+/// (CLOUD-1353): **EVERY COMMIT ON THE REMOTE BEFORE THE LAP FREEZES ONE.**
+///
+/// A push that races — a sibling pushed the shared branch, so `admit` refuses or
+/// the CAS is lost — fetches the branch's own remote tip, replays this clone's
+/// commits onto it, and pushes again, at most [`ENTRY_PUSH_ATTEMPTS`] times. The
+/// caller guarantees a clean tree on `refs/heads/<branch>`: `run_land_lap`
+/// refuses a dirty one and reattaches a detached HEAD before it gets here.
+///
+/// # Errors
+///
+/// None today: every failure is an [`EntryPublish`] arm, because the entry
+/// publish is durability and never stops a landing on a transport error.
+pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<EntryPublish> {
+    let tracking = tracking_ref(branch);
+    let reference = format!("refs/heads/{branch}");
+    let mut attempts: u32 = 0;
+    let mut last_tip: Option<String> = None;
+    loop {
+        attempts += 1;
+        match push(root, remote, branch) {
+            Ok(Pushed::Landed(head)) => return Ok(EntryPublish::Pushed(head)),
+            Ok(Pushed::Raced) => {}
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        }
+        if attempts >= ENTRY_PUSH_ATTEMPTS {
+            return Ok(EntryPublish::Raced(attempts));
+        }
+        let tip = match advance(root, remote, &reference, &tracking) {
+            Ok(tip) => tip,
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        };
+        let tip_moved = last_tip.as_deref() != Some(tip.as_str());
+        last_tip = Some(tip);
+        let replay = match replay_onto(root, &tracking, branch, &[]) {
+            Ok(replay) => replay,
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        };
+        if let Replay::Conflicted { commit, paths } = replay {
+            return Ok(EntryPublish::Conflicted { commit, paths });
+        }
+        if after_race(&replay, tip_moved) == AfterRace::Stop {
+            return Ok(EntryPublish::Raced(attempts));
+        }
+    }
+}
+
 /// The head this branch's most recent gate run passed, or `None` when its
 /// most recent run did not pass or it has none (#1276).
 ///
@@ -5863,6 +5963,23 @@ mod lap_tests {
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// A `Current` replay over an unmoved tip STOPS AT ONCE (CLOUD-1353): the
+    /// head already contains the remote the push lost to, so retrying spins.
+    ///
+    /// Fails by: `current-unmoved-retries`, which retries regardless.
+    #[test]
+    fn a_current_replay_over_an_unmoved_tip_stops_at_once() {
+        use super::{AfterRace, Replay, after_race};
+        assert_eq!(after_race(&Replay::Current, false), AfterRace::Stop);
+        assert_eq!(after_race(&Replay::Current, true), AfterRace::Retry);
+        let replayed = Replay::Replayed {
+            head: String::from("h"),
+            commits: 1,
+            from: String::from("f"),
+        };
+        assert_eq!(after_race(&replayed, false), AfterRace::Retry);
+    }
 
     /// THE STALL'S PROGRESS IS READ ONCE A BEAT, NOT ONCE A RED READING: under a
     /// four-second beat and the one-second red cadence, tick `0` comes round
