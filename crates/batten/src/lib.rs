@@ -21768,6 +21768,25 @@ fn live_lap_outside_its_gate(holder: Option<String>, ours: Option<&str>) -> Opti
     holder.filter(|pid| ours != Some(pid.as_str()))
 }
 
+/// Whether this session's own parent record names a parent (CLOUD-3000):
+/// [`facts::Fact::SessionParent`]. Read from the record
+/// [`session_setup::record_parent`] wrote for this session only, so a record
+/// another session left in the checkout never answers. `None` with no record,
+/// or no session id on the envelope.
+fn session_parent_for(
+    rules: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> Option<serde_json::Value> {
+    if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
+        return None;
+    }
+    let session = envelope.session.as_deref()?;
+    let git_dir = session_setup::git_dir_of(hook_authority_root())?;
+    let record = session_setup::parent_record(&git_dir, session)?;
+    let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
+    Some(serde_json::json!({ "parent": parent }))
+}
+
 /// What the session's setup task is doing, and which of this call's
 /// command-position programs it may still be installing (CLOUD-2840):
 /// [`facts::Fact::InstallPending`].
@@ -21965,6 +21984,7 @@ struct CallFacts {
     singleton: Option<(String, String)>,
     land_live: Option<String>,
     install_pending: Option<serde_json::Value>,
+    session_parent: Option<serde_json::Value>,
     state_repo: Option<serde_json::Value>,
     lap_held: Option<Vec<serde_json::Value>>,
     commit_stamp: Option<Vec<serde_json::Value>>,
@@ -21997,6 +22017,7 @@ fn call_facts(
         singleton,
         land_live,
         install_pending: install_pending_for(policy, envelope, harness),
+        session_parent: session_parent_for(policy, envelope),
         state_repo: state_repo_for(policy, envelope),
         lap_held,
         commit_stamp: commit_stamp_for(policy, envelope),
@@ -22608,6 +22629,7 @@ fn dispatch_envelope(
         singleton: &call.singleton,
         land_live: &call.land_live,
         install_pending: &call.install_pending,
+        session_parent: &call.session_parent,
         state_repo: &call.state_repo,
         lap_held: &call.lap_held,
         commit_stamp: &call.commit_stamp,

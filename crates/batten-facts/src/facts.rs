@@ -843,6 +843,10 @@ pub enum Fact {
     /// command-position programs it may still be installing, and whether this
     /// call is the dispatch itself (CLOUD-2840).
     InstallPending,
+    /// Whether this session's own parent record names a parent session
+    /// (CLOUD-3000): `{"parent": bool}`, or `null` with no record or no
+    /// session id on the call.
+    SessionParent,
     /// Whether this session can read the state repository `BATTEN_STATE_REPO`
     /// names, where it is set and the config does not let a session proceed
     /// without it: `null` unless it cannot (CLOUD-2939).
@@ -1653,6 +1657,9 @@ pub const LAND_LIVE: Class = Class::new(Cost::Read, Surface::Hook);
 /// (CLOUD-2840). No spawn: a stat per `PATH` entry, and none at all once the
 /// setup task has said `ok`.
 pub const INSTALL_PENDING: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::SessionParent`]: one record read under `$GIT_DIR`, asked of a
+/// mediated call (CLOUD-3000). No spawn.
+pub const SESSION_PARENT: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::StateRepo`]: one record read under `$GIT_DIR`, and ref discovery on
 /// the state repository only where no access is recorded: once, then at most
 /// every few seconds while the session is held, never once access is seen
@@ -1728,6 +1735,7 @@ impl Fact {
         Fact::DispatchRow,
         Fact::LandLive,
         Fact::InstallPending,
+        Fact::SessionParent,
         Fact::StateRepo,
         Fact::RedHead,
         Fact::PathspecStatus,
@@ -1790,6 +1798,7 @@ impl Fact {
             Fact::DispatchRow => "dispatch-row",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
+            Fact::SessionParent => "session-parent",
             Fact::StateRepo => "state-repo",
             Fact::RedHead => "red-head",
             Fact::PathspecStatus => "pathspec-status",
@@ -1860,6 +1869,7 @@ impl Fact {
             Fact::DispatchRow => DISPATCH_ROW,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
+            Fact::SessionParent => SESSION_PARENT,
             Fact::StateRepo => STATE_REPO,
             Fact::RedHead => RED_HEAD,
             Fact::PathspecStatus => PATHSPEC_STATUS,
@@ -1960,6 +1970,7 @@ impl Fact {
             | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::RedHead
             | Fact::PathspecStatus
@@ -2146,6 +2157,7 @@ impl Fact {
             // it would refuse, and a tree walk has none.
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             // CLOUD-2270. Hook-only: what a push over this head owes is a
             // question about the call, and a tree walk has none.
@@ -2226,6 +2238,7 @@ impl Fact {
             | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::RedHead
             | Fact::PathspecStatus
@@ -2328,6 +2341,7 @@ impl Fact {
             | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo => self.scalar_schema_fragment(),
             // The description-only family delegates, for the same reason and
             // along the same kind of seam as the git family below: every one of
@@ -2779,6 +2793,15 @@ impl Fact {
                     "background": {"type": "boolean"},
                 },
             }),
+            Fact::SessionParent => serde_json::json!({
+                "type": ["object", "null"],
+                "description": "Fact::SessionParent (CLOUD-3000). Whether this session's own parent record (`session_setup::parent_record`, written from the session's `get_session` payload) names a parent: `parent` true when it names one, false when it names none. NULL when the session has no record or the call's envelope carries no session id.",
+                "properties": {
+                    "parent": {"type": "boolean"},
+                },
+                "required": ["parent"],
+                "additionalProperties": false,
+            }),
             Fact::StateRepo => serde_json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::StateRepo (CLOUD-2939). Null unless BATTEN_STATE_REPO is set, the config does not declare `[receipt] state_repo_optional`, and ref discovery on the state repository answered 401, 403 or 404: then `state` is `unattached`, `status` that answer and `repository` the variable's value. Never a transport failure, which is could-not-look and holds nothing.",
@@ -2942,6 +2965,7 @@ impl Fact {
             | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::RedHead
             | Fact::PathspecStatus
@@ -3170,6 +3194,7 @@ impl Fact {
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::PathspecStatus
             | Fact::Budgeted
@@ -3439,6 +3464,7 @@ impl Fact {
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::PathspecStatus
             | Fact::Budgeted
@@ -3515,6 +3541,7 @@ impl Fact {
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
+            | Fact::SessionParent
             | Fact::StateRepo
             | Fact::PathspecStatus
             | Fact::Budgeted

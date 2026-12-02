@@ -811,6 +811,22 @@
             "null"
           ]
         },
+        "session-parent": {
+          "additionalProperties": false,
+          "description": "Fact::SessionParent (CLOUD-3000). Whether this session's own parent record (`session_setup::parent_record`, written from the session's `get_session` payload) names a parent: `parent` true when it names one, false when it names none. NULL when the session has no record or the call's envelope carries no session id.",
+          "properties": {
+            "parent": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "parent"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "shell-introduced": {
           "additionalProperties": false,
           "description": "Fact::ShellIntroduced (CLOUD-2335) -- whether this call's write authors shell into the repository. `look` is is, is-not or could-not-look; `reason` is shell-path (the write creates an absent file at a shell path) or shebang (line 1 would name a shell and does not on disk) when `look` is is, else null. A token, never the content; the path is `call.writes`.",

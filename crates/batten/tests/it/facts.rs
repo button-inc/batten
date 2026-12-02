@@ -39,8 +39,9 @@ use batten::facts::{
     GIT_HISTORY, GIT_INDEX, GIT_RANGE, GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES,
     INSTALL_PENDING, INSTANT, INVOCATIONS, KEYS, LAND_LIVE, LANDING, LINES, Look, MINTED,
     OWNER_QUOTE, PATHSPEC_STATUS, PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS,
-    RECORDS_BLOCKED, RED_HEAD, REVIEW, SHELL, SHELL_INTRODUCED, STAGED, STATE, STATE_REPO, STOP,
-    SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES, WAIVED,
+    RECORDS_BLOCKED, RED_HEAD, REVIEW, SESSION_PARENT, SHELL, SHELL_INTRODUCED, STAGED, STATE,
+    STATE_REPO, STOP, SYMBOLS, Surface, TASKS, TOOL_VERDICT, TRACKED, TRAVERSALS, UNITS, USES,
+    WAIVED,
 };
 
 #[test]
@@ -172,6 +173,7 @@ fn every_fact_returns_its_stated_const() {
             Fact::DispatchRow => DISPATCH_ROW,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
+            Fact::SessionParent => SESSION_PARENT,
             Fact::StateRepo => STATE_REPO,
             // CLOUD-2270. One record read and a stat per failed run.
             Fact::RedHead => RED_HEAD,
@@ -189,7 +191,7 @@ fn every_fact_returns_its_stated_const() {
     // rather than quietly shrinking the census.
     assert_eq!(
         Fact::ALL.len(),
-        56,
+        57,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );
