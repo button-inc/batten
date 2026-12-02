@@ -700,8 +700,11 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
          } if {\n\tlimit != 10\n}\n\n\
          test_limit_is_ten if {\n\tlimit == 10\n}\n",
     );
-    // Declared so the gate is runnable; an own-case row never runs it.
+    // Declared so the gate is runnable; an own-case row never runs it. Its own
+    // package, so the sweep's suite build compiles the toy, not the enclosing
+    // workspace (measured 388s without it).
     write(&root, "tests/limit.rs", "");
+    cargo_package(&root);
     write(&root, ".gitignore", "target/\n");
     track(&root);
     common::git_in(&root, &["commit", "-q", "-m", "fixture"]);
