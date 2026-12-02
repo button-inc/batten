@@ -20,7 +20,7 @@
 rust = { version = "1.100.1", components = "rustfmt,clippy" }
 hk = "1.56.1"                                                 # git-hook runner (see hk.pkl)
 "aqua:cli/cli" = "2.106.0"                                    # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
-"aqua:EmbarkStudios/cargo-deny" = "0.20"                      # dependency license/advisory policy (deny.toml)
+"aqua:EmbarkStudios/cargo-deny" = "0.22"                      # dependency license/advisory policy (deny.toml)
 "aqua:anchore/syft" = "1.57.2"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
 "aqua:release-plz/release-plz" = "0.4"                        # conventional-commit-driven semver + changelog
 "aqua:jqlang/jq" = "1.8.2"                                    # JSON for shell tasks — the board gates parse `get_issue` payloads with it
