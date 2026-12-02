@@ -17,13 +17,13 @@
 # (CLOUD-655), so `[tools]` was the one dependency surface with no update lane
 # at all. The floor was pinned to it, so the stale pin froze two crates and
 # rejected a third.
-rust = { version = "1.98.0", components = "rustfmt,clippy" }
-hk = "1.56.1"                                                # git-hook runner (see hk.pkl)
-"aqua:cli/cli" = "2.98.0"                                    # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
-"aqua:EmbarkStudios/cargo-deny" = "0.20"                     # dependency license/advisory policy (deny.toml)
-"aqua:anchore/syft" = "1.51.1"                               # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
-"aqua:release-plz/release-plz" = "0.3"                       # conventional-commit-driven semver + changelog
-"aqua:jqlang/jq" = "1.7"                                     # JSON for shell tasks — the board gates parse `get_issue` payloads with it
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
+hk = "1.56.1"                                                 # git-hook runner (see hk.pkl)
+"aqua:cli/cli" = "2.98.0"                                     # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
+"aqua:EmbarkStudios/cargo-deny" = "0.20"                      # dependency license/advisory policy (deny.toml)
+"aqua:anchore/syft" = "1.51.1"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
+"aqua:release-plz/release-plz" = "0.3"                        # conventional-commit-driven semver + changelog
+"aqua:jqlang/jq" = "1.7"                                      # JSON for shell tasks — the board gates parse `get_issue` payloads with it
 # The measurement instrument for `mise run perf` (CLOUD-207). Batten runs as a
 # PreToolUse hook, so its startup cost is paid on every mediated tool call, and
 # that number is only defensible if the thing producing it is fixed: a change in
