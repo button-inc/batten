@@ -2016,11 +2016,17 @@ fn excluded(row: &Step, path: &str) -> bool {
 /// The tracked paths a `${FILES}` row runs over with no paths given: the index
 /// entries its `inputs` select, minus `exclude`, sorted and once each. `None`
 /// when the index cannot be read.
+///
+/// REGULAR FILES ONLY (CLOUD-2974): a symlink's index bytes are a path and a
+/// gitlink's are a commit, so neither is content a linter or formatter reads;
+/// handed one, prettier refuses the link outright.
 fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
     let facts = crate::git::index_facts(root, row.inputs()).ok()?;
     let paths: std::collections::BTreeSet<String> = facts
         .values()
-        .flat_map(|fact| fact.entries.iter().map(|entry| entry.path.clone()))
+        .flat_map(|fact| fact.entries.iter())
+        .filter(|entry| entry.mode == "100644" || entry.mode == "100755")
+        .map(|entry| entry.path.clone())
         .filter(|path| !excluded(row, path))
         .collect();
     Some(paths.into_iter().collect())

@@ -2611,6 +2611,22 @@ fn a_files_row_with_no_paths_runs_over_its_inputs() {
     assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
 }
 
+/// A tracked symlink is never one of a `${FILES}` row's files (CLOUD-2974): its
+/// index bytes are a path, and prettier refuses a link it is handed outright.
+///
+/// Fails by: `files_of` keeping a `120000` entry (`link.txt` is logged).
+#[cfg(unix)]
+#[test]
+fn a_files_row_runs_over_regular_files_and_never_a_symlink() {
+    let repo = Repo::new("own-files-link");
+    std::os::unix::fs::symlink("input.txt", repo.path("link.txt")).expect("a symlink");
+    common::git_in(&repo.dir, &["add", "link.txt"]);
+    common::git_in(&repo.dir, &["commit", "-qm", "link"]);
+    let out = run_own(&repo, "files", &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
+}
+
 /// A `${FILES}` row whose set is empty starts nothing, records a pass at
 /// `HEAD`'s tree, and takes no receipt (held question 5).
 #[test]
