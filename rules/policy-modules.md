@@ -428,6 +428,10 @@ receipt store could not be located.
 whose message names its row on a `row:` line — `state` one of `unread`,
 `unready`, `ungroomed`, `stale` or `ready`, read from the `issue-read` and
 `groom` receipts — and `null` for any other call (CLOUD-2965).
+`input.facts["owner-quote"]` is `{markers, unfound}` for a `send_message`,
+`create_session`, `save_comment` or `save_issue` call: the count of quoted owner
+answers in its judged text and of those no asked-ledger entry holds, never a
+byte of the text; `null` for any other call (CLOUD-2968).
 `input.facts["red-head"]` is the current branch's red-head record a red landing
 stop wrote — each failed run with whether its log was read, and each check still
 running — or `null` when the branch has none (CLOUD-2270).
