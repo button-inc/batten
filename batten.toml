@@ -20890,3 +20890,185 @@ base = "origin/main"
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 2 (the fsio codemod, `skills/codemod`): call `crate::fsio::read_to_string`, which batches on the completion queue; a direct `std::fs::read_to_string` is the shape the migration retired"
+
+# CLOUD-2984. EVERY EXCEPTION SHAPE IN THE LAND LOOP IS COUNTED AND MAY ONLY FALL.
+# A switch, a cap, an undo step or a date answers an incident instead of fixing it;
+# each shape below is a count over one path that may not grow against the merge
+# base, and becomes a `forbid` in the commit that takes it to zero (the row named
+# per rule). Each pattern spells its last character as a unicode escape, so a
+# rule's own line never holds its literal and the rule does not count itself.
+[[rule]]
+id = "gate skip silent"
+kind = "ratchet"
+glob = "crates/**/src/**"
+pattern = "_BYPASS: &str = \""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2984 takes this count to zero"
+
+[[rule]]
+id = "hook skip loose"
+kind = "ratchet"
+glob = "mise.toml"
+pattern = "HK_SKIP_STEP\u0053"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "workflow skip loose"
+kind = "ratchet"
+glob = ".github/workflows/**"
+pattern = "HK_SKIP_STEP\u0053"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "config skip loose"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "HK_SKIP_STEP\u0053"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "step wire partial"
+kind = "ratchet"
+glob = "mise.toml"
+pattern = "{% if env.BATTEN_BIN %\u007D"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "job select loose"
+kind = "ratchet"
+glob = ".github/workflows/**"
+pattern = "ci-slow-neede\u0064"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "tier select loose"
+kind = "ratchet"
+glob = "mise.toml"
+pattern = "ci-slow-neede\u0064"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "default table loose"
+kind = "ratchet"
+glob = "crates/batten/src/pipeline.rs"
+pattern = "impl Default for Pipelin\u0065"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "step table other"
+kind = "ratchet"
+glob = "mise.toml"
+pattern = "step run\u0020"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+
+[[rule]]
+id = "path key loose"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "\"PATH\""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+
+[[rule]]
+id = "step resolve loose"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "\"--ref-env\""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+
+[[rule]]
+id = "config pin late"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "expires = \""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+
+[[rule]]
+id = "step read late"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "\"step\", \"dated\""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+
+[[rule]]
+id = "step read same"
+kind = "ratchet"
+glob = "batten.toml"
+pattern = "\"step\", \"record\""
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2973 takes this count to zero"
+
+[[rule]]
+id = "bound declare loose"
+kind = "ratchet"
+glob = "crates/**/src/**"
+pattern = "const KEPT\u005F"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2979 takes this count to zero"
+
+[[rule]]
+id = "step fix late"
+kind = "ratchet"
+glob = "crates/batten/src/pipeline.rs"
+pattern = "compensate: Compensation:\u003A"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2971 takes this count to zero"
