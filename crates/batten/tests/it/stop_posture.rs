@@ -2166,6 +2166,8 @@ fn an_independent_row_is_named_once_with_its_parent() {
     labelled(&dir, "CLOUD-7", U1, "independent");
     let (_, said) = claude_stop(&dir, false);
     assert!(said.contains("CLOUD-7 independent -"), "{said}");
+    assert!(said.contains("no parent session"), "{said}");
+    assert!(!said.contains("message the parent"), "{said}");
     let (_, said) = claude_stop(&dir, false);
     assert!(!said.contains("CLOUD-7 independent"), "named once: {said}");
 }
