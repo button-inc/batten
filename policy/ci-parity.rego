@@ -319,6 +319,111 @@ violation contains {
 	not run_by_a_hook_step_verify_runs(task)
 }
 
+# --- by group, in both directions (CLOUD-2974) --------------------------------
+#
+# A JUDGED JOB RUNS GROUPS OF THE TABLE. A `run:` line that starts a check names
+# a group (`step graph run <group>…`), never a task or a single row. Setup and
+# the forge seal are not checks and are not judged here.
+
+# A TABLE WITH NO GROUP HAS NOTHING FOR A JOB TO CALL, so a job running a task
+# there is judged by `task run missing` alone.
+table_groups contains row.group if {
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	is_string(row.group)
+}
+
+exempt_job(name) if {
+	some entry in split(object.get(manifest_env, "CI_EXEMPT_CHECKS", ""), ",")
+	entry != ""
+	not endswith(entry, "*")
+	base_name(name) == trim_space(entry)
+}
+
+exempt_job(name) if {
+	some entry in split(object.get(manifest_env, "CI_EXEMPT_CHECKS", ""), ",")
+	endswith(entry, "*")
+	startswith(name, trim_suffix(entry, "*"))
+}
+
+job_name(path, key) := object.get(workflow[path].jobs[key], "name", key)
+
+judged_run contains [path, key, step.run] if {
+	some path, _ in workflow
+	some key, _ in workflow[path].jobs
+	judged_job(path, key)
+	not exempt_job(job_name(path, key))
+	some step in workflow[path].jobs[key].steps
+	is_string(step.run)
+}
+
+line_groups(line) := {split(word, "=")[0] |
+	at := indexof(line, "step graph run ")
+	at >= 0
+	words := [trim(w, "\"") | some w in split(split(substring(line, at + count("step graph run "), -1), "\n")[0], " ")]
+	some i, word in words
+	word != ""
+	not startswith(word, "-")
+	not flag_before(words, i)
+}
+
+# A `mise run <task>` whose task is setup (`build:debug`) or the engine itself
+# (`batten`, whose arguments are then the step), matched word by word.
+runs_a_setup_task(line) if {
+	words := split(line, " ")
+	some i, word in words
+	word == "mise"
+	words[i + 1] == "run"
+	words[i + 2] in {"build:debug", "batten"}
+}
+
+check_other_than_group(line) if {
+	regex.match(data.batten.patterns["mise-run-task"], line)
+	not runs_a_setup_task(line)
+}
+
+check_other_than_group(line) if contains(line, "step run ")
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "job table missing",
+	"subjects": [{"path": path}, {"artifact": key}],
+} if {
+	governed
+	count(table_groups) > 0
+	some [path, key, line] in judged_run
+	check_other_than_group(line)
+}
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "job table missing",
+	"subjects": [{"path": path}, {"artifact": group}],
+} if {
+	governed
+	some [path, _, line] in judged_run
+	some group in line_groups(line)
+	not group in table_groups
+}
+
+ci_groups contains group if {
+	some [_, _, line] in judged_run
+	some group in line_groups(line)
+}
+
+lap_only_groups := {trim_space(g) | some g in split(object.get(manifest_env, "LAP_ONLY_GROUPS", ""), ","); trim_space(g) != ""}
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "step run unseen",
+	"subjects": [{"artifact": group}],
+} if {
+	governed
+	some group in graph_groups
+	group in table_groups
+	not group in ci_groups
+	not group in lap_only_groups
+}
+
 # --- the legs of a task, not only its name (CLOUD-2789) -----------------------
 #
 # A NAME MATCH CANNOT SEE A MISSING LEG. `darwin-link` runs in CI as a matrix,
