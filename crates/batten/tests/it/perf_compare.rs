@@ -102,11 +102,23 @@ use batten::capture::StreamedChild as _;
 
 use common::{Fixture, run_with_stdin, stderr, stdout};
 
-/// A pair of records for one path, at the two given p50s.
+/// A pair of records for one path, at the two given p50s, each arm's
+/// instruction count `p50 × 1,000,000` so the two ratios agree.
 fn pair(path: &str, base: f64, head: f64) -> String {
+    let ir = |p50: f64| format!("{:.0}", p50 * 1_000_000.0);
     format!(
-        "arm=base path={path} p50={base} p95={base} mean={base} runs=100\n\
-         arm=head path={path} p50={head} p95={head} mean={head} runs=100\n"
+        "arm=base path={path} p50={base} p95={base} mean={base} runs=100 ir={}\n\
+         arm=head path={path} p50={head} p95={head} mean={head} runs=100 ir={}\n",
+        ir(base),
+        ir(head)
+    )
+}
+
+/// One path's two records at equal wall time and the given instruction counts.
+fn ir_pair(path: &str, base: u64, head: u64) -> String {
+    format!(
+        "arm=base path={path} p50=3 p95=3 mean=3 runs=100 ir={base}\n\
+         arm=head path={path} p50=3 p95=3 mean=3 runs=100 ir={head}\n"
     )
 }
 
@@ -198,7 +210,7 @@ fn a_non_numeric_p50_is_not_a_record() {
 #[test]
 fn no_head_arm_at_all_is_could_not_look() {
     let repo = plain("perf-compare-no-head");
-    let input = "arm=base path=noop p50=3.0 p95=3.0 mean=3.0 runs=100\n";
+    let input = "arm=base path=noop p50=3.0 p95=3.0 mean=3.0 runs=100 ir=3000000\n";
     let output = run_with_stdin(&repo, &["perf", "compare"], input);
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert!(stderr(&output).contains("no `head` measurements"));
@@ -211,7 +223,7 @@ fn a_head_path_the_base_never_measured_is_could_not_look_never_a_pass() {
     // over a comparison that did not happen is worse than saying so.
     let repo = plain("perf-compare-unpaired");
     let input = format!(
-        "{}arm=head path=wired p50=9.0 p95=9.0 mean=9.0 runs=100\n",
+        "{}arm=head path=wired p50=9.0 p95=9.0 mean=9.0 runs=100 ir=9000000\n",
         pair("noop", 3.0, 3.1)
     );
     let output = run_with_stdin(&repo, &["perf", "compare"], &input);
@@ -238,11 +250,11 @@ fn a_pair_past_the_threshold_is_a_regression_naming_both_arms() {
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let said = stderr(&output);
     assert!(
-        said.contains("hook: base p50=3ms -> head p50=6ms (2x)"),
+        said.contains("hook: base ir=3000000 -> head ir=6000000 (2x); wall p50 3ms -> 6ms"),
         "{said}"
     );
     assert!(
-        said.contains("measured noise floor 1.102x"),
+        said.contains("measured noise floor 1.001x"),
         "the refusal shows the threshold is clear of the noise: {said}"
     );
 }
@@ -284,23 +296,31 @@ fn the_threshold_is_a_boundary_not_a_suggestion() {
     assert_eq!(past.status.code(), Some(2), "{}", stderr(&past));
 }
 
+/// The worst identical-binary instruction-count pair per path, 2 Dec on
+/// `bcd545c83` (row CLOUD-2975): (path, first, second). `wired` carries its
+/// single-pass pair and its same-binary ASLR-off extreme, the largest observed.
+const NULL_IR: [(&str, u64, u64); 10] = [
+    ("noop", 9_670_244, 9_670_686),
+    ("check", 8_738_785, 8_739_216),
+    ("hook", 5_693_289, 5_693_924),
+    ("passthrough", 5_272_235, 5_272_652),
+    ("posttool", 5_878_145, 5_878_430),
+    ("stop", 17_455_249, 17_456_330),
+    ("wired", 53_000_382, 53_014_048),
+    ("wired", 53_014_270, 53_050_831),
+    ("wired", 53_013_070, 53_060_278),
+    ("session-start", 5_621_663, 5_621_884),
+];
+
 #[test]
 fn the_threshold_clears_the_measured_noise_floor() {
-    // THE MEASURED NULL MAXIMUM, ASSERTED AS A FLOOR UNDER THE THRESHOLD. A gate
-    // set below the noise of a comparison that measures NOTHING is a coin flip,
-    // and the way that happens is somebody tightening the constant without
-    // re-running `perf pair --null`. This fails the moment they do.
     let repo = plain("perf-compare-floor");
-    let output = run_with_stdin(&repo, &["perf", "compare"], &pair("hook", 1.000, 1.102));
-    assert!(
-        output.status.success(),
-        "a ratio at the measured null maximum must not be a regression: {}",
-        stderr(&output)
+    let refused = run_with_stdin(
+        &repo,
+        &["perf", "compare"],
+        &ir_pair("hook", 1_000_000, 9_000_000),
     );
-
-    // And the same relation read off the refusal, which prints both numbers —
-    // so the guard holds even if the pair above is ever re-tuned.
-    let refused = run_with_stdin(&repo, &["perf", "compare"], &pair("hook", 1.0, 9.0));
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
     let said = stderr(&refused);
     let number = |after: &str| -> f64 {
         let rest = said.split(after).nth(1).expect("the refusal names it");
@@ -311,10 +331,37 @@ fn the_threshold_clears_the_measured_noise_floor() {
             .parse()
             .expect("it parses")
     };
+    let floor = number("measured noise floor");
+    let threshold = number("threshold");
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "instruction counts in the tens of millions are exact in an f64"
+    )]
+    let max = NULL_IR
+        .iter()
+        .map(|(_, first, second)| *second as f64 / *first as f64)
+        .fold(f64::MIN, f64::max);
+    // A FLOOR UNDER ITS OWN MEASURED NOISE is a gate that cannot tell a change
+    // from the host; a threshold at or under the floor is a coin flip.
     assert!(
-        number("threshold") > number("measured noise floor"),
-        "the threshold must stay clear of the measured floor: {said}"
+        floor >= max,
+        "floor {floor} below the measured null maximum {max}: {said}"
     );
+    assert!(
+        threshold > floor,
+        "the threshold must stay clear of the floor: {said}"
+    );
+
+    // Every measured null pair passes the gate it calibrates.
+    for (path, first, second) in NULL_IR {
+        let output = run_with_stdin(&repo, &["perf", "compare"], &ir_pair(path, first, second));
+        assert!(
+            output.status.success(),
+            "null pair {path} refused: {}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]
@@ -331,19 +378,56 @@ fn every_regressed_path_is_reported_not_just_the_first() {
 }
 
 #[test]
-fn the_ratio_is_p50_not_p95() {
-    // p95 is the right statistic for an ABSOLUTE budget and the wrong one for a
-    // ratio: the tail is where a runner's contention lands. A p95-reading gate
-    // would refuse this pair; a p50-reading one passes it.
-    let repo = plain("perf-compare-p50");
-    let input = "arm=base path=noop p50=3.0 p95=3.0 mean=3.0 runs=100\n\
-                 arm=head path=noop p50=3.1 p95=99.0 mean=3.1 runs=100\n";
-    let output = run_with_stdin(&repo, &["perf", "compare"], input);
-    assert!(
-        output.status.success(),
-        "a wild tail must not decide the ratio: {}",
-        stderr(&output)
+fn the_ratio_is_instructions_not_wall_time() {
+    // CLOUD-2975: equal wall time, a head that executes 1.4x the instructions.
+    let repo = plain("perf-compare-ir");
+    let output = run_with_stdin(
+        &repo,
+        &["perf", "compare"],
+        &ir_pair("hook", 5_000_000, 7_000_000),
     );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("ir=5000000"), "{said}");
+    assert!(said.contains("ir=7000000"), "{said}");
+}
+
+#[test]
+fn a_wall_regression_with_equal_instructions_passes_and_is_reported() {
+    // A shared container moves wall time by more than the threshold; that is
+    // printed on every run and decides nothing.
+    let repo = plain("perf-compare-wall");
+    let input = "arm=base path=hook p50=3 p95=3 mean=3 runs=100 ir=5000000\n\
+                 arm=head path=hook p50=6 p95=6 mean=6 runs=100 ir=5000000\n";
+    let output = run_with_stdin(&repo, &["perf", "compare"], input);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains("wall hook p50 3ms -> 6ms (2x), reported, not gated"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_head_without_an_instruction_count_is_could_not_look() {
+    let repo = plain("perf-compare-head-uncounted");
+    let input = "arm=base path=hook p50=3 p95=3 mean=3 runs=100 ir=5000000\n\
+                 arm=head path=hook p50=3 p95=3 mean=3 runs=100 ir=none\n";
+    let output = run_with_stdin(&repo, &["perf", "compare"], input);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+}
+
+#[test]
+fn an_uncountable_base_is_reported_never_refused() {
+    // Every base commit before the `use-libc-auxv` fix crashes under valgrind on
+    // `wired`, so its base arm has no count; that path is reported, not refused.
+    let repo = plain("perf-compare-base-uncounted");
+    let input = "arm=base path=wired p50=3 p95=3 mean=3 runs=100 ir=none\n\
+                 arm=head path=wired p50=9 p95=9 mean=9 runs=100 ir=53000000\n";
+    let output = run_with_stdin(&repo, &["perf", "compare"], input);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("wired base uncountable"), "{said}");
 }
 
 // --- the exemption table --------------------------------------------------------
