@@ -7995,6 +7995,18 @@ scope = "mediated_call"
 module = "policy/owner-quote.rego"
 severity = "deny"
 
+# A COMMIT-CREATING CALL STAMPING A DENIED IDENTITY, IN ANY REPOSITORY
+# (CLOUD-2976). A clone outside the checkout, or one whose setup never ran,
+# takes the container's global identity and signer; `commit-attribution` is a
+# hook of the checkout and a lap step, so nothing refused one until verify.
+[[rule]]
+id = "commit name refused"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's route names the repair verb to run in the target clone"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/commit-stamp.rego"
+severity = "deny"
+
 # A SESSION WHOSE SETUP IS NOT DISPATCHED, OR STILL INSTALLING (CLOUD-2840). The
 # hook spawns nothing: it tells the agent to dispatch one install task, in the
 # background where the host can, inline where it cannot. Until it does, every
@@ -15410,6 +15422,42 @@ A `land` lap's gate dispatches every stage against the working tree, so a write 
 id = "rule read first"
 kind = "document"
 target = "rules/toolchain.md"
+
+[[verdict]]
+id = "commit name wrong"
+gloss = "a commit-creating call where git would stamp a denied or unresolved identity"
+class = """
+A commit stamps the author and committer git resolves in the directory it acts in. A clone outside the checkout, or a checkout whose session setup never ran, has no repository-local identity and takes the container's global one, which `[attribution] identity_deny` refuses (CLOUD-2976, five such commits on #1276). The call is judged where it points, with its own `-c`, env-prefix and `--author` overrides applied; the identity itself is never printed. Run `batten attribution identity` in the target directory, then repeat the call.
+"""
+
+[[verdict.route]]
+id = "task run first"
+kind = "command"
+target = "batten attribution identity"
+
+[[verdict]]
+id = "commit key unsafe"
+gloss = "a commit-creating call that would sign with a signer the posture refuses"
+class = """
+Signing is on where the call acts, with its overrides applied, and the signer resolves to a configuration whose signatures cannot be verified (a program under the reclaimed `/tmp`, or a key file that cannot be read), the test `signer-is-verifiable` applies to commits already made (CLOUD-2976). Run `batten attribution signing` in the target directory, or pass `--no-gpg-sign`.
+"""
+
+[[verdict.route]]
+id = "task run first"
+kind = "command"
+target = "batten attribution signing"
+
+[[verdict]]
+id = "commit place unclear"
+gloss = "a commit-creating call whose directory could not be placed"
+class = """
+The call creates a commit, but a `cd` in it cannot be placed (an expansion, a flag, a group or substitution) or the command does not parse, so the engine cannot say which repository's identity the commit would carry. It is refused as could-not-look rather than judged in the working directory (CLOUD-2976). Name the directory with `git -C <dir>` or a literal `cd`.
+"""
+
+[[verdict.route]]
+id = "rule read first"
+kind = "document"
+target = "rules/policy-modules.md"
 
 # --- the pole of the gate (CLOUD-386) ----------------------------------------
 

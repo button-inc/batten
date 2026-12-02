@@ -6485,6 +6485,10 @@ pub struct Facts<'a> {
     /// where no lap is live or the call's writes could not be placed
     /// (CLOUD-2832). Presented as `input.call["lap-held"]`.
     pub lap_held: &'a Option<Vec<Value>>,
+    /// What each commit-creating `git` program of this call would stamp and
+    /// sign with where it acts, or `None` where its directories could not be
+    /// placed (CLOUD-2976). Presented as `input.call["commit-stamp"]`.
+    pub commit_stamp: &'a Option<Vec<Value>>,
     /// The commits a `git reset --hard` in this call would leave unreferenced,
     /// as short SHAs, and only those reachable from no remote (CLOUD-462).
     ///
@@ -6617,6 +6621,7 @@ impl<'a> Facts<'a> {
             install_pending: &None,
             state_repo: &None,
             lap_held: &None,
+            commit_stamp: &None,
             // Could-not-look, never an empty list: "this reset discards nothing"
             // is a claim about a repository's remotes, and a caller that resolved
             // nothing is not making it (CLOUD-462).
@@ -7931,6 +7936,128 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
         }
     }
     Some(sites)
+}
+
+/// The `git` verbs that create a commit, so stamp an author and a committer
+/// (CLOUD-2976).
+pub const COMMIT_VERBS: [&str; 9] = [
+    "commit",
+    "commit-tree",
+    "cherry-pick",
+    "merge",
+    "pull",
+    "rebase",
+    "revert",
+    "am",
+    "stash",
+];
+
+/// One commit-creating `git` program of a call, placed (CLOUD-2976): the
+/// checkout it acts in and every override it carries that changes what git
+/// stamps or signs with. Each is as written, so the reader applies git's own
+/// order: an env prefix over `-c`, `-c` over config, `--author` over all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitSite {
+    /// The directory the program acts in, after every followed `cd` and `-C`.
+    pub dir: std::path::PathBuf,
+    /// `NAME=value` assignments prefixed to the program.
+    pub env: Vec<(String, String)>,
+    /// `-c key=value` pairs before the verb, keys as written.
+    pub config: Vec<(String, String)>,
+    /// The `--author` value, when the call names one.
+    pub author: Option<String>,
+    /// `Some(true)` for `-S`/`--gpg-sign`, `Some(false)` for `--no-gpg-sign`.
+    pub sign: Option<bool>,
+    /// The key `-S<key>`/`--gpg-sign=<key>` names.
+    pub signing_key: Option<String>,
+}
+
+/// Each commit-creating `git` program a call runs, placed where it acts
+/// (CLOUD-2976), walked as [`write_sites`] walks: `-C`, `--git-dir`,
+/// `--work-tree` and a chained `cd`. `None` where a `cd` cannot be placed or
+/// the command does not parse, so the caller cannot say where a commit lands.
+#[must_use]
+pub fn commit_sites(envelope: &Envelope, start: &Path) -> Option<Vec<CommitSite>> {
+    if envelope.command.is_empty() {
+        return Some(Vec::new());
+    }
+    let crate::facts::Look::Is(parsed) = segments(&envelope.command) else {
+        return None;
+    };
+    let mut current = start.to_path_buf();
+    let mut sites = Vec::new();
+    for (_, segment, line) in per_line(&parsed) {
+        let tokens: Vec<&str> = line.words.iter().map(String::as_str).collect();
+        let handed = &tokens[..tokens.len().saturating_sub(line.redirects.len())];
+        if is_cd_segment(handed) {
+            let dir = placed_cd(segment, handed, &current)?;
+            if matches!(segment.terminator, Some(Separator::And | Separator::Semi)) {
+                current = dir;
+            }
+            continue;
+        }
+        let Some(dir) = git_acting_dir(handed, &current) else {
+            continue;
+        };
+        let Some(program) = effective_program(handed) else {
+            continue;
+        };
+        let arguments = &handed[program + 1..];
+        let Some(at) = subcommand_index(arguments, &GIT_VALUE_OPTIONS) else {
+            continue;
+        };
+        if !arguments
+            .get(at)
+            .is_some_and(|verb| COMMIT_VERBS.contains(verb))
+        {
+            continue;
+        }
+        let mut site = CommitSite {
+            dir,
+            ..CommitSite::default()
+        };
+        site.env = handed[..program]
+            .iter()
+            .map(|word| program_token(word))
+            .filter(|word| is_env_assignment(word))
+            .filter_map(|word| word.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        let head = &arguments[..at];
+        site.config = head
+            .iter()
+            .zip(head.iter().skip(1))
+            .filter(|(option, _)| **option == "-c")
+            .filter_map(|(_, pair)| pair.split_once('='))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        commit_options(&arguments[at + 1..], &mut site);
+        sites.push(site);
+    }
+    Some(sites)
+}
+
+/// The verb's own options that change what a commit stamps or signs with.
+fn commit_options(tail: &[&str], site: &mut CommitSite) {
+    let mut words = tail.iter().copied().take_while(|word| *word != "--");
+    while let Some(word) = words.next() {
+        match word {
+            "--author" => site.author = words.next().map(str::to_owned),
+            "--no-gpg-sign" => site.sign = Some(false),
+            "-S" | "--gpg-sign" => site.sign = Some(true),
+            _ => {
+                if let Some(author) = word.strip_prefix("--author=") {
+                    site.author = Some(author.to_owned());
+                } else if let Some(key) = word
+                    .strip_prefix("--gpg-sign=")
+                    .or_else(|| word.strip_prefix("-S"))
+                {
+                    site.sign = Some(true);
+                    site.signing_key = Some(key.to_owned());
+                }
+            }
+        }
+    }
 }
 
 /// The directory a written path lands in: its parent.
@@ -9946,6 +10073,11 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             // checkout it lands in rather than its path prefix. `null` while no
             // lap is live, or where the writes could not be placed.
             "lap-held": facts.lap_held,
+            // WHAT A COMMIT WOULD STAMP WHERE IT LANDS (CLOUD-2976): per
+            // commit-creating git program, its directory and whether a half is
+            // denied or unresolved, or its signer refused. `null` where the
+            // call's directories could not be placed.
+            "commit-stamp": facts.commit_stamp,
             // THE TWO STOP PROJECTIONS (CLOUD-1051). Both are `null` on every
             // other event, because no other event carries them — which is the
             // three-valued read the whole fact model takes: a module asking at
@@ -15149,6 +15281,7 @@ mod tests {
                 install_pending: &None,
                 state_repo: &None,
                 lap_held: &None,
+                commit_stamp: &None,
                 unread_history: &crate::facts::Look::CouldNotLook,
                 commit_subject: &crate::facts::Look::CouldNotLook,
                 reach: &NO_REACH,

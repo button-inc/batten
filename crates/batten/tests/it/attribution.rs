@@ -741,3 +741,179 @@ fn a_commit_made_after_the_fixer_passes_the_gate() {
     let head = git_in(&dir, &["rev-parse", "HEAD"]);
     assert_eq!(check_range(&dir, &base, &head).status.code(), Some(0));
 }
+
+// --- a commit-creating call, judged where it lands (CLOUD-2976) -------------
+
+/// A bench registering ONLY `commit name refused`, from its committed bytes,
+/// with this file's `[attribution]` deny list, so no other row's refusal can
+/// stand in for this one's. Its own identity is accountable.
+fn stamp_bench(name: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let module = std::fs::read_to_string(root.join("policy/commit-stamp.rego"))
+        .expect("the module is readable");
+    let dir = scratch(name);
+    git_in(&dir, &["init", "-q", "-b", "main"]);
+    git_in(&dir, &["config", "user.name", "Accountable Human"]);
+    git_in(&dir, &["config", "user.email", "human@example.test"]);
+    git_in(&dir, &["config", "commit.gpgsign", "false"]);
+    write(
+        &dir,
+        "batten.toml",
+        &format!(
+            "{POLICY}\n[[rule]]\nid = \"commit name refused\"\nkind = \"policy\"\n\
+             scope = \"mediated_call\"\nmodule = \"policy/commit-stamp.rego\"\n\
+             severity = \"deny\"\n"
+        ),
+    );
+    write(&dir, "policy/commit-stamp.rego", &module);
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    dir
+}
+
+/// A clone beside the bench whose local identity is `name <email>`, with
+/// signing off unless a case turns it on.
+fn stamp_clone(bench: &Path, name: &str, email: &str) -> PathBuf {
+    let dir = bench.with_file_name(format!(
+        "{}-clone",
+        bench.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git_in(&dir, &["init", "-q", "-b", "main"]);
+    git_in(&dir, &["config", "user.name", name]);
+    git_in(&dir, &["config", "user.email", email]);
+    git_in(&dir, &["config", "commit.gpgsign", "false"]);
+    dir
+}
+
+/// A Claude Code `PreToolUse` Bash `command` run from `cwd`, adjudicated in
+/// `bench` with the global and system git config fenced off.
+fn stamp_judged(bench: &Path, cwd: &Path, command: &str) -> String {
+    let payload = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "cwd": cwd.display().to_string(),
+        "tool_input": {"command": command},
+    })
+    .to_string();
+    let fence = bench.join(".git/fenced-global");
+    write(bench, ".git/fenced-global", "");
+    let mut run = batten();
+    run.env("GIT_CONFIG_GLOBAL", &fence)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL");
+    let answer = common::stdin_run(
+        &mut run,
+        bench,
+        &["adjudicate", "--harness", "claude-code"],
+        &payload,
+    );
+    format!("{}{}", stdout(&answer), stderr(&answer))
+}
+
+const DENIED_NAME: &str = "Vendorbot";
+const DENIED_EMAIL: &str = "bot@no-reply.example";
+
+#[test]
+fn a_commit_in_a_clone_with_a_denied_identity_is_refused() {
+    let bench = stamp_bench("stamp-denied-clone");
+    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
+    let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
+    assert!(said.contains("commit name wrong"), "{said}");
+}
+
+#[test]
+fn a_commit_through_dash_c_into_a_denied_clone_is_refused() {
+    let bench = stamp_bench("stamp-dash-c");
+    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
+    let command = format!("git -C {} commit --allow-empty -m x", clone.display());
+    let said = stamp_judged(&bench, &bench, &command);
+    assert!(said.contains("commit name wrong"), "{said}");
+}
+
+#[test]
+fn a_cd_then_commit_into_a_denied_clone_is_refused() {
+    let bench = stamp_bench("stamp-cd");
+    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
+    let command = format!("cd {} && git commit --allow-empty -m x", clone.display());
+    let said = stamp_judged(&bench, &bench, &command);
+    assert!(said.contains("commit name wrong"), "{said}");
+}
+
+#[test]
+fn a_cherry_pick_in_a_clone_with_a_denied_identity_is_refused() {
+    let bench = stamp_bench("stamp-cherry-pick");
+    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
+    let said = stamp_judged(&bench, &clone, "git cherry-pick abc123");
+    assert!(said.contains("commit name wrong"), "{said}");
+}
+
+#[test]
+fn an_author_override_naming_a_denied_identity_is_refused() {
+    let bench = stamp_bench("stamp-author");
+    let clone = stamp_clone(&bench, "Accountable Human", "human@example.test");
+    let said = stamp_judged(
+        &bench,
+        &clone,
+        "git commit --allow-empty --author='Vendorbot <bot@no-reply.example>' -m x",
+    );
+    assert!(said.contains("commit name wrong"), "{said}");
+}
+
+#[test]
+fn a_commit_whose_cd_cannot_be_placed_is_refused() {
+    let bench = stamp_bench("stamp-unplaced");
+    let said = stamp_judged(
+        &bench,
+        &bench,
+        "cd \"$SOMEWHERE\" && git commit --allow-empty -m x",
+    );
+    assert!(said.contains("commit place unclear"), "{said}");
+}
+
+#[test]
+fn a_commit_with_signing_on_and_a_refused_signer_is_refused() {
+    let bench = stamp_bench("stamp-signer");
+    let clone = stamp_clone(&bench, "Accountable Human", "human@example.test");
+    git_in(&clone, &["config", "commit.gpgsign", "yes"]);
+    git_in(&clone, &["config", "gpg.ssh.program", "/tmp/code-sign"]);
+    let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
+    assert!(said.contains("commit key unsafe"), "{said}");
+}
+
+#[test]
+fn the_refusal_is_made_and_prints_no_identity() {
+    let bench = stamp_bench("stamp-no-identity");
+    let clone = stamp_clone(&bench, DENIED_NAME, DENIED_EMAIL);
+    let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
+    assert!(said.contains("commit name wrong"), "{said}");
+    assert!(
+        !said.contains(DENIED_NAME) && !said.contains(DENIED_EMAIL),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_commit_in_a_clone_with_an_accountable_local_identity_is_admitted() {
+    let bench = stamp_bench("stamp-accountable-clone");
+    let clone = stamp_clone(&bench, "Accountable Human", "human@example.test");
+    let said = stamp_judged(&bench, &clone, "git commit --allow-empty -m x");
+    assert!(
+        !said.contains("commit name") && !said.contains("commit key"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_commit_in_the_checkout_with_its_own_identity_is_admitted() {
+    let bench = stamp_bench("stamp-checkout");
+    let said = stamp_judged(&bench, &bench, "git commit --allow-empty -m x");
+    assert!(
+        !said.contains("commit name") && !said.contains("commit key"),
+        "{said}"
+    );
+}
