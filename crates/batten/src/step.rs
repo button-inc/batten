@@ -3710,6 +3710,36 @@ mod tests {
         obj.write().unwrap()
     }
 
+    /// CLOUD-2784: `perf-gate` compares each exemption's date with today, so
+    /// its key carries the calendar's standing and a lapsed date moves it.
+    #[test]
+    fn a_lapsed_perf_exemption_moves_perf_gate() {
+        let view = crate::config::committed_config_view();
+        let table: toml::Table = toml::from_str(&view).unwrap();
+        let rows = table["step"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("perf-gate"))
+            .unwrap();
+        let dated: Vec<toml::Value> = DATED.iter().map(|w| toml::Value::from(*w)).collect();
+        assert!(
+            row["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool.as_array() == Some(&dated))
+        );
+        let past = dated_lines(
+            ["expires = \"2026-01-01\""],
+            crate::waiver::Date::parse("2026-01-02").unwrap(),
+        );
+        let ahead = dated_lines(
+            ["expires = \"2026-01-01\""],
+            crate::waiver::Date::parse("2025-12-31").unwrap(),
+        );
+        assert_ne!(past, ahead);
+    }
+
     #[test]
     fn config_ask_reads_raw_alone_and_refuses_raw_with_parts() {
         let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();

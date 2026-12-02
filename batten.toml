@@ -19862,6 +19862,9 @@ run = ["batten", "perf", "gate"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
+  # A lapsed `[[perf.exempt]]` date changes what the gate judges (`perf.rs`
+  # `row.expires`), so the calendar's standing is in the key (CLOUD-2784).
+  ["batten", "step", "dated"],
   [
     "rustc",
     "--version",
