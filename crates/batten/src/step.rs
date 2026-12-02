@@ -524,14 +524,27 @@ pub const CONFIG: [&str; 3] = ["batten", "step", "config"];
 /// The fields of a `[[step]]` row that only schedule it, in no part.
 const SCHEDULING: [&str; 4] = crate::config::STEP_SCHEDULING;
 
-/// The parts a `step config` line's words after [`CONFIG`] name: none for
-/// every part, or every word after a leading `--`. `None` for any other shape
-/// or an empty name, which keys nothing.
-fn config_ask(words: &[String]) -> Option<&[String]> {
+/// What a `step config` line's words after [`CONFIG`] ask for.
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigAsk<'a> {
+    /// The named parts; every part where empty.
+    Parts(&'a [String]),
+    /// The file's bytes without the `engine` pin (CLOUD-2784).
+    Raw,
+}
+
+/// The ask a `step config` line's words after [`CONFIG`] make: no words for
+/// every part, `--` followed by names for those parts, exactly `--raw` for the
+/// raw file. `None` for any other shape (`--raw` with more words included) or
+/// an empty name, which keys nothing.
+fn config_ask(words: &[String]) -> Option<ConfigAsk<'_>> {
     let Some((first, parts)) = words.split_first() else {
-        return Some(words);
+        return Some(ConfigAsk::Parts(words));
     };
-    (first == "--" && parts.iter().all(|part| !part.is_empty())).then_some(parts)
+    if first == "--raw" {
+        return parts.is_empty().then_some(ConfigAsk::Raw);
+    }
+    (first == "--" && parts.iter().all(|part| !part.is_empty())).then_some(ConfigAsk::Parts(parts))
 }
 
 /// The config `text` as the key sees it (CLOUD-2960): parsed, without the
@@ -620,14 +633,19 @@ pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
 /// [`config_digest`] over the config committed at `root`. The worktree must
 /// agree with the index over the file, as for `inputs`; `None` otherwise, or
 /// where the file is absent or unreadable.
-fn config_said(root: &Path, parts: &[String]) -> Option<String> {
+fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
     let facts = crate::git::index_facts(root, &[String::from(CONFIG_FILE)]).ok()?;
     let fact = facts.values().next()?;
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
     }
     let text = std::fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
-    config_digest(&text, parts)
+    match ask {
+        ConfigAsk::Parts(parts) => config_digest(&text, parts),
+        ConfigAsk::Raw => {
+            crate::config::config_raw(&text).map(|raw| format!("config raw {}", key_of(&raw)))
+        }
+    }
 }
 
 /// `step config` (CLOUD-2960): print the part digests `parts` name, every part
@@ -642,7 +660,7 @@ pub fn run_config(parts: &[String], out: &mut dyn Write, err: &mut dyn Write) ->
         writeln!(err, "step config: a part name may not be empty")?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = config_said(Path::new("."), parts) else {
+    let Some(lines) = config_said(Path::new("."), &ConfigAsk::Parts(parts)) else {
         writeln!(
             err,
             "step config: the config is not committed, not TOML, or the worktree disagrees with \
@@ -857,7 +875,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
         return answered(record_ask(words).and_then(|families| record_said(root, families)));
     }
     if let Some(words) = after(tool, &CONFIG) {
-        return answered(config_ask(words).and_then(|parts| config_said(root, parts)));
+        return answered(config_ask(words).and_then(|ask| config_said(root, &ask)));
     }
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
         return answered(
@@ -3690,6 +3708,25 @@ mod tests {
         obj.append_section_data(n, build_id, 4);
         obj.section_mut(n).flags = SectionFlags::Elf { sh_flags: 0x2 };
         obj.write().unwrap()
+    }
+
+    #[test]
+    fn config_ask_reads_raw_alone_and_refuses_raw_with_parts() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let none: &[String] = &[];
+        assert_eq!(config_ask(&words(&[])), Some(ConfigAsk::Parts(none)));
+        assert_eq!(config_ask(&words(&["--raw"])), Some(ConfigAsk::Raw));
+        assert_eq!(config_ask(&words(&["--raw", "forge"])), None);
+        assert_eq!(
+            config_ask(&words(&["--", "--raw"])),
+            Some(ConfigAsk::Parts(&words(&["--raw"])))
+        );
+        assert_eq!(config_ask(&words(&["--", ""])), None);
+        assert_eq!(config_ask(&words(&["forge"])), None);
+        let base = "engine = \"1\"\n[[step]]\nid = \"a\"\ngroup = \"x\"\n";
+        let raw = |text: &str| crate::config::config_raw(text).unwrap();
+        assert_eq!(raw(base), raw(&base.replace("\"1\"", "\"2\"")));
+        assert_ne!(raw(base), raw(&base.replace("\"x\"", "\"y\"")));
     }
 
     #[test]
