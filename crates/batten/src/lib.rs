@@ -13708,7 +13708,7 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
 fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
     let dir = crate::git::store_git_dir(root)
         .ok()?
-        .join("batten-lap-engine");
+        .join(engine::LAP_ENGINE_DIR);
     let copy = dir.join(format!("batten-{digest}"));
     if engine::stamp_of(&copy).as_deref() == Some(digest) && copy.is_file() {
         return Some(copy);

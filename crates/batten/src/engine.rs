@@ -645,12 +645,28 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
     let Some(exe) = canonical_exe(exe) else {
         return false;
     };
-    std::fs::canonicalize(source)
+    let Some(root) = std::fs::canonicalize(source)
         .ok()
-        .as_deref()
-        .and_then(std::path::Path::parent)
-        .is_some_and(|root| exe.starts_with(root))
+        .and_then(|source| source.parent().map(Path::to_path_buf))
+    else {
+        return false;
+    };
+    if exe.starts_with(&root) {
+        return true;
+    }
+    // THE LAP'S ENGINE IS THE BUILD OF THE TREE IT JUDGES (CLOUD-2971): a lap
+    // copies the tree's own build into its store's LAP_ENGINE_DIR, which lives
+    // in the owner checkout's git dir, outside the lap worktree's path. Only
+    // that directory is admitted, and only for the store `root` resolves to.
+    crate::git::store_git_dir(&root)
+        .ok()
+        .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
+        .is_some_and(|engines| exe.starts_with(engines))
 }
+
+/// Where a lap places its copy of the tree's own build, under the store's git
+/// dir (CLOUD-2971, CLOUD-2329).
+pub const LAP_ENGINE_DIR: &str = "batten-lap-engine";
 
 /// `exe` canonicalized, or, for a binary replaced on disk while it runs
 /// (`<path> (deleted)`), its directory canonicalized and its name kept.
@@ -2358,6 +2374,47 @@ mod tests {
         assert!(
             !built_in_at(&outside, source.to_str().unwrap()),
             "a replaced binary outside the tree is still not its build"
+        );
+    }
+
+    /// Fails by: a lap's engine, the build of the lap tree it judges, held to
+    /// the pin because its copy lives in the owner's git dir outside the lap
+    /// tree's path, so every lap stopped at its first entry gate (CLOUD-2971);
+    /// or any other binary outside the tree admitted with it.
+    #[test]
+    fn a_lap_engine_is_the_build_of_the_lap_tree_it_judges() {
+        let top = crate::scratch::scratch("engine-lap-engine");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        std::fs::write(top.join("batten.toml"), "version = 1\n").unwrap();
+        crate::gitwrite::commit_paths(&top, &["batten.toml".to_owned()], "seed").unwrap();
+        let head = crate::git::head_commit(&top).unwrap();
+        let common = crate::git::git_dir(&top).unwrap();
+        let lap = top.with_extension("lap");
+        crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").unwrap();
+        let marker = crate::git::Marker {
+            state: "running".to_owned(),
+            commit: head,
+            owner: top.clone(),
+        };
+        crate::durable::replace(
+            common
+                .join("worktrees/batten-lap-0")
+                .join(crate::git::MARKER),
+            marker.line(),
+        )
+        .unwrap();
+        let engines = common.join(LAP_ENGINE_DIR);
+        std::fs::create_dir_all(&engines).unwrap();
+        let engine = engines.join("batten-abc");
+        std::fs::write(&engine, "").unwrap();
+        let source = lap.join("batten.toml");
+        assert!(built_in_at(&engine, source.to_str().unwrap()));
+        let stranger = common.join("hooks/batten");
+        std::fs::create_dir_all(stranger.parent().unwrap()).unwrap();
+        std::fs::write(&stranger, "").unwrap();
+        assert!(
+            !built_in_at(&stranger, source.to_str().unwrap()),
+            "only the lap engine store is admitted"
         );
     }
 
