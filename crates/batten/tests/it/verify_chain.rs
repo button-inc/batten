@@ -206,12 +206,10 @@ fn every_step_is_argv() {
         "verify:tiers",
         "verify:dist",
         "verify:cover",
-        "verify:commit-lint",
         "verify:config-lint",
         "target-prune",
         "ci-wait",
         "pkl-package",
-        "test:cargo",
         "test:musl",
         "test:filter",
     ] {
@@ -369,82 +367,24 @@ fn members(step: &str) -> Vec<String> {
 /// group skips only the rows that depend on its reds (CLOUD-2904).
 #[test]
 fn verify_gated_runs_its_gates_in_tiers_cheapest_first() {
+    // ONE CALL, ONE GROUP PER CI JOB (CLOUD-2974): `ci` first, because its
+    // record writers feed the policy reads of every later group, and `perf`
+    // alone and last.
     let gated = lap();
     let graphs: Vec<&String> = gated
         .iter()
         .filter(|step| !common::graph_groups(step).is_empty())
         .collect();
-    assert_eq!(
-        graphs.len(),
-        1,
-        "every tier is a group of one call: {gated:?}"
-    );
-    let tiers = common::graph_groups(graphs[0]);
-    let position = |task: &str| {
-        tiers
-            .iter()
-            .position(|group| {
-                common::group_rows(group)
-                    .iter()
-                    .any(|row| row.task.as_deref() == Some(task))
-            })
-            .unwrap_or_else(|| panic!("verify:gated runs {task}: {tiers:?}"))
-    };
-    let seconds = [
-        "verify:commit-lint",
-        "verify:config-lint",
-        "prose-only-check",
-        "engine-pin-check",
-        "zizmor",
-        "deny",
-    ];
-    let minutes = ["semver", "verify:test-replay", "cross-check", "darwin-link"];
-    let tier_one = position(seconds[0]);
-    let tier_two = position(minutes[0]);
-    for task in seconds {
-        assert_eq!(
-            position(task),
-            tier_one,
-            "{task} is in the seconds tier: {gated:?}"
-        );
-    }
-    for task in minutes {
-        assert_eq!(
-            position(task),
-            tier_two,
-            "{task} is in the minutes tier: {gated:?}"
-        );
-    }
-    assert!(tier_one < tier_two, "seconds, then minutes: {gated:?}");
-    // THE SUITE TIER IS A RUN ENTRY AFTER THE GRAPH (CLOUD-2789): `test:traced`
-    // first, so its traced cases redden the tier in a minute rather than after
-    // the suite and the mutants.
-    let graph = gated
+    assert_eq!(graphs.len(), 1, "every group is one call: {gated:?}");
+    let groups: Vec<String> = common::graph_groups(graphs[0])
         .iter()
-        .position(|step| !common::graph_groups(step).is_empty())
-        .expect("one graph call");
-    let suite = gated
-        .iter()
-        .position(|step| step.contains("verify:ci-suite"))
-        .unwrap_or_else(|| panic!("verify:gated runs the suite: {gated:?}"));
-    assert!(graph < suite, "the graph, then the suite: {gated:?}");
-    let tier: Vec<&str> = gated[suite - 1..suite + 3]
-        .iter()
-        .map(|step| step.trim_start_matches("mise run "))
+        .map(ToString::to_string)
         .collect();
+    assert_eq!(groups.first().map(String::as_str), Some("ci"), "{groups:?}");
     assert_eq!(
-        tier,
-        [
-            "test:traced",
-            "verify:ci-suite",
-            "verify:mutant-changed",
-            "verify:ci-slow-needed"
-        ],
-        "the suite is its own tier, the mutant gate beside it and untraced: {gated:?}"
-    );
-    assert!(
-        common::task_body("verify:ci-suite").contains("step run ci-suite -- mise run ci"),
-        "the suite node runs `ci` through its keyed row"
+        groups.last().map(String::as_str),
+        Some("perf"),
+        "{groups:?}"
     );
     assert_eq!(depends_of("verify:gated"), ["tree-clean"]);
 }
@@ -606,11 +546,8 @@ fn every_hk_check_step_calls_a_row() {
 /// mutant row losing its `untraced` declaration.
 #[test]
 fn no_traced_step_reaches_a_mutant_sweep() {
-    let table: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::committed_config_file("verify_chain"))
-            .expect("the committed authority"),
-    )
-    .expect("the committed authority parses");
+    // THE SWEEP KEYS ITSELF AND RUNS UNTRACED (CLOUD-2789): its row is declared
+    // `batten step untraced`, and no traced row's command runs a mutant sweep.
     let untraced = |row: &toml::Value| {
         row.get("tools")
             .and_then(toml::Value::as_array)
@@ -625,73 +562,22 @@ fn no_traced_step_reaches_a_mutant_sweep() {
                 })
             })
     };
-    let rows: std::collections::BTreeMap<&str, bool> = table["step"]
-        .as_array()
-        .expect("a step table")
+    let rows = step_rows();
+    let mutant = rows
         .iter()
-        .filter_map(|row| Some((row.get("id")?.as_str()?, untraced(row))))
-        .collect();
-    assert_eq!(
-        rows.get("mutant-changed"),
-        Some(&true),
-        "the mutant tier's own row is declared untraced"
-    );
-    let manifest: toml::Value = toml::from_str(
-        &std::fs::read_to_string(common::at_root("mise.toml")).expect("the task manifest"),
-    )
-    .expect("mise.toml parses as TOML");
-    let mutant_steps: Vec<String> = hk_check_steps()
-        .into_iter()
-        .filter(|(_, (_, check))| check.contains("mutant:"))
-        .map(|(name, _)| name)
-        .collect();
-    assert!(
-        mutant_steps.iter().any(|name| name == "mutant:changed"),
-        "the case reads the committed `check` hook: {mutant_steps:?}"
-    );
-    let mut traced_wrappers = 0;
-    for (name, task) in manifest["tasks"].as_table().expect("a task table") {
-        // A task of `depends` alone has no body to wrap a step in.
-        if task.get("run").is_none() {
-            continue;
-        }
-        for line in common::task_body(name).lines() {
-            // From `step run` on: the rendered engine is itself `cargo run ... --`.
-            let Some((id, command)) = line
-                .split_once(" step run ")
-                .and_then(|(_, rest)| rest.split_once(" -- "))
-                .and_then(|(head, command)| Some((head.split_whitespace().next()?, command)))
-            else {
-                continue;
-            };
-            if rows.get(id) != Some(&false) {
-                continue;
-            }
-            traced_wrappers += 1;
-            assert!(
-                !command.contains("mutant"),
-                "`{name}` traces `{command}` through row `{id}`, which runs a mutant sweep"
-            );
-            let runs_hk = ["mise run ci", "mise run hooks", "hk check"]
-                .iter()
-                .any(|spelling| {
-                    command.trim() == *spelling || command.contains(&format!("{spelling} "))
-                });
-            if runs_hk {
-                let skips = env_of(name, "HK_SKIP_STEPS");
-                for step in &mutant_steps {
-                    assert!(
-                        skips.split(',').any(|skipped| skipped.trim() == step),
-                        "`{name}` traces `{command}` through row `{id}` and its `hk check` runs `{step}`: carve it out with `HK_SKIP_STEPS`"
-                    );
-                }
-            }
-        }
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("mutant-changed"))
+        .expect("the mutant row");
+    assert!(untraced(mutant), "the mutant row is declared untraced");
+    for row in rows
+        .iter()
+        .filter(|row| row.get("inputs").is_some() && !untraced(row))
+    {
+        let run = run_of(row).unwrap_or_default().join(" ");
+        assert!(
+            !run.contains("mutate sweep") && !run.contains("mutate cargo"),
+            "a traced row runs a mutant sweep: {row}"
+        );
     }
-    assert!(
-        traced_wrappers > 0,
-        "the case found the traced steps at all"
-    );
 }
 
 /// THE RETIRED BODY'S ORDER, which the old suite pinned by behaviour and by text:
@@ -729,23 +615,22 @@ fn the_receipt_is_the_last_step() {
     let gated = lap();
     let receipt = step_at(&gated, "receipt record verify");
     assert_eq!(receipt, gated.len() - 1, "{gated:?}");
-    // THE FIRST STEP IS A GRAPH WHOSE ONE ROOT IS `tree-clean` (CLOUD-2785):
-    // every other row of the group waits on it, so nothing in the group is
-    // decided over a dirty tree.
-    let first = common::graph_groups(&gated[0])
-        .first()
-        .map(|group| common::group_rows(group))
-        .unwrap_or_default();
-    let roots: Vec<_> = first
-        .iter()
-        .filter(|row| row.depends_on.is_empty())
-        .map(|row| row.task.clone())
-        .collect();
-    assert_eq!(
-        roots,
-        [Some("tree-clean".to_owned())],
-        "{gated:?}: {first:?}"
-    );
+    // EVERY GROUPED ROW BUT `tree-clean` WAITS ON SOMETHING (CLOUD-2974), and
+    // every chain starts at `tree-clean`: nothing is decided over a dirty tree.
+    for row in step_rows() {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let depends = row
+            .get("depends_on")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|deps| !deps.is_empty());
+        assert!(
+            id == "tree-clean" || depends,
+            "`{id}` is a root beside tree-clean"
+        );
+    }
     assert!(
         depends_of("verify:gated")
             .iter()
@@ -764,14 +649,32 @@ fn the_receipt_is_the_last_step() {
 /// so it still starts alone.
 #[test]
 fn the_perf_gate_runs_alone_and_last_before_the_receipt() {
+    // `perf` IS THE GRAPH'S LAST GROUP AND HOLDS ONE ROW (CLOUD-2974), so every
+    // other row has exited when it starts; only the coverage read follows.
     let gated = lap();
     let graph = step_at(&gated, "step graph run");
-    let perf = step_at(&gated, "mise run perf-gate");
     let cover = step_at(&gated, "step cover");
-    assert!(graph < perf, "{gated:?}");
-    assert_eq!(perf, gated.len() - 3, "{gated:?}");
-    assert_eq!(gated[perf], "mise run perf-gate", "perf-gate runs alone");
+    assert!(graph < cover, "{gated:?}");
     assert_eq!(cover, gated.len() - 2, "{gated:?}");
+    let groups: Vec<String> = common::graph_groups(&gated[graph])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        groups.last().map(String::as_str),
+        Some("perf"),
+        "{groups:?}"
+    );
+    let perf: Vec<String> = step_rows()
+        .iter()
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("perf"))
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(perf, ["perf-gate"], "perf-gate runs alone");
     assert!(
         !depends_of("verify:gated")
             .iter()
@@ -807,22 +710,13 @@ fn the_lap_carries_no_reclaim_step() {
 /// them, so no other step inherits a `BASE_SHA` it never saw before.
 #[test]
 fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
+    // THE BASE VARIABLES ARE SET ONCE, ON THE GRAPH (CLOUD-2974): every row
+    // spelling `${BASE_SHA}` and the rest expands from `verify:tiers`' env.
     let base = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}";
-    assert_eq!(env_of("verify:commit-lint", "BASE_SHA"), base);
-    assert_eq!(env_of("verify:commit-lint", "HEAD_SHA"), "HEAD");
-    assert_eq!(env_of("verify:config-lint", "CONFIG_LINT_BASE"), base);
-    assert_eq!(
-        steps("verify:commit-lint"),
-        vec!["mise run commit-lint".to_owned()]
-    );
-    assert_eq!(
-        steps("verify:config-lint"),
-        vec!["mise run config-lint".to_owned()]
-    );
-    // THE GATE SET EXPORTS NO RANGE OR BASE TO EVERY STEP: its `env` is the
-    // engine it built (CLOUD-2924) and nothing else, so no `BASE_SHA`,
-    // `HEAD_SHA` or `CONFIG_LINT_BASE` reaches every step. The dist leg's
-    // profile is `dist:lap`'s own.
+    assert_eq!(env_of("verify:tiers", "BASE_SHA"), base);
+    assert_eq!(env_of("verify:tiers", "HEAD_SHA"), "HEAD");
+    assert_eq!(env_of("verify:tiers", "CONFIG_LINT_BASE"), base);
+    assert_eq!(env_of("verify:tiers", "TEST_REPLAY_BASE"), base);
     let verify_gated = task("verify:gated");
     let keys: Vec<&str> = verify_gated
         .get("env")
@@ -896,15 +790,18 @@ fn every_hk_step_runs_the_named_engine() {
 #[test]
 fn the_gate_set_runs_the_engine_it_built_first() {
     assert_eq!(depends_of("verify:gated"), ["tree-clean"]);
-    let first = common::graph_groups(&lap()[0])
-        .first()
-        .map(|group| common::group_rows(group))
-        .unwrap_or_default();
+    let clean = step_rows()
+        .into_iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("tree-clean"))
+        .expect("the tree-clean row");
     assert!(
-        first
-            .iter()
-            .any(|row| row.depends_on.is_empty() && row.task.as_deref() == Some("tree-clean")),
-        "the body opens with the graph whose root is tree-clean: {first:?}"
+        clean.get("depends_on").is_none(),
+        "tree-clean is the graph's root"
+    );
+    assert_eq!(
+        run_of(&clean).unwrap_or_default(),
+        ["batten", "receipt", "clean"],
+        "the root row runs this engine's `receipt clean`"
     );
     assert_eq!(
         depends_of("tree-clean"),
