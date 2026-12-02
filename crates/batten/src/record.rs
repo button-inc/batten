@@ -2357,16 +2357,6 @@ fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &str) -> Pat
     keyed_group_dir(git_dir, family, group).join(crate::tools::digest(key.as_bytes()))
 }
 
-/// One grouped record's value, or `None` where it is absent or unreadable.
-pub(crate) fn keyed_group_read(
-    git_dir: &Path,
-    family: &str,
-    group: &str,
-    key: &str,
-) -> Option<String> {
-    crate::fsio::read_to_string(keyed_group_path(git_dir, family, group, key)).ok()
-}
-
 /// Write one grouped record's value whole.
 ///
 /// # Errors
@@ -3063,7 +3053,6 @@ mod tests {
         expected.sort();
         assert_eq!(listed, expected);
         keyed_group_remove(&git_dir, "fam", "g", &crate::tools::digest(b"k1")).unwrap();
-        assert_eq!(keyed_group_read(&git_dir, "fam", "g", "k1"), None);
         assert_eq!(keyed_group_entries(&git_dir, "fam", "g").len(), 1);
     }
 
