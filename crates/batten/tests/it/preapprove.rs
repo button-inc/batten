@@ -1023,6 +1023,88 @@ fn the_plan_file_is_writable_in_plan_mode() {
     assert_not_plan_refused(&envelope("plan", "ExitPlanMode", &serde_json::json!({})));
 }
 
+/// A PLAN-MODE SESSION CAN STILL DISPATCH ITS SETUP (CLOUD-2840). Measured
+/// 2026-12-02: a container restarted under a session in plan mode. The install
+/// gate held every call but the dispatch and a read, `ExitPlanMode` included,
+/// and this preset refused the dispatch as a write, naming `ExitPlanMode` as
+/// its remedy. Each gate refused the other's remedy, and only the owner
+/// switching the mode by hand ended it.
+///
+/// Fails by: the dispatch refused in plan mode while setup is undispatched
+/// (the cycle), or the dispatch staying exempt once setup has said `ok`, when
+/// it is a plan-mode write like any other.
+#[test]
+fn a_plan_mode_session_dispatches_its_setup() {
+    let dir = common::committed_fixture_with_substitution(&format!(
+        "preapprove-plan-setup-{}",
+        std::process::id()
+    ));
+    let ask = |payload: serde_json::Value| -> (String, String) {
+        let outcome = common::stdin_run(
+            &mut common::batten(),
+            &dir,
+            &["adjudicate", "--harness", "claude-code"],
+            &payload.to_string(),
+        );
+        parsed(&outcome)
+            .iter()
+            .find_map(|document| {
+                let inner = document.get("hookSpecificOutput")?;
+                Some((
+                    inner.get("permissionDecision")?.as_str()?.to_owned(),
+                    inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
+                ))
+            })
+            .unwrap_or_default()
+    };
+    let plan = |command: &str| {
+        serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "permission_mode": "plan",
+            "cwd": dir,
+            "tool_name": "Bash",
+            "tool_input": { "command": command, "run_in_background": true },
+        })
+    };
+    let _ = ask(serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "cwd": dir,
+    }));
+    // ANTI-VACUITY: setup is prepared and undispatched, so the install gate is
+    // judging this session. The dispatch run inline is the call it holds by
+    // name, and no other row refuses it.
+    let (decision, reason) = ask(serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "permission_mode": "plan",
+        "cwd": dir,
+        "tool_name": "Bash",
+        "tool_input": { "command": "batten startup --session" },
+    }));
+    assert_eq!(decision, "deny", "an inline dispatch is held: {reason}");
+    assert!(
+        reason.contains("tool install pending"),
+        "by the install gate, so setup is prepared here: {reason}"
+    );
+    let (decision, reason) = ask(plan("batten startup --session"));
+    assert_ne!(
+        decision, "deny",
+        "the setup dispatch is admitted in plan mode: {reason}"
+    );
+    // SETUP SAID `ok`, the way a finished task leaves it.
+    let git_dir = batten::git::git_dir(&dir).expect("the fixture has a git dir");
+    let setup = batten::session_setup::dir_of(&git_dir);
+    let pid = "4194305";
+    std::fs::write(setup.join("began"), format!("\t{pid}")).expect("the start");
+    std::fs::write(setup.join("done"), format!("\tok\t{pid}")).expect("the finish");
+    let (decision, reason) = ask(plan("batten startup --session"));
+    assert_eq!(decision, "deny", "once setup is done: {reason}");
+    assert!(
+        reason.contains("plan write refused"),
+        "the dispatch is a plan-mode write again: {reason}"
+    );
+}
+
 #[test]
 fn outside_plan_mode_a_write_is_not_the_presets_to_refuse() {
     assert_not_plan_refused(&shell("default", "python3 x.py"));
