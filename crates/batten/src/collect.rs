@@ -1378,6 +1378,10 @@ pub struct Request<'a> {
     /// `[prune] caches`, resolved: compiler-cache directories a pass empties,
     /// oldest file first, before it touches any cargo unit ([`reclaim_caches`]).
     pub caches: &'a [PathBuf],
+    /// Free space is below `[prune] min_free_mb` (CLOUD-3018): the current
+    /// build graph of every profile but the checkout's own `debug` may go, in
+    /// a second loop, once the first ends short of `need_bytes`.
+    pub below_min: bool,
 }
 
 impl Request<'_> {
@@ -1490,6 +1494,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         candidates: live.len(),
         ..Skipped::default()
     };
+    let mut graph = Vec::new();
     for unit in live {
         if freed >= request.need_bytes || past(request.deadline) {
             break;
@@ -1500,63 +1505,32 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         if unit.in_graph {
             why.live = true;
             why.graph += 1;
+            graph.push(unit);
             continue;
         }
-        // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
-        // LOCK: a build holds its profile's `.cargo-lock` for exactly as long as
-        // it may read or write the profile, so a held profile is skipped whole.
-        //
-        // THE CLOCK ROOTS ONLY WHAT A RUN READS WITH NO LOCK HELD (2026-10-13).
-        // "Used since the earliest live cargo started" protected every unit an
-        // hour-long `verify` had touched in every tree — `target/clippy` long
-        // after clippy exited, the mutate and cross trees — and the pass ended
-        // at the first: `land` logged `disk-collected 0 0 0` until the volume
-        // was full. A library is read only while a compile holds the lock, so
-        // the lock is its root; what a live run still reads unlocked is an
-        // executable it may launch (a suite's queued test binary, the measured
-        // case) and the scratch it writes.
-        let _building = match crate::prune::claim(&unit.tree, &unit.profile) {
-            Ok(guards) => guards,
-            Err(lock) => {
-                why.held += 1;
-                why.live |= request
-                    .live_window(&unit)
-                    .is_some_and(|since| unit.last_use >= since);
-                if !held.locks.contains(&lock) {
-                    held.locks.push(lock);
-                }
+        let (bytes, units) = take(&unit, request, &mut why, &mut held);
+        freed += bytes;
+        removed += units;
+    }
+    // BELOW THE MINIMUM, A RECOMPILE COSTS LESS THAN A FAILED RUN (CLOUD-3018):
+    // with every profile's current graph live, ten profiles held 46G and the
+    // pass freed nothing while the run beside it died on a full disk. The units
+    // the first loop passed over go in `ranked`'s order — every unit of the
+    // least recently built profile before the next — until the need is met.
+    // The checkout's own `debug` profile is never one of them: it is the build
+    // the current call runs.
+    if request.below_min {
+        let own = request.trees.first().map(|tree| tree.join("debug"));
+        for unit in graph {
+            if freed >= request.need_bytes || past(request.deadline) {
+                break;
+            }
+            if own.as_ref() == Some(&unit.profile) {
                 continue;
             }
-        };
-        if request
-            .live_window(&unit)
-            .is_some_and(|since| unit.last_use >= since)
-            && read_by_a_run(&unit)
-        {
-            why.live = true;
-            why.live_units += 1;
-            continue;
-        }
-        if unit
-            .artifacts
-            .iter()
-            .any(|artifact| is_kept(artifact, request.kept))
-        {
-            why.kept += 1;
-            continue;
-        }
-        // THE FINGERPRINT FIRST: a collection cut off mid-unit leaves a unit with
-        // no fingerprint, which cargo rebuilds rather than trusts.
-        freed += remove_counted(&unit.fingerprint);
-        for artifact in &unit.artifacts {
-            freed += remove_counted(artifact);
-        }
-        // AN ARTIFACT THE OS REFUSED TO REMOVE is in use: Windows will not unlink
-        // a running image. The unit is counted kept, not removed.
-        if unit.artifacts.iter().any(|artifact| artifact.exists()) {
-            why.kept += 1;
-        } else {
-            removed += 1;
+            let (bytes, units) = take(&unit, request, &mut why, &mut held);
+            freed += bytes;
+            removed += units;
         }
     }
     for (tree, _) in &locks {
@@ -1583,6 +1557,71 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         held,
     };
     (done, traced)
+}
+
+/// Collect one unit under every guard but the graph's: its profile's lock, a
+/// live run's window and the kept files. Returns the bytes freed and the units
+/// removed (`0` or `1`).
+fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) -> (u64, usize) {
+    let mut freed: u64 = 0;
+
+    // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
+    // LOCK: a build holds its profile's `.cargo-lock` for exactly as long as
+    // it may read or write the profile, so a held profile is skipped whole.
+    //
+    // THE CLOCK ROOTS ONLY WHAT A RUN READS WITH NO LOCK HELD (2026-10-13).
+    // "Used since the earliest live cargo started" protected every unit an
+    // hour-long `verify` had touched in every tree — `target/clippy` long
+    // after clippy exited, the mutate and cross trees — and the pass ended
+    // at the first: `land` logged `disk-collected 0 0 0` until the volume
+    // was full. A library is read only while a compile holds the lock, so
+    // the lock is its root; what a live run still reads unlocked is an
+    // executable it may launch (a suite's queued test binary, the measured
+    // case) and the scratch it writes.
+    let _building = match crate::prune::claim(&unit.tree, &unit.profile) {
+        Ok(guards) => guards,
+        Err(lock) => {
+            why.held += 1;
+            why.live |= request
+                .live_window(unit)
+                .is_some_and(|since| unit.last_use >= since);
+            if !held.locks.contains(&lock) {
+                held.locks.push(lock);
+            }
+            return (0, 0);
+        }
+    };
+    if request
+        .live_window(unit)
+        .is_some_and(|since| unit.last_use >= since)
+        && read_by_a_run(unit)
+    {
+        why.live = true;
+        why.live_units += 1;
+        return (0, 0);
+    }
+    if unit
+        .artifacts
+        .iter()
+        .any(|artifact| is_kept(artifact, request.kept))
+    {
+        why.kept += 1;
+        return (0, 0);
+    }
+    // THE FINGERPRINT FIRST: a collection cut off mid-unit leaves a unit with
+    // no fingerprint, which cargo rebuilds rather than trusts.
+    freed += remove_counted(&unit.fingerprint);
+    for artifact in &unit.artifacts {
+        freed += remove_counted(artifact);
+    }
+    // AN ARTIFACT THE OS REFUSED TO REMOVE is in use: Windows will not unlink
+    // a running image. The unit is counted kept, not removed.
+    if unit.artifacts.iter().any(|artifact| artifact.exists()) {
+        why.kept += 1;
+    } else {
+        return (freed, 1);
+    }
+    (freed, 0)
 }
 
 /// What a pass takes before any cargo unit: a killed step's orphaned traces,
@@ -1789,7 +1828,7 @@ pub(crate) fn collect_toward_max_in(
     if within_mutant_copy(repo) {
         return None;
     }
-    let (_, max) = prune.free_band()?;
+    let (min, max) = prune.free_band()?;
     let started = Instant::now();
     let trees = trees(repo, prune);
     let caches: Vec<PathBuf> = prune.caches.iter().map(|cache| repo.join(cache)).collect();
@@ -1830,6 +1869,7 @@ pub(crate) fn collect_toward_max_in(
         live_since: Some(no_later_than(live_since(&trees), scanned)),
         fixtures_since: Some(no_later_than(fixtures_since(&trees), scanned)),
         caches: &caches,
+        below_min: free < min,
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -2360,7 +2400,87 @@ mod tests {
             fixtures_since: None,
             traces: None,
             caches: &[],
+            below_min: false,
         }
+    }
+
+    /// [`unit`], in its profile's current build graph: the `lib-<name>.json`
+    /// document `prune::live_units` reads, with the identity fields and no
+    /// dependency, makes it the newest root of its kind, so it is live.
+    fn graph_unit(profile: &Path, name: &str, hash: &str, age: u64) -> PathBuf {
+        let artifact = unit(
+            profile,
+            name,
+            hash,
+            age,
+            &format!("lib{name}-{hash}.rlib"),
+            4096,
+        );
+        let document = format!(
+            r#"{{"target": 1, "path": "{name}", "profile": 3, "features": "[]", "compile_kind": 0, "deps": []}}"#
+        );
+        std::fs::write(
+            profile
+                .join(".fingerprint")
+                .join(format!("{name}-{hash}"))
+                .join(format!("lib-{name}.json")),
+            document,
+        )
+        .expect("write the fingerprint document");
+        artifact
+    }
+
+    /// BELOW THE MINIMUM, THE LEAST RECENTLY BUILT PROFILE'S GRAPH GOES FIRST
+    /// (CLOUD-3018): with every profile's current graph live, a pass freed
+    /// nothing while the run beside it died on a full disk.
+    ///
+    /// Fails by: the graph still never evicted below the minimum (nothing
+    /// collected), or the newer profile taken before the older.
+    #[test]
+    fn below_the_minimum_the_oldest_profiles_graph_goes() {
+        let tree = scratch("graph-below-min");
+        let old = graph_unit(&tree.join("old"), "aaa", "1111111111111111", 7200);
+        let new = graph_unit(&tree.join("new"), "bbb", "2222222222222222", 60);
+        let trees = vec![tree];
+        let mut request = ask(&trees, &[], 1);
+        request.below_min = true;
+        let pass = super::collect(&request);
+        assert!(!old.exists(), "the older profile's graph went: {pass:?}");
+        assert!(new.exists(), "the newer one was not needed: {pass:?}");
+        assert_eq!(pass.removed, 1, "{pass:?}");
+    }
+
+    /// THE CHECKOUT'S OWN `debug` IS NEVER EVICTED (CLOUD-3018): it is the
+    /// build the current call runs. Another profile's graph still goes.
+    ///
+    /// Fails by: the own-profile guard dropped, so `debug` is collected too.
+    #[test]
+    fn the_checkouts_own_profile_is_never_evicted() {
+        let tree = scratch("graph-own-debug");
+        let own = graph_unit(&tree.join("debug"), "ccc", "3333333333333333", 7200);
+        let other = graph_unit(&tree.join("other"), "ddd", "4444444444444444", 60);
+        let trees = vec![tree];
+        let mut request = ask(&trees, &[], u64::MAX);
+        request.below_min = true;
+        let pass = super::collect(&request);
+        assert!(own.exists(), "the checkout's own build stood: {pass:?}");
+        assert!(!other.exists(), "another profile's graph went: {pass:?}");
+    }
+
+    /// AT OR ABOVE THE MINIMUM THE GRAPH STILL STANDS (CLOUD-2789, kept by
+    /// CLOUD-3018): only a pass below the minimum lifts the rule.
+    ///
+    /// Fails by: the `below_min` condition dropped, so a pass above the
+    /// minimum recompiles the next build.
+    #[test]
+    fn above_the_minimum_the_graph_still_stands() {
+        let tree = scratch("graph-above-min");
+        let old = graph_unit(&tree.join("old"), "eee", "5555555555555555", 7200);
+        let new = graph_unit(&tree.join("new"), "fff", "6666666666666666", 60);
+        let trees = vec![tree];
+        let pass = super::collect(&ask(&trees, &[], 1));
+        assert!(old.exists() && new.exists(), "{pass:?}");
+        assert_eq!(pass.removed, 0, "{pass:?}");
     }
 
     /// A STOPPED PASS IS ONE THAT FELL SHORT (CLOUD-2789): a pass whose stop
