@@ -2396,6 +2396,68 @@ fn a_rule_edit_moves_only_the_rows_that_declare_rules() {
     assert_eq!(repo.config_answers(), ["hit", "miss", "miss"]);
 }
 
+/// [`CONFIG_ROWS`] plus a row keyed on the config's raw text.
+fn raw_rows() -> String {
+    format!(
+        "{CONFIG_ROWS}\n[[step]]\nid = \"cfg-raw\"\ninputs = [\".\"]\ntools = [[\"toolv\"], [\"batten\", \"step\", \"config\", \"--raw\"]]\n"
+    )
+}
+
+impl Repo {
+    /// Records `cfg-raw` and `cfg-all`, each hitting once recorded.
+    fn record_raw_steps(&self) {
+        for step in ["cfg-raw", "cfg-all"] {
+            assert_eq!(
+                self.check(&[step]),
+                "miss",
+                "{step} keys and has no receipt yet"
+            );
+            let recorded = self.record_with(&[step], &[]);
+            assert_eq!(
+                recorded.status.code(),
+                Some(0),
+                "{step} records: {}",
+                common::stderr(&recorded)
+            );
+            assert_eq!(self.check(&[step]), "hit", "{step} hits once recorded");
+        }
+    }
+}
+
+/// Fails by: the raw form stripping scheduling fields as the parsed parts do
+/// (`cfg-raw` hits), or the parsed parts reading them (`cfg-all` misses).
+#[test]
+fn a_gate_rows_scheduling_edit_moves_the_raw_config_rows() {
+    let rows = raw_rows();
+    let repo = Repo::with_config("config-raw-schedule", &rows);
+    repo.record_raw_steps();
+    repo.commit_config(&format!(
+        "{rows}\n[[step]]\nid = \"only-schedules\"\ngroup = \"g\"\nrun = [\"bin/ok\"]\ndepends_on = []\n"
+    ));
+    assert_eq!(
+        [repo.check(&["cfg-raw"]), repo.check(&["cfg-all"])],
+        ["miss", "hit"]
+    );
+}
+
+/// Fails by: the raw form hashing the `engine` pin (`cfg-raw` misses), or
+/// `--raw` not parsing as a config line (it keys nothing and never hits).
+#[test]
+fn a_pin_bump_moves_no_raw_config_row() {
+    let rows = raw_rows();
+    let repo = Repo::with_config("config-raw-pin", &rows);
+    repo.record_raw_steps();
+    repo.commit_config(&rows.replacen(
+        "version = 1\n",
+        &format!(
+            "version = 1\nengine = {{ release = \"v{}\" }}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+        1,
+    ));
+    assert_eq!(repo.check(&["cfg-raw"]), "hit");
+}
+
 /// Fails by: a read of the config passing the trace lint on `inputs` alone,
 /// or failing it though the row declares a `step config` line.
 #[test]
