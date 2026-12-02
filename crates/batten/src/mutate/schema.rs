@@ -15423,13 +15423,9 @@ pub struct Sealed {
 /// reruns it.
 #[must_use]
 pub fn sealed_cases(base: &std::path::Path) -> Vec<Sealed> {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let read = |name: &str| crate::fsio::read_to_string(dir.join(name)).ok();
+    for dir in case_dirs(base) {
+        let read = |name: &str| CaseRecord::at(&dir).read(name);
         let Some(line) = read(TESTED) else {
             continue;
         };
@@ -15485,25 +15481,22 @@ pub fn seal_tested(
         return Ok((0, 0));
     };
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
-    for entry in std::fs::read_dir(base)? {
-        let dir = entry?.path();
-        if !dir.is_dir()
-            || dir.join(TESTED).exists()
+    for dir in case_dirs(base) {
+        let record_at = CaseRecord::at(&dir);
+        if record_at.has(TESTED)
             || !finished_passing(&dir)
-            || crate::fsio::read_to_string(dir.join(OVER)).ok().as_deref() != Some(over.as_str())
+            || record_at.read(OVER).as_deref() != Some(over.as_str())
         {
             continue;
         }
         let (Some(record), Some(case)) = (
-            crate::fsio::read_to_string(dir.join(DEPENDS))
-                .ok()
-                .and_then(|text| carried(&text)),
+            record_at.read(DEPENDS).and_then(|text| carried(&text)),
             kept_case(&dir),
         ) else {
             continue;
         };
-        let touched = crate::fsio::read_to_string(dir.join(READ))
-            .ok()
+        let touched = record_at
+            .read(READ)
             .map(|listing| listing.lines().map(str::to_owned).collect());
         todo.push((dir, case, (record.functions, touched)));
     }
@@ -15526,8 +15519,8 @@ pub fn seal_tested(
         // Its tree (`OVER`) and record are what the digest is taken from, so
         // while they stand it has none to take.
         let digest = digests.get(case).cloned().flatten();
-        crate::durable::replace(
-            dir.join(TESTED),
+        CaseRecord::at(dir).write(
+            TESTED,
             tested_line(&key, digest.as_deref().unwrap_or(UNTAKEN), &from),
         )?;
         if digest.is_some() {
