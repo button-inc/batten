@@ -13690,13 +13690,19 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     // unchanged tree ran `test-replay` (1514 s), `test:traced`, `enforce-tree`
     // and `dist:lap` again, each refusing its receipt.
     // Where no copy can be placed, the lap's own path as before, stamped.
+    // A BINARY IS STAMPED ONLY FOR THE TREE IT WAS BUILT FROM (CLOUD-2971):
+    // stamping whatever ran with the tree's digest labelled a build of an
+    // older tree as this one, and every later lap reused it by that label.
     let engine = (used != EngineUse::Fallback)
         .then(|| {
-            gate_copy(root, &exe, &now).unwrap_or_else(|| {
-                let _ = engine::stamp(&exe, &now);
-                exe.clone()
+            gate_copy(root, &exe, &now).or_else(|| {
+                attests(root, &exe, &now).then(|| {
+                    let _ = engine::stamp(&exe, &now);
+                    exe.clone()
+                })
             })
         })
+        .flatten()
         .and_then(|gate| engine_for_gate(&gate, &now, &now));
     Some((engine, used))
 }
@@ -13710,8 +13716,14 @@ fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
         .ok()?
         .join(engine::LAP_ENGINE_DIR);
     let copy = dir.join(format!("batten-{digest}"));
-    if engine::stamp_of(&copy).as_deref() == Some(digest) && copy.is_file() {
+    if engine::stamp_of(&copy).as_deref() == Some(digest)
+        && copy.is_file()
+        && attests(root, &copy, digest)
+    {
         return Some(copy);
+    }
+    if !attests(root, exe, digest) {
+        return None;
     }
     std::fs::create_dir_all(&dir).ok()?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -13727,6 +13739,21 @@ fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
     }
     engine::stamp(&copy, digest).ok()?;
     Some(copy)
+}
+
+/// Whether `binary` says it was built from the tree whose source digest is
+/// `digest` (CLOUD-2971): its `--version` identity carries a build digest that
+/// prefixes `digest`, as [`engine::stamp_refusal`] asks before any stamp. A
+/// binary that will not answer attests nothing.
+fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
+    exec::piped(root, binary, &[String::from("--version")], "")
+        .filter(|(code, _)| *code == 0)
+        .and_then(|(_, out)| {
+            out.split_whitespace()
+                .nth(1)
+                .map(|identity| engine::stamp_refusal(identity, digest).is_none())
+        })
+        .unwrap_or(false)
 }
 
 /// The lap's engine as the `BATTEN_BIN` a gate it spawns outside verify reads
@@ -36359,6 +36386,40 @@ mod tests {
     /// `--config-from adjudicate` would make a hook of a ref; a token past `--`
     /// read as either flag; an unknown flag stopping the scan before the verb;
     /// the environment outranking the flag, or an empty variable read as set.
+    /// Fails by: a lap engine copied and stamped with the tree's digest though
+    /// it was built from another tree, so every later lap's gates ran an older
+    /// engine the pin check refused (CLOUD-2971: a `4adbe9e65` build stamped
+    /// `bc821dde`); or a matching build refused its copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_lap_engine_is_copied_only_from_a_build_of_this_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::scratch::scratch("lap-engine-attests");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let tool = |name: &str, digest: &str| {
+            let path = root.join(name);
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\necho 'batten 0.0.1-dev.x.20260101000000+{digest}'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let tree = "bc821dde476aaa724ad087359158ebad20b0483981495d759c604966ccacd762";
+        let stale = tool("stale", "8876e79b68bc");
+        let fresh = tool("fresh", "bc821dde476a");
+        assert!(!super::attests(&root, &stale, tree));
+        assert!(super::attests(&root, &fresh, tree));
+        assert_eq!(super::gate_copy(&root, &stale, tree), None);
+        let copy = super::gate_copy(&root, &fresh, tree).expect("a build of this tree is copied");
+        assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some(tree));
+        // A stamped copy holding a stale build is not reused by its stamp.
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::copy(&stale, &copy).unwrap();
+        assert_eq!(super::gate_copy(&root, &stale, tree), None);
+    }
+
     #[test]
     fn the_entry_reads_the_verb_and_the_pin_source_off_a_raw_argv() {
         let argv =
