@@ -619,6 +619,9 @@ pub enum EngineCommand {
     Digest,
     /// Record this tree's source digest beside the running binary.
     Stamp,
+    /// Print the release pin's cached binary, fetching it on a miss
+    /// (CLOUD-2983).
+    Path,
     /// Move the config's release pin forward to the latest release, then
     /// install it (CLOUD-2287).
     Update,
@@ -3897,6 +3900,7 @@ fn engine_of(matches: &ArgMatches) -> Option<EngineCommand> {
         ("stamp", _) => Some(EngineCommand::Stamp),
         ("update", _) => Some(EngineCommand::Update),
         ("install", _) => Some(EngineCommand::Install),
+        ("path", _) => Some(EngineCommand::Path),
         ("outdated", matches) => Some(EngineCommand::Outdated {
             notice: flag(matches, "notice"),
             record: matches.get_one::<String>("record").cloned(),

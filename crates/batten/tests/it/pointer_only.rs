@@ -2350,6 +2350,13 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // CLOUD-2983: one path, the cached binary's, and no byte of it.
+    Verb {
+        path: "engine path",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // CLOUD-2203: KEY=VALUE pointers — the path it placed the binary at, the
     // tag, the target — and no byte of any file.
     Verb {

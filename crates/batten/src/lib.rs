@@ -1374,6 +1374,30 @@ fn pin_text(root: &Path, overrides: &Overrides) -> Option<std::sync::Arc<String>
         .map(std::sync::Arc::new)
 }
 
+/// The release pin's tag and the path its verified binary is cached at, or
+/// `None` where `root`'s authority pins no release (CLOUD-2983).
+///
+/// Read as [`follow_pin`] reads it — the authority, then [`pin_text`] — and
+/// NEVER FETCHES: the path is where [`engine::pinned_release`] keeps the binary,
+/// whether or not a file is there yet. `batten engine path` fills it; a judged
+/// step only ever reads it.
+///
+/// # Errors
+///
+/// A repository state directory that cannot be named.
+pub(crate) fn pinned_path(root: &Path, overrides: &Overrides) -> Result<Option<(String, PathBuf)>> {
+    let authority = config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let Some(tag) = pin_text(&authority, overrides)
+        .and_then(|text| engine::declared(&text))
+        .and_then(|pin| pin.release)
+    else {
+        return Ok(None);
+    };
+    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let path = engine::cached_release(&cache, &tag);
+    Ok(Some((tag, path)))
+}
+
 /// When this checkout pins an engine this binary is not, re-run this invocation
 /// under the pinned one; [`Followed::Nothing`] when nothing was stale.
 ///
@@ -2683,6 +2707,21 @@ fn writable_dir(dir: &Path) -> bool {
     return std::fs::metadata(dir).is_ok_and(|meta| !meta.permissions().readonly());
 }
 
+/// `batten engine path` (CLOUD-2983): the release pin's cached binary, fetched
+/// and verified on a miss. The one writer of the cache a `batten-pin` step reads.
+///
+/// Exits 1 naming `batten.toml` where it pins no release.
+fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+    let Some((tag, _)) = pinned_path(root, &Overrides::default())? else {
+        writeln!(out, "engine path: batten.toml pins no release")?;
+        return Ok(ExitCode::Usage);
+    };
+    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let path = engine::pinned_release(&cache, &releases_repository(), &tag)?;
+    writeln!(out, "{}", path.display())?;
+    Ok(ExitCode::Success)
+}
+
 /// `batten engine digest|stamp` (CLOUD-2061).
 ///
 /// The tree is the WORKTREE's, `census`' reasoning: what a branch's engine is
@@ -2719,6 +2758,7 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => return engine_update(out),
+        cli::EngineCommand::Path => return engine_path(&root, out),
         cli::EngineCommand::Pin {
             require_source: true,
             ..
@@ -21416,9 +21456,9 @@ impl ReceiptLedger {
         let mut keys = Vec::new();
         let mut held = std::collections::BTreeSet::new();
         for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
-            let key = policy.as_ref().map(|policy| {
-                crate::tools::digest(format!("{}\npolicy\n{policy}", material(&facts)).as_bytes())
-            });
+            let key = policy
+                .as_ref()
+                .map(|policy| commit_receipt_key(&material(&facts), policy, &engine::release()));
             let hit = match (&git_dir, &key) {
                 (Some(git_dir), Some(key)) => {
                     record::keyed_group_read(git_dir, family, RECEIPT_GROUP, key).is_some()
@@ -21515,6 +21555,13 @@ fn receipt_policy_digest(overrides: &Overrides) -> Result<Option<String>> {
 
 /// What `commit check` reads about one commit: author, the blob ids it writes,
 /// and its message.
+/// One commit's receipt key (CLOUD-2983): its material, the policy digest, and
+/// the engine that judged it, so a pass one engine minted is never read by
+/// another.
+fn commit_receipt_key(material: &str, policy: &str, engine: &str) -> String {
+    crate::tools::digest(format!("{material}\npolicy\n{policy}\nengine\n{engine}").as_bytes())
+}
+
 fn commit_receipt_material(facts: &git::ReceiptFacts) -> String {
     format!(
         "author {}\nraw\n{}\nmessage {}\n{}",
@@ -21535,6 +21582,17 @@ fn attribution_receipt_material(facts: &git::ReceiptFacts) -> String {
         facts.message.len(),
         facts.message
     )
+}
+
+#[cfg(test)]
+mod commit_receipt_key_tests {
+    #[test]
+    fn a_commit_receipt_key_names_the_engine() {
+        let one = super::commit_receipt_key("m", "p", "v0.0.1");
+        let two = super::commit_receipt_key("m", "p", "v0.0.2");
+        assert_ne!(one, two);
+        assert_eq!(one, super::commit_receipt_key("m", "p", "v0.0.1"));
+    }
 }
 
 fn run_commit_check(

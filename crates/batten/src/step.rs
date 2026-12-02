@@ -121,7 +121,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use sha2::Digest as _;
@@ -396,7 +396,14 @@ fn material_as(
     if let Some(command) = command {
         let var = |name: &str| std::env::var(name).ok();
         let engine = || crate::engine::digest(root).ok();
-        let keyed = keyed_command(command, tools, &engine, &trusted_stamp, &var);
+        // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
+        // the pin is too: one authority keys the row and launches it.
+        let pinned = || {
+            crate::pinned_path(root, &Overrides::default())
+                .ok()
+                .flatten()
+        };
+        let keyed = keyed_command(command, tools, &engine, &trusted_stamp, &pinned, &var);
         lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
     }
     // THE DECLARED ENVIRONMENT (CLOUD-2786) is a `batten step env` entry of
@@ -991,8 +998,14 @@ fn keyed_command(
     tools: &[Vec<String>],
     engine: &dyn Fn() -> Option<String>,
     stamp: &dyn Fn(&Path) -> Option<String>,
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
     var: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    if let Some(tag) = pinned_tag(command, pinned) {
+        let mut keyed = vec![format!("engine-pin {tag}")];
+        keyed.extend(command.get(1..).unwrap_or_default().iter().cloned());
+        return keyed;
+    }
     let rest = launched_rest(command).or_else(|| {
         let first = Path::new(command.first()?);
         let named = first.file_name().is_some_and(|name| name == "batten");
@@ -1019,6 +1032,23 @@ fn keyed_command(
         }
     }
     keyed
+}
+
+/// The release pin's tag when `command` launches exactly its cached binary
+/// (CLOUD-2983), or `None`. The pin is read only for a first word that sits in
+/// an engine cache (`…/engine/<tag>/<binary>`), so no other row reads it; any
+/// other path, or the cache path of a tag that is not the pin, keys literally.
+fn pinned_tag(
+    command: &[String],
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
+) -> Option<String> {
+    let first = Path::new(command.first()?);
+    let cache = first.parent()?.parent()?;
+    if cache.file_name()? != "engine" {
+        return None;
+    }
+    let (tag, path) = pinned()?;
+    (path == first).then_some(tag)
 }
 
 /// The words after `cargo run [--quiet|-q] -p batten [--quiet|-q] --`, or
@@ -2047,22 +2077,29 @@ fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
 /// A graph node's pointer when a `${FILES}` row had no file to run over.
 const NO_FILES: &str = "no-files";
 
+/// The `run[0]` that launches the release pin's cached binary (CLOUD-2983).
+pub const BATTEN_PIN: &str = "batten-pin";
+
 /// The one `run` element that splices the file list in (CLOUD-2974).
 pub const FILES: &str = "${FILES}";
 
 /// A row's `run`, expanded (CLOUD-2974): an element exactly [`FILES`] becomes
 /// one element per path, every other `${NAME}` is replaced from `var` as a
-/// substring, and an argv\[0\] of `batten` is this engine.
+/// substring, an argv\[0\] of `batten` is this engine, and an argv\[0\] of
+/// [`BATTEN_PIN`] is the release pin's CACHED binary (CLOUD-2983).
 ///
 /// # Errors
 ///
 /// A [`crate::error::UsageError`] naming the first unset variable: an unset
-/// name is a refusal, never an empty string.
+/// name is a refusal, never an empty string. A [`BATTEN_PIN`] with no release
+/// pin, or no binary at its cache path, refuses naming `batten engine path`:
+/// a judged step never fetches.
 pub fn expand_run(
     run: &[String],
     files: &[String],
     var: &dyn Fn(&str) -> Option<String>,
     engine: &dyn Fn() -> Option<String>,
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
 ) -> Result<Vec<String>> {
     let mut argv = Vec::with_capacity(run.len() + files.len());
     for (at, element) in run.iter().enumerate() {
@@ -2096,6 +2133,16 @@ pub fn expand_run(
             && let Some(engine) = engine()
         {
             expanded = engine;
+        }
+        if at == 0 && expanded == BATTEN_PIN {
+            let cached = pinned().map(|(_, path)| path).filter(|path| path.is_file());
+            let Some(path) = cached else {
+                return Err(crate::error::UsageError::raise(format!(
+                    "step run: `{BATTEN_PIN}` names the release pin's cached binary and none \
+                     is cached — run `batten engine path` to fetch it"
+                )));
+            };
+            expanded = path.to_string_lossy().into_owned();
         }
         argv.push(expanded);
     }
@@ -2156,7 +2203,12 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
             .ok()
             .map(|path| path.to_string_lossy().into_owned())
     };
-    expand_run(run, &files, &var, &engine).map(Resolved::Run)
+    let pinned = || {
+        crate::pinned_path(Path::new("."), &Overrides::default())
+            .ok()
+            .flatten()
+    };
+    expand_run(run, &files, &var, &engine, &pinned).map(Resolved::Run)
 }
 
 /// A `${FILES}` row whose set is empty: say so, record a pass, exit 0.
@@ -3458,7 +3510,18 @@ fn graph_phase(
             vec![engine, "step".into(), "run".into(), row.id.clone()]
         } else {
             let var = |name: &str| std::env::var(name).ok();
-            match expand_run(row.run.as_deref().unwrap_or_default(), &[], &var, &engine) {
+            let pinned = || {
+                crate::pinned_path(Path::new("."), &Overrides::default())
+                    .ok()
+                    .flatten()
+            };
+            match expand_run(
+                row.run.as_deref().unwrap_or_default(),
+                &[],
+                &var,
+                &engine,
+                &pinned,
+            ) {
                 Ok(argv) => argv,
                 Err(_) => return (ExitCode::Usage.code(), None),
             }
@@ -5191,7 +5254,106 @@ mod keyed_command_tests {
                 .then(|| spec.map(String::from))
                 .flatten()
         };
-        keyed_command(&words(command), &tools(), &engine, &stamped, &var)
+        keyed_command(&words(command), &tools(), &engine, &stamped, &|| None, &var)
+    }
+
+    /// The key's command for `command` under engine digest `digest`, with the
+    /// release pin `pin` as `(tag, cache path)` (CLOUD-2983).
+    fn key_pinned(command: &str, digest: &str, pin: Option<(&str, &str)>) -> Vec<String> {
+        let engine = || Some(String::from(digest));
+        let pinned = || pin.map(|(tag, path)| (String::from(tag), PathBuf::from(path)));
+        keyed_command(
+            &words(command),
+            &tools(),
+            &engine,
+            &|_: &Path| None,
+            &pinned,
+            &|_: &str| None,
+        )
+    }
+
+    const STATE_A: &str = "/state/a/engine/vA/batten";
+    const STATE_B: &str = "/state/b/engine/vA/batten";
+
+    #[test]
+    fn a_judge_row_under_the_pinned_engine_keeps_its_key_across_a_crates_edit() {
+        let pin = Some(("vA", STATE_A));
+        let before = key_pinned(&format!("{STATE_A} commit check"), "d1", pin);
+        let after = key_pinned(&format!("{STATE_A} commit check"), "d2", pin);
+        assert_eq!(before, after);
+        assert_eq!(before.first().map(String::as_str), Some("engine-pin vA"));
+    }
+
+    #[test]
+    fn a_judge_row_misses_when_the_pin_moves() {
+        let b = "/state/a/engine/vB/batten";
+        let at_a = key_pinned(
+            &format!("{STATE_A} commit check"),
+            "d1",
+            Some(("vA", STATE_A)),
+        );
+        let at_b = key_pinned(&format!("{b} commit check"), "d1", Some(("vB", b)));
+        assert_ne!(at_a, at_b);
+        assert_eq!(at_b.first().map(String::as_str), Some("engine-pin vB"));
+    }
+
+    #[test]
+    fn two_containers_with_one_pin_share_a_judge_rows_key() {
+        let a = key_pinned(
+            &format!("{STATE_A} commit check"),
+            "d1",
+            Some(("vA", STATE_A)),
+        );
+        let b = key_pinned(
+            &format!("{STATE_B} commit check"),
+            "d1",
+            Some(("vA", STATE_B)),
+        );
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_launcher_that_is_not_the_cached_pin_keys_literally() {
+        let pin = Some(("vA", STATE_A));
+        let other = key_pinned("/usr/bin/batten commit check", "d1", pin);
+        assert_eq!(other, words("/usr/bin/batten commit check"));
+        let stale = "/state/a/engine/vZ/batten";
+        let unpinned = key_pinned(&format!("{stale} commit check"), "d1", pin);
+        assert_eq!(unpinned, words(&format!("{stale} commit check")));
+    }
+
+    #[test]
+    fn batten_pin_on_a_cold_cache_refuses_naming_engine_path() {
+        let run = words("batten-pin commit check");
+        let pinned = || {
+            Some((
+                String::from("vA"),
+                PathBuf::from("/nonexistent/engine/vA/batten"),
+            ))
+        };
+        let refused = expand_run(&run, &[], &|_: &str| None, &|| None, &pinned)
+            .expect_err("a cold cache refuses");
+        assert!(
+            format!("{refused:#}").contains("batten engine path"),
+            "{refused:#}"
+        );
+    }
+
+    #[test]
+    fn batten_pin_on_a_warm_cache_launches_the_cached_binary() {
+        let dir = crate::scratch::scratch("step-batten-pin-warm");
+        let bin = dir.join("batten");
+        std::fs::write(&bin, b"").unwrap();
+        let pinned = || Some((String::from("vA"), bin.clone()));
+        let argv = expand_run(
+            &words("batten-pin commit check"),
+            &[],
+            &|_: &str| None,
+            &|| None,
+            &pinned,
+        )
+        .unwrap();
+        assert_eq!(argv.first().map(PathBuf::from), Some(bin.clone()));
     }
 
     #[test]

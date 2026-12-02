@@ -4685,7 +4685,11 @@ env = { BATTEN_BIN = "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ 
 # that brings a reader restores `step graph run verify-1 verify-2=2 verify-3=1
 # verify-4` and the `gate:*` rows together. Until then tier 2 keeps the graph's
 # fan width with `--jobs 2` and tier 3 its one-at-a-time with `--jobs 1`.
+# THE PIN'S CACHE IS FILLED BEFORE THE FAN (CLOUD-2983): `commit-check` and
+# `commit-attribution` launch `batten-pin`, which never fetches, so the one
+# fetch is here, and CI runs this same task.
 run = [
+  "{{vars.batten}} engine path",
   "mise run --continue-on-error --jobs 1 verify:tiers ::: verify:dist ::: verify:cover",
   "{{vars.batten}} receipt record verify",
 ]
