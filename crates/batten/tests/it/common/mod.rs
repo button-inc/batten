@@ -272,7 +272,7 @@ pub(crate) const TEST_TMPDIR: &str = "BATTEN_TEST_TMPDIR";
 /// a grammar, and `batten ready lint` tells it so by id. That is the behaviour,
 /// so a fixture opts IN by calling this rather than getting the rows by default.
 pub(crate) fn declared_patterns() -> String {
-    // Memoized for the reason `bypass_env_vars` is (CLOUD-1291): one committed
+    // Memoized (CLOUD-1291): one committed
     // file that cannot change during a run. This one only re-READS rather than
     // re-parsing, so its own share is the smaller one — it is here because
     // leaving one of the three unmemoized is how the next reader concludes the
@@ -726,94 +726,6 @@ fn declared_env_vars() -> Vec<&'static str> {
     names
 }
 
-/// Every BYPASS variable, which the derivation above structurally cannot see
-/// (CLOUD-1227).
-///
-/// # The hole is exactly where it matters most
-///
-/// [`declared_env_vars`] is derived from the command SURFACE so it "cannot drift
-/// behind a new flag". A bypass is not a flag and is never going to be one:
-/// `session.rs` records the global hatch as *"ambient context, not settings:
-/// there is no config-file spelling … so there is no precedence ladder to
-/// declare"*, and CLOUD-437's per-row hatches are a `[[rule]]` COLUMN. So the one
-/// class of variable whose entire purpose is **to stop the engine refusing** is
-/// the one class that survived the scrub.
-///
-/// Measured on `ccb40a13`: with the since-retired general hatch exported, `test:cargo` was
-/// 1543 passed / **2 failed** — both `board_receipts` cases asserting a refusal,
-/// each expecting exit `2` and getting exit `0`. The same tree with nothing
-/// exported was 3270/3270. Four `test:bats` record-keying cases went the same way
-/// in the same run.
-///
-/// **Red was the lucky direction.** Those cases assert that a refusal HAPPENS.
-/// The general case is the mirror: any case asserting a call is ALLOWED is
-/// satisfied by a bypassed engine that never adjudicated — green over a mechanism
-/// that never ran, which is CLOUD-418's vacuity arriving inside the harness. It
-/// is also invisible in CI forever, because CI exports none of these; that
-/// asymmetry is CLOUD-513's, one variable over.
-///
-/// # Derived from the config, never listed here
-///
-/// The per-row hatches are read out of the committed `batten.toml` rather than
-/// enumerated, for [`declared_env_vars`]'s own reason one table over: a list here
-/// stops covering the next row somebody adds, silently, in the direction that
-/// weakens the suite. A config that will not load yields nothing rather than a
-/// panic — this is a scrub, and a fixture with no committed config is a fixture
-/// that has no per-row hatches to inherit.
-fn bypass_env_vars() -> Vec<String> {
-    // MEMOIZED, AND THE DERIVATION IS UNCHANGED (CLOUD-1291). `batten()` calls
-    // this on every fixture command it constructs, and `config::load` over the
-    // committed 356 KB authority was measured at **10.48 ms per call** — a full
-    // parse plus every `validate` pass, of which the file read is 1.2%
-    // (`mise run config-load-bench`). The file is committed and cannot change
-    // during a run, so the memoized value is identical by construction.
-    //
-    // What is memoized is the RESULT of reading the config, never a hand-written
-    // list of hatch names. CLOUD-1227 is explicit about why: a list "stops
-    // covering the next row somebody adds, silently, in the direction that
-    // weakens the suite". The signature is unchanged so no caller has to know.
-    //
-    // AND READ CHEAPLY, BECAUSE THE MEMO IS PER PROCESS (CLOUD-2106). nextest
-    // runs one process per case, so the `LazyLock` saves nothing across the suite
-    // and every spawning case paid the whole validated load at the test binary's
-    // opt-level 0: 242M of `cli::help_leads_with_the_crate_description`'s 251M
-    // instructions. The names are still read out of the committed file; only the
-    // `[[rule]]` rows' `bypass_env` is looked at, and
-    // `the_cheap_bypass_read_names_what_the_full_load_names` holds this read to
-    // the full load's answer.
-    static NAMES: std::sync::LazyLock<Vec<String>> =
-        std::sync::LazyLock::new(|| bypass_env_vars_in(&at_root("batten.toml")));
-    NAMES.clone()
-}
-
-/// `[[rule]].bypass_env` out of the config at `path`, sorted and deduplicated,
-/// without the validated load. A file that will not read or parse yields nothing,
-/// as the full load's failure did.
-///
-/// A two-field serde view rather than a `toml::Value` tree: everything but the
-/// `[[rule]]` rows' one column is skipped by the deserializer instead of built.
-pub(crate) fn bypass_env_vars_in(path: &Path) -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct Rows {
-        #[serde(default)]
-        rule: Vec<Row>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Row {
-        bypass_env: Option<String>,
-    }
-    let mut names: Vec<String> = fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<Rows>(&text).ok())
-        .map_or_else(Vec::new, |rows| rows.rule)
-        .into_iter()
-        .filter_map(|rule| rule.bypass_env)
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 /// The compiled binary, with the ambient environment scrubbed.
 ///
 /// Unconditional by design: a helper that scrubbed only where a suite
@@ -864,13 +776,6 @@ pub(crate) fn batten() -> Batten {
 pub(crate) fn batten_as(program: &Path) -> Batten {
     let mut command = Command::new(program);
     for name in declared_env_vars() {
-        command.env_remove(name);
-    }
-    // IN ADDITION TO the derivation, never instead of it (CLOUD-1227). A bypass
-    // is not a surface flag and cannot become one, so it is unreachable from
-    // `declared_env_vars` by construction — the same shape as `BATTEN_BIN` below,
-    // which is set explicitly for the same reason the derivation cannot see it.
-    for name in bypass_env_vars() {
         command.env_remove(name);
     }
     // NOR THE SWEEP'S OWN SELECTION. A registered runner runs this suite as its

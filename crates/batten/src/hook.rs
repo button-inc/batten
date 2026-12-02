@@ -34,9 +34,8 @@
 //!
 //! **Posture: fail open.** Unreadable stdin, unparseable JSON, an envelope with
 //! no command — all resolve to [`Decision::Allow`]. A guard must never be the
-//! reason a session cannot proceed; a row's own `bypass_env` is honoured by
-//! removing that row. There is no general hatch: a wrong refusal is waived or
-//! admitted, both of which leave a record. Fail-open needs no care
+//! reason a session cannot proceed. There is no hatch, general or per row: a
+//! wrong refusal is waived or admitted, both of which leave a record. Fail-open needs no care
 //! here beyond the returns below: §7 spends `2` on the policy verdict alone, so
 //! neither code a Batten failure can produce is one a host reads as a deny.
 
@@ -5108,80 +5107,12 @@ impl Policy {
             // And a ratchet row arms the ratchet gate (CLOUD-2692).
             && self.ratchets.is_empty()
     }
-
-    /// This policy with every row whose declared hatch is in `set` removed
-    /// (CLOUD-437).
-    ///
-    /// **A row is REMOVED, never short-circuited to allow, and that is the whole
-    /// design.** Suppressing a refusal post-hoc would stop adjudication at the
-    /// row that fired, so setting one row's hatch would silently switch off every
-    /// row behind it — which is exactly the invisible blast radius a single
-    /// global hatch has and this column exists to end. The bash guards this
-    /// surface inherited were separate programs, so suppressing `memory-guard`
-    /// left `ready-guard` live; removing the row is what reproduces that.
-    ///
-    /// Cheap when irrelevant (house-style §4): the caller skips this entirely
-    /// when nothing is set, so the ordinary mediated call — every call, on every
-    /// tool use — clones nothing.
-    #[must_use]
-    pub fn without_hatched(&self, set: &std::collections::BTreeSet<String>) -> Policy {
-        Policy {
-            commit: self.commit.clone(),
-            budget: self.budget.clone(),
-            state_repo_optional: self.state_repo_optional,
-            ratchets: self.ratchets.clone(),
-            shapes: self
-                .shapes
-                .iter()
-                .filter(|row| {
-                    row.bypass_env
-                        .as_deref()
-                        .is_none_or(|hatch| !set.contains(hatch))
-                })
-                .cloned()
-                .collect(),
-            harness: self.harness,
-            fail_on_warning: self.fail_on_warning,
-            verbs: self.verbs.clone(),
-            protected: self.protected.clone(),
-            advisory: self.advisory.clone(),
-            refusal: self.refusal.clone(),
-            protected_readers: self.protected_readers.clone(),
-            redirects: self.redirects.clone(),
-            facts: self.facts.clone(),
-            mints: self.mints.clone(),
-            recorders: self.recorders.clone(),
-            patterns: self.patterns.clone(),
-            programs: self.programs.clone(),
-            bundles: self.bundles.clone(),
-            verdicts: self.verdicts.clone(),
-            // Spending a hatch narrows which ROWS apply; it never changes which
-            // repository this policy speaks for.
-            root: self.root.clone(),
-        }
-    }
-
-    /// Every distinct hatch the loaded rows declare, for the boundary to resolve
-    /// against the environment (CLOUD-437).
-    ///
-    /// The boundary cannot read these before config loads — the rows are not
-    /// known yet — so these are read after it. Returning the names rather than reading
-    /// them here is what keeps [`adjudicate`] pure: this module never touches the
-    /// environment, and the caller hands back which of these were set.
-    #[must_use]
-    pub fn declared_hatches(&self) -> std::collections::BTreeSet<&str> {
-        self.shapes
-            .iter()
-            .filter_map(|row| row.bypass_env.as_deref())
-            .collect()
-    }
 }
 
 /// Adjudicate an envelope against the policy, then apply the waivers.
 ///
-/// Pure: no I/O, no environment, no clock. The policy arrives as a value, with
-/// any row whose own hatch is set already removed at the boundary, so every
-/// verdict is a function of config plus argv and nothing else.
+/// Pure: no I/O, no environment, no clock. The policy arrives as a value, so
+/// every verdict is a function of config plus argv and nothing else.
 ///
 /// `waived` is the fourth thing that arrives already decided, and it is what
 /// keeps that list true with an expiry in the design (CLOUD-610). A waiver
@@ -5228,8 +5159,8 @@ pub fn adjudicate(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> De
 /// route; it is now gone for all of them. A refusal's ways through are its
 /// declared routes, a waiver (an admitted, recorded edit to the protected
 /// config), or an admission where the class declares an override route. Each
-/// leaves a record, which the general hatch never did. A row's own `bypass_env`
-/// is removed from the policy at the boundary before this runs (CLOUD-437).
+/// leaves a record, which the general hatch never did. The per-row hatch went
+/// the same way (CLOUD-2984): no variable switches a gate off.
 fn adjudicated(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
     adjudicated_gates(policy, envelope, facts)
 }
@@ -23166,20 +23097,6 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(policy.repair_for("absent", "push refused", &call), None);
         assert_eq!(policy.repair_for("keyed", "other class", &call), None);
-    }
-
-    /// A hatched row is removed and an unhatched one kept.
-    ///
-    /// Fails by: inverting the membership test.
-    #[test]
-    fn only_a_hatched_row_is_removed() {
-        let policy = ceiling_policy(vec![Rule {
-            bypass_env: Some(String::from("HATCH")),
-            ..shape("hatched", "git push", None)
-        }]);
-        let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
-        assert!(policy.without_hatched(&set(&["HATCH"])).shapes.is_empty());
-        assert_eq!(policy.without_hatched(&set(&["OTHER"])).shapes.len(), 1);
     }
 
     /// A row conditioned on an absent field is not admitted when it is present.

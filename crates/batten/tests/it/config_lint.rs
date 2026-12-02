@@ -1029,20 +1029,20 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
     );
 
     // And the counterexample the ranking is DECLARED rather than inferred for:
-    // `bypass_env` is optional, absent before and absence-preserving, and it
-    // makes the row suppressible (`batten.toml:415-430`).
-    let suppressible = pr_fixture(
-        "lint-1394-bypass",
+    // an optional key, absent before and absence-preserving, that the ranking
+    // does not declare is charged, never inferred a narrowing.
+    let undeclared = pr_fixture(
+        "lint-1394-undeclared",
         &row(""),
-        &row("bypass_env = \"BATTEN_READY_BYPASS\"\n"),
+        &row("policy_url = \"https://example.com\"\n"),
     );
-    let output = lint(&suppressible, &["--config-from", "origin/main"]);
+    let output = lint(&undeclared, &["--config-from", "origin/main"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stdout(&output),
-        "batten.toml:rule[ready-receipt].bypass_env rule-predicate-changed\n\
+        "batten.toml:rule[ready-receipt].policy_url rule-predicate-changed\n\
          config-lint: 1 smell(s)\n\
-         config-lint: refused rule-predicate-changed rule[ready-receipt].bypass_env (not-asked)\n"
+         config-lint: refused rule-predicate-changed rule[ready-receipt].policy_url (not-asked)\n"
     );
 }
 

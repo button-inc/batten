@@ -4129,27 +4129,6 @@ pub struct Rule {
     /// An optional link to the policy this rule enforces, appended to the deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_url: Option<String>,
-    /// The environment variable that suppresses **this row**, named in this
-    /// row's own deny (CLOUD-437).
-    ///
-    /// Absent means no hatch: there is no general one to fall back to, so a row
-    /// without this column is suppressed only by a waiver or an admission, both
-    /// of which leave a record. A row declaring one is declaring that its bypass
-    /// is a *separate decision* from every other row's.
-    ///
-    /// Why a per-row column rather than one global name: the bash guards this
-    /// surface inherited each had their own hatch, so an operator could suppress
-    /// `memory-guard` alone while `ready-guard` stayed live. One global name
-    /// silently widens the blast radius of every bypass — invisibly, because the
-    /// deny text cannot say what else it just switched off.
-    ///
-    /// It is an environment variable rather than a `batten.local.toml` key on
-    /// purpose. A hatch LOWERS policy, and house-style §8's override channel is
-    /// raise-only; an env var is a per-invocation decision, visible in the
-    /// command that took it and gone when the process exits, where a config key
-    /// would make the same lowering persistent and invisible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bypass_env: Option<String>,
     /// The **inspection-only** command template a [`RuleKind::Command`] rule
     /// runs as its gate. Required by that kind, rejected by any other.
     ///

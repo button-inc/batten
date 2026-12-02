@@ -21512,34 +21512,6 @@ fn receipt_facts(
     verdicts.map_or(facts::Look::CouldNotLook, facts::Look::Is)
 }
 
-/// Drop every row whose declared `bypass_env` is set in this process's
-/// environment (CLOUD-437).
-///
-/// The environment read lives here rather than in [`hook`] for the reason every
-/// other fact does: `adjudicate` is contractually pure, so the boundary looks and
-/// the core decides. [`hook::Policy::declared_hatches`] hands back the names and
-/// this answers which of them are set.
-///
-/// **Cheap when irrelevant** (house-style §4). A ruleset declaring no
-/// `bypass_env` — every ruleset until one opts in — collects an empty set, reads
-/// no environment variable, and clones no policy. This runs on the hottest path
-/// in the binary, so that is a requirement rather than a nicety.
-fn without_set_hatches(policy: &hook::Policy) -> std::borrow::Cow<'_, hook::Policy> {
-    let set: std::collections::BTreeSet<String> = policy
-        .declared_hatches()
-        .into_iter()
-        .filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-        .map(std::borrow::ToOwned::to_owned)
-        .collect();
-    if set.is_empty() {
-        return std::borrow::Cow::Borrowed(policy);
-    }
-    // The row is REMOVED rather than its refusal suppressed, so the rows behind
-    // it still fire. See `hook::Policy::without_hatched`. The one path that
-    // pays a copy of the policy, and only with a hatch set.
-    std::borrow::Cow::Owned(policy.clone().without_hatched(&set))
-}
-
 /// What a host that does not emit this event is told, split out of [`run_hook`]
 /// when the end-of-turn clause pushed that function past the line ceiling.
 ///
@@ -22474,11 +22446,7 @@ fn dispatch_envelope(
     // THE DISK COLLECTOR, BEFORE THE VERDICT (CLOUD-2197): one free-space read
     // above the declared minimum; below it, a bounded collection, then admit.
     collect_before_admitting(&envelope, pruning.as_ref(), &mut advice, err);
-    // THE PER-ROW HATCHES (CLOUD-437), resolved here and nowhere earlier: which
-    // hatches exist is a property of the loaded rows, so the read has to follow
-    // the load. Cheap when irrelevant (§4): a ruleset declaring no `bypass_env`
-    // collects an empty set, reads no environment, and clones no policy.
-    let policy = without_set_hatches(policy);
+    let policy: &hook::Policy = policy;
     // THE PERMISSION EVENTS ANSWER AND RETURN HERE (CLOUD-2768): the host sends
     // them only for a call batten allowed at pre-tool, so the answer is the
     // grant that call already had, and nothing below runs again (owner ruling,
@@ -27183,9 +27151,6 @@ fn stop_nudges(
     if envelope.stop_active == Some(true) {
         return Vec::new();
     }
-    if std::env::var_os(STOP_GUARD_BYPASS).is_some() {
-        return Vec::new();
-    }
     // NO ADVISORY WHOSE REMEDY THIS TURN MAY NOT PERFORM (CLOUD-895).
     //
     // Every rule below ends in a write — "Land it", "file it", "Finish it now",
@@ -27250,9 +27215,7 @@ fn stop_nudges(
     // two nudges is how a channel stops being read. What the store holds is what
     // was observed, and a reader — `land`, a later turn, a human — is entitled to
     // that whether or not this turn chose to speak about it.
-    if std::env::var_os(UNLANDED_BYPASS).is_none() {
-        record_state(overrides);
-    }
+    record_state(overrides);
     // RULE 1 — a completion signal with no patch-id-equivalent commit on the
     // landing target. FIRST, and the order is a claim about consequence.
     //
@@ -27270,14 +27233,12 @@ fn stop_nudges(
     // READ BEFORE THE UNLANDED REFUSAL, which consumes the dispatch receipt to
     // excuse its own Stop: the watchdog below must see the same land in flight.
     let landing = land_under_way();
-    if std::env::var_os(UNLANDED_BYPASS).is_none() {
-        // AFTER `record_state`, so it judges this Stop's verdict, and BEFORE the
-        // pointer, which writes this Stop's spoken receipt: the refusal is for
-        // a pointer an EARLIER Stop spoke (CLOUD-2441).
-        *block = unlanded_stop_block();
-        if let Some(pointer) = unlanded_pointer() {
-            rungs.push(pointer);
-        }
+    // AFTER `record_state`, so it judges this Stop's verdict, and BEFORE the
+    // pointer, which writes this Stop's spoken receipt: the refusal is for a
+    // pointer an EARLIER Stop spoke (CLOUD-2441).
+    *block = unlanded_stop_block();
+    if let Some(pointer) = unlanded_pointer() {
+        rungs.push(pointer);
     }
     // THE WATCHDOG (CLOUD-2370), only where the unlanded refusal decided
     // nothing: one refusal per Stop, and asking it spends its receipt.
@@ -27472,17 +27433,6 @@ fn refresh_tasks_link(root: &Path, envelope: &hook::Envelope) {
     #[cfg(unix)]
     let _ = std::os::unix::fs::symlink(&source, &link);
 }
-
-/// The hatch that silences the whole end-of-turn surface.
-///
-/// One hatch for the set rather than one per rule, exactly as the retired shell
-/// hook had it: these are five readings of one question — *is this turn actually
-/// finished* — and a per-rule switch would let the surface be dismantled a rule
-/// at a time with nothing reporting that it had been.
-const STOP_GUARD_BYPASS: &str = "BATTEN_STOP_GUARD_BYPASS";
-
-/// The hatch `unlanded-check` declares, ridden by the recorder that feeds it.
-const UNLANDED_BYPASS: &str = "BATTEN_UNLANDED_CHECK_BYPASS";
 
 /// Evaluate the completion detectors so rule 4 has something to read.
 ///
@@ -35362,7 +35312,7 @@ pub fn land_ready_owes(
     let built = hook::Policy::from_resolved(&resolved, harness, root, None, &|server| {
         mcp_answers(&resolved, root, server)
     })?;
-    let policy = without_set_hatches(&built);
+    let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
     let raw = serde_json::json!({
         "hook_event_name": "PreToolUse",
