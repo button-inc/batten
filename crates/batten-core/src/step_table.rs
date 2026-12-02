@@ -287,6 +287,7 @@ mod tests {
         Step {
             id: String::from("a-step"),
             inputs: Some(inputs.iter().map(|spec| (*spec).to_owned()).collect()),
+            exclude: None,
             tools: Some(
                 tools
                     .iter()
@@ -318,6 +319,7 @@ mod tests {
     /// A schedule-only node of group `g`, running `true`, after `after`.
     fn node(id: &str, after: &[&str]) -> Step {
         Step {
+            exclude: None,
             id: id.to_owned(),
             inputs: None,
             tools: None,
