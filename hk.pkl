@@ -160,7 +160,7 @@ local gate = new Mapping<String, Step> {
         ".cargo/mutants.toml",
         ".config/nextest.toml",
       )
-    check = "mise run mutant:changed"
+    check = "batten step run mutant-changed"
   }
   // The memory glob is CLOUD-770's, and it has to be here rather than only in the
   // task: the gate now walks `.serena/memories/**`, and a step that does not list
@@ -694,7 +694,7 @@ local gate = new Mapping<String, Step> {
     // Upstream lints the default target set at default severity. The
     // workspace lints are only meaningful if every target is checked and a
     // warning fails, so the command — and only the command — is ours.
-    check = "mise run lint:clippy"
+    check = "batten step run lint:clippy"
   }
   // Tests the whole workspace because a change in one crate can break another.
   ["test"] {
@@ -728,7 +728,7 @@ local gate = new Mapping<String, Step> {
         "crates/batten/tests/fixtures/**",
         "batten.toml",
       )
-    check = "mise run test:cargo"
+    check = "batten step run test:cargo"
   }
   // Consumer #1 in practice: the committed batten.toml, evaluated by the engine
   // it configures, over this repository. Chained after `test` for the same
@@ -1257,10 +1257,12 @@ hooks {
   ["pre-push"] {
     steps {
       ["commit-subjects"] {
-        check = "batten commit check origin/main..HEAD"
+        check =
+          "BASE_SHA=$(git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-check"
       }
       ["commit-attribution"] {
-        check = "batten attribution check origin/main..HEAD"
+        check =
+          "BASE_SHA=$(git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-attribution"
       }
       // AND WHETHER THE PINNED ENGINE RESOLVES EVERY ROW (CLOUD-2999): a pushed
       // `batten.toml` carrying a row newer than the pin holds every sibling that
