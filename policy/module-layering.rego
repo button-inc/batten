@@ -169,6 +169,12 @@ declared_modules := {
 	# it sits below `rules` and reaches `exec` for its one spawn, which is the
 	# placed adapter `policy/spawn-adapters.rego` requires.
 	"recorder",
+	# `subagent_report` arrived with CLOUD-3003: a subagent's validated report
+	# for a declared kind, or the refusal to give it. Measured, it reaches
+	# `claim`, `durable`, `fsio`, `git`, `hook` and `recorder`, so it sits
+	# above `hook` and `recorder` and below `lib`, which dispatches it. It
+	# appends receipts and decides only its own report's validity.
+	"subagent_report",
 	# `scratch` arrived with CLOUD-1148 and this rule named it once more — module
 	# written, its three cases green, and nobody had placed it. It is the LEAF of
 	# the crate and the only member of the table that is test support rather than
