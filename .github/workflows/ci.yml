@@ -494,6 +494,7 @@ jobs:
           # With `strace` installed above, a case that cannot trace fails
           # rather than falling back (CLOUD-2789).
           BATTEN_TEST_TRACED_REQUIRED: "1"
+          BATTEN_LAP_BASE: ${{ github.event.pull_request.base.sha }}
           BASE_SHA: origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CONFIG_LINT_BASE: origin/${{ github.event.pull_request.base.ref }}
@@ -1099,7 +1100,7 @@ jobs:
           MUTANT_PHASE: reach
           # ONE BASE FOR EVERY JOB (CLOUD-2882): the merge commit's first
           # parent, which every shard and this reach job diff alike.
-          MUTANT_CHANGED_SINCE: HEAD^1
+          BATTEN_LAP_BASE: HEAD^1
           DOCTOR_TARGETS: ""
       # THIS RUN'S BUILD AND REACH, FOR THIS RUN'S SHARDS: keyed on the run, so
       # no other run reads it, and the pull request's ref scopes it
@@ -1160,7 +1161,7 @@ jobs:
         run: df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # `MUTANT_CHANGED_SINCE=origin/main` diffs the branch against trunk.
+          # The lap's base diffs the branch against trunk (CLOUD-2973).
           fetch-depth: 0
       - name: Fetch the comparison base refs
         run: git fetch origin main:refs/remotes/origin/main
@@ -1219,7 +1220,7 @@ jobs:
           # shard unrun: k is this job's index over every combination.
           MUTANT_SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
           # ONE BASE FOR EVERY JOB (CLOUD-2882), as the reach job's.
-          MUTANT_CHANGED_SINCE: HEAD^1
+          BATTEN_LAP_BASE: HEAD^1
           DOCTOR_TARGETS: ""
 
   final:

@@ -184,5 +184,6 @@ jobs:
           save-if: false
       - run: mise run batten -- step graph run commit-lint
         env:
+          BATTEN_LAP_BASE: ${{ github.event.pull_request.base.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
