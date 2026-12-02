@@ -97,3 +97,22 @@ fn a_step_run_prunes_without_a_land() {
         recorded_at(&repo)
     );
 }
+
+// A STORE THAT WILL NOT OPEN SKIPS THE PRUNE AND SAYS SO ONCE (CLOUD-2997):
+// the open sits before the carry, so no state remote is needed to reach it,
+// and the advisory pull's exit is the one a readable store gives.
+#[test]
+fn an_unopenable_store_makes_the_prune_a_no_op() {
+    let repo = Repo::new("unit-store-unopenable");
+    let store = repo.dir.join(".git/batten-records/units.redb");
+    let _ = std::fs::remove_file(&store);
+    std::fs::create_dir_all(&store).unwrap();
+    let out = repo.batten(&["receipt", "pull", "--advisory"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let skipped = stdout
+        .lines()
+        .filter(|line| line.starts_with("prune skipped:"))
+        .count();
+    assert_eq!(skipped, 1, "{stdout}");
+}
