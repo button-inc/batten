@@ -14390,6 +14390,17 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // THE NEXT LAP FREEZES FROM WHAT THIS ONE PUBLISHED (CLOUD-2971).
             if step == land::Step::Push && code == ExitCode::Success {
                 start = git::head_commit(root).ok().or(start);
+                // THE CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so
+                // its index is never left at the commit the branch moved off.
+                if let Some(pushed) = start.as_deref()
+                    && gitwrite::follow_branch(owner, branch, &from, pushed).unwrap_or(false)
+                {
+                    writeln!(
+                        out,
+                        "land: the checkout follows {branch} to {}",
+                        short(pushed)
+                    )?;
+                }
             }
             // ENTERED ON SUCCESS, OR ON THE ATTEMPT WHERE THE UNDO SAYS SO. The
             // first half is the discrimination the undo rests on: a `Ready` that
