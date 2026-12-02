@@ -65,7 +65,7 @@
 #MUTANT unmeasured-commit-step-passes|s@not id in object.keys(published_p95)@false@|a_commit_step_readme_publishes_unmeasured_is_refused
 #MUTANT target-read-from-p95|s@measured := judged\[p50_key(id)\]@measured := judged[id]@|a_p95_over_its_budget_is_the_budget_finding_alone
 #MUTANT missing-p50-reads-clean|s@not p50_key(id) in object.keys(judged)@false@|a_targeted_path_with_no_p50_is_refused
-#MUTANT target-finding-reported-as-budget|s@"verdict": "hook measure late"@"verdict": "path measure late"@|a_p50_over_its_target_is_the_target_finding_alone
+#MUTANT over-target-passes|s@to_number(measured) > target$@false@|a_p50_over_its_target_is_the_target_finding_alone
 #MUTANT-SUITE crates/batten/tests/it/hook_latency.rs
 #MUTANT stop-budget-unenforced|s@"stop": 100,@@|a_stop_over_its_budget_is_refused
 #MUTANT session-start-budget-unenforced|s@"session-start": 100,@@|a_session_start_over_its_budget_is_refused
