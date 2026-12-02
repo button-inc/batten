@@ -230,7 +230,26 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
         ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
         (String::from(TREE_VAR), root.display().to_string()),
+        (String::from(MISE_TRUSTED), trusted_paths(root)),
     ]
+}
+
+/// The variable mise reads trusted config paths from, besides its own store.
+pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
+
+/// `MISE_TRUSTED_CONFIG_PATHS` with the lap worktree `root` added (CLOUD-2971).
+///
+/// A LAP TREE IS A PATH MISE HAS NEVER TRUSTED: trust is recorded per path, so
+/// a worktree linked at a new path read no config and its stages fell through
+/// to the system rustc (CLOUD-3001: `lint:clippy` on rustc 1.97 where the tree
+/// declares 1.100.1). The tree is the owner's own commit, so the owner's trust
+/// carries; whatever the variable already held is kept.
+fn trusted_paths(root: &Path) -> String {
+    let tree = root.display().to_string();
+    match std::env::var(MISE_TRUSTED) {
+        Ok(held) if !held.is_empty() => format!("{held}:{tree}"),
+        _ => tree,
+    }
 }
 
 /// A lap's worktree, abandoned when the lap leaves it by any route but
@@ -311,6 +330,21 @@ mod tests {
         assert_eq!(crate::git::current_branch(&lap).ok().flatten(), None);
         assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
         assert_eq!(lap_branch(&top), None);
+        // Fails by: a lap tree's stages left to a mise that does not trust its
+        // path, so they run the system toolchain (CLOUD-2971, CLOUD-3001).
+        let env = stage_env(&lap, "main");
+        let trusted = env
+            .iter()
+            .find(|(name, _)| name == MISE_TRUSTED)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        assert!(
+            trusted
+                .split(':')
+                .any(|path| path == lap.display().to_string()),
+            "{trusted}"
+        );
+        assert!(stage_env(&top, "main").is_empty());
         // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
         // which a detached lap cannot answer (CLOUD-2971).
         assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
