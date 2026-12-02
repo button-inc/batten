@@ -12166,6 +12166,7 @@ gates = [
   "script-spawn-opaque",
   "lap-tree-held",
   "owner-quote",
+  "commit-stamp",
   "install-gate",
   "pin-is-the-dispatchers",
   "crates/batten/src/policy/library/read-only.rego",
