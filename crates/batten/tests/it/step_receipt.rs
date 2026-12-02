@@ -1159,6 +1159,61 @@ impl Repo {
     }
 }
 
+/// A repository whose `wide` row declares the whole tree and whose
+/// `bin/reada` reads only `a.txt`, with `a.txt` and `b.txt` committed.
+fn wide_repo(name: &str) -> Repo {
+    let repo = Repo::with_config(
+        name,
+        "version = 1\n\n[[step]]\nid = \"wide\"\ninputs = [\".\"]\ntools = [[\"toolv\"]]\n",
+    );
+    repo.script("reada", "#!/bin/sh\ncat a.txt >/dev/null\n");
+    repo.commit_files(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    repo
+}
+
+impl Repo {
+    /// Each `(path, body)` written, staged and committed.
+    fn commit_files(&self, files: &[(&str, &str)]) {
+        for (path, body) in files {
+            common::write(&self.dir, path, body);
+            common::git_in(&self.dir, &["add", path]);
+        }
+        common::git_in(&self.dir, &["commit", "-qm", "files"]);
+    }
+
+    /// The first word `step run wide -- reada` answers with.
+    fn wide_answer(&self) -> String {
+        let out = self.run_step(&["wide"], &["reada"], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+        common::stderr(&out)
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
+/// Fails by: the key taking the whole declared tree, so an edit to `b.txt`,
+/// which the traced run never read, misses (CLOUD-2784). Untraced, nothing
+/// was observed and the row keys on the tree as before.
+#[test]
+fn an_edit_to_a_file_the_run_did_not_read_is_a_hit() {
+    let repo = wide_repo("observed-unread");
+    assert_eq!(repo.wide_answer(), "miss");
+    repo.commit_files(&[("b.txt", "b edited\n")]);
+    let traced = batten::mutate::trace::Host::here().tracer().is_some();
+    assert_eq!(repo.wide_answer(), if traced { "hit" } else { "miss" });
+}
+
+/// Fails by: the observed set not holding the file the run read. GUARD.
+#[test]
+fn an_edit_to_a_file_the_run_read_is_a_miss() {
+    let repo = wide_repo("observed-read");
+    assert_eq!(repo.wide_answer(), "miss");
+    repo.commit_files(&[("a.txt", "a edited\n")]);
+    assert_eq!(repo.wide_answer(), "miss");
+}
+
 #[test]
 fn an_undeclared_read_fails_a_traced_miss() {
     let repo = Repo::new("trace-undeclared");
