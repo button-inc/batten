@@ -274,43 +274,43 @@ url = "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_windo
 url_api = "https://api.github.com/repos/mvdan/sh/releases/assets/817761857"
 
 [[tools."aqua:open-policy-agent/opa"]]
-version = "1.23.0"
+version = "1.2.0"
 backend = "aqua:open-policy-agent/opa"
 
 [tools."aqua:open-policy-agent/opa"."platforms.linux-arm64"]
-checksum = "sha256:488a597d39a09eb2909663f75d6ab918bcf38cd31a67c4475eb73313938fbd6b"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_arm64_static"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118247"
+checksum = "sha256:f6f555c511f4ffa320588665f5b4e8ff8f6f7489e83b40dd22bd4e85c79ed8a2"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_linux_arm64_static"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382506"
 
 [tools."aqua:open-policy-agent/opa"."platforms.linux-arm64-musl"]
-checksum = "sha256:488a597d39a09eb2909663f75d6ab918bcf38cd31a67c4475eb73313938fbd6b"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_arm64_static"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118247"
+checksum = "sha256:f6f555c511f4ffa320588665f5b4e8ff8f6f7489e83b40dd22bd4e85c79ed8a2"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_linux_arm64_static"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382506"
 
 [tools."aqua:open-policy-agent/opa"."platforms.linux-x64"]
-checksum = "sha256:5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118114"
+checksum = "sha256:059a1e540443bdf6b8ef45c670d6f6d26fafd30d5bc2537f59526ceefb766c55"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_linux_amd64_static"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382500"
 
 [tools."aqua:open-policy-agent/opa"."platforms.linux-x64-musl"]
-checksum = "sha256:5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118114"
+checksum = "sha256:059a1e540443bdf6b8ef45c670d6f6d26fafd30d5bc2537f59526ceefb766c55"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_linux_amd64_static"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382500"
 
 [tools."aqua:open-policy-agent/opa"."platforms.macos-arm64"]
-checksum = "sha256:d20ed65d9aefffa419eb59a270f95f00104d98177649c292eb2761eaa1e03651"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_darwin_arm64_static"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797117966"
+checksum = "sha256:6de5aba7dd6479eb0f90be901620a7532e96c8e9a195c6e53112f85734ad94fc"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_darwin_arm64_static"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382496"
 
 [tools."aqua:open-policy-agent/opa"."platforms.macos-x64"]
-checksum = "sha256:d62067007a9473aa9d7efc5936e901d7ef49afffdbcdadf23f5daa95045f9903"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_darwin_amd64"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797117959"
+checksum = "sha256:6b738e2471e17424a6b90a3b718c4434ab459d760d5a6a02c6cea5d21907ffae"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_darwin_amd64"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382497"
 
 [tools."aqua:open-policy-agent/opa"."platforms.windows-x64"]
-checksum = "sha256:ceac79fc9f9ee73a27429e8f291f8841d6638768db2e93be2bab277f5fdfaf1c"
-url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_windows_amd64.exe"
-url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118270"
+checksum = "sha256:6a44f88cd7bbeb237e32975477ec44202d528adbe41d5a498b47ec203a321a19"
+url = "https://github.com/open-policy-agent/opa/releases/download/v1.2.0/opa_windows_amd64.exe"
+url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/233382510"
 
 [[tools."aqua:open-policy-agent/regal"]]
 version = "0.43.0"
