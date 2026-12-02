@@ -381,8 +381,9 @@ reads `input.call.command`, `input.call.segments`, `input.call.programs`,
 the call's writes that lands in a live `land` lap's checkout, as `{path}` or
 `{git}`, `null` while no lap is live — CLOUD-2832), `input.call["commit-stamp"]`
 (per commit-creating git program, its directory, `denied_half`, `unresolved`
-and `signer_refused`, with the call's overrides applied; `null` where the
-call's directories cannot be placed — CLOUD-2976),
+and `signer_refused`, with the call's overrides applied; always an array, empty
+where nothing was judged — CLOUD-2976, CLOUD-2999), `input.call["commit-unplaced"]`
+(`true` where the call commits in a directory that cannot be placed — CLOUD-2999),
 `input.call["run-in-background"]`, `input.call["background-max"]` (the host's
 background ceiling in milliseconds, `null` where the host reports none —
 CLOUD-2365), `input.call["final-message"]`,
