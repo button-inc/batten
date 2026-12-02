@@ -13667,7 +13667,25 @@ fn run_land_lap(
     // THE COMPOSITION, VALIDATED BEFORE A LAP SPENDS ANYTHING. A pipeline that
     // would ready and then abandon fails to LOAD rather than in production,
     // which is the whole difference between a schema and a convention.
-    let pipeline = pipeline::Pipeline::default();
+    //
+    // FROM DATA (CLOUD-2998): this repository's `[[stage]]` rows when it
+    // declares any, and the `landing-loop` preset's document otherwise.
+    let authority = resolved.join(crate::config_model::CONFIG_FILE);
+    let stages = if authority.exists() {
+        match config::load(&authority) {
+            Ok(loaded) => loaded.stages,
+            Err(error) => {
+                writeln!(
+                    err,
+                    "::error:: land: the landing composition will not load: {error:#}"
+                )?;
+                return Ok(ExitCode::Usage);
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let pipeline = pipeline::Pipeline::load(&stages);
     let faults = pipeline.validate();
     if !faults.is_empty() {
         for fault in &faults {
@@ -14229,7 +14247,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // and can only lap, never land: it exists to spend nothing, and it
             // settles the bet before the replay that would otherwise build on
             // somebody else's commits.
-            let asked = asks_before_the_step(*row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
+            let asked = asks_before_the_step(row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
             if let Answered::Stop(code) = asked {
                 run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
                 return Ok(code);
@@ -18138,7 +18156,7 @@ struct Asked<'lap> {
 /// under. Same slot, opposite defaults, and the reason is the cost of being wrong
 /// rather than a preference (CLOUD-1703).
 fn asks_before_the_step(
-    row: pipeline::StepRow,
+    row: &pipeline::StepRow,
     asked: Asked<'_>,
     trunk_poll: &mut main_watch::Poll,
     bet: &mut speculation::Bet,
@@ -35788,7 +35806,7 @@ mod tests {
         crate::gitwrite::seed(&root).unwrap();
         let head = crate::git::head_commit(&root).unwrap();
         crate::gitwrite::set_ref(&root, crate::speculation::BASE_REF, &head).unwrap();
-        let row = crate::pipeline::Pipeline::default()
+        let row = crate::pipeline::Pipeline::shipped()
             .steps
             .into_iter()
             .find(|row| row.precheck == Some(crate::pipeline::Precheck::BetSettled))
@@ -35806,7 +35824,7 @@ mod tests {
         let forge = crate::rest::routed("bet-settled-row-forge", &[]);
         let _ = crate::rest::with_fixture(&forge, || {
             super::asks_before_the_step(
-                row,
+                &row,
                 asked,
                 &mut crate::main_watch::Poll::default(),
                 &mut bet,

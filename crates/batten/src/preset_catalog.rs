@@ -264,6 +264,10 @@ pub struct Manifest {
     /// The integer counter this replaced reads as `0.0.N`: it promised no stable
     /// major, so each of its bumps is an increment below `1.0.0`.
     pub version: semver::Version,
+    /// A data document this preset ships alongside its modules (CLOUD-2998):
+    /// for `landing-loop`, the lap's `[[stage]]` composition. Part of the
+    /// digest, so an edited document moves the version.
+    pub composition: Option<&'static str>,
     /// Whether the config a new repository starts from names this preset
     /// (CLOUD-2628).
     ///
@@ -361,6 +365,11 @@ impl Manifest {
         hasher.update(format!("{:?}", self.verdicts).as_bytes());
         hasher.update([0]);
         hasher.update(format!("{:?}", self.patterns).as_bytes());
+        // ONLY WHEN PRESENT, so a preset with no document keeps its digest.
+        if let Some(composition) = self.composition {
+            hasher.update([0]);
+            hasher.update(composition.as_bytes());
+        }
         hasher
             .finalize()
             .iter()
@@ -455,6 +464,7 @@ pub const MANIFESTS: &[Manifest] = &[
     Manifest {
         name: "check-verdict",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -518,6 +528,7 @@ writing the family, and re-mint the record from the query.",
     Manifest {
         name: "ci-hygiene",
         version: semver::Version::new(0, 2, 0),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -721,6 +732,7 @@ value is what does the work, and it is a boolean rather than the string `true`."
     Manifest {
         name: "ci-signal",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -980,6 +992,7 @@ than its producer, which writes whole or removes, and reads the same way.",
     Manifest {
         name: "claude-code-cloud",
         version: semver::Version::new(1, 2, 0),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -1139,6 +1152,7 @@ could-not-look arm exists to refuse.",
         // 2: the commit is git's projected subcommand, not a `commit` word anywhere
         // in its argv (CLOUD-2813).
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -1161,7 +1175,8 @@ the pipeline.",
     },
     Manifest {
         name: "landing-loop",
-        version: semver::Version::new(0, 0, 2),
+        version: semver::Version::new(0, 0, 3),
+        composition: Some(include_str!("policy/presets/landing-loop/composition.toml")),
         suggested: true,
         install: None,
         modules: &[
@@ -1353,6 +1368,7 @@ abandon the other unread.",
     Manifest {
         name: "mise",
         version: semver::Version::new(0, 0, 3),
+        composition: None,
         suggested: true,
         // THE TOOL'S VOCABULARY, NONE OF THE CONSUMER'S (CLOUD-2633). The base
         // configuration always loads; `MISE_ENV` adds exactly the listed
@@ -1468,6 +1484,7 @@ could not, which is a gate reporting on a surface it never saw.",
     Manifest {
         name: "pinned-toolchain",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -1538,6 +1555,7 @@ declares, and a probe inside the pin's environment is already correct",
     Manifest {
         name: "release-hygiene",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -1590,6 +1608,7 @@ the record rather than a verdict about the release. Record it again.",
     Manifest {
         name: "engine-hygiene",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -1620,6 +1639,7 @@ step.",
     Manifest {
         name: "rego-hygiene",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -1676,6 +1696,7 @@ included)",
         // decides with the same detector. A second row at `mediated_call`
         // enables it.
         version: semver::Version::new(0, 0, 4),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -1890,6 +1911,7 @@ commit.",
     Manifest {
         name: "tracker-hygiene",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -2215,6 +2237,7 @@ one. Fetch the cited issue and pipe the set again.",
     Manifest {
         name: "supply-chain",
         version: semver::Version::new(0, 0, 3),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -2348,6 +2371,7 @@ dependencies. A recovered crate outside it means the binary was not built from t
     Manifest {
         name: "lease-asserted",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2388,6 +2412,7 @@ fetched it, so there is no expected value to name that a reader could check",
     Manifest {
         name: "trunk-based",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2424,6 +2449,7 @@ remote moved, which is the same operation with the one check that makes it safe.
         // 2: `git rebase --rebase-merges` (`-r`) is refused too, since it replays
         // a branch's merge commits as merge commits (CLOUD-2813).
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2463,6 +2489,7 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
     Manifest {
         name: "rust-quality",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2514,6 +2541,7 @@ and remove it, move the item down, or inject it",
     Manifest {
         name: "rust",
         version: semver::Version::new(0, 0, 2),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2574,6 +2602,7 @@ workspace packages it may reach, `^$` for none",
     Manifest {
         name: RED_HEAD,
         version: semver::Version::new(0, 1, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2613,6 +2642,7 @@ look at again. Read each named failed job's log first; reading is what admits th
         // 0.0.3, a patch: the destructive-call predicate moved into the shared
         // `host-decided.rego` (e0675d432) and decides the same calls.
         version: semver::Version::new(0, 0, 3),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
@@ -2646,6 +2676,7 @@ look at again. Read each named failed job's log first; reading is what admits th
     Manifest {
         name: "claude-code-plan",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2678,6 +2709,7 @@ reader check it, then present the corrected plan",
     Manifest {
         name: "claude-code-dispatch",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2712,6 +2744,7 @@ confirm with `batten lint brief`",
     Manifest {
         name: "claude-code-dispatch-ready",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2745,6 +2778,7 @@ skill until it reads Ready, then dispatch",
     Manifest {
         name: "claude-code-state",
         version: semver::Version::new(0, 0, 1),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[PresetModule {
@@ -2898,6 +2932,7 @@ mod tests {
         Manifest {
             name: "fixture",
             version,
+            composition: None,
             suggested: false,
             install: None,
             modules,

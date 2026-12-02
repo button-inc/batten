@@ -793,6 +793,11 @@ pub struct Config {
     /// that reads the table back lives above this loader and is not named here.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<crate::step_table::Step>,
+    /// The lap's stage list (CLOUD-2998): `[[stage]]` rows replace the
+    /// `landing-loop` preset's composition whole, and pass the same validator
+    /// before any stage spends. Empty means the shipped composition.
+    #[serde(default, rename = "stage", skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<crate::pipeline::StepRow>,
 }
 
 /// A table shared between the parse and every layer built from it, rather than
@@ -1020,6 +1025,8 @@ impl Config {
             // call is a miss that runs the step and records nothing, which is the
             // cache off rather than a cache answering for anything.
             steps: Vec::new(),
+            // No `[[stage]]` rows: the lap walks the shipped composition.
+            stages: Vec::new(),
         }
     }
 }

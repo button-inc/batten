@@ -3258,7 +3258,12 @@ pub fn stale(
 }
 
 /// One step of the lap, named so the table below reads as a table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Spelled in a `[[stage]]` row as [`Step::as_str`] spells it (CLOUD-2998).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum Step {
     /// Advance the base and replay this branch onto it.
