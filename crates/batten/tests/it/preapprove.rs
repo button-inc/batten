@@ -1141,6 +1141,84 @@ fn a_plan_mode_session_dispatches_its_setup() {
     );
 }
 
+/// A PLAN-MODE SESSION CAN STILL ATTACH ITS STATE REPOSITORY (CLOUD-3001).
+/// Measured 2026-12-02: with the state repository refused, `lease carry
+/// blocked` held `ExitPlanMode` and named `add_repo`, and this preset refused
+/// `add_repo` as a write, naming `ExitPlanMode`. Each gate refused the other's
+/// remedy.
+///
+/// Fails by: the attach refused in plan mode while the state repository is
+/// unattached (the cycle), or the attach staying exempt once access is
+/// recorded, when it is a plan-mode write like any other.
+#[test]
+fn a_plan_mode_session_attaches_its_state_repository() {
+    let dir = common::committed_fixture_with_substitution(&format!(
+        "preapprove-plan-state-{}",
+        std::process::id()
+    ));
+    common::git_in(
+        &dir,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    let git_dir = batten::git::git_dir(&dir).expect("the fixture has a git dir");
+    let record = |body: String| {
+        std::fs::write(git_dir.join("batten-state-repo"), body).expect("the record");
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs();
+    record(format!("refused 404 {now}\n"));
+    let ask = |tool: &str| -> (String, String) {
+        let payload = serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "permission_mode": "plan",
+            "cwd": dir,
+            "tool_name": tool,
+            "tool_input": { "owner": "acme", "repo": "state", "access": "push" },
+        });
+        let mut command = common::batten();
+        command.env("BATTEN_STATE_REPO", "acme/state");
+        let outcome = common::stdin_run(
+            &mut command,
+            &dir,
+            &["adjudicate", "--harness", "claude-code"],
+            &payload.to_string(),
+        );
+        parsed(&outcome)
+            .iter()
+            .find_map(|document| {
+                let inner = document.get("hookSpecificOutput")?;
+                Some((
+                    inner.get("permissionDecision")?.as_str()?.to_owned(),
+                    inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
+                ))
+            })
+            .unwrap_or_default()
+    };
+    let attach = "mcp__claude-code-remote__add_repo";
+    // ANTI-VACUITY: the state gate is judging this session, and it holds
+    // leaving plan mode.
+    let (decision, reason) = ask("ExitPlanMode");
+    assert_eq!(decision, "deny", "leaving plan mode is held: {reason}");
+    assert!(
+        reason.contains("lease carry blocked"),
+        "by the state gate: {reason}"
+    );
+    let (decision, reason) = ask(attach);
+    assert_ne!(
+        decision, "deny",
+        "the state attach is admitted in plan mode: {reason}"
+    );
+    record(String::from("granted\n"));
+    let (decision, reason) = ask(attach);
+    assert_eq!(decision, "deny", "once access is recorded: {reason}");
+    assert!(
+        reason.contains("plan write refused"),
+        "the attach is a plan-mode write again: {reason}"
+    );
+}
+
 #[test]
 fn outside_plan_mode_a_write_is_not_the_presets_to_refuse() {
     assert_not_plan_refused(&shell("default", "python3 x.py"));
