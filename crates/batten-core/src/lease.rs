@@ -257,6 +257,24 @@ fn local_remote(remote: &str) -> Option<&std::path::Path> {
     remote.strip_prefix("file://").map(std::path::Path::new)
 }
 
+/// The two writes the `file://` arm needs, supplied by the caller so this module
+/// names nothing in `gitwrite`, which already depends on it (CLOUD-2993).
+#[derive(Clone, Copy)]
+pub struct LocalWrites {
+    /// Write the objects into the repository at the path, returning how many.
+    pub write_objects: fn(&std::path::Path, &[Object]) -> Result<usize>,
+    /// Move `reference` from `old` to `new` only if it still names `old`.
+    pub compare_and_swap_ref: fn(&std::path::Path, &str, &str, &str) -> Result<bool>,
+}
+
+static LOCAL_WRITES: std::sync::OnceLock<LocalWrites> = std::sync::OnceLock::new();
+
+/// Supply the `file://` arm's writes; the first supply wins. Without one, a
+/// `file://` swap is a could-not-look failure, exit `3`.
+pub fn supply_local_writes(writes: LocalWrites) {
+    let _ = LOCAL_WRITES.set(writes);
+}
+
 /// The `file://` arm: the two services answered in process over a bare
 /// repository on disk, never by spawning git (CLOUD-2993).
 ///
@@ -320,8 +338,11 @@ mod local {
     pub(super) fn swap(path: &Path, update: &Update, pack: &[u8]) -> Result<Outcome> {
         open(path)?;
         let objects = objects_in(pack)?;
-        crate::gitwrite::write_objects(path, &objects)?;
-        if crate::gitwrite::compare_and_swap_ref(path, &update.name, &update.old, &update.new)? {
+        let writes = super::LOCAL_WRITES.get().ok_or_else(|| {
+            anyhow::anyhow!("lease: no local writer was supplied for a file:// remote")
+        })?;
+        (writes.write_objects)(path, &objects)?;
+        if (writes.compare_and_swap_ref)(path, &update.name, &update.old, &update.new)? {
             Ok(Outcome::Applied)
         } else {
             // THE REFUSAL `parse_report` yields for receive-pack's `ng` line.
@@ -6995,6 +7016,10 @@ mod file_remote {
     fn bare(name: &str) -> (std::path::PathBuf, String) {
         let dir = crate::scratch::scratch(name);
         crate::gitwrite::init_bare_on_main(&dir).expect("bare");
+        supply_local_writes(LocalWrites {
+            write_objects: crate::gitwrite::write_objects,
+            compare_and_swap_ref: crate::gitwrite::compare_and_swap_ref,
+        });
         let remote = format!("file://{}", dir.display());
         (dir, remote)
     }
