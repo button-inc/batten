@@ -209,7 +209,7 @@ pub enum Precheck {
     ///
     /// **AND THE SECOND REASON A HEAD IS NOT FIT TO PUBLISH** (CLOUD-2436): a
     /// push that buys a run on a ready pull request owes the review receipts
-    /// its ready would — [`crate::land_push_owes`] says which pushes buy one.
+    /// its ready would — [`crate::land_push_gate`] redrafts it first.
     /// One row, one slot, one question with two reasons; moving this variant
     /// off the Push row drops both.
     ///
@@ -252,6 +252,10 @@ pub enum Invalid {
     /// One step declared twice. Which of the two a stop belongs to is then
     /// unanswerable.
     Duplicate(Step),
+    /// `Ready` declared before `Push`, so the push lands a new head on a pull
+    /// request the lap already readied and buys a run no review covered
+    /// (CLOUD-1564). Names `Push`.
+    PushAfterReady(Step),
 }
 
 /// The step that commits, after which nothing is reversible.
@@ -302,6 +306,15 @@ impl Pipeline {
                     found.push(Invalid::LeaseNotHandedBackOnce(row.step));
                 }
             }
+        }
+
+        // A PUSH NEVER FOLLOWS THE READY: it would spend on the ready pull
+        // request the push gate exists to keep it off.
+        let at = |step: Step| self.steps.iter().position(|row| row.step == step);
+        if let (Some(ready), Some(push)) = (at(Step::Ready), at(Step::Push))
+            && ready < push
+        {
+            found.push(Invalid::PushAfterReady(Step::Push));
         }
 
         let Some(commit_at) = self.steps.iter().position(|row| row.step == COMMIT_POINT) else {
@@ -666,6 +679,26 @@ mod tests {
         let doc = "[[stage]]\nstep = \"ready\"\neffectful = true\non_stop = [\"push\"]\n\n[[stage]]\nstep = \"fast-forward\"\neffectful = true\n";
         let loaded: Pipeline = toml::from_str(doc).expect("loads");
         assert_eq!(loaded.validate(), vec![Invalid::StepOutOfPlace(Step::Push)]);
+    }
+
+    /// **A PUSH AFTER THE READY FAILS TO LOAD**, naming `Push` (CLOUD-1564);
+    /// the shipped order loads.
+    #[test]
+    fn a_push_after_the_ready_is_refused() {
+        let late = Pipeline {
+            steps: vec![
+                row(Step::Ready, true, &[]),
+                row(Step::Push, true, &[]),
+                row(COMMIT_POINT, true, &[]),
+            ],
+        };
+        assert_eq!(late.validate(), vec![Invalid::PushAfterReady(Step::Push)]);
+        let shipped = Pipeline::shipped();
+        assert!(
+            !shipped
+                .validate()
+                .contains(&Invalid::PushAfterReady(Step::Push))
+        );
     }
 
     /// **A DOCUMENT NOT ENDING IN `fast-forward` IS REFUSED.**

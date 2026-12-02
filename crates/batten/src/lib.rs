@@ -18283,34 +18283,16 @@ fn asks_before_the_step(
         // (CLOUD-2436). The same row's question, "is this head fit to publish",
         // for the second reason it can be no: there the push itself starts CI,
         // and the Ready after it reads that run as in flight and asks nothing.
-        // `land_push_owes` says which pushes buy a run.
+        // `land_push_gate` redrafts a ready pull request at another head first.
         //
         // A RECEIPT ERROR STOPS THROUGH THE UNWIND rather than out past it with
         // `?`, because the lease is held by now and only the unwind hands it back.
         Some(pipeline::Precheck::BetLive) => {
             let local = git::head_commit(root).ok();
-            let forge = || {
-                let repo = repo_or_placeholder(root);
-                match fast_forward::look_up_pull_request(&repo, branch) {
-                    fast_forward::Lookup::Found(pr) => land::draft_state(&repo, &pr).map(Some),
-                    fast_forward::Lookup::None => Some(None),
-                    fast_forward::Lookup::Unreadable(_) => None,
-                }
-            };
-            match land_push_owes(root, std::time::SystemTime::now(), local.as_deref(), forge) {
-                Ok(None) => Ok(Answered::Go),
-                Ok(Some(owed)) => {
-                    report_owed(err, &owed)?;
-                    Ok(Answered::Stop(exit::ExitCode::Violation))
-                }
-                Err(error) => {
-                    writeln!(
-                        err,
-                        "::error:: land: the push's review receipts could not be asked: {error:#}"
-                    )?;
-                    Ok(Answered::Stop(exit::ExitCode::Internal))
-                }
-            }
+            let repo = repo_or_placeholder(root);
+            let read = push_read(&repo, branch);
+            let gate = land_push_gate(root, std::time::SystemTime::now(), local.as_deref(), read);
+            push_gate_answer(&repo, gate, out, err)
         }
         _ => Ok(Answered::Go),
     }
@@ -35416,47 +35398,103 @@ pub fn land_spent_refusal(laps: u32, ledger: &land::Ledger) -> crate::refusal::R
     )
 }
 
-/// The refusal a lap's PUSH draws, for the Push row's precheck to stop on
-/// (CLOUD-2436); `None` when nothing is owed.
+/// What the lap's Push row does about this branch's pull request (CLOUD-1564):
+/// **A PUSH NEVER LANDS A NEW HEAD ON A READY PULL REQUEST.**
 ///
-/// **ONLY A PUSH THAT BUYS A RUN OWES ITS REVIEWS.** The lap pushes before it
-/// readies, and a push buys a run only on a pull request already ready whose
-/// forge head is not this one:
+/// A push to a ready pull request at another head buys a matrix that bills
+/// against a head the next replay may replace, so the gate answers
+/// [`PushGate::Redraft`] — unconditionally, receipts on file or not. The Ready
+/// step after the push readies the draft and asks [`land_ready_owes`]'s
+/// receipts, buying the one run the push would have bought.
 ///
-/// * A DRAFT owes nothing here. Its push buys no run, the Ready after it asks
-///   [`land_ready_owes`] itself, and withholding it would leave the work
-///   unpublished for a reclaim to take.
-/// * A ready pull request already AT this head owes nothing. The push publishes
-///   nothing new and buys nothing, so a receipt that aged out since the run was
-///   graded must not stop a landing over a head the forge has answered.
-/// * A branch with NO open pull request owes nothing: there is no run to buy.
-/// * Anything else owes what `gh pr ready` would, and that includes a forge
-///   that could not say: an unreadable draft state asks, rather than letting an
-///   unreviewed push through to a pull request that may be ready.
-///
-/// `forge` is called only when something is owed, because it is a network read
-/// and the common lap owes nothing. It answers `None` when the forge could not
-/// say, `Some(None)` when the branch has no open pull request, and the
-/// pull request's [`land::Readiness`] otherwise.
+/// * no open pull request, a draft, or a ready one already at `local_head`
+///   → [`PushGate::Go`]: the push buys nothing;
+/// * a forge that could not say → what [`land_ready_owes`] says: `Owed` on a
+///   refusal, `Go` when nothing is owed.
 ///
 /// # Errors
 ///
-/// As [`land_ready_owes`].
-pub fn land_push_owes(
+/// As [`land_ready_owes`], for an unreadable forge only.
+pub fn land_push_gate(
     root: &Path,
     now: std::time::SystemTime,
     local_head: Option<&str>,
-    forge: impl FnOnce() -> Option<Option<land::Readiness>>,
-) -> Result<Option<refusal::Refusal>> {
-    let Some(owed) = land_ready_owes(root, now)? else {
-        return Ok(None);
-    };
-    let buys_nothing = forge().is_some_and(|read| {
-        read.is_none_or(|readiness| {
-            readiness.draft || local_head.is_some_and(|local| local == readiness.head)
-        })
-    });
-    Ok((!buys_nothing).then_some(owed))
+    read: PushRead,
+) -> Result<PushGate> {
+    match read {
+        PushRead::NoPullRequest => Ok(PushGate::Go),
+        PushRead::Unreadable => {
+            Ok(land_ready_owes(root, now)?
+                .map_or(PushGate::Go, |owed| PushGate::Owed(Box::new(owed))))
+        }
+        PushRead::Found { pr, readiness } => {
+            let buys_a_run = !readiness.draft && local_head != Some(readiness.head.as_str());
+            Ok(if buys_a_run {
+                PushGate::Redraft {
+                    pr,
+                    node: readiness.node,
+                }
+            } else {
+                PushGate::Go
+            })
+        }
+    }
+}
+
+/// [`land_push_gate`]'s answer.
+#[derive(Debug)]
+pub enum PushGate {
+    /// Push: it buys no run.
+    Go,
+    /// Return this ready pull request to draft first.
+    Redraft {
+        /// Its number.
+        pr: String,
+        /// Its GraphQL node id, which the re-draft mutation takes.
+        node: String,
+    },
+    /// The forge could not say, and the ready's receipts are owed.
+    Owed(Box<refusal::Refusal>),
+}
+
+/// The Push row's precheck answer for [`land_push_gate`]'s verdict: perform the
+/// redraft it asks for, or report what is owed. stdout carries the redraft's
+/// one line; stderr the stops.
+fn push_gate_answer(
+    repo: &str,
+    gate: Result<PushGate>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Answered> {
+    match gate {
+        Ok(PushGate::Go) => Ok(Answered::Go),
+        Ok(PushGate::Redraft { pr, node }) => {
+            if land::redraft(repo, &pr, &node) {
+                writeln!(
+                    out,
+                    "land: #{pr} was ready at another head; it is a draft again, so this push buys no run"
+                )?;
+                Ok(Answered::Go)
+            } else {
+                writeln!(
+                    err,
+                    "::error:: land: #{pr} is ready at another head and would not go back to draft; not pushing an unreviewed head onto it"
+                )?;
+                Ok(Answered::Stop(exit::ExitCode::Internal))
+            }
+        }
+        Ok(PushGate::Owed(owed)) => {
+            report_owed(err, &owed)?;
+            Ok(Answered::Stop(exit::ExitCode::Violation))
+        }
+        Err(error) => {
+            writeln!(
+                err,
+                "::error:: land: the push's review receipts could not be asked: {error:#}"
+            )?;
+            Ok(Answered::Stop(exit::ExitCode::Internal))
+        }
+    }
 }
 
 /// What the forge says about this branch's pull request, as one read.
