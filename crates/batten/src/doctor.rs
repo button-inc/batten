@@ -1783,8 +1783,7 @@ pub fn diagnose(dir: &Path) -> Report {
     // not load reports no rules rather than a second failure: `config` above
     // already named that, and repeating it would double-count one problem.
     let rules = resolve::resolve(dir, &crate::Overrides::default())
-        .map(|resolved| resolved.rules)
-        .unwrap_or_default();
+        .map_or_default(|resolved| resolved.rules);
     //
     // NAMED rather than counted (CLOUD-1317). `any()` answered whether SOME
     // declared program was unreachable, which is true or false and actionable
@@ -2403,8 +2402,7 @@ fn diagnose_harness(
         let mut here = 0;
         for (matcher, entry) in events
             .get(*spelling)
-            .map(|value| entries_under(value, harness.entry_shape()))
-            .unwrap_or_default()
+            .map_or_default(|value| entries_under(value, harness.entry_shape()))
             .into_iter()
             .filter(|(_, entry)| entry.contains("batten"))
         {
@@ -2843,17 +2841,14 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
         // diagnosis start disagreeing. No home resolves is an empty list, which
         // is the could-not-look arm — a report with nowhere to look must not
         // claim every declared script is absent.
-        disarmed: declared
-            .as_ref()
-            .map(|rows| {
-                use etcetera::BaseStrategy as _;
+        disarmed: declared.as_ref().map_or_default(|rows| {
+            use etcetera::BaseStrategy as _;
 
-                etcetera::choose_base_strategy().map_or_else(
-                    |_| Vec::new(),
-                    |strategy| wiring::disarmed(strategy.home_dir(), &rows.disarm),
-                )
-            })
-            .unwrap_or_default(),
+            etcetera::choose_base_strategy().map_or_else(
+                |_| Vec::new(),
+                |strategy| wiring::disarmed(strategy.home_dir(), &rows.disarm),
+            )
+        }),
     }
 }
 

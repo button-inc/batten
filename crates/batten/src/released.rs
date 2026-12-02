@@ -239,7 +239,7 @@ pub fn reading(
             continue;
         };
         let column = if in_review(&issue) { "review" } else { "other" };
-        let body = issue.get("description").map(text_of).unwrap_or_default();
+        let body = issue.get("description").map_or_default(text_of);
         let marked = if hold.is_match(&body) { "held" } else { "free" };
         writeln!(rows, "issue\t{id}\t{column}\t{marked}")?;
         judged += 1;

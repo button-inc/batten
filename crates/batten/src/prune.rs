@@ -264,7 +264,7 @@ pub(crate) fn reclaim_superseded(root: &Path, keep: usize, halt: Halt<'_>) -> (u
         // A GENERATION THE CURRENT GRAPH STILL READS IS NOT SUPERSEDED
         // (CLOUD-2789): a root not rebuilt since an edit still links the older
         // one, and removing it costs that root a rebuild.
-        let live = fingerprints.as_deref().map(live_units).unwrap_or_default();
+        let live = fingerprints.as_deref().map_or_default(live_units);
         for victims in superseded_in(&deps, keep).values() {
             for victim in victims.iter().filter(|victim| {
                 !victim
@@ -777,8 +777,7 @@ fn superseded_in(deps: &Path, keep: usize) -> BTreeMap<(String, String, String),
         BTreeMap::new();
     let identities = deps
         .parent()
-        .map(|profile| unit_identities(&profile.join(".fingerprint")))
-        .unwrap_or_default();
+        .map_or_default(|profile| unit_identities(&profile.join(".fingerprint")));
     let Ok(entries) = std::fs::read_dir(deps) else {
         return BTreeMap::new();
     };

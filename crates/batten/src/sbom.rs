@@ -534,20 +534,18 @@ fn scannable(path: &Path) -> Option<String> {
 /// The licence-shaped files directly in `dir`, in the retired glob's order:
 /// each prefix in turn, case-insensitively, names sorted within it.
 fn license_files(dir: &Path) -> Vec<PathBuf> {
-    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(std::result::Result::ok)
-                .filter(|entry| entry.path().is_file())
-                .map(|entry| {
-                    (
-                        entry.file_name().to_string_lossy().into_owned(),
-                        entry.path(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .collect()
+    });
     names.sort();
     let mut files = Vec::new();
     for prefix in LICENSE_PREFIXES {
@@ -607,8 +605,7 @@ fn copyright_of(dir: &Path) -> String {
         .max_by(|(a_line, a_count), (b_line, b_count)| {
             a_count.cmp(b_count).then_with(|| b_line.cmp(a_line))
         })
-        .map(|(line, _)| line)
-        .unwrap_or_default()
+        .map_or_default(|(line, _)| line)
 }
 
 /// The workspace's own statement: root licence files only, never recursive.
@@ -630,8 +627,7 @@ fn spdx_purl(package: &Value) -> String {
             refs.iter()
                 .find(|entry| entry.get("referenceType") == Some(&json!("purl")))
         })
-        .map(|entry| text(entry, "referenceLocator").to_owned())
-        .unwrap_or_default()
+        .map_or_default(|entry| text(entry, "referenceLocator").to_owned())
 }
 
 /// The document's DESCRIBES target, or null.
@@ -956,8 +952,7 @@ fn packages_mut<'a>(document: &'a mut Value, key: &str) -> Vec<&'a mut Value> {
     document
         .get_mut(key)
         .and_then(Value::as_array_mut)
-        .map(|entries| entries.iter_mut().filter(|e| e.is_object()).collect())
-        .unwrap_or_default()
+        .map_or_default(|entries| entries.iter_mut().filter(|e| e.is_object()).collect())
 }
 
 /// One pinned action's licence and holder line.
@@ -1109,22 +1104,17 @@ fn cargo_entities(
         );
     };
     let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || {
-            std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join(".cargo"))
-                .unwrap_or_default()
-        },
+        || std::env::var_os("HOME").map_or_default(|home| PathBuf::from(home).join(".cargo")),
         PathBuf::from,
     );
     let mut roots: Vec<PathBuf> = std::fs::read_dir(home.join("registry").join("src"))
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .filter_map(std::result::Result::ok)
                 .map(|entry| entry.path())
                 .filter(|path| path.is_dir())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     roots.sort();
     let mut copyrights = BTreeMap::new();
     let mut missing = 0_usize;
@@ -1294,8 +1284,7 @@ fn derive_binary(
     };
     let name = asset
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let mut body = format!("asset\t{name}\n");
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
@@ -1594,8 +1583,7 @@ fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
         .replace(['\t', '\n'], " ");
     let name = spdx
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let mut body = format!("document\t{name}\nspdx-version\t{version}\n");
     for standard in &conformance.standards {
         let report = scratch.0.join(format!("report-{standard}.json"));

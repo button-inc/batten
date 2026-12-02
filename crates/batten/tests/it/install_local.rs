@@ -47,13 +47,12 @@ fn startup_rows() -> Vec<toml::Value> {
 fn repair_of(row: &toml::Value) -> Vec<String> {
     row.get("repair")
         .and_then(toml::Value::as_array)
-        .map(|argv| {
+        .map_or_default(|argv| {
             argv.iter()
                 .filter_map(toml::Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Fails by: an engine row repairing with anything but the pinned release —

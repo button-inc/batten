@@ -186,8 +186,7 @@ fn collect(node: &SyntaxNode, starts: &[usize], in_body: bool, out: &mut Vec<Uni
             line: line_of(starts, offset),
             name: function
                 .name()
-                .map(|name| name.text().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.text().to_string()),
             offset,
             bytes,
             counts,
@@ -334,14 +333,12 @@ fn empty_error_arm(arm: &SyntaxNode) -> bool {
     };
     let pattern: String = arm
         .pat()
-        .map(|pat| pat.syntax().text().to_string())
-        .unwrap_or_default()
+        .map_or_default(|pat| pat.syntax().text().to_string())
         .split_whitespace()
         .collect();
     let body: String = arm
         .expr()
-        .map(|expr| expr.syntax().text().to_string())
-        .unwrap_or_default()
+        .map_or_default(|expr| expr.syntax().text().to_string())
         .split_whitespace()
         .collect();
     pattern == "Err(_)" && matches!(body.as_str(), "{}" | "()")

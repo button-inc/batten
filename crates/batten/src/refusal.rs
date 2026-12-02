@@ -1198,16 +1198,14 @@ impl Refusal {
             // already in hand — a second lookup downstream would be a second
             // authority over which routes the class declares.
             routes: crate::verdict::resolve(registry, token)
-                .map(|(entry, _)| entry.routes.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(entry, _)| entry.routes.clone()),
             subjects: crate::verdict::render_subjects(subjects),
             readers: std::collections::BTreeMap::new(),
             gloss: crate::verdict::gloss_of(registry, token)
                 .unwrap_or_default()
                 .to_owned(),
             doc: crate::verdict::resolve(registry, token)
-                .map(|(entry, _)| entry.doc.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(entry, _)| entry.doc.clone()),
             verdict: Some(token.to_owned()),
             reason: crate::verdict::render_line(registry, token, subjects),
             fix,

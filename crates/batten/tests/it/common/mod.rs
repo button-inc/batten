@@ -681,14 +681,13 @@ pub(crate) fn group_rows(group: &str) -> Vec<GroupRow> {
     let words = |value: Option<&toml::Value>| -> Vec<String> {
         value
             .and_then(toml::Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(toml::Value::as_str)
                     .map(str::to_owned)
                     .collect()
             })
-            .unwrap_or_default()
     };
     parsed
         .get("step")
@@ -1843,8 +1842,7 @@ pub(crate) fn pkl_ca_selection(
         .into_iter()
         .flatten()
         .find(|bundle| Path::new(bundle).is_file())
-        .map(|bundle| vec!["--ca-certificates".into(), bundle])
-        .unwrap_or_default()
+        .map_or_default(|bundle| vec!["--ca-certificates".into(), bundle])
 }
 
 /// `pkl eval`, with the CA selection already applied: THE ONE WAY THIS SUITE

@@ -1440,14 +1440,11 @@ record = "other"
             let (projected, _) =
                 super::project_reading(config.as_bytes(), "own", "own", &answer).unwrap();
             let value: serde_json::Value = serde_json::from_slice(&projected).unwrap();
-            value[table]
-                .as_array()
-                .map(|rows| {
-                    rows.iter()
-                        .filter_map(|row| row["id"].as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
+            value[table].as_array().map_or_default(|rows| {
+                rows.iter()
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
         };
         assert_eq!(ids(&["tree.base-delta"], "rule"), ["own", "with"]);
         assert_eq!(ids(&["tree.records.issue"], "record"), ["r1"]);

@@ -1466,19 +1466,14 @@ pub fn tree_fact(
         .filter(|reach| reach.always || homes.declared)
         .map(|reach| reach.reader);
     let lines_of = |value: &serde_json::Value| -> Vec<String> {
-        value
-            .as_array()
-            .map(|lines| {
-                lines
-                    .iter()
-                    .filter_map(|line| line.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+        value.as_array().map_or_default(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_owned))
+                .collect()
+        })
     };
-    let added = delta
-        .map(|delta| delta.added.as_slice())
-        .unwrap_or_default();
+    let added = delta.map_or_default(|delta| delta.added.as_slice());
     let mut paths: BTreeSet<&str> = head
         .keys()
         .map(String::as_str)

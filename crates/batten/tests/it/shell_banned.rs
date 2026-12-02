@@ -943,13 +943,12 @@ fn this_repositorys_ban_reads_every_declared_home() {
     let strings = |key: &str| -> BTreeSet<String> {
         row.get(key)
             .and_then(toml::Value::as_array)
-            .map(|values| {
+            .map_or_default(|values| {
                 values
                     .iter()
                     .filter_map(|value| value.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     };
     assert!(
         strings("documents").contains("batten.toml"),

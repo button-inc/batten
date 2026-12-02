@@ -797,20 +797,17 @@ pub fn claims_from(value: &serde_json::Value) -> Result<Vec<Claim>> {
             // empty rather than absent: the key IS there, so the payload is not
             // the could-not-look case the demand exists to catch.
             attachments: item.get("attachments").map(|value| {
-                value
-                    .as_array()
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .filter_map(|entry| {
-                                entry
-                                    .get("url")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::to_owned)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                value.as_array().map_or_default(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|entry| {
+                            entry
+                                .get("url")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
             }),
             branch: item
                 .get("gitBranchName")

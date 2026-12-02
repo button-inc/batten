@@ -249,8 +249,7 @@ fn committed_pages() -> Vec<(PathBuf, String)> {
             // owns, and this must not quietly pass it.
             let command = declared.get(&stem).cloned().unwrap_or_else(|| {
                 stem.strip_prefix("batten-")
-                    .map(|rest| rest.replace('-', " "))
-                    .unwrap_or_default()
+                    .map_or_default(|rest| rest.replace('-', " "))
             });
             (path, command)
         })

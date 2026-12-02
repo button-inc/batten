@@ -99,7 +99,7 @@ impl Graph {
         let packages = meta
             .get("packages")
             .and_then(Value::as_array)
-            .map(|found| {
+            .map_or_default(|found| {
                 found
                     .iter()
                     .filter_map(|package| {
@@ -107,13 +107,12 @@ impl Graph {
                         Some((id.to_owned(), package.clone()))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let nodes = meta
             .get("resolve")
             .and_then(|resolve| resolve.get("nodes"))
             .and_then(Value::as_array)
-            .map(|found| {
+            .map_or_default(|found| {
                 found
                     .iter()
                     .filter_map(|node| {
@@ -121,19 +120,17 @@ impl Graph {
                         Some((id.to_owned(), node.clone()))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let members = meta
             .get("workspace_members")
             .and_then(Value::as_array)
-            .map(|found| {
+            .map_or_default(|found| {
                 found
                     .iter()
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Graph {
             packages,
             nodes,
@@ -169,14 +166,13 @@ impl Graph {
         let features: BTreeSet<String> = node
             .get("features")
             .and_then(Value::as_array)
-            .map(|found| {
+            .map_or_default(|found| {
                 found
                     .iter()
                     .filter_map(Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let enabled = activated_keys(package, &features);
         let is_member = self.members.contains(node_id);
 
@@ -199,15 +195,14 @@ impl Graph {
             let matching: Vec<&Value> = package
                 .get("dependencies")
                 .and_then(Value::as_array)
-                .map(|declared| {
+                .map_or_default(|declared| {
                     declared
                         .iter()
                         .filter(|entry| {
                             entry.get("name").and_then(Value::as_str) == Some(target_name)
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             if matching.is_empty() {
                 // AN EDGE THE MANIFEST DOES NOT EXPLAIN: keep it rather than
                 // drop it. Unexplained means unmeasured, and unmeasured fails

@@ -2317,8 +2317,7 @@ pub fn adjudicate(asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> 
             let next = observed
                 .state(now)
                 .live()
-                .map(|body| body.next.clone())
-                .unwrap_or_default();
+                .map_or_default(|body| body.next.clone());
             Some((0, format!("{next}\n")))
         }
         Asked::Status => {
@@ -4253,9 +4252,7 @@ mod tests {
             let mut answers = Vec::new();
             for call in calls {
                 stand.asked.push(call.url.to_owned());
-                stand
-                    .sent
-                    .push(call.body.map(<[u8]>::to_vec).unwrap_or_default());
+                stand.sent.push(call.body.map_or_default(<[u8]>::to_vec));
                 let body = if let Some((_, service)) = call.url.split_once("service=") {
                     let mut lines = vec![format!("# service={service}\n"), String::new()];
                     for (index, (name, id)) in stand.refs.iter().enumerate() {

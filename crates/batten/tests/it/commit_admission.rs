@@ -155,8 +155,7 @@ fn articulate(dir: &Path, subject: &str) -> String {
     // line iterator is a chance to change them.
     stdout(&spent)
         .split_once('\n')
-        .map(|(_, block)| block.to_owned())
-        .unwrap_or_default()
+        .map_or_default(|(_, block)| block.to_owned())
 }
 
 fn run_with_answers(dir: &Path, args: &[&str], answers: &str) -> String {

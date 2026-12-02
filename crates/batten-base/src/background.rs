@@ -208,8 +208,7 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
     let wanted: HashSet<String> = waiting.keys().cloned().collect();
     let answered = transcript
         .and_then(|path| crate::fsio::read_to_string(path).ok())
-        .map(|text| exits(&text, &wanted))
-        .unwrap_or_default();
+        .map_or_default(|text| exits(&text, &wanted));
     let mut resolved = Vec::new();
     for (id, (path, pending)) in waiting {
         match answered.get(&id) {

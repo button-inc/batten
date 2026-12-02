@@ -383,6 +383,5 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
 /// The file stem, or the directory name for a `mod.rs` module.
 fn name_of(path: &Path) -> String {
     path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|stem| stem.to_string_lossy().into_owned())
 }

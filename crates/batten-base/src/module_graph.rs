@@ -442,8 +442,7 @@ fn impl_sites(parsed: &[(String, Vec<String>, SourceFile)]) -> Sites {
     let lib_aliases = parsed
         .iter()
         .find(|(node, _, _)| node == LIB)
-        .map(|(_, _, tree)| top_level_aliases(tree))
-        .unwrap_or_default();
+        .map_or_default(|(_, _, tree)| top_level_aliases(tree));
     let resolver = Resolver {
         modules: &modules,
         homes: &homes,
@@ -1431,8 +1430,7 @@ pub fn shim_census(root: &Path) -> anyhow::Result<ShimCensus> {
         for found in tree.syntax().descendants().filter_map(ast::Use::cast) {
             let visibility: String = found
                 .visibility()
-                .map(|v| v.syntax().text().to_string())
-                .unwrap_or_default()
+                .map_or_default(|v| v.syntax().text().to_string())
                 .split_whitespace()
                 .collect();
             if !matches!(visibility.as_str(), "pub" | "pub(crate)") || cfg_test(found.syntax()) {

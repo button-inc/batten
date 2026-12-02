@@ -134,8 +134,7 @@ fn orchestrator_blocks(line: &Value) -> &[Value] {
     line.get("message")
         .and_then(|message| message.get("content"))
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+        .map_or_default(Vec::as_slice)
 }
 
 /// The engine's own mediated route, read off a `Bash` call's command, as the
@@ -196,8 +195,7 @@ fn call_of(block: &Value, vocabulary: &Vocabulary<'_>) -> Call {
             .key
             .captures(command)
             .and_then(|captures| captures.name("key"))
-            .map(|found| found.as_str().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|found| found.as_str().to_owned());
         return Call { name: method, key };
     }
     let key = vocabulary

@@ -392,15 +392,12 @@ fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
     if !iterate {
         return current.as_str().map(str::to_owned).into_iter().collect();
     }
-    current
-        .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+    current.as_array().map_or_default(|values| {
+        values
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 /// What an expression is evaluated against.
@@ -637,8 +634,7 @@ pub fn render_column(column: &Column, context: &Context<'_>) -> String {
         let removed: Vec<String> = evaluate(minus, context)
             .as_ref()
             .and_then(as_text)
-            .map(|text| text.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_default(|text| text.split_whitespace().map(str::to_owned).collect());
         tokens.retain(|token| !removed.contains(token));
     }
     if let Some(dropped) = column
@@ -942,8 +938,7 @@ mod outcome_tests {
                 Some(claim),
             )
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
         };
         let long = name(&claim);
         assert!(long.len() <= MAX_RECEIPT_NAME, "{long}");

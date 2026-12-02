@@ -1121,9 +1121,7 @@ impl Journal {
         let build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::build_digest(root, ids));
-        let deps = resources
-            .map(|ids| dependency_keys(root, &ids, splices))
-            .unwrap_or_default();
+        let deps = resources.map_or_default(|ids| dependency_keys(root, &ids, splices));
         Self {
             dir: state.join("journal"),
             base: base.to_owned(),

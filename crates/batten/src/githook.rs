@@ -59,11 +59,7 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
             return ExitCode::Usage;
         }
     };
-    let declared = config
-        .hook
-        .as_ref()
-        .map(|hook| hook.git.clone())
-        .unwrap_or_default();
+    let declared = config.hook.as_ref().map_or_default(|hook| hook.git.clone());
     let Some(argv) = declared.get(name) else {
         return ExitCode::Success;
     };

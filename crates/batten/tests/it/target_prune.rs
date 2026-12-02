@@ -1096,9 +1096,7 @@ fn the_task_is_the_verb_and_builds_nothing() {
 /// A config carrying a key no build knows — the shape a release meets on every
 /// branch that adds one.
 fn outran(name: &str, prune_key: Option<&str>) -> PathBuf {
-    let extra = prune_key
-        .map(|key| format!("{key} = 1\n"))
-        .unwrap_or_default();
+    let extra = prune_key.map_or_default(|key| format!("{key} = 1\n"));
     let config = config()
         .replacen(
             "version = 1\n",

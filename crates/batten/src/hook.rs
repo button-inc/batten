@@ -2697,15 +2697,12 @@ fn harness_vocabulary() -> Vec<(String, HookDisposition)> {
     let mut entries = Vec::new();
     for harness in Harness::ALL {
         let wiring = harness.wiring();
-        let registered: Vec<Event> = wiring
-            .as_ref()
-            .map(|w| {
-                w.registrations(*harness)
-                    .into_iter()
-                    .map(|(event, _)| event)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let registered: Vec<Event> = wiring.as_ref().map_or_default(|w| {
+            w.registrations(*harness)
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect()
+        });
         for event in Event::ALL
             .iter()
             .filter(|event| **event != Event::Unrecognized && event.host_emitted())
@@ -8941,14 +8938,11 @@ fn manifest_ceiling(policy: &Policy, envelope: &Envelope, counted: ManifestFacts
 /// belongs beside the class's own route rather than inside the class prose, and a
 /// tagged `Artifact` is what carries it without inventing a subject kind.
 fn policy_url_subject(rule: &Rule) -> Vec<crate::verdict::Subject> {
-    rule.policy_url
-        .as_deref()
-        .map(|url| {
-            vec![crate::verdict::Subject::Artifact {
-                artifact: url.to_owned(),
-            }]
-        })
-        .unwrap_or_default()
+    rule.policy_url.as_deref().map_or_default(|url| {
+        vec![crate::verdict::Subject::Artifact {
+            artifact: url.to_owned(),
+        }]
+    })
 }
 
 fn ceiling_refusal(rule: &Rule, count: usize, max: usize) -> Refusal {
@@ -10426,8 +10420,7 @@ fn entry_tasks(
         .get("subcommand")
         .and_then(Value::as_str)
         .filter(|word| !MISE_COMMANDS.contains(word) && defined.contains_key(*word))
-        .map(|word| vec![word.to_owned()])
-        .unwrap_or_default()
+        .map_or_default(|word| vec![word.to_owned()])
 }
 
 /// Every program the tasks this call starts reach, each carrying the `task`
@@ -10458,8 +10451,7 @@ pub(crate) fn task_programs(command: &str, bodies: &crate::taskset::TaskBodies) 
         let words: Vec<&str> = entry
             .get("arguments")
             .and_then(Value::as_array)
-            .map(|words| words.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|words| words.iter().filter_map(Value::as_str).collect());
         let passed = mise_task_arguments(&words);
         for task in entry_tasks(&entry, bodies) {
             if !seen.insert(task.clone()) {
@@ -10918,13 +10910,9 @@ fn reach_into(
                 argvs.push(argv.to_vec());
             }
             for run in &argvs {
-                reached.extend(
-                    effective_program(run)
-                        .map(|index| {
-                            reach_argv(run, index, outer_mediated, via, false, depth, stage)
-                        })
-                        .unwrap_or_default(),
-                );
+                reached.extend(effective_program(run).map_or_default(|index| {
+                    reach_argv(run, index, outer_mediated, via, false, depth, stage)
+                }));
             }
             // `env -S '<words>'` SPLITS ITS VALUE INTO THE COMMAND, so the
             // program is inside that one word, where the wrapper look-through
@@ -11106,11 +11094,9 @@ fn unread_reach(
             .filter(|word| !word.is_empty() && word != "$")
             .collect();
         let argv: Vec<&str> = words.iter().map(String::as_str).collect();
-        reached.extend(
-            effective_program(&argv)
-                .map(|index| reach_argv(&argv, index, outer_mediated, via, true, depth, here))
-                .unwrap_or_default(),
-        );
+        reached.extend(effective_program(&argv).map_or_default(|index| {
+            reach_argv(&argv, index, outer_mediated, via, true, depth, here)
+        }));
         if is_cd_segment(&argv) {
             here.dir = None;
         }
@@ -11248,8 +11234,7 @@ fn inner_scripts(name: &str, arguments: &[&str], stage: Stage<'_>) -> Vec<String
             arguments
                 .get(at..)
                 .filter(|rest| !rest.is_empty())
-                .map(|rest| vec![rest.join(" ")])
-                .unwrap_or_default()
+                .map_or_default(|rest| vec![rest.join(" ")])
         }
         "sh" | "bash" | "dash" | "zsh" | "ksh" | "mksh" | "ash" | "yash" => {
             let grammar = grammar(name);
@@ -11818,13 +11803,12 @@ fn inner_argv(name: &str, arguments: &[&str]) -> Option<(Vec<String>, &'static s
     let after_separator = |from: &[&str]| -> Vec<String> {
         from.iter()
             .position(|word| *word == "--")
-            .map(|at| {
+            .map_or_default(|at| {
                 from[at + 1..]
                     .iter()
                     .map(|word| (*word).to_owned())
                     .collect()
             })
-            .unwrap_or_default()
     };
     let verb = subcommand_of(name, arguments)?;
     let rest = &arguments[verb + 1..];
@@ -11973,8 +11957,7 @@ fn package_binaries(doc: &toml::Table, package: &toml::Table, dir: &Path) -> Vec
         .get("name")
         .and_then(toml::Value::as_str)
         .filter(|_| dir.join("src").join("main.rs").is_file())
-        .map(|name| vec![name.to_owned()])
-        .unwrap_or_default()
+        .map_or_default(|name| vec![name.to_owned()])
 }
 
 /// A workspace member entry as directories: a literal path, or a trailing `*`
@@ -13655,15 +13638,12 @@ fn content_refusal(rule: &Rule, envelope: &Envelope) -> Refusal {
     // content IS never appears — this rule reads exactly the text somebody
     // wanted checked, which is the likeliest place in the surface for a secret,
     // so rule 4 is decided here at the composer rather than at the report.
-    let subjects: Vec<crate::verdict::Subject> = envelope
-        .writes
-        .as_deref()
-        .map(|path| {
+    let subjects: Vec<crate::verdict::Subject> =
+        envelope.writes.as_deref().map_or_default(|path| {
             vec![crate::verdict::Subject::Path {
                 path: path.to_owned(),
             }]
-        })
-        .unwrap_or_default();
+        });
     let mut subjects = subjects;
     subjects.extend(policy_url_subject(rule));
     Refusal::declared(
@@ -14250,8 +14230,7 @@ pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
         let arguments: Vec<&str> = entry
             .get("arguments")
             .and_then(serde_json::Value::as_array)
-            .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|list| list.iter().filter_map(serde_json::Value::as_str).collect());
         entry.get("name").and_then(serde_json::Value::as_str) == Some("git")
             && subcommand_index(&arguments, &GIT_VALUE_OPTIONS)
                 .is_some_and(|verb| arguments[verb] == "push")
@@ -14284,8 +14263,7 @@ pub(crate) fn destructive_reset_target(envelope: &Envelope) -> Option<String> {
         let arguments: Vec<&str> = entry
             .get("arguments")
             .and_then(serde_json::Value::as_array)
-            .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|list| list.iter().filter_map(serde_json::Value::as_str).collect());
         // GIT'S OWN OPTIONS COME BEFORE THE SUBCOMMAND, so `arguments[0]` is not
         // the verb (CLOUD-462, caught in review). `git -C . reset --hard HEAD~1`
         // and `git --no-pager reset --hard HEAD~1` both run the reset and both

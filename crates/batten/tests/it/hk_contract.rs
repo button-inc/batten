@@ -154,7 +154,7 @@ fn task_body(mise: &toml::Table, command: &str) -> String {
     mise.get("tasks")
         .and_then(|tasks| tasks.get(task))
         .and_then(|row| row.get("run"))
-        .map(|run| match run {
+        .map_or_default(|run| match run {
             toml::Value::String(text) => text.clone(),
             toml::Value::Array(items) => items
                 .iter()
@@ -163,7 +163,6 @@ fn task_body(mise: &toml::Table, command: &str) -> String {
                 .join("\n"),
             _ => String::new(),
         })
-        .unwrap_or_default()
 }
 
 /// No step a plain commit runs compiles anything, directly or through the
@@ -451,15 +450,12 @@ fn schema_bound_toml_is_linted_at_landing_and_the_rest_at_the_commit() {
     let config = resolved_hk();
     let steps = &config["hooks"]["pre-commit"]["steps"];
     let listed = |value: &serde_json::Value| -> Vec<String> {
-        let mut globs: Vec<String> = value
-            .as_array()
-            .map(|globs| {
-                globs
-                    .iter()
-                    .filter_map(|glob| glob.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut globs: Vec<String> = value.as_array().map_or_default(|globs| {
+            globs
+                .iter()
+                .filter_map(|glob| glob.as_str().map(str::to_owned))
+                .collect()
+        });
         globs.sort();
         globs
     };

@@ -113,7 +113,7 @@ impl StopFacts {
         if !self.blocks() {
             return Vec::new();
         }
-        let mut lines = self.at_risk.as_ref().map(AtRisk::lines).unwrap_or_default();
+        let mut lines = self.at_risk.as_ref().map_or_default(AtRisk::lines);
         lines.extend(
             self.pending
                 .iter()

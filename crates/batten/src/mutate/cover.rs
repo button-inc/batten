@@ -189,8 +189,7 @@ fn rust_sources(root: &Path) -> Result<Vec<String>> {
 pub fn binary_id(program: &str, package_dir: &Path) -> String {
     let file = Path::new(program)
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let target = file
         .rsplit_once('-')
         .map_or(file.as_str(), |(stem, _)| stem);

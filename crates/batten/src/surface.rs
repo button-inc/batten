@@ -1139,8 +1139,7 @@ mod tests {
             }
             let values: Vec<&String> = leaf
                 .get_many::<String>(flag.id)
-                .map(Iterator::collect)
-                .unwrap_or_default();
+                .map_or_default(Iterator::collect);
             assert_eq!(values, ["a", "b"], "{}", argv.join(" "));
         }
     }
