@@ -127,6 +127,9 @@ pub mod judge;
 /// The landing lap's replay half: advance the base, replay the branch onto it,
 /// and record what happened for a module to decide over (CLOUD-1335).
 pub mod land;
+/// A land lap's own worktree, detached at the commit it judges and removed
+/// when anything goes wrong (CLOUD-2971).
+pub mod lap_tree;
 /// Whether a board column is honest about what git and the forge already did —
 /// behind git in one direction, ahead of a declined key in the other
 /// (CLOUD-186, CLOUD-1127).
@@ -13770,21 +13773,8 @@ fn run_land_lap(
     // BEFORE the lease and the singleton, which is where the predecessor put it
     // and for its reason: a refusal here has spent nothing at all.
     //
-    // A DIRTY TREE FIRST, AND HERE (owner ruling, 2026-11-11). `verify` refuses
-    // one only at `receipt record`, after the toolchain check, two compiles and
-    // the linearity fetch: measured on #1276, a lap stopped there on one
-    // uncommitted ledger line it could have named before spending anything. The
-    // question is one `git status` read, the cheapest a lap can ask, so it is
-    // asked before every other.
-    if let Some(dirty) = git::uncommitted(root).ok().filter(|dirty| *dirty > 0) {
-        writeln!(
-            err,
-            "::error:: land: the working tree differs from HEAD in {dirty} path(s), so no lap \
-             can verify what it would push. Commit the work (you are pre-authorised to) or set \
-             it aside, then run the lap again."
-        )?;
-        return Ok(ExitCode::Violation);
-    }
+    // NO DIRTY-TREE REFUSAL (CLOUD-2971): a lap runs in its own worktree at a
+    // committed head, so an edit in the checkout reaches no stage.
     // A SHALLOW CLONE NEXT, AND HERE RATHER THAN IN THE REPLAY (CLOUD-2589):
     // the replay step's `BetSettled` precheck adopts, settles and places a bet,
     // rebasing over the same truncated history, before `run_land_replay` runs.
@@ -13831,7 +13821,7 @@ fn run_land_lap(
     // nothing, so it cannot mask a live one.
     let beat_note = std::env::var("LEASE_BEAT_NOTE").unwrap_or_default();
     let stop_note = std::env::var("LEASE_STOP_NOTE").unwrap_or_default();
-    let run = Laps {
+    let mut run = Laps {
         root,
         url,
         reference,
@@ -13841,6 +13831,7 @@ fn run_land_lap(
         guard: &guard,
         hold,
         boundary,
+        start: None,
     };
     // ONE DISK WATCHER FOR THE WHOLE LANDING (CLOUD-2197): replay, verify, push
     // and the CI wait, every lap. It ends with the landing, on its stop flag.
@@ -13855,8 +13846,9 @@ fn run_land_lap(
             return Ok(code);
         }
         reconcile_at_entry(root, branch, out)?;
-        if let Some(code) = publish_at_landing_entry(root, url, branch, out, err)? {
-            return Ok(code);
+        match publish_at_landing_entry(root, url, branch, out, err)? {
+            Err(code) => return Ok(code),
+            Ok(pushed) => run.start = pushed,
         }
         // EACH COLLECTION REACHES THE LAP RECORD WHEN IT ENDS (CLOUD-2782), not
         // when the landing does: a lap that dies mid-run keeps what the watcher
@@ -13937,6 +13929,9 @@ struct Laps<'run> {
     hold: land::Hold,
     /// What holds this lap, armed once in `run_land_lap` (CLOUD-2991).
     boundary: land::Boundary,
+    /// The head the entry publish put on the remote, which the first lap
+    /// freezes from; `None` freezes from the branch's committed tip (CLOUD-2971).
+    start: Option<String>,
 }
 
 /// Cancel `sha`'s runs, sparing the fan-in, and say how many in one line;
@@ -14054,9 +14049,9 @@ fn publish_at_landing_entry(
     branch: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<Option<ExitCode>> {
+) -> Result<std::result::Result<Option<String>, ExitCode>> {
     let Some(repo) = repo_slug(root) else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     // A THROWAWAY BET, as `land verify` reads one: the lap's own is not
     // pre-adopted. A ref store that will not answer reads as a bet, since
@@ -14076,9 +14071,18 @@ fn publish_at_landing_entry(
     };
     match land_entry_push(bet_live, local.as_deref(), &read, rival) {
         EntryPush::Skip(reason) => writeln!(out, "land: entry push skipped — {reason}")?,
-        EntryPush::Push => match land::publish_at_entry(root, url, branch)? {
+        // FROM THE LAP'S WORKTREE (CLOUD-2971): a raced push replays, and a
+        // replay in the checkout would rewrite the agent's branch and files.
+        EntryPush::Push => match land::publish_at_entry(
+            &lap_tree::provision(root, local.as_deref().unwrap_or("HEAD"))?
+                .0
+                .dir,
+            url,
+            branch,
+        )? {
             land::EntryPublish::Pushed(head) => {
                 writeln!(out, "land: entry — {branch} on the remote now reads {head}")?;
+                return Ok(Ok(Some(head)));
             }
             land::EntryPublish::Unreached(error) => writeln!(
                 out,
@@ -14089,7 +14093,7 @@ fn publish_at_landing_entry(
                     out,
                     "land: entry — {branch} raced {attempts} times on the remote; this clone's commits are still only local"
                 )?;
-                return Ok(Some(ExitCode::Violation));
+                return Ok(Err(ExitCode::Violation));
             }
             land::EntryPublish::Conflicted { commit, paths } => {
                 let stop = land_conflict_stop(branch, branch, &commit, &paths);
@@ -14100,11 +14104,11 @@ fn publish_at_landing_entry(
                         stop.render_finding(refusal::Arm::Full)
                     ),
                 )?;
-                return Ok(Some(ExitCode::Violation));
+                return Ok(Err(ExitCode::Violation));
             }
         },
     }
-    Ok(None)
+    Ok(Ok(None))
 }
 
 fn reconcile_at_entry(root: &Path, branch: &str, out: &mut dyn Write) -> Result<()> {
@@ -14214,7 +14218,11 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         guard,
         mut hold,
         boundary,
+        mut start,
     } = run;
+    // THE CHECKOUT, which no lap writes (CLOUD-2971): each lap below runs in its
+    // own worktree and shadows `root` with it.
+    let owner = root;
     // ONE POLL FOR THE WHOLE LANDING, held outside the lap loop so lap 2 onward
     // send the validator lap 1 was given. Rebuilt per lap it was a fresh
     // unconditional ask every time — see `land::stale`'s own header, which
@@ -14288,6 +14296,22 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         ledger.attempt();
         writeln!(out, "land: lap {lap} — {} of {laps} charged", ledger.laps)?;
         hold.lap();
+        // THE LAP'S WORKTREE, AT A COMMIT FROZEN NOW (CLOUD-2971). Every step
+        // runs there; the guard abandons it on every exit but a confirmed
+        // retirement, and a kill is answered by the next lap's provision.
+        let from = match start.clone() {
+            Some(head) => head,
+            None => git::head_commit(owner)?,
+        };
+        let (tree, _) = lap_tree::provision(owner, &from)?;
+        writeln!(
+            out,
+            "land: lap tree {} at {}",
+            short(&from),
+            tree.dir.display()
+        )?;
+        let abandon = lap_tree::Abandon::new(tree);
+        let root: &Path = &abandon.tree().dir;
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
         // refuses to draft on `None` deliberately — see `land::closes_the_tap`.
         let mut seen: Option<land::TapVerdict> = None;
@@ -14331,6 +14355,16 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // latched rather than acted on here — see `honour_the_notice`.
             seen = verdict.or(seen);
             stood_down = stood_down.or(asked);
+            // THE MARKER NAMES THE REPLAYED COMMIT, the one this lap judges.
+            if step == land::Step::Replay && code == ExitCode::Success {
+                abandon
+                    .tree()
+                    .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
+            }
+            // THE NEXT LAP FREEZES FROM WHAT THIS ONE PUBLISHED (CLOUD-2971).
+            if step == land::Step::Push && code == ExitCode::Success {
+                start = git::head_commit(root).ok().or(start);
+            }
             // ENTERED ON SUCCESS, OR ON THE ATTEMPT WHERE THE UNDO SAYS SO. The
             // first half is the discrimination the undo rests on: a `Ready` that
             // REFUSED bought no matrix, so re-drafting over it would draft a pull
@@ -14363,6 +14397,13 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     // trunk and `landed_for_real` handed the lease back.
                     Landing::Retired(code) => {
                         spend_the_carries(root, branch, &land::carries(root, branch))?;
+                        // GREEN ONLY HERE, after the retirement returned `Ok`
+                        // (CLOUD-2971): every other exit leaves it running.
+                        abandon.green(&git::head_commit(root)?)?;
+                        writeln!(
+                            out,
+                            "land: the checkout is left as it was; `git pull --rebase origin {branch}` brings it up to date"
+                        )?;
                         return Ok(code);
                     }
                     // The forge says it did NOT merge, so this head is not trunk
@@ -15261,7 +15302,13 @@ fn unwind_the_bet(
     // Every sibling already qualifies — `place_the_bet` and `land::replay` both
     // spell `refs/heads/{branch}`, and the only tests of these two writers pass a
     // full name, which is why nothing caught it (review of #848).
-    let full = format!("refs/heads/{branch}");
+    // IN THE LAP'S WORKTREE THE UNDO MOVES ITS DETACHED `HEAD` (CLOUD-2971),
+    // never the branch the checkout shares.
+    let full = if lap_tree::is_lap_tree(root) {
+        String::from("HEAD")
+    } else {
+        format!("refs/heads/{branch}")
+    };
     let outcome = if let Some(undo) = bet.undo.as_deref() {
         writeln!(
             out,
@@ -15421,7 +15468,16 @@ fn place_the_bet(
     if gitwrite::set_ref(root, speculation::BASE_REF, &candidate).is_err() {
         return Ok(());
     }
-    let replayed = gitwrite::rebase(root, &format!("refs/heads/{branch}"), &candidate);
+    // THE BET IS PLACED IN THE LAP'S WORKTREE, ON ITS DETACHED `HEAD`, and
+    // abandoning it is removing that worktree (CLOUD-2971): no handler resets
+    // the checkout, because the checkout was never rebased.
+    let in_lap = lap_tree::is_lap_tree(root);
+    let target = if in_lap {
+        String::from("HEAD")
+    } else {
+        format!("refs/heads/{branch}")
+    };
+    let replayed = gitwrite::rebase(root, &target, &candidate);
     match replayed {
         Ok(gitwrite::Rebase::Conflicted { .. }) => {
             bet.conflicts = Some(candidate.clone());
@@ -15439,7 +15495,9 @@ fn place_the_bet(
                 gitwrite::Rebase::Replayed { head, .. } => head.as_str(),
                 _ => undo.as_str(),
             };
-            speculation::arm(root, branch, &undo, bet_head);
+            if !in_lap {
+                speculation::arm(root, branch, &undo, bet_head);
+            }
             bet.base = Some(candidate.clone());
             bet.undo = Some(undo);
             bet.main_at_bet = main_at_bet;
@@ -16461,19 +16519,6 @@ fn stall_progress(git_dir: &Path, pid: u32) -> Option<String> {
     Some(format!("{advance} {phase}"))
 }
 
-/// The one line a voided gate prints (CLOUD-2781): both heads and the dirty
-/// count as pointers, then the lap goes round. Never the refusal line, which
-/// would read as a verdict about this tree.
-fn say_tree_moved(out: &mut dyn Write, sha: &str, to: &str, dirty: usize) -> Result<()> {
-    writeln!(
-        out,
-        "land: the tree moved under the gate ({} -> {}, {dirty} dirty); lapping",
-        short(sha),
-        short(to)
-    )?;
-    Ok(())
-}
-
 /// The two markers a lap's gate runs under, set on every step it dispatches.
 ///
 /// THE LAP'S OWN GATE IS NEVER ITS OWN DUPLICATE (CLOUD-2707): `land placed`,
@@ -16630,15 +16675,6 @@ fn run_land_verify_seen(
             )?;
             Ok((ExitCode::Internal, false))
         }
-        // THE CHECKOUT MOVED UNDER THE GATE (CLOUD-2781): laps, like a moved
-        // trunk, and for the same reason it is not a verdict about this tree.
-        land::Verified::Refused {
-            sha,
-            cause: land::Refusal::Voided { to, dirty },
-        } => {
-            say_tree_moved(out, &sha, &to, dirty)?;
-            Ok((ExitCode::Internal, false))
-        }
         land::Verified::Refused { sha, cause } => {
             // ONE CLASSED LINE ON STDERR (CLOUD-2078): the head is a subject
             // of `check run red`, and the cause's advice is its remedy.
@@ -16674,7 +16710,7 @@ fn verify_refusal(
 ) -> refusal::Refusal {
     let advice = match (cause, published) {
         // Handled by the caller: it is not a refusal about anything.
-        (land::Refusal::Moved | land::Refusal::Voided { .. }, _) => String::new(),
+        (land::Refusal::Moved, _) => String::new(),
         (land::Refusal::Environment { remedy }, _) => {
             format!("the gate died of the environment rather than of this tree: {remedy}")
         }
@@ -38354,18 +38390,6 @@ mod tests {
             dir.display()
         );
         assert!(!super::build_engine(&dir));
-    }
-
-    /// Fails by: the voided gate's line not written, so the lap goes round
-    /// saying nothing about why.
-    #[test]
-    fn a_moved_tree_names_both_heads_and_the_dirty_count() {
-        let mut out = Vec::new();
-        super::say_tree_moved(&mut out, "0123456789abcdef", "fedcba9876543210", 3).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "land: the tree moved under the gate (0123456 -> fedcba9, 3 dirty); lapping\n"
-        );
     }
 
     /// Fails by: the process directory answered as an empty path.
