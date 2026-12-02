@@ -445,6 +445,10 @@ fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture that cannot be written is a broken test, not a reachable path"
+)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
@@ -453,12 +457,16 @@ mod tests {
     /// Marks a re-executed test binary as a child writer, naming its file.
     const CHILD: &str = "BATTEN_UNIT_STORE_CHILD";
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays, and test-only: the subject is a process killed mid-write, so the child is spawned and killed as the process it is"
+    )]
     fn child(case: &str, path: &Path) -> Child {
         let case = format!(
             "{}::{case}",
             module_path!().trim_start_matches("batten_facts::")
         );
-        Command::new(std::env::current_exe().unwrap())
+        Command::new(std::env::current_exe().expect("a unit-store fixture step"))
             .args([
                 case.as_str(),
                 "--exact",
@@ -471,7 +479,7 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap()
+            .expect("a unit-store fixture step")
     }
 
     /// Reads lines until `n` lines naming a committed transaction have arrived.
@@ -480,7 +488,7 @@ mod tests {
         let mut line = String::new();
         while seen < n {
             line.clear();
-            if out.read_line(&mut line).unwrap() == 0 {
+            if out.read_line(&mut line).expect("a unit-store fixture step") == 0 {
                 break;
             }
             if line.contains("committed ") {
@@ -501,17 +509,21 @@ mod tests {
     /// The child side of the kill cases: writes `big` or small values without
     /// pause, printing one line per committed transaction.
     fn write_forever(path: &Path, big: bool) {
-        let units = open(path).unwrap();
+        let units = open(path).expect("a unit-store fixture step");
         let mut out = std::io::stdout();
-        for n in 0.. {
+        // Bounded far past what any case reads before its kill: a writer
+        // left running by a broken parent still ends.
+        for n in 0..1_000_000 {
             let value = if big {
-                vec![u8::try_from(n % 251).unwrap(); 1 << 20]
+                vec![u8::try_from(n % 251).expect("a unit-store fixture step"); 1 << 20]
             } else {
                 format!("value {n}").into_bytes()
             };
-            units.put(STEP, &key(n), &value, "c0ffee").unwrap();
-            writeln!(out, "committed {n}").unwrap();
-            out.flush().unwrap();
+            units
+                .put(STEP, &key(n), &value, "c0ffee")
+                .expect("a unit-store fixture step");
+            writeln!(out, "committed {n}").expect("a unit-store fixture step");
+            out.flush().expect("a unit-store fixture step");
         }
     }
 
@@ -538,14 +550,17 @@ mod tests {
         );
         let path = dir.join("units.redb");
         let mut writer = child("child_writes_small_records", &path);
-        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
         assert_eq!(read_committed(&mut out, 50), 50);
-        writer.kill().unwrap();
-        writer.wait().unwrap();
-        let units = open(&path).unwrap();
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
         for n in 0..50 {
             assert_eq!(
-                units.get(STEP, &key(n)).unwrap().as_deref(),
+                units
+                    .get(STEP, &key(n))
+                    .expect("a unit-store fixture step")
+                    .as_deref(),
                 Some(format!("value {n}").as_bytes()),
                 "record {n} reported committed did not read back whole",
             );
@@ -557,13 +572,13 @@ mod tests {
         let dir = crate::scratch::scratch("unit-store-a_kill_mid_write_leaves_no_partial_record");
         let path = dir.join("units.redb");
         let mut writer = child("child_writes_large_records", &path);
-        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
         let n = read_committed(&mut out, 5);
         assert_eq!(n, 5);
-        writer.kill().unwrap();
-        writer.wait().unwrap();
-        let units = open(&path).unwrap();
-        let rows = units.scan(STEP).unwrap();
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
+        let rows = units.scan(STEP).expect("a unit-store fixture step");
         assert!(
             rows.len() == n || rows.len() == n + 1,
             "{} records after {n} reported commits",
@@ -582,18 +597,20 @@ mod tests {
     #[ignore = "child writer for two_processes_write_the_store_at_once"]
     fn child_writes_alongside() {
         let Some(path) = child_path() else { return };
-        let units = open(&path).unwrap();
+        let units = open(&path).expect("a unit-store fixture step");
         let mut out = std::io::stdout();
-        writeln!(out, "opened").unwrap();
-        out.flush().unwrap();
+        writeln!(out, "opened").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
         let mut go = String::new();
-        std::io::stdin().read_line(&mut go).unwrap();
+        std::io::stdin()
+            .read_line(&mut go)
+            .expect("a unit-store fixture step");
         for n in 0..100 {
             units
                 .put(STEP, format!("child {n}").as_bytes(), b"c", "c0ffee")
-                .unwrap();
+                .expect("a unit-store fixture step");
         }
-        writeln!(out, "done").unwrap();
+        writeln!(out, "done").expect("a unit-store fixture step");
     }
 
     #[test]
@@ -601,35 +618,46 @@ mod tests {
         let dir = crate::scratch::scratch("unit-store-two_processes_write_the_store_at_once");
         let path = dir.join("units.redb");
         let mut writer = child("child_writes_alongside", &path);
-        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
         let mut line = String::new();
         while !line.contains("opened") {
             line.clear();
             assert_ne!(
-                out.read_line(&mut line).unwrap(),
+                out.read_line(&mut line).expect("a unit-store fixture step"),
                 0,
                 "the child never opened the store"
             );
         }
         let units = open(&path).expect("a second process opens the store while the first holds it");
-        writeln!(writer.stdin.as_mut().unwrap(), "go").unwrap();
+        writeln!(
+            writer.stdin.as_mut().expect("a unit-store fixture step"),
+            "go"
+        )
+        .expect("a unit-store fixture step");
         for n in 0..100 {
             units
                 .put(STEP, format!("parent {n}").as_bytes(), b"p", "c0ffee")
-                .unwrap();
+                .expect("a unit-store fixture step");
         }
-        assert!(writer.wait().unwrap().success(), "the child writer failed");
-        assert_eq!(units.scan(STEP).unwrap().len(), 200);
+        assert!(
+            writer.wait().expect("a unit-store fixture step").success(),
+            "the child writer failed"
+        );
+        assert_eq!(
+            units.scan(STEP).expect("a unit-store fixture step").len(),
+            200
+        );
     }
 
     #[test]
     #[ignore = "child holder for an_exclusively_held_file_is_refused_at_once"]
     fn child_holds_exclusively() {
         let Some(path) = child_path() else { return };
-        let _held = open_in(&path, ConcurrencyMode::ExclusiveWriter).unwrap();
+        let _held =
+            open_in(&path, ConcurrencyMode::ExclusiveWriter).expect("a unit-store fixture step");
         let mut out = std::io::stdout();
-        writeln!(out, "opened").unwrap();
-        out.flush().unwrap();
+        writeln!(out, "opened").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
         let mut rest = String::new();
         let _ = std::io::stdin().read_line(&mut rest);
     }
@@ -639,19 +667,19 @@ mod tests {
         let dir = crate::scratch::scratch("unit-store-an_exclusively_held_file_is_refused_at_once");
         let path = dir.join("units.redb");
         let mut holder = child("child_holds_exclusively", &path);
-        let mut out = BufReader::new(holder.stdout.take().unwrap());
+        let mut out = BufReader::new(holder.stdout.take().expect("a unit-store fixture step"));
         let mut line = String::new();
         while !line.contains("opened") {
             line.clear();
             assert_ne!(
-                out.read_line(&mut line).unwrap(),
+                out.read_line(&mut line).expect("a unit-store fixture step"),
                 0,
                 "the holder never opened the store"
             );
         }
         let refused = open(&path);
         drop(holder.stdin.take());
-        holder.wait().unwrap();
+        holder.wait().expect("a unit-store fixture step");
         assert!(
             matches!(refused, Err(OpenError::AlreadyOpen)),
             "got {refused:?}"
@@ -662,11 +690,13 @@ mod tests {
     #[ignore = "child writer for a_facts_entry_written_by_one_process_is_a_hit_in_another"]
     fn child_writes_a_facts_entry() {
         let Some(path) = child_path() else { return };
-        let units = open(&path).unwrap();
-        units.put(FACTS, b"policy", b"compiled", "-").unwrap();
+        let units = open(&path).expect("a unit-store fixture step");
+        units
+            .put(FACTS, b"policy", b"compiled", "-")
+            .expect("a unit-store fixture step");
         let mut out = std::io::stdout();
-        writeln!(out, "committed facts").unwrap();
-        out.flush().unwrap();
+        writeln!(out, "committed facts").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
         let mut rest = String::new();
         let _ = std::io::stdin().read_line(&mut rest);
     }
@@ -678,13 +708,16 @@ mod tests {
         );
         let path = dir.join("facts.redb");
         let mut writer = child("child_writes_a_facts_entry", &path);
-        let mut out = BufReader::new(writer.stdout.take().unwrap());
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
         assert_eq!(read_committed(&mut out, 1), 1);
-        writer.kill().unwrap();
-        writer.wait().unwrap();
-        let units = open(&path).unwrap();
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
         assert_eq!(
-            units.get(FACTS, b"policy").unwrap().as_deref(),
+            units
+                .get(FACTS, b"policy")
+                .expect("a unit-store fixture step")
+                .as_deref(),
             Some(&b"compiled"[..])
         );
     }
@@ -694,14 +727,18 @@ mod tests {
         let dir = crate::scratch::scratch(
             "unit-store-retain_deletes_exactly_the_rows_its_predicate_refuses",
         );
-        let units = open(&dir.join("units.redb")).unwrap();
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
         for commit in ["aaa", "bbb", "ccc"] {
-            units.put(REACH, commit.as_bytes(), b"v", commit).unwrap();
+            units
+                .put(REACH, commit.as_bytes(), b"v", commit)
+                .expect("a unit-store fixture step");
         }
-        units.retain(REACH, &|commit| commit != "bbb").unwrap();
+        units
+            .retain(REACH, &|commit| commit != "bbb")
+            .expect("a unit-store fixture step");
         let left: Vec<String> = units
             .scan(REACH)
-            .unwrap()
+            .expect("a unit-store fixture step")
             .into_iter()
             .map(|row| row.commit)
             .collect();
@@ -711,12 +748,30 @@ mod tests {
     #[test]
     fn a_sealed_row_reads_back_sealed() {
         let dir = crate::scratch::scratch("unit-store-a_sealed_row_reads_back_sealed");
-        let units = open(&dir.join("units.redb")).unwrap();
-        units.put(REACH, b"one", b"v", "c").unwrap();
-        units.put(REACH, b"two", b"v", "c").unwrap();
-        units.seal(REACH, &[b"one"]).unwrap();
-        assert!(units.row(REACH, b"one").unwrap().unwrap().sealed);
-        assert!(!units.row(REACH, b"two").unwrap().unwrap().sealed);
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        units
+            .put(REACH, b"one", b"v", "c")
+            .expect("a unit-store fixture step");
+        units
+            .put(REACH, b"two", b"v", "c")
+            .expect("a unit-store fixture step");
+        units
+            .seal(REACH, &[b"one"])
+            .expect("a unit-store fixture step");
+        assert!(
+            units
+                .row(REACH, b"one")
+                .expect("a unit-store fixture step")
+                .expect("a unit-store fixture step")
+                .sealed
+        );
+        assert!(
+            !units
+                .row(REACH, b"two")
+                .expect("a unit-store fixture step")
+                .expect("a unit-store fixture step")
+                .sealed
+        );
     }
 
     #[test]
@@ -724,11 +779,14 @@ mod tests {
         let dir = crate::scratch::scratch(
             "unit-store-an_exported_chunk_imports_whole_into_another_store",
         );
-        let one = open(&dir.join("one.redb")).unwrap();
-        one.put(VERDICT, b"a", b"killed", "c1").unwrap();
-        one.put(VERDICT, b"b", b"survived", "c2").unwrap();
-        one.seal(VERDICT, &[b"a"]).unwrap();
-        let chunks = one.export(VERDICT).unwrap();
+        let one = open(&dir.join("one.redb")).expect("a unit-store fixture step");
+        one.put(VERDICT, b"a", b"killed", "c1")
+            .expect("a unit-store fixture step");
+        one.put(VERDICT, b"b", b"survived", "c2")
+            .expect("a unit-store fixture step");
+        one.seal(VERDICT, &[b"a"])
+            .expect("a unit-store fixture step");
+        let chunks = one.export(VERDICT).expect("a unit-store fixture step");
         assert_eq!(
             chunks.iter().map(|c| c.commit.as_str()).collect::<Vec<_>>(),
             ["c1", "c2"]
@@ -737,23 +795,32 @@ mod tests {
             .iter()
             .flat_map(|c| c.keys.iter().map(Vec::as_slice))
             .collect();
-        one.mark_exported(VERDICT, &keys).unwrap();
+        one.mark_exported(VERDICT, &keys)
+            .expect("a unit-store fixture step");
         assert!(
-            one.export(VERDICT).unwrap().is_empty(),
+            one.export(VERDICT)
+                .expect("a unit-store fixture step")
+                .is_empty(),
             "an exported row exported twice"
         );
 
-        let two = open(&dir.join("two.redb")).unwrap();
+        let two = open(&dir.join("two.redb")).expect("a unit-store fixture step");
         for chunk in &chunks {
-            two.import(VERDICT, &chunk.bytes).unwrap();
+            two.import(VERDICT, &chunk.bytes)
+                .expect("a unit-store fixture step");
         }
-        let a = two.row(VERDICT, b"a").unwrap().unwrap();
+        let a = two
+            .row(VERDICT, b"a")
+            .expect("a unit-store fixture step")
+            .expect("a unit-store fixture step");
         assert_eq!(
             (a.value.as_slice(), a.commit.as_str(), a.sealed, a.exported),
             (&b"killed"[..], "c1", true, true)
         );
         assert!(
-            two.export(VERDICT).unwrap().is_empty(),
+            two.export(VERDICT)
+                .expect("a unit-store fixture step")
+                .is_empty(),
             "an imported row exported again"
         );
     }
@@ -761,8 +828,16 @@ mod tests {
     #[test]
     fn an_unwritten_table_reads_as_empty() {
         let dir = crate::scratch::scratch("unit-store-an_unwritten_table_reads_as_empty");
-        let units = open(&dir.join("units.redb")).unwrap();
-        assert_eq!(units.get(REPLAY, b"x").unwrap(), None);
-        assert!(units.scan(REPLAY).unwrap().is_empty());
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        assert_eq!(
+            units.get(REPLAY, b"x").expect("a unit-store fixture step"),
+            None
+        );
+        assert!(
+            units
+                .scan(REPLAY)
+                .expect("a unit-store fixture step")
+                .is_empty()
+        );
     }
 }
