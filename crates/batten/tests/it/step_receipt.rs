@@ -935,76 +935,77 @@ fn step_names_in(manifest: &str) -> Vec<String> {
 /// task would fail at the task runner rather than at a gate.
 #[test]
 fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
-    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
-    let config = common::committed_config();
-    let declared: toml::Value = toml::from_str(&config).expect("batten.toml parses");
-    let ids: Vec<&str> = declared["step"]
-        .as_array()
-        .expect("batten.toml declares a step table")
-        .iter()
-        .filter_map(|row| row["id"].as_str())
-        .collect();
+    // THE CALL SITES ARE THE MANIFEST, THE HOOKS AND THE WORKFLOWS (CLOUD-2974):
+    // the wrapper tasks are gone, so a row is named by `step run <id>` in any of
+    // them, and a group by `step graph run` in the manifest or a CI job.
+    let mut sources = vec![
+        std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml"),
+        std::fs::read_to_string(common::at_root("hk.pkl")).expect("hk.pkl"),
+    ];
+    for entry in std::fs::read_dir(common::at_root(".github/workflows")).expect("workflows") {
+        let path = entry.expect("a workflow entry").path();
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            sources.push(std::fs::read_to_string(&path).expect("a workflow"));
+        }
+    }
+    let rows = common::committed_steps();
+    let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
 
     assert!(
         common::task_block("step-receipt").is_none(),
         "`[tasks.step-receipt]` retired onto `batten step`"
     );
-    let named = step_names_in(&manifest);
+    let named: Vec<String> = sources
+        .iter()
+        .flat_map(|text| step_names_in(text))
+        .collect();
     // THE TWO SETS ARE ONE SET, which is stronger than any count: a call site
     // naming no row can never hit, and a row no call site names is an orphan
-    // caching nothing. The count this replaced (`>= 10`) dated from the paired
-    // `step check`/`step record` spelling, which `step run` collapsed to one line
-    // per task.
+    // caching nothing.
     for name in &named {
         assert!(
             ids.contains(&name.as_str()),
             "`batten step … {name}` names no `[[step]]` row, so it can never hit"
         );
     }
-    // A GRAPH NODE IS NAMED BY ITS GROUP (CLOUD-2785): a schedule-only row is
-    // reached through `step graph run <group>`, never `step run <id>`, so it is
-    // an orphan only when no line runs its group.
-    let groups: Vec<String> = manifest
-        .lines()
+    // A GRAPH NODE IS NAMED BY ITS GROUP (CLOUD-2785): a row in a group is
+    // reached through `step graph run <group>`, so it is an orphan only when no
+    // line runs its group.
+    let groups: Vec<String> = sources
+        .iter()
+        .flat_map(|text| text.lines())
         .filter(|line| !line.trim_start().starts_with('#'))
         .flat_map(common::graph_groups)
         .collect();
     let reached = |id: &str| {
-        declared["step"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|row| {
-                row["id"].as_str() == Some(id)
-                    && row
-                        .get("group")
-                        .and_then(toml::Value::as_str)
-                        .is_some_and(|group| groups.iter().any(|named| named == group))
-            })
+        rows.iter().any(|row| {
+            row["id"].as_str() == Some(id)
+                && row
+                    .get("group")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|group| groups.iter().any(|named| named == group))
+        })
     };
+    // A ROW ANOTHER ROW DEPENDS ON is reached through the dependent's graph.
+    let depended: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("depends_on").and_then(toml::Value::as_array))
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect();
     for id in &ids {
         assert!(
-            named.iter().any(|name| name == id) || reached(id),
-            "`[[step]] {id}` is named by no task and in no group a task runs, so it \
-             does nothing: {named:?} {groups:?}"
+            named.iter().any(|name| name == id) || reached(id) || depended.contains(id),
+            "`[[step]] {id}` is named by no call site, in no group one runs, and \
+             depended on by no row, so it does nothing: {groups:?}"
         );
     }
     assert!(!named.is_empty(), "the scan must find the call sites");
-    // TIERS 1 AND 2 ARE ONE `step graph run` (CLOUD-2785), the first node of
-    // `verify:gated`'s one fan; tiers 3 and 4 are its later nodes, in order
-    // (CLOUD-2904).
-    assert!(
-        ["verify-1", "verify-2"]
-            .iter()
-            .all(|tier| groups.iter().any(|group| group == tier)),
-        "the lap runs the first two tiers as graph groups: {groups:?}"
-    );
+    // THE LAP RUNS EVERY CI GROUP AS ONE GRAPH (CLOUD-2974), the first branch of
+    // `verify:gated`'s one fan.
     let tiers_task =
         common::task_block_template("verify:tiers").expect("`[tasks.\"verify:tiers\"]` exists");
-    assert!(
-        tiers_task.contains("step graph run verify-1 verify-2=2"),
-        "{tiers_task}"
-    );
+    assert!(tiers_task.contains("step graph run ci="), "{tiers_task}");
     let gated =
         common::task_block_template("verify:gated").expect("`[tasks.\"verify:gated\"]` exists");
     let fan: Vec<&str> = gated
@@ -1015,19 +1016,9 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
         })
         .collect();
     assert_eq!(fan.len(), 1, "one ordered fan: {gated}");
-    let at = |needle: &str| {
-        fan[0]
-            .find(needle)
-            .unwrap_or_else(|| panic!("the fan runs {needle}: {}", fan[0]))
-    };
-    let tiers = [
-        at("verify:tiers"),
-        at("test:traced ::: verify:ci-suite"),
-        at("::: perf-gate"),
-    ];
     assert!(
-        tiers.windows(2).all(|pair| pair[0] < pair[1]),
-        "the graph, then the suite tier, then `perf-gate`: {tiers:?}\n{gated}"
+        fan[0].contains("verify:tiers :::"),
+        "the fan runs the graph first: {gated}"
     );
 }
 
@@ -1852,38 +1843,44 @@ fn modules_reaching_a_tracer() -> Vec<String> {
 /// dropped.
 #[test]
 fn the_traced_lane_runs_every_module_that_reaches_a_tracer() {
-    let manifest: toml::Table = std::fs::read_to_string(common::at_root("mise.toml"))
-        .expect("read mise.toml")
-        .parse()
-        .expect("mise.toml is TOML");
-    let task = manifest
-        .get("tasks")
-        .and_then(|tasks| tasks.get("test:traced"))
-        .expect("a `test:traced` task");
-    let suite = task
-        .get("run")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
+    // THE `test:traced` STEP ROW (CLOUD-2974): the task it replaced is gone, and
+    // the env it set is the row's `env` prefix.
+    let rows = common::committed_steps();
+    let argv: Vec<&str> = rows
+        .iter()
+        .find(|row| row["id"].as_str() == Some("test:traced"))
+        .expect("a `test:traced` row")["run"]
+        .as_array()
+        .expect("the row's `run`")
+        .iter()
         .filter_map(toml::Value::as_str)
-        .find(|argv| argv.contains("--test it"))
-        .expect("a `test:traced` argv over the `it` binary");
-    let mut named: Vec<String> = suite
-        .split_whitespace()
+        .collect();
+    assert!(
+        argv.windows(2).any(|pair| pair == ["--test", "it"]),
+        "a `test:traced` argv over the `it` binary: {argv:?}"
+    );
+    let mut named: Vec<String> = argv
+        .iter()
         .filter_map(|word| word.strip_suffix("::"))
         .map(str::to_owned)
         .collect();
     named.sort();
     assert_eq!(named, modules_reaching_a_tracer());
-    let env = task.get("env").expect("`test:traced` sets its env");
+    let env: Vec<&str> = match argv.first() {
+        Some(&"env") => argv[1..]
+            .iter()
+            .take_while(|word| word.contains('='))
+            .copied()
+            .collect(),
+        _ => Vec::new(),
+    };
     assert!(
-        env.get("CI").is_none(),
-        "the lane's env carries no `CI`, so its build is the suite's: {env}"
+        !env.iter().any(|pair| pair.starts_with("CI=")),
+        "the lane's env carries no `CI`, so its build is the suite's: {env:?}"
     );
-    assert_eq!(
-        env.get(common::TRACED_REQUIRED)
-            .and_then(toml::Value::as_str),
-        Some("1")
+    assert!(
+        env.contains(&format!("{}=1", common::TRACED_REQUIRED).as_str()),
+        "the lane requires its trace: {env:?}"
     );
 }
 

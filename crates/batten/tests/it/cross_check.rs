@@ -32,20 +32,18 @@
 
 use crate::common;
 
-/// Every command of `[tasks.cross-check]` that runs `cargo check`.
-///
-/// Asserted non-empty by every caller, so a task that stopped type-checking
-/// altogether reads as a failure rather than as nothing to hold to a flag.
-/// A step row's `run`, joined into one command line; empty when the row is absent.
+/// The `run` of every step row the retired `cross-check` task ran — `cross-check`
+/// and its `cross-check:<crate>` package rows — each joined into one command
+/// line; empty when there is none.
 fn step_run(id: &str) -> Vec<String> {
-    let table = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
-    let parsed: toml::Value = toml::from_str(&table).expect("batten.toml parses as TOML");
-    parsed
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+    let package = format!("{id}:");
+    common::committed_steps()
+        .iter()
+        .filter(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|row_id| row_id == id || row_id.starts_with(&package))
+        })
         .filter_map(|row| row.get("run").and_then(toml::Value::as_array))
         .map(|run| {
             run.iter()
@@ -56,15 +54,19 @@ fn step_run(id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every command of the `cross-check` step rows that runs `cargo check`.
+///
+/// Asserted non-empty by every caller, so a task that stopped type-checking
+/// altogether reads as a failure rather than as nothing to hold to a flag.
 fn checks() -> Vec<String> {
-    // THE `cross-check` STEP ROW (CLOUD-2974): the task it replaced is gone.
+    // THE `cross-check` STEP ROWS (CLOUD-2974): the task that ran them is gone.
     let checks: Vec<String> = step_run("cross-check")
         .into_iter()
         .filter(|command| command.contains("cargo check"))
         .collect();
     assert!(
         !checks.is_empty(),
-        "the `cross-check` step row runs no `cargo check` at all"
+        "the `cross-check` step rows run no `cargo check` at all"
     );
     checks
 }

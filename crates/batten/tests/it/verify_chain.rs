@@ -428,13 +428,7 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
 /// The committed step table's rows, as parsed TOML tables: the file itself,
 /// since `committed_config`'s case view strips `run` and `group` (CLOUD-2960).
 fn step_rows() -> Vec<toml::Value> {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
-    let table: toml::Value = toml::from_str(&text).expect("the committed authority parses");
-    table
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .expect("a step table")
-        .clone()
+    common::committed_steps()
 }
 
 /// A row's `run`, as words.
