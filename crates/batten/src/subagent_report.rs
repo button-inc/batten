@@ -601,6 +601,192 @@ pub fn observe_dispatch(store: &Store, input: &Value) {
     }
 }
 
+/// One row the claim filed, at its newest `board-writes` reading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FiledRow {
+    /// The row's key.
+    pub key: String,
+    /// Its newest `updated`.
+    pub updated: String,
+    /// The path a `punt` names: the first file of its obligations column, else
+    /// its first §1 path in the diff, else `-`.
+    pub path: String,
+}
+
+/// The newest `issue` line of each of `keys` in the `board-writes` record.
+///
+/// Column 7 (zero-based) is the obligations column, `<count>:<file>:<slug>,…`;
+/// column 6 is §1, `<count>,<path>,…`. A key with no line is skipped.
+#[must_use]
+pub fn board_rows(board: &str, keys: &[String], changed: &BTreeSet<String>) -> Vec<FiledRow> {
+    keys.iter()
+        .filter_map(|key| {
+            let columns: Vec<&str> = board
+                .lines()
+                .map(|line| line.split(' ').collect::<Vec<&str>>())
+                .filter(|columns| {
+                    columns.first() == Some(&"issue") && columns.get(1) == Some(&key.as_str())
+                })
+                .last()?;
+            let updated = (*columns.get(2)?).to_owned();
+            let obligation = columns
+                .get(7)
+                .and_then(|packed| packed.split_once(':'))
+                .and_then(|(_, rest)| rest.split(',').next())
+                .and_then(|first| first.split(':').next())
+                .filter(|file| !file.is_empty() && *file != "-");
+            let cited = columns
+                .get(6)
+                .and_then(|packed| packed.split_once(','))
+                .and_then(|(_, rest)| rest.split(',').find(|path| changed.contains(*path)));
+            let path = obligation.or(cited).unwrap_or("-").to_owned();
+            Some(FiledRow {
+                key: key.clone(),
+                updated,
+                path,
+            })
+        })
+        .collect()
+}
+
+/// The keys the newest measured `pr-closes` line names (`closes <n>:<k>,<k>`);
+/// a `closes -` line is could-not-look and never supersedes an earlier one.
+#[must_use]
+pub fn pr_closed_keys(pr_closes: &str) -> BTreeSet<String> {
+    pr_closes
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<&str>>())
+        .filter(|columns| {
+            columns.first() == Some(&"closes") && columns.get(1).is_some_and(|value| *value != "-")
+        })
+        .last()
+        .and_then(|columns| {
+            columns
+                .get(1)
+                .and_then(|value| value.split_once(':'))
+                .map(|(_, keys)| keys.to_owned())
+        })
+        .map(|keys| {
+            keys.split(',')
+                .filter(|key| !key.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The request token: the first 16 hex digits of the blake3 digest of the claim
+/// token, a newline, and the asked `<KEY> <updated>` lines sorted and
+/// newline-joined.
+#[must_use]
+pub fn request_token(claim: &str, pairs: &[(String, String)]) -> String {
+    let mut lines: Vec<String> = pairs
+        .iter()
+        .map(|(key, updated)| format!("{key} {updated}"))
+        .collect();
+    lines.sort();
+    let digest = blake3::hash(format!("{claim}\n{}", lines.join("\n")).as_bytes());
+    digest.to_hex()[..16].to_owned()
+}
+
+/// What this Stop says about the claim's filed rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopSaid {
+    /// Part 1: `(key, path)` per `punt` row not yet said.
+    pub punts: Vec<(String, String)>,
+    /// Part 2: the token and the `(key, updated)` pairs asked now.
+    pub request: Option<(String, Vec<(String, String)>)>,
+    /// Part 3: keys of `independent` rows not yet said.
+    pub independents: Vec<String>,
+}
+
+impl StopSaid {
+    /// A refusal iff it carries a part 1 or a part 2.
+    #[must_use]
+    pub fn refuses(&self) -> bool {
+        !self.punts.is_empty() || self.request.is_some()
+    }
+
+    /// Whether there is anything to say at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.refuses() && self.independents.is_empty()
+    }
+}
+
+/// Decide every listed row at its current `updated` and write the receipts
+/// this Stop owes, BEFORE anything is said: `said` lines first, `ask` lines for
+/// the request, `waited` for a pending dispatched token.
+///
+/// `delivery` is `None` on a host with no subagents: nothing is asked and every
+/// row without a counting verdict reads `punt`.
+///
+/// # Errors
+///
+/// Any append's I/O error: the caller then says nothing, since a refusal that
+/// cannot record itself is not issued.
+pub fn decide_stop(
+    store: &Store,
+    rows: &[FiledRow],
+    claim: &str,
+    delivery: Option<Source>,
+) -> std::io::Result<StopSaid> {
+    let asked = store.asked();
+    let review = store.review();
+    let mut said = StopSaid::default();
+    let mut unasked: Vec<(String, String)> = Vec::new();
+    let mut waits: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let ask = asked.ask_for(&row.key, &row.updated);
+        let label = match counting_label(&asked, &review, &row.key, &row.updated) {
+            Some(label) => Some(label),
+            None => match (delivery, ask) {
+                (None, _) => Some(Label::Punt),
+                (Some(_), None) => {
+                    unasked.push((row.key.clone(), row.updated.clone()));
+                    None
+                }
+                (Some(_), Some(ask)) => {
+                    if !asked.dispatched.contains(&ask.token) || asked.waited.contains(&ask.token) {
+                        Some(Label::Punt)
+                    } else {
+                        waits.insert(ask.token.clone());
+                        None
+                    }
+                }
+            },
+        };
+        let Some(label) = label else { continue };
+        if asked
+            .said
+            .contains(&(row.key.clone(), row.updated.clone(), label))
+        {
+            continue;
+        }
+        store.note(&format!(
+            "said {} {} {}",
+            row.key,
+            row.updated,
+            label.word()
+        ))?;
+        match label {
+            Label::Punt => said.punts.push((row.key.clone(), row.path.clone())),
+            Label::Independent => said.independents.push(row.key.clone()),
+        }
+    }
+    for token in waits {
+        store.note(&format!("waited {token}"))?;
+    }
+    if let (Some(delivery), false) = (delivery, unasked.is_empty()) {
+        let token = request_token(claim, &unasked);
+        for (key, updated) in &unasked {
+            store.note(&format!("ask {token} {key} {updated} {}", delivery.word()))?;
+        }
+        said.request = Some((token, unasked));
+    }
+    Ok(said)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1024,13 +1024,16 @@ the Stop is not refused (CLOUD-2656).",
         routes: &[read("config read first", "batten.toml")],
         applicability: Applicability::Advice,
     },
-    // Nothing emits this while CLOUD-3003 is open: the Stop rung is off (CLOUD-3002).
+    // The filed-row Stop rung (CLOUD-3003): a refusal with a `punt` row or a
+    // request in it, advice with `independent` rows alone.
     VendoredVerdict {
         id: "issue list unclear",
-        gloss: "every row this branch filed, for a by-number answer: independent, or a punt",
-        class: "A row filed while doing a task is either independent work or part of the \
-task deferred. The subjects list every row this branch filed; answer each by number, and \
-close the ones that are this task's here.",
+        gloss: "a row this claim filed, labelled by an isolated reviewer: punt, or independent",
+        class: "An isolated reviewer labels each row this claim filed. A `punt` row is part \
+of the tasked work deferred: build it in this session, at the named path. A `review` subject \
+asks for that reviewer: dispatch one background subagent that edits no file, as the subject \
+says. An `independent` row goes to the parent: send it the message the subject describes. \
+Absent, stale or uncertain reads as `punt`; nothing typed in chat changes a label.",
         routes: &[run("ready lint first", "batten ready lint")],
         applicability: Applicability::Advice,
     },

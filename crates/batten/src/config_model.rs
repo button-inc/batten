@@ -659,6 +659,10 @@ pub struct Config {
     /// nothing, which is why `resolve` answers with three states and not two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptConfig>,
+    /// The isolated review of the rows a claim filed (CLOUD-3003). Absent, the
+    /// Stop rung lists nothing and says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filed_rows: Option<FiledRowsConfig>,
     /// How the advisory drain paces itself (CLOUD-79): the coalescing window and
     /// the empty-poll give-up count.
     ///
@@ -988,6 +992,8 @@ impl Config {
             // capability was never claimed, the second that it was claimed and
             // is unavailable. Only the second is worth reporting.
             transcript: None,
+            // No brief, no rung (CLOUD-3003).
+            filed_rows: None,
             // Declaring no drain pacing is "no opinion", which resolves to the
             // engine's defaults — NOT "do not drain". The asymmetry with the
             // keys above is deliberate: those are policy this authority grants,
@@ -7086,6 +7092,19 @@ pub fn install_argv(
 ///
 /// Host-specific, never consumer-specific, so rule 1 holds in the other
 /// direction too — no consumer's directory layout appears in the engine.
+/// `[filed_rows]` (CLOUD-3003): the switch and the brief for the Stop rung that
+/// asks one isolated reviewer to label each row a claim filed.
+///
+/// The engine names no path of its own: the consumer's brief is what the
+/// reviewer reads, and setting it is what turns the rung on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FiledRowsConfig {
+    /// Repo-relative path to the reviewer's brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_brief: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptConfig {

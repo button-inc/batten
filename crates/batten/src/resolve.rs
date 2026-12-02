@@ -759,6 +759,11 @@ pub struct Resolved {
     /// evidence, which is the weakening `trust.rs` compares committed bytes for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript: Option<crate::config_model::TranscriptConfig>,
+    /// The filed-row review's switch and brief (CLOUD-3003), as the authority
+    /// states it. Not layered: which brief the reviewer reads is evidence the
+    /// verdict rests on, so a local file redirecting it would be choosing it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filed_rows: Option<crate::config_model::FiledRowsConfig>,
     /// The advisory drain's pacing (CLOUD-79), as the authority states it. Not
     /// layered, and for a reason unlike its neighbours': theirs is that lowering
     /// a bar is the weakening, where **an interval has no direction at all** — a
@@ -1833,6 +1838,7 @@ fn assemble(
         startup: repo.startup.clone(),
         wiring: repo.wiring.clone(),
         transcript: repo.transcript.clone(),
+        filed_rows: repo.filed_rows.clone(),
         attribution: repo.attribution.clone(),
         commit: repo.commit.clone(),
         state_repo_optional: repo
@@ -1985,6 +1991,7 @@ fn attribution(
         ("landed_by", authority_set(repo.landed_by.is_some())),
         ("hook", authority_set(repo.hook.is_some())),
         ("transcript", authority_set(repo.transcript.is_some())),
+        ("filed_rows", authority_set(repo.filed_rows.is_some())),
         ("attribution", authority_set(repo.attribution.is_some())),
         ("commit", authority_set(repo.commit.is_some())),
         ("bot_lane", authority_set(repo.bot_lane.is_some())),
