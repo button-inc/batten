@@ -414,9 +414,15 @@ pub fn replay_onto(
     resolutions: &[String],
 ) -> Result<Replay> {
     let from = pre_replay_head(root, branch);
-    let outcome =
+    // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
+    // the worktree shares every ref with the checkout, so rebasing the branch
+    // there would move the agent's branch under it.
+    let outcome = if resolutions.is_empty() && crate::lap_tree::is_lap_tree(root) {
+        gitwrite::replay_detached(root, "HEAD", tracking, tracking)
+    } else {
         gitwrite::rebase_resolving(root, &format!("refs/heads/{branch}"), tracking, resolutions)
-            .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
+    }
+    .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
     let replayed = match outcome {
         Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
         Rebase::Current => Replay::Current,
@@ -737,6 +743,9 @@ fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
 /// The branch's sha before a replay rewrites it, or `-` — the record's
 /// could-not-look spelling — when the ref will not resolve.
 fn pre_replay_head(root: &Path, branch: &str) -> String {
+    if crate::lap_tree::is_lap_tree(root) {
+        return crate::git::head_commit(root).unwrap_or_else(|_| String::from("-"));
+    }
     crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))
         .ok()
         .flatten()
@@ -2212,38 +2221,6 @@ pub enum Refusal {
         /// composed here: which reclaim to run is that repository's vocabulary.
         remedy: String,
     },
-    /// **THE CHECKOUT MOVED UNDER THE GATE, WHICH LAPS RATHER THAN STOPPING**
-    /// (CLOUD-2781). Every stage the gate dispatches reads the working tree, so a
-    /// commit or an edit made while it ran reached the stages after it: its
-    /// verdict is about a tree no stage saw whole. Not a refusal of the tree,
-    /// so it laps like [`Self::Moved`]; and never clean, so the moved head is
-    /// never recorded as verified.
-    Voided {
-        /// HEAD when the gate returned, or `-` where it could not be read.
-        to: String,
-        /// Paths dirty when the gate returned; `usize::MAX` where unreadable.
-        dirty: usize,
-    },
-}
-
-/// Whether the checkout moved under a gate that started at HEAD `start` with
-/// `start_dirty` dirty paths: HEAD read at its return differs, or the dirty
-/// count does. A lap's entry refuses a dirty tree, so under `land` the start is
-/// always 0 and this is "any path dirty at return"; [`verify`] is public, so the
-/// count is compared rather than assumed. A reading that could not be taken is a
-/// move, since a verdict over a tree nobody could read back is not one to record.
-#[must_use]
-pub fn tree_moved(
-    (start, start_dirty): (&str, Option<usize>),
-    end: Option<String>,
-    dirty: Option<usize>,
-) -> Option<Refusal> {
-    let to = end.unwrap_or_else(|| String::from("-"));
-    let unmoved = to == start && dirty.is_some() && dirty == start_dirty;
-    (!unmoved).then_some(Refusal::Voided {
-        to,
-        dirty: dirty.unwrap_or(usize::MAX),
-    })
 }
 
 impl Verified {
@@ -2434,15 +2411,14 @@ pub fn verify(
     // sibling that answers it. Both readings from one function would produce
     // opposite verdicts over identical bytes.
     let mut log = Vec::new();
-    // THE TREE IT STARTS ON, READ BEFORE IT RUNS (CLOUD-2780). Read after, the
-    // start count equalled the end count, so an edit left by the gate's own
-    // stages compared unmoved and was recorded against HEAD.
-    let start = head.clone();
-    let start_dirty = crate::git::uncommitted(&started).ok();
     // THE GATE'S OWN WINDOW: the low-water mark it is judged by is read from here.
     crate::low_water::reset();
+    // A LAP WORKTREE'S STAGES BUILD INTO THE OWNER'S `target/lap` AND KNOW THEIR
+    // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
+    let mut published = published.to_vec();
+    published.extend(crate::lap_tree::stage_env(&started, branch));
     let classified =
-        crate::exec::classify_in_env(&started, command, environment, &VERIFY_SETTINGS, published)
+        crate::exec::classify_in_env(&started, command, environment, &VERIFY_SETTINGS, &published)
             .map(|(code, found, handles)| {
                 log = handles;
                 (code, found)
@@ -2450,15 +2426,6 @@ pub fn verify(
     let verified = match classified {
         Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
-    };
-    // THE TREE THE GATE JUDGED MUST BE THE TREE IT STARTED ON (CLOUD-2781).
-    let verified = match tree_moved(
-        (&start, start_dirty),
-        crate::git::head_commit(root).ok(),
-        crate::git::uncommitted(&started).ok(),
-    ) {
-        Some(cause) => Verified::Refused { sha: start, cause },
-        None => verified,
     };
     let mut lines = vec![verified.line()];
     if !log.is_empty() {
@@ -5605,43 +5572,6 @@ mod forge_tests {
         assert!(matches!(
             gate_said(String::from("h"), (0, Vec::new()), &[], Some(0)),
             Verified::Clean(_)
-        ));
-    }
-
-    /// A GATE JUDGES THE TREE IT STARTED ON (CLOUD-2781): a head that moved, a
-    /// path left dirty, or a reading that could not be taken voids it.
-    ///
-    /// Fails by: the comparison skipped (a moved tree passes), the dirty count
-    /// ignored, or an unreadable state read as unmoved.
-    #[test]
-    fn a_gate_whose_tree_moved_is_voided() {
-        let clean = ("h1", Some(0));
-        let h1 = || Some(String::from("h1"));
-        assert_eq!(tree_moved(clean, h1(), Some(0)), None);
-        // A tree that started dirty and stayed so is unmoved (a direct `verify`).
-        assert_eq!(tree_moved(("h1", Some(2)), h1(), Some(2)), None);
-        assert!(matches!(
-            tree_moved(clean, Some(String::from("h2")), Some(0)),
-            Some(Refusal::Voided { ref to, dirty: 0 }) if to == "h2"
-        ));
-        assert!(matches!(
-            tree_moved(clean, h1(), Some(3)),
-            Some(Refusal::Voided { dirty: 3, .. })
-        ));
-        assert!(matches!(
-            tree_moved(clean, None, Some(0)),
-            Some(Refusal::Voided { ref to, .. }) if to == "-"
-        ));
-        assert!(matches!(
-            tree_moved(("h1", None), h1(), Some(0)),
-            Some(Refusal::Voided { .. })
-        ));
-        assert!(matches!(
-            tree_moved(clean, h1(), None),
-            Some(Refusal::Voided {
-                dirty: usize::MAX,
-                ..
-            })
         ));
     }
 

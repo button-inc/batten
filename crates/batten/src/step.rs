@@ -4348,7 +4348,6 @@ mod tests {
         let keyed = |run: Option<&str>, group: Option<&str>| crate::step_table::Step {
             id: String::from("s"),
             inputs: Some(vec![String::from("a")]),
-            exclude: None,
             tools: Some(vec![vec![String::from("t"), String::from("--version")]]),
             run: run.map(|word| vec![word.to_owned()]),
             group: group.map(str::to_owned),
@@ -4402,7 +4401,6 @@ mod tests {
         let row = |tool: &[&str]| Step {
             id: String::from("s"),
             inputs: Some(vec![String::from("input")]),
-            exclude: None,
             tools: Some(vec![tool.iter().map(|word| (*word).to_owned()).collect()]),
             run: None,
             group: None,
@@ -4654,7 +4652,6 @@ mod tests {
         let row = Step {
             id: String::from("s"),
             inputs: Some(vec![String::from("input")]),
-            exclude: None,
             tools: Some(vec![native]),
             run: None,
             group: None,
