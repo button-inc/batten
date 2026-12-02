@@ -129,6 +129,7 @@ pub mod judge;
 pub mod land;
 /// A land lap's own worktree, detached at the commit it judges and removed
 /// when anything goes wrong (CLOUD-2971).
+pub mod lap_counts;
 pub mod lap_tree;
 /// Whether a board column is honest about what git and the forge already did —
 /// behind git in one direction, ahead of a declined key in the other
@@ -16534,6 +16535,10 @@ fn lap_markers() -> [(String, String); 2] {
 
 /// [`run_land_verify`], and whether the gate was cancelled for stalling: the
 /// one fact the lap needs that the exit code cannot carry (CLOUD-2369).
+/// The lap's gate, then its closing counts line on EVERY exit path
+/// (CLOUD-2982): the Usage, disk and receipt returns, an error, and every
+/// verdict. Where nothing ran, or the counts cannot be read, the line is zeros.
+#[allow(clippy::too_many_arguments)]
 fn run_land_verify_seen(
     root: &Path,
     bet: &speculation::Bet,
@@ -16541,6 +16546,41 @@ fn run_land_verify_seen(
     reference: Option<&str>,
     registered: Option<u32>,
     boundary: &land::Boundary,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(ExitCode, bool)> {
+    // THE TWO FACTS, read before this lap records its own verdict.
+    let last = land::last_verified(root, branch);
+    let receipt = std::env::var("LAND_VERIFY_RECEIPT").unwrap_or_default();
+    let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
+    let mut counted: Option<(PathBuf, u32)> = None;
+    let result = run_land_verify_gate(
+        root,
+        bet,
+        branch,
+        reference,
+        registered,
+        boundary,
+        (last.as_deref(), pulled, &receipt),
+        &mut counted,
+        out,
+        err,
+    );
+    let counts = counted.and_then(|(git_dir, pid)| lap_counts::read(&git_dir, pid));
+    lap_counts::say(counts, out);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_land_verify_gate(
+    root: &Path,
+    bet: &speculation::Bet,
+    branch: &str,
+    reference: Option<&str>,
+    registered: Option<u32>,
+    boundary: &land::Boundary,
+    (last, pulled, receipt): (Option<&str>, bool, &str),
+    counted: &mut Option<(PathBuf, u32)>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, bool)> {
@@ -16562,8 +16602,7 @@ fn run_land_verify_seen(
     }
     // A HEAD THE GATE ALREADY PROVED IS ANSWERED FROM ITS RECEIPT (CLOUD-1891),
     // with the same line a run would print, so the lap reads identically.
-    let receipt = std::env::var("LAND_VERIFY_RECEIPT").unwrap_or_default();
-    if let Some(land::Verified::Clean(head)) = land::verified_by_receipt(root, branch, &receipt)? {
+    if let Some(land::Verified::Clean(head)) = land::verified_by_receipt(root, branch, receipt)? {
         writeln!(out, "land: {head} passed the configured gate")?;
         return Ok((ExitCode::Success, false));
     }
@@ -16589,9 +16628,20 @@ fn run_land_verify_seen(
     // reads `$BATTEN_TASK_PID`, which nothing set, so a verify's steps never
     // moved the registry the stall arm reads.
     let stall = verify_stall(root, registered);
-    if let Some(stall) = &stall {
-        published.push((step::TASK_PID.to_owned(), stall.pid.to_string()));
+    // THE COUNTS' PID (CLOUD-2982): the supervising task's, or, for a
+    // standalone `land verify`, this process's own, so its counts are real.
+    let pid = stall
+        .as_ref()
+        .map_or_else(std::process::id, |stall| stall.pid);
+    published.push((step::TASK_PID.to_owned(), pid.to_string()));
+    let git_dir = crate::store_root::store_git_dir(root).ok();
+    if let Some(git_dir) = &git_dir {
+        lap_counts::clear(git_dir, pid);
+        *counted = Some((git_dir.clone(), pid));
     }
+    let head = git::head_commit(root).context("land: read this clone's HEAD")?;
+    let scenario = land::scenario_of(root, last, pulled, &head)?;
+    let ceiling = lap_ceiling(root, scenario, git_dir.as_deref(), pid);
     let environment = verify_environment(root);
     // RACED AGAINST THE BASE, which is CLOUD-423's other half (CLOUD-1586).
     // `land::stale` runs as a PRECHECK on the step after this one and saves the
@@ -16618,6 +16668,7 @@ fn run_land_verify_seen(
         trunk,
         stall.as_ref(),
         boundary,
+        ceiling.as_ref(),
     )?;
     // THE GATE'S LOG AS A POINTER (CLOUD-2223): its bytes are stored, never
     // streamed, and this is the one line that names where.
@@ -16675,6 +16726,14 @@ fn run_land_verify_seen(
             )?;
             Ok((ExitCode::Internal, false))
         }
+        land::Verified::Refused {
+            cause: land::Refusal::Ceiling(breach),
+            ..
+        } => {
+            let pid = ceiling.as_ref().and_then(|ceiling| ceiling.pid);
+            output::verdict(err, &format!("::error:: {}", breach.message(pid)))?;
+            Ok((ExitCode::Violation, false))
+        }
         land::Verified::Refused { sha, cause } => {
             // ONE CLASSED LINE ON STDERR (CLOUD-2078): the head is a subject
             // of `check run red`, and the cause's advice is its remedy.
@@ -16702,6 +16761,32 @@ fn run_land_verify_seen(
 ///   so it is `Option` rather than a guess that would reach the wrong ref in a
 ///   repository whose trunk is spelled differently (non-negotiable rule 1).
 /// - **Tree**: fix the cause the gate log names, then run the lap again.
+/// The ceiling a lap of `scenario` is held to (CLOUD-2982): `None` for a
+/// scenario with no ceiling, or one whose `[lap_ceiling.<scenario>]` is not
+/// declared. An authority that will not load, or no store to read counts
+/// from, is could-not-look: a ceiling with no pid, which reads as unread.
+fn lap_ceiling(
+    root: &Path,
+    scenario: land::Scenario,
+    git_dir: Option<&Path>,
+    pid: u32,
+) -> Option<land::Ceiling> {
+    if !scenario.ceilinged() {
+        return None;
+    }
+    let loaded = config::load_shared(&root.join(crate::config_model::CONFIG_FILE));
+    let (limits, readable) = match loaded {
+        Ok(config) => (config.lap_ceiling.get(scenario.as_str()).cloned()?, true),
+        Err(_) => (crate::config_model::LapCeiling::default(), false),
+    };
+    Some(land::Ceiling {
+        scenario,
+        git_dir: git_dir.map(Path::to_path_buf).unwrap_or_default(),
+        pid: git_dir.filter(|_| readable).map(|_| pid),
+        limits,
+    })
+}
+
 fn verify_refusal(
     sha: &str,
     cause: &land::Refusal,
@@ -16710,7 +16795,7 @@ fn verify_refusal(
 ) -> refusal::Refusal {
     let advice = match (cause, published) {
         // Handled by the caller: it is not a refusal about anything.
-        (land::Refusal::Moved, _) => String::new(),
+        (land::Refusal::Moved | land::Refusal::Ceiling(_), _) => String::new(),
         (land::Refusal::Environment { remedy }, _) => {
             format!("the gate died of the environment rather than of this tree: {remedy}")
         }

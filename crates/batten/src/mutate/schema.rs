@@ -1566,7 +1566,7 @@ fn glob_module(module: &str, segments: &[String]) -> String {
 ///
 /// A comparison per kind, never `matches!`: each `==` is a mutant
 /// cargo-mutants can flip, which a `matches!` pattern hides from it.
-fn unkeyed(kind: SyntaxKind) -> bool {
+pub(crate) fn unkeyed(kind: SyntaxKind) -> bool {
     kind == SyntaxKind::WHITESPACE
         || kind == SyntaxKind::COMMENT
         || kind == SyntaxKind::INNER_DOC_COMMENT
@@ -11674,6 +11674,14 @@ fn judge_all(
     });
     let _ = crate::mutate::progress!(out, "{}", tally.hang_line());
     let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
+    // THE MUTANTS THIS SWEEP RAN, handed less reused, to a supervising lap
+    // (CLOUD-2982). The step and shard come from the stage's environment.
+    let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
+    crate::lap_counts::to_supervisor(
+        None,
+        crate::lap_counts::Field::Mutants,
+        u64::try_from(todo.len().saturating_sub(reused)).unwrap_or(u64::MAX),
+    );
     let journal = journal
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

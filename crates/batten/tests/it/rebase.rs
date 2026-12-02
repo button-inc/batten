@@ -1679,6 +1679,7 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
         &published,
         &[],
         &batten::land::Boundary::Group,
+        None,
     )
     .expect("run the gate");
     assert!(
@@ -1697,7 +1698,8 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
                 &command,
                 &[],
                 &[],
-                &batten::land::Boundary::Group
+                &batten::land::Boundary::Group,
+                None,
             )
             .expect("run the gate"),
             batten::land::Verified::Refused { .. }

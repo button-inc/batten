@@ -2221,6 +2221,269 @@ pub enum Refusal {
         /// composed here: which reclaim to run is that repository's vocabulary.
         remedy: String,
     },
+    /// The gate answered clean, but the lap ran more than its scenario's
+    /// `[lap_ceiling]` allows, or its counts could not be read (CLOUD-2982).
+    Ceiling(Breach),
+}
+
+/// How a lap broke its scenario's ceiling (CLOUD-2982).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Breach {
+    /// One unit's count exceeded its ceiling.
+    Over {
+        /// The scenario the lap was classified as.
+        scenario: Scenario,
+        /// `step`, `case` or `mutant`.
+        unit: &'static str,
+        /// What the lap ran.
+        ran: u64,
+        /// What the ceiling allows.
+        ceiling: u64,
+    },
+    /// The counts under the lap's task pid could not be read: never clean.
+    Unread {
+        /// The scenario the lap was classified as.
+        scenario: Scenario,
+    },
+}
+
+impl Breach {
+    /// The record line that follows `verify refused <sha> -`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Over {
+                scenario,
+                unit,
+                ran,
+                ceiling,
+            } => {
+                format!(
+                    "{LAP_RECORD} ceiling {} {unit} {ran} {ceiling}",
+                    scenario.as_str()
+                )
+            }
+            Self::Unread { scenario } => {
+                format!("{LAP_RECORD} ceiling {} unread", scenario.as_str())
+            }
+        }
+    }
+
+    /// The operator's error, without the `::error:: ` prefix.
+    #[must_use]
+    pub fn message(&self, pid: Option<u32>) -> String {
+        match self {
+            Self::Over {
+                scenario,
+                unit,
+                ran,
+                ceiling,
+            } => format!(
+                "land: lap ceiling {} exceeded: ran {ran} {unit}(s) against a ceiling of {ceiling}",
+                scenario.as_str()
+            ),
+            Self::Unread { scenario } => format!(
+                "land: lap ceiling {} unread: the step counts under task {} could not be read",
+                scenario.as_str(),
+                pid.map_or_else(|| "-".to_owned(), |pid| pid.to_string())
+            ),
+        }
+    }
+}
+
+/// Which change a lap is judging, read before it records its own verdict
+/// (CLOUD-2982). Only b, c and p carry a ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scenario {
+    /// No local baseline and no valid pulled receipt.
+    Cold,
+    /// The local baseline is HEAD.
+    B,
+    /// No local baseline, and a valid verify receipt for HEAD was pulled.
+    B2,
+    /// The diff is confined to `//` and `//!` comments and whitespace in `.rs` files.
+    C,
+    /// The diff is confined to the `engine` line of `batten.toml`.
+    P,
+    /// Any other diff.
+    Other,
+}
+
+impl Scenario {
+    /// The name `[lap_ceiling.<name>]` uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cold => "cold",
+            Self::B => "b",
+            Self::B2 => "b2",
+            Self::C => "c",
+            Self::P => "p",
+            Self::Other => "other",
+        }
+    }
+
+    /// Whether `[lap_ceiling.<name>]` may hold this scenario.
+    #[must_use]
+    pub const fn ceilinged(self) -> bool {
+        matches!(self, Self::B | Self::C | Self::P)
+    }
+}
+
+/// One changed path: its text at the baseline and at HEAD, `None` where absent.
+pub type ChangedText = (String, Option<String>, Option<String>);
+
+/// Classify a lap from its two facts and its diff (CLOUD-2982). Pure.
+#[must_use]
+pub fn classify(
+    last_verified: Option<&str>,
+    pulled_valid: bool,
+    changed: &[ChangedText],
+) -> Scenario {
+    if last_verified.is_none() {
+        return if pulled_valid {
+            Scenario::B2
+        } else {
+            Scenario::Cold
+        };
+    }
+    if changed.is_empty() {
+        return Scenario::B;
+    }
+    if let [(path, Some(before), Some(after))] = changed
+        && path == crate::config_model::CONFIG_FILE
+        && engine_only(before, after)
+    {
+        return Scenario::P;
+    }
+    let comments = changed.iter().all(|(path, before, after)| {
+        path.ends_with(".rs")
+            && matches!((before, after), (Some(b), Some(a)) if comments_only(b, a))
+    });
+    if comments {
+        Scenario::C
+    } else {
+        Scenario::Other
+    }
+}
+
+/// Whether two texts differ only on lines that start with `engine`.
+fn engine_only(before: &str, after: &str) -> bool {
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("engine"))
+            .map(str::to_owned)
+            .collect()
+    };
+    before != after && rest(before) == rest(after)
+}
+
+/// Whether two Rust sources differ only in `//`, `//!` and whitespace tokens.
+/// A `///` outer doc comment is its own kind and stays compared.
+fn comments_only(before: &str, after: &str) -> bool {
+    let keyed = |text: &str| -> Vec<(ra_ap_syntax::SyntaxKind, String)> {
+        batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2024)
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+            .filter(|token| !crate::mutate::schema::unkeyed(token.kind()))
+            .map(|token| (token.kind(), token.text().to_owned()))
+            .collect()
+    };
+    before != after && keyed(before) == keyed(after)
+}
+
+/// [`classify`] over this clone: the diff from `last_verified` to `head`.
+///
+/// # Errors
+///
+/// When the repository cannot be read at either revision.
+pub fn scenario_of(
+    root: &Path,
+    last_verified: Option<&str>,
+    pulled_valid: bool,
+    head: &str,
+) -> Result<Scenario> {
+    let Some(base) = last_verified else {
+        return Ok(classify(None, pulled_valid, &[]));
+    };
+    let text = |rev: &str, path: &str| crate::git::show(root, rev, path).ok();
+    let changed: Vec<ChangedText> = crate::git::paths_changed_between(root, base, head)?
+        .into_iter()
+        .map(|path| {
+            let (before, after) = (text(base, &path), text(head, &path));
+            (path, before, after)
+        })
+        .collect();
+    Ok(classify(Some(base), pulled_valid, &changed))
+}
+
+/// Hold a gate's verdict to its scenario's ceiling (CLOUD-2982). Pure.
+///
+/// A clean verdict whose counts exceed `limits` (`>`, never `>=`), or whose
+/// counts could not be read (`None`), becomes a [`Refusal::Ceiling`]. Any other
+/// verdict passes unchanged: a gate's refusal outranks a breach.
+#[must_use]
+pub fn held_to_ceiling(
+    verified: Verified,
+    scenario: Scenario,
+    limits: &crate::config_model::LapCeiling,
+    counts: Option<crate::lap_counts::Counts>,
+) -> Verified {
+    let Verified::Clean(sha) = verified else {
+        return verified;
+    };
+    let breach = match counts {
+        None => Some(Breach::Unread { scenario }),
+        Some(counts) => [
+            ("step", counts.steps, limits.steps),
+            ("case", counts.cases, limits.cases),
+            ("mutant", counts.mutants, limits.mutants),
+        ]
+        .into_iter()
+        .find_map(|(unit, ran, ceiling)| {
+            ceiling
+                .filter(|ceiling| ran > *ceiling)
+                .map(|ceiling| Breach::Over {
+                    scenario,
+                    unit,
+                    ran,
+                    ceiling,
+                })
+        }),
+    };
+    match breach {
+        Some(breach) => Verified::Refused {
+            sha,
+            cause: Refusal::Ceiling(breach),
+        },
+        None => Verified::Clean(sha),
+    }
+}
+
+/// What [`verify`] holds a clean verdict to: the lap's scenario, its limits,
+/// and where its counts live (CLOUD-2982).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ceiling {
+    /// The scenario the lap was classified as.
+    pub scenario: Scenario,
+    /// The store the counts were written under.
+    pub git_dir: std::path::PathBuf,
+    /// The lap's task pid; `None` reads as unread, never as skipped.
+    pub pid: Option<u32>,
+    /// The `[lap_ceiling.<scenario>]` values.
+    pub limits: crate::config_model::LapCeiling,
+}
+
+impl Ceiling {
+    /// Hold `verified` to this ceiling, reading the counts under its pid.
+    #[must_use]
+    pub fn hold(&self, verified: Verified) -> Verified {
+        let counts = self
+            .pid
+            .and_then(|pid| crate::lap_counts::read(&self.git_dir, pid));
+        held_to_ceiling(verified, self.scenario, &self.limits, counts)
+    }
 }
 
 impl Verified {
@@ -2341,6 +2604,7 @@ pub fn verify(
     published: &[(String, String)],
     environment: &[crate::config_model::OutputPattern],
     boundary: &Boundary,
+    ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
     if command.is_empty() {
         return Err(crate::error::UsageError::raise(String::from(
@@ -2427,7 +2691,20 @@ pub fn verify(
         Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
     };
+    // HELD TO ITS CEILING BEFORE THE APPEND (CLOUD-2982), so a breach is never
+    // recorded clean: the clean line is written here and nowhere later.
+    let verified = match ceiling {
+        Some(ceiling) => ceiling.hold(verified),
+        None => verified,
+    };
     let mut lines = vec![verified.line()];
+    if let Verified::Refused {
+        cause: Refusal::Ceiling(breach),
+        ..
+    } = &verified
+    {
+        lines.push(breach.line());
+    }
     if !log.is_empty() {
         lines.push(format!("{VERIFY_LOG} {} {}", verified.sha(), log.join(" ")));
     }
@@ -2625,6 +2902,7 @@ pub fn verify_raced(
     trunk: Option<(&crate::main_watch::Config, &str)>,
     stall: Option<&Stall>,
     boundary: &Boundary,
+    ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk.map(|(trunk, reference)| {
@@ -2646,8 +2924,16 @@ pub fn verify_raced(
     if watched.is_none() && stall.is_none() {
         // No trunk to read, so a gate's "main moved" cannot be confirmed — and
         // an unconfirmed `2` is a refusal of the tree (see [`confirmed`]).
-        return verify(root, branch, command, published, environment, boundary)
-            .map(|verified| confirmed(verified, None));
+        return verify(
+            root,
+            branch,
+            command,
+            published,
+            environment,
+            boundary,
+            ceiling,
+        )
+        .map(|verified| confirmed(verified, None));
     }
     // The race below MOVES `watched` into the watcher arm; the gate's own answer
     // is confirmed against the same base afterwards, so it keeps a copy.
@@ -2668,7 +2954,15 @@ pub fn verify_raced(
     let raced = std::thread::scope(|scope| {
         let gate = tx.clone();
         drop(scope.spawn(move || {
-            let answer = verify(root, branch, command, published, environment, boundary);
+            let answer = verify(
+                root,
+                branch,
+                command,
+                published,
+                environment,
+                boundary,
+                ceiling,
+            );
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
             // as an arm fired answers only if it got there first. Set before the
             // send, so the arms' next flag read ends them.
@@ -6349,6 +6643,7 @@ mod tests {
             &[],
             &[],
             &Boundary::Group,
+            None,
         ) else {
             panic!("an empty command must refuse rather than run something");
         };
@@ -8144,5 +8439,242 @@ mod hold_tests {
         assert_eq!(ticks_per_beat(s(7), s(2)), 3);
         assert_eq!(ticks_per_beat(s(1), s(2)), 1, "a tick longer than the beat");
         assert_eq!(ticks_per_beat(s(10), Duration::ZERO), 1);
+    }
+}
+
+/// CLOUD-2982: a lap's scenario, and its verdict held to that scenario's ceiling.
+#[cfg(test)]
+mod lap_scenario_tests {
+    use super::{Breach, Refusal, Scenario, Verified, classify, held_to_ceiling};
+    use crate::config_model::LapCeiling;
+    use crate::lap_counts::Counts;
+
+    fn rs(before: &str, after: &str) -> super::ChangedText {
+        (
+            "src/lib.rs".to_owned(),
+            Some(before.to_owned()),
+            Some(after.to_owned()),
+        )
+    }
+
+    const SRC: &str = "fn f() -> u8 {\n    1\n}\n";
+
+    #[test]
+    fn no_baseline_and_no_pulled_receipt_is_cold_and_carries_no_ceiling() {
+        let scenario = classify(None, false, &[]);
+        assert_eq!(scenario, Scenario::Cold);
+        assert!(!scenario.ceilinged());
+    }
+
+    #[test]
+    fn no_baseline_with_a_pulled_receipt_is_b2() {
+        let scenario = classify(None, true, &[]);
+        assert_eq!(scenario, Scenario::B2);
+        assert!(!scenario.ceilinged());
+    }
+
+    #[test]
+    fn an_empty_diff_is_scenario_b() {
+        assert_eq!(classify(Some("base"), false, &[]), Scenario::B);
+        assert_eq!(classify(Some("base"), true, &[]), Scenario::B);
+        assert!(Scenario::B.ceilinged());
+    }
+
+    #[test]
+    fn a_diff_confined_to_the_engine_line_is_scenario_p() {
+        let before = "version = 1\nengine = \"v1\"\n";
+        let flipped = (
+            "batten.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 1\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[flipped]), Scenario::P);
+        let other = (
+            "batten.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 2\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[other]), Scenario::Other);
+        let elsewhere = (
+            "x.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 1\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[elsewhere]), Scenario::Other);
+    }
+
+    #[test]
+    fn a_line_or_inner_doc_comment_edit_is_scenario_c_and_an_outer_doc_comment_edit_is_not() {
+        let line = rs(SRC, &format!("// a note\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[line]), Scenario::C);
+        let inner = rs(SRC, &format!("//! a module note\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[inner]), Scenario::C);
+        let outer = rs(SRC, &format!("/// a doc\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[outer]), Scenario::Other);
+        let body = rs(SRC, "fn f() -> u8 {\n    2\n}\n");
+        assert_eq!(classify(Some("base"), false, &[body]), Scenario::Other);
+        let deleted = ("src/lib.rs".to_owned(), Some(SRC.to_owned()), None);
+        assert_eq!(classify(Some("base"), false, &[deleted]), Scenario::Other);
+        let not_rust = (
+            "README".to_owned(),
+            Some("a".to_owned()),
+            Some("// a".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[not_rust]), Scenario::Other);
+    }
+
+    fn steps(n: u64) -> LapCeiling {
+        LapCeiling {
+            steps: Some(n),
+            cases: None,
+            mutants: None,
+        }
+    }
+
+    fn ran(steps: u64) -> Option<Counts> {
+        Some(Counts {
+            steps,
+            ..Counts::default()
+        })
+    }
+
+    #[test]
+    fn a_clean_verdict_over_its_ceiling_is_refused() {
+        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(1), ran(2));
+        assert_eq!(
+            held,
+            Verified::Refused {
+                sha: "h".into(),
+                cause: Refusal::Ceiling(Breach::Over {
+                    scenario: Scenario::C,
+                    unit: "step",
+                    ran: 2,
+                    ceiling: 1
+                }),
+            }
+        );
+        let Verified::Refused {
+            cause: Refusal::Ceiling(breach),
+            ..
+        } = held
+        else {
+            unreachable!()
+        };
+        assert_eq!(breach.line(), "lap ceiling c step 2 1");
+        assert_eq!(
+            breach.message(Some(7)),
+            "land: lap ceiling c exceeded: ran 2 step(s) against a ceiling of 1"
+        );
+        let cases = LapCeiling {
+            steps: None,
+            cases: Some(0),
+            mutants: Some(9),
+        };
+        let over = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::B,
+            &cases,
+            Some(Counts {
+                cases: 1,
+                ..Counts::default()
+            }),
+        );
+        assert!(matches!(
+            over,
+            Verified::Refused {
+                cause: Refusal::Ceiling(Breach::Over { unit: "case", .. }),
+                ..
+            }
+        ));
+        let mutants = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::P,
+            &cases,
+            Some(Counts {
+                mutants: 10,
+                ..Counts::default()
+            }),
+        );
+        assert!(matches!(
+            mutants,
+            Verified::Refused {
+                cause: Refusal::Ceiling(Breach::Over {
+                    unit: "mutant",
+                    ran: 10,
+                    ceiling: 9,
+                    ..
+                }),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clean_verdict_at_its_ceiling_stays_clean() {
+        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(2), ran(2));
+        assert_eq!(held, Verified::Clean("h".into()));
+        let under = held_to_ceiling(Verified::Clean("h".into()), Scenario::C, &steps(2), ran(1));
+        assert_eq!(under, Verified::Clean("h".into()));
+    }
+
+    #[test]
+    fn a_refused_verdict_over_its_ceiling_keeps_the_gates_refusal() {
+        let refused = Verified::Refused {
+            sha: "h".into(),
+            cause: Refusal::Tree,
+        };
+        let held = held_to_ceiling(refused.clone(), Scenario::C, &steps(0), ran(9));
+        assert_eq!(held, refused);
+        let stalled = Verified::Stalled {
+            sha: "h".into(),
+            beats: 3,
+        };
+        assert_eq!(
+            held_to_ceiling(stalled.clone(), Scenario::C, &steps(0), None),
+            stalled
+        );
+    }
+
+    #[test]
+    fn no_ceiling_is_never_a_breach() {
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::B,
+            &LapCeiling::default(),
+            ran(1000),
+        );
+        assert_eq!(held, Verified::Clean("h".into()));
+        for scenario in [Scenario::Cold, Scenario::B2, Scenario::Other] {
+            assert!(!scenario.ceilinged(), "{scenario:?} carries no ceiling");
+        }
+    }
+
+    #[test]
+    fn unread_counts_are_refused_never_clean() {
+        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::B, &steps(9), None);
+        assert_eq!(
+            held,
+            Verified::Refused {
+                sha: "h".into(),
+                cause: Refusal::Ceiling(Breach::Unread {
+                    scenario: Scenario::B
+                }),
+            }
+        );
+        // AN EMPTY GROUP AND AN UNPARSEABLE ENTRY each read as unread.
+        assert_eq!(Counts::sum([]), None);
+        assert_eq!(Counts::sum(["fmt - ran"]), None);
+        let Verified::Refused {
+            cause: Refusal::Ceiling(breach),
+            ..
+        } = held
+        else {
+            unreachable!()
+        };
+        assert_eq!(breach.line(), "lap ceiling b unread");
+        assert_eq!(
+            breach.message(Some(42)),
+            "land: lap ceiling b unread: the step counts under task 42 could not be read"
+        );
     }
 }
