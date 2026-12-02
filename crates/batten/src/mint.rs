@@ -230,6 +230,7 @@ pub fn render(
     result: &serde_json::Value,
     now: u64,
     resolve_ref: &dyn Fn(&str) -> Option<String>,
+    resolve_field: &dyn Fn(&str, usize) -> Option<String>,
     grammar: Option<&crate::ready::Grammar>,
     root: &std::path::Path,
 ) -> Option<String> {
@@ -293,6 +294,12 @@ pub fn render(
             // consumes this field treats the absent token as "no verdict" and
             // ALLOWS, so a receipt whose authority could not judge never becomes
             // a refusal about the environment wearing a verdict's shape.
+            // `-` when the subject has no such receipt, or it is too short: a
+            // reader comparing this field against the source's treats `-` as
+            // could-not-look on either side, never as a match.
+            Piece::Field(source, index) => {
+                out.push_str(resolve_field(&source, index).as_deref().unwrap_or(ABSENT));
+            }
             Piece::Authority(authority) => out.push_str(match authority {
                 Authority::Ready => grammar
                     .and_then(|grammar| crate::ready::verdict_token(grammar, result, root))
@@ -845,7 +852,16 @@ mod tests {
         let grammar = crate::ready::Grammar::committed();
         let bodyless = serde_json::json!({ "id": "CLOUD-1" });
         assert_eq!(
-            render(&declared, &bodyless, 0, &|_| None, Some(&grammar), root).as_deref(),
+            render(
+                &declared,
+                &bodyless,
+                0,
+                &|_| None,
+                &|_, _| None,
+                Some(&grammar),
+                root
+            )
+            .as_deref(),
             Some("CLOUD-1 -\n"),
             "a payload the authority cannot parse records could-not-look"
         );
@@ -855,9 +871,76 @@ mod tests {
             "description": "**Refinement — Ready**\n\nnothing checkable here",
         });
         assert_eq!(
-            render(&declared, &unready, 0, &|_| None, Some(&grammar), root).as_deref(),
+            render(
+                &declared,
+                &unready,
+                0,
+                &|_| None,
+                &|_, _| None,
+                Some(&grammar),
+                root
+            )
+            .as_deref(),
             Some("CLOUD-1 unready\n"),
             "and a body it CAN read records the verdict it reached"
+        );
+    }
+
+    /// A groom row: a skill call's result names no description, so the row
+    /// copies the digest the subject's last `issue-read` recorded.
+    fn groom() -> Declared {
+        Declared {
+            name: "groom".to_owned(),
+            tool: "Skill".to_owned(),
+            key: MintKey::Named,
+            key_from: None,
+            key_from_input: Some("args".to_owned()),
+            key_shape: None,
+            key_base: None,
+            selects_at: None,
+            selects: None,
+            requires: vec![],
+            after: None,
+            after_mode: None,
+            mode: MintMode::Replace,
+            body: "{now} {field:issue-read:4}".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_field_piece_copies_the_subjects_receipt_field() {
+        let root =
+            &crate::fixture_root::fixture_root("a_field_piece_copies_the_subjects_receipt_field");
+        let receipt = "CLOUD-1 2026-12-01 7 abc123 todo ready";
+        let resolve_field = |source: &str, index: usize| {
+            (source == "issue-read")
+                .then(|| receipt.split_whitespace().nth(index - 1).map(str::to_owned))
+                .flatten()
+        };
+        let skill = serde_json::Value::String("Launching skill: groom".to_owned());
+        assert_eq!(
+            render(&groom(), &skill, 9, &|_| None, &resolve_field, None, root).as_deref(),
+            Some("9 abc123\n"),
+        );
+    }
+
+    #[test]
+    fn a_field_piece_with_no_receipt_renders_the_absent_token() {
+        let root = &crate::fixture_root::fixture_root(
+            "a_field_piece_with_no_receipt_renders_the_absent_token",
+        );
+        assert_eq!(
+            render(
+                &groom(),
+                &serde_json::Value::Null,
+                9,
+                &|_| None,
+                &|_, _| None,
+                None,
+                root
+            )
+            .as_deref(),
+            Some("9 -\n"),
         );
     }
 

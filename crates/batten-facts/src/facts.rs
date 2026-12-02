@@ -826,6 +826,12 @@ pub enum Fact {
     /// recorded answer on the asked ledger (CLOUD-2968): `{markers, unfound}`,
     /// counts only. `null` on every call that is not judged.
     OwnerQuote,
+    /// The row a dispatch's `row:` line names and whether it may be built
+    /// (CLOUD-2965): `{"key", "state"}`, the state one of `unread`, `unready`,
+    /// `ungroomed`, `stale` or `ready`, read from the `issue-read` and `groom`
+    /// receipts. `null` on every call that is not a session-management method
+    /// carrying a `row:` line, which raises nothing.
+    DispatchRow,
     /// The root of a checkout the call writes in whose singleton a live `land`
     /// lap holds, or `null` when no such lap is live (CLOUD-2781, CLOUD-2789).
     /// One lock read and a pid probe under each written checkout's per-worktree
@@ -1636,6 +1642,9 @@ pub const DISPATCH_BRIEF: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::OwnerQuote`] — the judged call's text against the asked ledger
 /// (CLOUD-2968). A read, asked only of a judged call.
 pub const OWNER_QUOTE: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::DispatchRow`] — two receipt reads, asked only of a dispatch whose
+/// message names its row (CLOUD-2965). Receipts are hook-surface.
+pub const DISPATCH_ROW: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::LandLive`]: one lock read and a pid probe under `$GIT_DIR`, asked
 /// of the mediated call it would refuse (CLOUD-2781).
 pub const LAND_LIVE: Class = Class::new(Cost::Read, Surface::Hook);
@@ -1716,6 +1725,7 @@ impl Fact {
         Fact::Pinned,
         Fact::DispatchBrief,
         Fact::OwnerQuote,
+        Fact::DispatchRow,
         Fact::LandLive,
         Fact::InstallPending,
         Fact::StateRepo,
@@ -1777,6 +1787,7 @@ impl Fact {
             Fact::Pinned => "pinned-programs",
             Fact::DispatchBrief => "dispatch-brief",
             Fact::OwnerQuote => "owner-quote",
+            Fact::DispatchRow => "dispatch-row",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
             Fact::StateRepo => "state-repo",
@@ -1846,6 +1857,7 @@ impl Fact {
             Fact::Pinned => PINNED,
             Fact::DispatchBrief => DISPATCH_BRIEF,
             Fact::OwnerQuote => OWNER_QUOTE,
+            Fact::DispatchRow => DISPATCH_ROW,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
             Fact::StateRepo => STATE_REPO,
@@ -1945,6 +1957,7 @@ impl Fact {
             | Fact::RecordsBlocked
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -2128,6 +2141,7 @@ impl Fact {
             // and a tree walk has no call.
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             // CLOUD-2781. Hook-only: whether a lap is live is asked of the call
             // it would refuse, and a tree walk has none.
             | Fact::LandLive
@@ -2209,6 +2223,7 @@ impl Fact {
             | Fact::Pinned
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -2310,6 +2325,7 @@ impl Fact {
             Fact::Instant
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo => self.scalar_schema_fragment(),
@@ -2725,6 +2741,16 @@ impl Fact {
                 "required": ["markers", "unfound"],
                 "additionalProperties": false
             }),
+            Fact::DispatchRow => serde_json::json!({
+                "type": ["object", "null"],
+                "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
+                "properties": {
+                    "key": { "type": "string" },
+                    "state": { "enum": ["unread", "unready", "ungroomed", "stale", "ready"] }
+                },
+                "required": ["key", "state"],
+                "additionalProperties": false
+            }),
             Fact::DispatchBrief => serde_json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
@@ -2913,6 +2939,7 @@ impl Fact {
             | Fact::Captured
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::LandLive
             | Fact::InstallPending
             | Fact::StateRepo
@@ -3139,6 +3166,7 @@ impl Fact {
             | Fact::Landing
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3407,6 +3435,7 @@ impl Fact {
             | Fact::GitIndex
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::RedHead
             | Fact::LandLive
             | Fact::InstallPending
@@ -3456,6 +3485,7 @@ impl Fact {
             | Fact::GitWorktrees
             | Fact::DispatchBrief
             | Fact::OwnerQuote
+            | Fact::DispatchRow
             | Fact::GitRef
             | Fact::GitRange
             | Fact::CommitMeta
