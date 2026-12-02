@@ -21720,16 +21720,14 @@ fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<serde_json:
 
 /// What each commit-creating `git` program of this call would stamp and sign
 /// with where it acts (CLOUD-2976), presented as `input.call["commit-stamp"]`:
-/// one [`attribution::commit_stamp`] per [`hook::commit_sites`] entry. `None`
-/// where the call's directories could not be placed, so the module refuses as
-/// could-not-look; an empty list where no row reads it, the call commits
+/// one [`attribution::commit_stamp`] per [`hook::commit_sites`] entry.
+/// [`hook::CommitStamp::Unplaced`] where the call's directories could not be
+/// placed, so the module refuses as could-not-look;
+/// [`hook::CommitStamp::NotJudged`] where no row reads it, the call commits
 /// nothing, or the checkout declares no `[attribution]`.
-fn commit_stamp_for(
-    policy: &hook::Policy,
-    envelope: &hook::Envelope,
-) -> Option<Vec<serde_json::Value>> {
+fn commit_stamp_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::CommitStamp {
     if envelope.event != crate::config_model::Event::PreTool || !policy.reads_pinned(envelope) {
-        return Some(Vec::new());
+        return hook::CommitStamp::NotJudged;
     }
     let start = envelope
         .cwd
@@ -21737,17 +21735,19 @@ fn commit_stamp_for(
         .filter(|dir| dir.is_dir())
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    let sites = hook::commit_sites(envelope, &start)?;
+    let Some(sites) = hook::commit_sites(envelope, &start) else {
+        return hook::CommitStamp::Unplaced;
+    };
     if sites.is_empty() {
-        return Some(Vec::new());
+        return hook::CommitStamp::NotJudged;
     }
     let Some(attribution) = resolve::resolve(hook_authority_root(), &Overrides::default())
         .ok()
         .and_then(|config| config.attribution.clone())
     else {
-        return Some(Vec::new());
+        return hook::CommitStamp::NotJudged;
     };
-    Some(
+    hook::CommitStamp::Placed(
         sites
             .iter()
             .filter_map(|site| attribution::commit_stamp(site, &attribution).ok())
@@ -21987,7 +21987,7 @@ struct CallFacts {
     session_parent: Option<serde_json::Value>,
     state_repo: Option<serde_json::Value>,
     lap_held: Option<Vec<serde_json::Value>>,
-    commit_stamp: Option<Vec<serde_json::Value>>,
+    commit_stamp: hook::CommitStamp,
     unread_history: facts::Look<Vec<String>>,
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
