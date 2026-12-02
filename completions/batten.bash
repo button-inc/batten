@@ -541,6 +541,9 @@ _batten() {
             batten__subcmd__engine,outdated)
                 cmd="batten__subcmd__engine__subcmd__outdated"
                 ;;
+            batten__subcmd__engine,path)
+                cmd="batten__subcmd__engine__subcmd__path"
+                ;;
             batten__subcmd__engine,pin)
                 cmd="batten__subcmd__engine__subcmd__pin"
                 ;;
@@ -564,6 +567,9 @@ _batten() {
                 ;;
             batten__subcmd__engine__subcmd__help,outdated)
                 cmd="batten__subcmd__engine__subcmd__help__subcmd__outdated"
+                ;;
+            batten__subcmd__engine__subcmd__help,path)
+                cmd="batten__subcmd__engine__subcmd__help__subcmd__path"
                 ;;
             batten__subcmd__engine__subcmd__help,pin)
                 cmd="batten__subcmd__engine__subcmd__help__subcmd__pin"
@@ -943,6 +949,9 @@ _batten() {
             batten__subcmd__help__subcmd__engine,outdated)
                 cmd="batten__subcmd__help__subcmd__engine__subcmd__outdated"
                 ;;
+            batten__subcmd__help__subcmd__engine,path)
+                cmd="batten__subcmd__help__subcmd__engine__subcmd__path"
+                ;;
             batten__subcmd__help__subcmd__engine,pin)
                 cmd="batten__subcmd__help__subcmd__engine__subcmd__pin"
                 ;;
@@ -984,6 +993,9 @@ _batten() {
                 ;;
             batten__subcmd__help__subcmd__land,fast-forward)
                 cmd="batten__subcmd__help__subcmd__land__subcmd__fast__subcmd__forward"
+                ;;
+            batten__subcmd__help__subcmd__land,head-is)
+                cmd="batten__subcmd__help__subcmd__land__subcmd__head__subcmd__is"
                 ;;
             batten__subcmd__help__subcmd__land,lap)
                 cmd="batten__subcmd__help__subcmd__land__subcmd__lap"
@@ -1423,6 +1435,9 @@ _batten() {
             batten__subcmd__land,fast-forward)
                 cmd="batten__subcmd__land__subcmd__fast__subcmd__forward"
                 ;;
+            batten__subcmd__land,head-is)
+                cmd="batten__subcmd__land__subcmd__head__subcmd__is"
+                ;;
             batten__subcmd__land,help)
                 cmd="batten__subcmd__land__subcmd__help"
                 ;;
@@ -1449,6 +1464,9 @@ _batten() {
                 ;;
             batten__subcmd__land__subcmd__help,fast-forward)
                 cmd="batten__subcmd__land__subcmd__help__subcmd__fast__subcmd__forward"
+                ;;
+            batten__subcmd__land__subcmd__help,head-is)
+                cmd="batten__subcmd__land__subcmd__help__subcmd__head__subcmd__is"
                 ;;
             batten__subcmd__land__subcmd__help,help)
                 cmd="batten__subcmd__land__subcmd__help__subcmd__help"
@@ -5462,7 +5480,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help digest stamp update pin install outdated gate help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help digest stamp update pin install path outdated gate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5556,7 +5574,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine__subcmd__help)
-            opts="digest stamp update pin install outdated gate help"
+            opts="digest stamp update pin install path outdated gate help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5626,6 +5644,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__engine__subcmd__help__subcmd__outdated)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__engine__subcmd__help__subcmd__path)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -5730,6 +5762,36 @@ _batten() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__engine__subcmd__path)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --strictness)
                     COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
                     return 0
@@ -7212,7 +7274,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__engine)
-            opts="digest stamp update pin install outdated gate"
+            opts="digest stamp update pin install path outdated gate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7268,6 +7330,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__engine__subcmd__outdated)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__engine__subcmd__path)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -7548,7 +7624,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__land)
-            opts="replay wait push verify placed fast-forward lap linear"
+            opts="replay wait push verify head-is placed fast-forward lap linear"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7562,6 +7638,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__land__subcmd__fast__subcmd__forward)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__land__subcmd__head__subcmd__is)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -10180,7 +10270,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__land)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help replay wait push verify placed fast-forward lap linear help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help replay wait push verify head-is placed fast-forward lap linear help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10239,8 +10329,38 @@ _batten() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        batten__subcmd__land__subcmd__head__subcmd__is)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         batten__subcmd__land__subcmd__help)
-            opts="replay wait push verify placed fast-forward lap linear help"
+            opts="replay wait push verify head-is placed fast-forward lap linear help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10254,6 +10374,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__land__subcmd__help__subcmd__fast__subcmd__forward)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__land__subcmd__help__subcmd__head__subcmd__is)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

@@ -1686,6 +1686,15 @@ expression: stdout_of(&output)
           "subcommands": []
         },
         {
+          "path": "engine path",
+          "id": "engine.path",
+          "about": "Print the release pin's cached binary, fetching and verifying it on a miss",
+          "effect": "write",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
+        },
+        {
           "path": "engine pin",
           "id": "engine.pin",
           "about": "Set the config's engine pin, or refresh a declared source pin to this tree's digest",
@@ -2075,6 +2084,15 @@ expression: stdout_of(&output)
           "id": "land.fast-forward",
           "about": "Ask this head's pull request to fast-forward, and read the answer that request got",
           "effect": "write",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
+        },
+        {
+          "path": "land head-is",
+          "id": "land.head-is",
+          "about": "Whether the head the workflow read is the commit the fast-forward ask named",
+          "effect": "read",
           "data_channel": false,
           "flags": [],
           "subcommands": []
@@ -5984,6 +6002,10 @@ expression: stdout_of(&output)
     {
       "id": "hk.drift",
       "path": "hk drift"
+    },
+    {
+      "id": "land.head-is",
+      "path": "land head-is"
     },
     {
       "id": "land.placed",
