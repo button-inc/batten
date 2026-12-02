@@ -20357,8 +20357,37 @@ tools = [
   ],
 ]
 
+# ONE ROW PER TRIPLE (CLOUD-2974), where one row keyed the triple as an
+# `--arg`: a receipt for one never answers for the other, and each row's
+# `run` is its whole command. Each waits on its own `target-ensure:<triple>`,
+# schedule-only because installing a target is an effect, not a check.
 [[step]]
-id = "darwin-link"
+id = "target-ensure:aarch64-apple-darwin"
+group = "verify-2"
+run = ["batten", "doctor", "target", "aarch64-apple-darwin"]
+
+[[step]]
+id = "target-ensure:x86_64-apple-darwin"
+group = "verify-2"
+run = ["batten", "doctor", "target", "x86_64-apple-darwin"]
+
+[[step]]
+id = "darwin-link:x86_64-apple-darwin"
+group = "verify-2"
+depends_on = ["target-ensure:x86_64-apple-darwin"]
+run = ["cargo", "zigbuild", "--workspace", "--profile", "darwin-link", "--target", "x86_64-apple-darwin"]
+inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
+tools = [
+  ["cargo-zigbuild", "--version"],
+  ["zig", "version"],
+  ["rustc", "--version"],
+]
+
+[[step]]
+id = "darwin-link:aarch64-apple-darwin"
+group = "verify-2"
+depends_on = ["target-ensure:aarch64-apple-darwin"]
+run = ["cargo", "zigbuild", "--workspace", "--profile", "darwin-link", "--target", "aarch64-apple-darwin"]
 # `.cargo` for `lint:clippy`'s reason, and `build.zig`, which the zig linker
 # looks for in the directory it runs in (CLOUD-2835): with the trace read
 # whole, the lint refused both as undeclared reads. `.gitignore` for the same
@@ -20979,11 +21008,6 @@ run = ["mise", "run", "ci:checks"]
 id = "gate:cross-check"
 group = "verify-2"
 run = ["mise", "run", "cross-check"]
-
-[[step]]
-id = "gate:darwin-link"
-group = "verify-2"
-run = ["mise", "run", "darwin-link"]
 
 [[step]]
 id = "gate:clippy"

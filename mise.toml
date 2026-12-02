@@ -510,7 +510,7 @@ CI_REQUIRED_CHECKS = "ci,batten-check,mutants (0),mutants (1),mutants (2),mutant
 # soundly here because the gate set's `run` array stops at the first failing
 # tier, so `step cover` reads an id only once every step of its tier passed.
 # Step 14 restores the `gate:*` mapping with the rows.
-CI_LOCAL_PROOF = "ci=ci-suite,mutants (0)=ci-suite,mutants (1)=ci-suite,mutants (2)=ci-suite,mutants (3)=ci-suite,mutants (4)=ci-suite,mutants (5)=ci-suite,mutants (6)=ci-suite,mutants (7)=ci-suite,mutants (8)=ci-suite,mutants (9)=ci-suite,mutants (10)=ci-suite,mutants (11)=ci-suite,mutants (12)=ci-suite,mutants (13)=ci-suite,mutants (14)=ci-suite,mutants (15)=ci-suite,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link,darwin-link (x86_64-apple-darwin)=darwin-link,perf=perf-gate"
+CI_LOCAL_PROOF = "ci=ci-suite,mutants (0)=ci-suite,mutants (1)=ci-suite,mutants (2)=ci-suite,mutants (3)=ci-suite,mutants (4)=ci-suite,mutants (5)=ci-suite,mutants (6)=ci-suite,mutants (7)=ci-suite,mutants (8)=ci-suite,mutants (9)=ci-suite,mutants (10)=ci-suite,mutants (11)=ci-suite,mutants (12)=ci-suite,mutants (13)=ci-suite,mutants (14)=ci-suite,mutants (15)=ci-suite,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
 # Each exemption's reason; a `*` entry covers every check it prefixes. `musl`:
 # a link target CI builds, with no local toolchain declared. `windows`, `macos`:
 # the suite on another OS's runtime. `final`: the fan-in of the others, covered
@@ -4416,9 +4416,9 @@ arg "[target]" help="the Darwin triple to link; with none, both" {
 '''
 run = [
   "mise run target-ensure {% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %}",
-  "{{vars.batten}} step run darwin-link --arg {% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %} -- cargo zigbuild --workspace --profile darwin-link --target {% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %}",
+  "{{vars.batten}} step run darwin-link:{% if usage.target %}{{usage.target}}{% else %}aarch64-apple-darwin{% endif %}",
   "{% if not usage.target %}mise run target-ensure x86_64-apple-darwin{% endif %}",
-  "{% if not usage.target %}{{vars.batten}} step run darwin-link --arg x86_64-apple-darwin -- cargo zigbuild --workspace --profile darwin-link --target x86_64-apple-darwin{% endif %}",
+  "{% if not usage.target %}{{vars.batten}} step run darwin-link:x86_64-apple-darwin{% endif %}",
 ]
 
 [tasks.cross-check]
