@@ -194,13 +194,17 @@ fn task_manifest() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// The revision `$MUTANT_CHANGED_SINCE` names, against which a sweep narrows the
-/// enforced set to the gates a change touched (CLOUD-2072). Unset or blank, the
-/// sweep covers the whole set, as it always has. Read from the environment for
-/// `task_manifest`'s reason: the sweep's scope is declared there.
+/// The lap's base, `$BATTEN_LAP_BASE` (CLOUD-2973), against which a sweep
+/// narrows the enforced set to the gates a change touched (CLOUD-2072). Unset or
+/// blank, or under [`WHOLE_TREE`], the sweep covers the whole set, as it always
+/// has. Read from the environment for `task_manifest`'s reason: the sweep's
+/// scope is declared there. ONE BASE PER LAP: no variable of the sweep's own.
 #[must_use]
 pub fn changed_since() -> Option<String> {
-    std::env::var("MUTANT_CHANGED_SINCE")
+    if whole_tree() {
+        return None;
+    }
+    std::env::var(crate::step::LAP_BASE)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())

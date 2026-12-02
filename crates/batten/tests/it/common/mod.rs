@@ -783,7 +783,7 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
     for name in [
         "MUTANT_GATES",
         "MUTANT_TASKS",
-        "MUTANT_CHANGED_SINCE",
+        "BATTEN_LAP_BASE",
         batten::mutate::WHOLE_TREE,
         batten::mutate::RUNNERS,
         batten::mutate::RUNNER,

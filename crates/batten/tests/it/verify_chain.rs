@@ -278,7 +278,7 @@ fn the_scheduled_sweep_judges_the_whole_rust_tree() {
     assert!(
         task("mutant")
             .get("env")
-            .and_then(|env| env.get("MUTANT_CHANGED_SINCE"))
+            .and_then(|env| env.get("BATTEN_LAP_BASE"))
             .is_none(),
         "the whole-tree sweep carries no base"
     );
@@ -739,7 +739,8 @@ fn the_lap_carries_no_reclaim_step() {
 fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
     // THE BASE VARIABLES ARE SET ONCE, ON THE GRAPH (CLOUD-2974): every row
     // spelling `${BASE_SHA}` and the rest expands from `verify:tiers`' env.
-    let base = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}";
+    // ONE BASE PER LAP (CLOUD-2973): each reads `[env]`'s `BATTEN_LAP_BASE`.
+    let base = "{{ env.BATTEN_LAP_BASE }}";
     assert_eq!(env_of("verify:tiers", "BASE_SHA"), base);
     assert_eq!(env_of("verify:tiers", "HEAD_SHA"), "HEAD");
     assert_eq!(env_of("verify:tiers", "CONFIG_LINT_BASE"), base);

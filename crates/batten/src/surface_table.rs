@@ -5080,7 +5080,7 @@ pub const SURFACE: &[CommandDecl] = &[
     CommandDecl {
         path: "mutate cargo",
         id: "mutate.cargo",
-        about: "Run cargo-mutants over the change since $MUTANT_CHANGED_SINCE on as many jobs as this machine holds",
+        about: "Run cargo-mutants over the change since $BATTEN_LAP_BASE on as many jobs as this machine holds",
         data_channel: false,
         exits: EXITS_VERDICT,
         effect: Effect::Write,
