@@ -19,6 +19,14 @@ repository = "https://github.com/button-inc/batten"
 homepage = "https://github.com/button-inc/batten"
 authors = ["Button Inc."]
 
+# `homepage` equals `repository`, which Rust 1.100's `redundant_homepage` warns
+# on in every member, and warnings are errors here. The key is not dead,
+# though: cargo-dist's Homebrew publish job reads `homepage`, and `dist plan`
+# warns "no homepage was specified" without it. So the lint is allowed rather
+# than the key removed (CLOUD-2980).
+[workspace.lints.cargo]
+redundant_homepage = "allow"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
