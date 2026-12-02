@@ -151,10 +151,62 @@ impl std::fmt::Debug for Units {
     }
 }
 
+/// Each store this process opened through [`open_shared`], by path.
+static SHARED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<Units>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The store at `path`, opened once per process and shared by every caller
+/// after: one file open however many reads a sweep makes, and never a second
+/// open of a file this process already holds. A cached store whose file has
+/// gone is dropped and opened afresh.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+    let mut shared = SHARED
+        .lock()
+        .map_err(|_| OpenError::Other("the shared store cache is poisoned".to_owned()))?;
+    if !path.is_file() {
+        shared.remove(path);
+    }
+    if let Some(units) = shared.get(path) {
+        return Ok(std::sync::Arc::clone(units));
+    }
+    let units = std::sync::Arc::new(open(path)?);
+    shared.insert(path.to_path_buf(), std::sync::Arc::clone(&units));
+    Ok(units)
+}
+
+/// Forget this process's open of the store at `path`, before its file is
+/// removed.
+pub fn forget_shared(path: &Path) {
+    if let Ok(mut shared) = SHARED.lock() {
+        shared.remove(path);
+    }
+}
+
 /// The unit store a reach directory holds for its own case records
 /// (CLOUD-2979): one `reach` row per finished case, keyed by the case's
 /// directory name, so the directory travels whole with its records.
 pub const REACH_FILE: &str = "units.redb";
+
+/// A verdict journal line's row key in the `verdict` table (CLOUD-2979): its
+/// key field, or `-` then the mutant's name for a line that has none, so a
+/// later verdict for the same key replaces the earlier one, as the last line
+/// for a key always won the journal's read.
+#[must_use]
+pub fn verdict_key(line: &str) -> String {
+    let mut fields = line.trim_end_matches('\n').split('\t');
+    let key = fields.next().unwrap_or_default();
+    if key == "-" {
+        let name = fields.nth(1).unwrap_or_default();
+        format!("-\t{name}")
+    } else {
+        key.to_owned()
+    }
+}
 
 /// A case record's files as one row value: each name then its bytes, each
 /// behind its `u32` little-endian length.
@@ -564,6 +616,16 @@ mod tests {
             writeln!(out, "committed {n}").expect("a unit-store fixture step");
             out.flush().expect("a unit-store fixture step");
         }
+    }
+
+    #[test]
+    fn a_verdict_line_is_keyed_by_its_key_or_its_keyless_name() {
+        assert_eq!(verdict_key("k1\tcaught\tm1\n"), "k1");
+        assert_eq!(verdict_key("-\thanded\tm2\n"), "-\tm2");
+        assert_ne!(
+            verdict_key("-\thanded\tm2\n"),
+            verdict_key("-\thanded\tm3\n")
+        );
     }
 
     #[test]

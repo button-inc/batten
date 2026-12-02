@@ -6589,17 +6589,6 @@ impl<'a> CaseRecord<'a> {
     }
 }
 
-/// Each reach directory's unit store this process opened, by path: one open
-/// per process, so the thousands of record reads of a seal cost one file open.
-static OPENED: std::sync::LazyLock<
-    std::sync::Mutex<
-        std::collections::BTreeMap<
-            std::path::PathBuf,
-            std::sync::Arc<batten_facts::unit_store::Units>,
-        >,
-    >,
-> = std::sync::LazyLock::new(Default::default);
-
 /// The unit store the records under the reach directory `base` live in:
 /// [`batten_facts::unit_store::REACH_FILE`] inside it, so the directory and
 /// its records are one thing to clear, archive or move.
@@ -6611,20 +6600,10 @@ pub(super) fn units_for(
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     let path = base.join(batten_facts::unit_store::REACH_FILE);
-    let held = path.is_file();
-    let mut opened = OPENED.lock().ok()?;
-    if !held {
-        opened.remove(&path);
-        if !create {
-            return None;
-        }
+    if !create && !path.is_file() {
+        return None;
     }
-    if let Some(units) = opened.get(&path) {
-        return Some(std::sync::Arc::clone(units));
-    }
-    let units = std::sync::Arc::new(batten_facts::unit_store::open(&path).ok()?);
-    opened.insert(path, std::sync::Arc::clone(&units));
-    Some(units)
+    batten_facts::unit_store::open_shared(&path).ok()
 }
 
 /// The unit store the record whose directory is `dir` lives in.
@@ -6715,9 +6694,7 @@ fn case_dirs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// itself, so a reach directory cleared holds nothing a reader could find.
 fn drop_cases(base: &std::path::Path) {
     let path = base.join(batten_facts::unit_store::REACH_FILE);
-    if let Ok(mut opened) = OPENED.lock() {
-        opened.remove(&path);
-    }
+    batten_facts::unit_store::forget_shared(&path);
     for dir in case_dirs(base) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6803,6 +6780,16 @@ fn polled(
 
 /// How long a watcher waits between two reads of the finished count.
 const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How many case records under the reach directory `base` finished passing,
+/// rows and live directories alike (CLOUD-2979).
+#[must_use]
+pub fn passed_count(base: &std::path::Path) -> usize {
+    case_dirs(base)
+        .iter()
+        .filter(|dir| finished_passing(dir))
+        .count()
+}
 
 /// How many records under the reach directory `base` hold their [`DONE`] file.
 fn done_count(base: &std::path::Path) -> usize {
@@ -8564,7 +8551,7 @@ fn append(journal: &std::sync::Mutex<Journal>, line: &str) {
     let Some(path) = held.path.clone() else {
         return;
     };
-    if let Err(why) = crate::durable::append_whole_lines(&path, line) {
+    if let Err(why) = self::journal(&path, line) {
         held.failed += 1;
         held.first.get_or_insert_with(|| format!("{why:#}"));
     }
@@ -12049,11 +12036,48 @@ fn reused_line(reused: usize, held: usize, todo: usize, skipped: usize) -> Strin
 /// Append `lines` to the verdict journal in one write. APPEND-ONLY, never
 /// rewritten: a crash tears at most the last line, which `load_verdicts`
 /// skips, and a survivor's line outlives the sweep that decided it.
-fn journal(path: &std::path::Path, lines: &str) -> anyhow::Result<()> {
-    if !lines.is_empty() {
-        crate::durable::append_whole_lines(path, lines)?;
+///
+/// ONE ROW PER VERDICT KEY (CLOUD-2979): the journal at `path` is the `verdict`
+/// table of the unit store beside it, each row the latest line for its key
+/// ([`batten_facts::unit_store::verdict_key`]), so the last line for a key
+/// wins exactly as it did in the file, and a write is whole or absent.
+///
+/// # Errors
+///
+/// The unit store will not open or take a row.
+pub fn journal(path: &std::path::Path, lines: &str) -> anyhow::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let units = path
+        .parent()
+        .and_then(|state| units_for(state, true))
+        .ok_or_else(|| anyhow::anyhow!("journal: the unit store will not open"))?;
+    for line in lines.split_inclusive('\n') {
+        let key = batten_facts::unit_store::verdict_key(line);
+        units
+            .put(
+                batten_facts::unit_store::VERDICT,
+                key.as_bytes(),
+                line.as_bytes(),
+                "-",
+            )
+            .map_err(|error| anyhow::anyhow!("journal: {error}"))?;
     }
     Ok(())
+}
+
+/// The verdict journal at `path`, as the text its lines make: every row of
+/// the `verdict` table, one line each. Empty where there is none.
+#[must_use]
+pub fn journal_text(path: &std::path::Path) -> String {
+    path.parent()
+        .and_then(|state| units_for(state, false))
+        .and_then(|units| units.scan(batten_facts::unit_store::VERDICT).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| String::from_utf8_lossy(&row.value).into_owned())
+        .collect()
 }
 
 /// One journal line: the verdict's key (`-` when the site has none), the
@@ -13410,10 +13434,7 @@ pub fn sweep(
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
     // to confirm independently, so a journal a runner came by answers nothing.
     // The sweep still appends what it decides; it reads none of it back.
-    let mut cache = cache_for(
-        &crate::fsio::read_to_string(&cache_path).unwrap_or_default(),
-        ci,
-    );
+    let mut cache = cache_for(&journal_text(&cache_path), ci);
     let site_keys: Vec<Option<String>> = mutants.iter().map(|m| site_key(&root, m)).collect();
     let Built {
         unviable,
@@ -16647,36 +16668,31 @@ mod tests {
         assert_eq!(journal_line(None, "missed", "m"), "-\tmissed\tm\n");
     }
 
-    /// CLOUD-2970 part 3: a sweep killed mid-append leaves a torn journal
-    /// tail; both writers (the batch [`journal`] and each worker's
-    /// [`append`]) put their next verdict on a line of its own.
+    /// BOTH WRITERS LAND IN ONE TABLE (CLOUD-2979): the batch [`journal`] and
+    /// each worker's [`append`] write a row per verdict key, whole or absent,
+    /// and a later verdict for a key replaces the earlier as its later line did.
     ///
-    /// Fails by: a plain append at either site, which glues the verdict to
-    /// the fragment so [`load_verdicts`] reads neither.
+    /// Fails by: a writer left on the old file, which the read never sees.
     #[test]
-    fn a_torn_journal_tail_never_swallows_the_next_verdict() {
-        let base = crate::scratch::scratch("schema-journal-torn");
+    fn both_journal_writers_land_whole_rows_the_read_sees() {
+        let base = crate::scratch::scratch("schema-journal-rows");
         let path = base.join("verdicts");
-        std::fs::write(&path, "k\tcaught\tm1\nt\tcau").unwrap();
+        journal(&path, &journal_line(Some("j"), "missed", "m2")).unwrap();
         journal(&path, &journal_line(Some("j"), "caught", "m2")).unwrap();
-        std::fs::write(
-            &path,
-            format!("{}s\tmis", std::fs::read_to_string(&path).unwrap()),
-        )
-        .unwrap();
         let shared = std::sync::Mutex::new(Journal {
             path: Some(path.clone()),
             ..Journal::default()
         });
         append(&shared, &journal_line(Some("w"), "missed", "m3"));
-        let loaded = load_verdicts(&std::fs::read_to_string(&path).unwrap());
+        let loaded = load_verdicts(&journal_text(&path));
         assert_eq!(loaded.get("j").map(String::as_str), Some("caught"), "batch");
         assert_eq!(
             loaded.get("w").map(String::as_str),
             Some("missed"),
             "worker"
         );
-        assert_eq!(loaded.len(), 3, "{loaded:?}");
+        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        assert!(!path.exists(), "no journal file");
     }
 
     /// An identity with no probes, no sites and nothing handed back.
@@ -20223,7 +20239,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "b");
         journal(&base.join("j"), "x\n").unwrap();
         journal(&base.join("j"), "y\n").unwrap();
-        assert_eq!(std::fs::read_to_string(base.join("j")).unwrap(), "x\ny\n");
+        assert_eq!(journal_text(&base.join("j")), "x\ny\n");
         std::fs::create_dir_all(work.join("target")).unwrap();
         std::fs::write(work.join("target/z"), "built").unwrap();
         std::fs::create_dir_all(work.join("target/tmp/case")).unwrap();
@@ -20304,7 +20320,9 @@ mod tests {
     fn a_line_the_journal_refuses_is_said_and_not_an_error() {
         // Fails by: a failed journal write answered as written, so the sweep
         // says nothing of the verdict the next sweep has to judge again.
-        let store = crate::scratch::scratch("schema-journal-or-say");
+        let base = crate::scratch::scratch("schema-journal-or-say");
+        std::fs::create_dir_all(base.join(batten_facts::unit_store::REACH_FILE)).unwrap();
+        let store = base.join("verdicts");
         let mut out = Vec::new();
         journal_or_say(&store, "k\tcaught\tm\n", &mut out).unwrap();
         let said = String::from_utf8(out).unwrap();
@@ -27956,7 +27974,7 @@ pub fn repo() -> u8 {{ scratch() }}
     fn a_journal_line_that_cannot_be_written_is_said() {
         let base = crate::scratch::scratch("schema-journal-unwritable");
         let store = base.join("verdicts");
-        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(base.join(batten_facts::unit_store::REACH_FILE)).unwrap();
         let mutants = [listed("BinaryOperator", "!=", (2, 7), (2, 9))];
         let (reach, seconds, cache, digests) = (
             std::collections::BTreeMap::new(),
@@ -29261,7 +29279,7 @@ pub fn repo() -> u8 {{ scratch() }}
                 "mutate schema: judged 105/105"
             ]
         );
-        let journaled = std::fs::read_to_string(&store).unwrap();
+        let journaled = journal_text(&store);
         let mut lines: Vec<&str> = journaled.lines().collect();
         lines.sort_unstable();
         let mut expected = [
@@ -29307,7 +29325,7 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_ne!(over_red, over_green);
         let cache = [(over_red, String::from("missed"))].into();
         let store = base.join("verdicts");
-        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_file(base.join(batten_facts::unit_store::REACH_FILE));
         let reach = [(0, reached)].into();
         let seconds = std::collections::BTreeMap::new();
         let red: Red = [(red_case, String::from("red"))].into();
@@ -29337,7 +29355,7 @@ pub fn repo() -> u8 {{ scratch() }}
             "a journal that took every line reports no failed write"
         );
         assert_eq!(
-            std::fs::read_to_string(&store).unwrap(),
+            journal_text(&store),
             journal_line(Some(&over_green), "unjudged", "poisoned")
         );
     }
