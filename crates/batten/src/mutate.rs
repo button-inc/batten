@@ -3597,10 +3597,7 @@ const STATUS_WORDS: &[&str] = &[
 /// and never finished after. With none, the last status line says where the
 /// run was.
 fn stopped_at(output: &str) -> Option<String> {
-    let lines: Vec<Vec<&str>> = output
-        .lines()
-        .map(|line| line.split_whitespace().collect())
-        .collect();
+    let lines: Vec<Vec<&str>> = output.lines().map(uncounted).collect();
     let mut finished = std::collections::HashSet::new();
     for words in lines.iter().rev() {
         match words.first().copied() {
@@ -3621,6 +3618,31 @@ fn stopped_at(output: &str) -> Option<String> {
                 .is_some_and(|word| STATUS_WORDS.contains(word))
         })
         .map(|words| pointer(words))
+}
+
+/// A status line's words without nextest's `(k/n)` progress counter, which
+/// 0.9.152 prints after the bracketed duration and right-aligns to its total's
+/// width, so `( 1/12)` is two words and only the raw line can match it
+/// (CLOUD-2992). Every word is borrowed from `line`.
+pub(crate) fn uncounted(line: &str) -> Vec<&str> {
+    let counter = line.find("] (").and_then(|close| {
+        let open = close + 2;
+        let rest = &line[open + 1..];
+        let end = rest.find(')')?;
+        let inner = &rest[..end];
+        let counted = inner.contains('/')
+            && inner
+                .chars()
+                .all(|c| c == ' ' || c == '/' || c.is_ascii_digit());
+        counted.then_some((open, open + 1 + end + 1))
+    });
+    match counter {
+        Some((from, to)) => line[..from]
+            .split_whitespace()
+            .chain(line[to..].split_whitespace())
+            .collect(),
+        None => line.split_whitespace().collect(),
+    }
 }
 
 /// The case a nextest status line names: the two words after its bracketed
@@ -7331,6 +7353,36 @@ mod tests {
     /// Fails by: the first status line reported instead of the last, or a
     /// non-status line (a case's own output) taken for one, or the whole line
     /// reported rather than a pointer to it (CLOUD-2206).
+    /// Fails by: nextest 0.9.152's `(k/n)` counter, or its padded `( 3/12)`
+    /// form, read as the binary so the pointer drops the case (CLOUD-2992).
+    #[test]
+    fn a_counted_status_line_still_names_its_case() {
+        assert_eq!(
+            stopped_at("        TIMEOUT [  60.000s] (1/2) fix tests::pins\n").as_deref(),
+            Some("TIMEOUT [ 60.000s] fix tests::pins")
+        );
+        let slow = "        SLOW [> 60.000s] (1/2) fix tests::pins\n";
+        assert_eq!(
+            stopped_at(&format!(
+                "{slow}        PASS [   0.004s] (2/2) fix tests::runs\n"
+            ))
+            .as_deref(),
+            Some("SLOW [> 60.000s] fix tests::pins")
+        );
+        assert_eq!(
+            stopped_at(&format!(
+                "{slow}        PASS [  70.000s] (1/2) fix tests::pins\n        \
+                 START [         ] (2/2) fix tests::runs\n"
+            ))
+            .as_deref(),
+            Some("START [ ] fix tests::runs")
+        );
+        assert_eq!(
+            stopped_at("        TIMEOUT [  60.000s] ( 3/12) fix tests::pins\n").as_deref(),
+            Some("TIMEOUT [ 60.000s] fix tests::pins")
+        );
+    }
+
     #[test]
     fn a_timed_out_suite_names_where_it_stopped() {
         let output = "   Compiling batten v0.0.217 (/w)\n    Finished `test` profile\n        \
