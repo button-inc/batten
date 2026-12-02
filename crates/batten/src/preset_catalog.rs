@@ -2705,6 +2705,40 @@ confirm with `batten lint brief`",
         }],
         patterns: &[],
     },
+    // A dispatch naming its row is refused unless that row is Ready and groomed
+    // over the description last read (CLOUD-2965). Its own preset, not a second
+    // `claude-code-dispatch` module: a preset is enabled by a row named for its
+    // one class, and a row id spelled as a class must be its sole raiser.
+    Manifest {
+        name: "claude-code-dispatch-ready",
+        version: semver::Version::new(0, 0, 1),
+        suggested: true,
+        install: None,
+        modules: &[PresetModule {
+            scope: RuleScope::MediatedCall,
+            provider: None,
+            pointer: "<preset:claude-code-dispatch-ready>/dispatch-row-is-ready.rego",
+            embedded_source: include_str!(
+                "policy/presets/claude-code-dispatch-ready/dispatch-row-is-ready.rego"
+            ),
+        }],
+        verdicts: &[VendoredVerdict {
+            id: "dispatch row unready",
+            gloss: "a dispatch whose named row is not Ready and groomed over its current body",
+            class: "A dispatch whose message carries a `row: <KEY>` line hands that row to a \
+builder, and a builder given an ungroomed row builds on a premise nobody checked. The call is \
+refused unless the row's last read was Ready and the `groom` skill ran over the description that \
+read recorded. The subject is `<KEY>:<state>`: `unread`, `unready`, `ungroomed` or `stale` \
+(CLOUD-2965).",
+            routes: &[run(
+                "row groom first",
+                "read the row with `batten mcp call Linear get_issue`, groom it with the `groom` \
+skill until it reads Ready, then dispatch",
+            )],
+            applicability: Applicability::Advice,
+        }],
+        patterns: &[],
+    },
     // CLOUD-2939, ITS OWN PRESET: the claude-code-cloud row's id is its class
     // token, and a row id spelled as a class must be that class's sole raiser,
     // so a second verdict there refused this repository's config at load.

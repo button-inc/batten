@@ -35,8 +35,8 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
 
 use batten::facts::{
     AGENT_SOURCED, BASE, BASE_DELTA, BUDGETED, CAPTURED, COMMIT_META, COUPLING, Class, Cost,
-    DISPATCH_BRIEF, DOCUMENT, EXTERNAL, EXTRACTED, FORGE, Fact, GIT_CONFIG, GIT_HEAD, GIT_HISTORY,
-    GIT_INDEX, GIT_RANGE, GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES,
+    DISPATCH_BRIEF, DISPATCH_ROW, DOCUMENT, EXTERNAL, EXTRACTED, FORGE, Fact, GIT_CONFIG, GIT_HEAD,
+    GIT_HISTORY, GIT_INDEX, GIT_RANGE, GIT_REF, GIT_REMOTE, GIT_STATUS, GIT_TAGS, GIT_WORKTREES,
     INSTALL_PENDING, INSTANT, INVOCATIONS, KEYS, LAND_LIVE, LANDING, LINES, Look, MINTED,
     OWNER_QUOTE, PATHSPEC_STATUS, PINNED, PLAN, PRODUCED, PROSPECTIVE, RECEIPTS, RECORDS,
     RECORDS_BLOCKED, RED_HEAD, REVIEW, SHELL, SHELL_INTRODUCED, STAGED, STATE, STATE_REPO, STOP,
@@ -169,6 +169,7 @@ fn every_fact_returns_its_stated_const() {
             // CLOUD-1978. Two file stats for this call's own prompt digest.
             Fact::DispatchBrief => DISPATCH_BRIEF,
             Fact::OwnerQuote => OWNER_QUOTE,
+            Fact::DispatchRow => DISPATCH_ROW,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
             Fact::StateRepo => STATE_REPO,
@@ -188,7 +189,7 @@ fn every_fact_returns_its_stated_const() {
     // rather than quietly shrinking the census.
     assert_eq!(
         Fact::ALL.len(),
-        54,
+        56,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );

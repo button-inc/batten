@@ -15,6 +15,40 @@
           ]
         },
         "command": {},
+        "commit-stamp": {
+          "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. NULL where the call's directories could not be placed.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "denied_half": {
+                "enum": [
+                  "none",
+                  "author",
+                  "committer",
+                  "both"
+                ],
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "placed": {
+                "type": "boolean"
+              },
+              "signer_refused": {
+                "type": "boolean"
+              },
+              "unresolved": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "cwd": {
           "type": [
             "string",
@@ -558,6 +592,32 @@
             "clean",
             "missing",
             "unrunnable"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "dispatch-row": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "unread",
+                "unready",
+                "ungroomed",
+                "stale",
+                "ready"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "state"
           ],
           "type": [
             "object",
