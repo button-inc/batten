@@ -409,11 +409,13 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
 
     let head_sha = crate::git::head_commit(repo)?;
     // `$BATTEN_LAP_BASE`, else the declared trunk — never `origin/main` by name
-    // (CLOUD-2188). No trunk is could-not-look, which this gate already answers
-    // for every setup failure rather than measuring against the wrong base.
+    // (CLOUD-2188). SET BUT EMPTY IS UNSET (CLOUD-2973): the task runner's
+    // environment leaves it empty where no engine could compute the lap's base.
+    // No trunk is could-not-look, which this gate already answers for every
+    // setup failure rather than measuring against the wrong base.
     let base_ref = match std::env::var(BASE_REF_VAR) {
-        Ok(named) => named,
-        Err(_) => trunk(repo, "perf-pair")?.tracking,
+        Ok(named) if !named.trim().is_empty() => named,
+        _ => trunk(repo, "perf-pair")?.tracking,
     };
 
     let base_sha = if options.null {
