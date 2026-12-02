@@ -1541,10 +1541,10 @@ fn a_rewrite_of_what_a_commit_step_judges_misses_though_the_tree_is_identical() 
         common::write(&repo.dir, "batten.toml", &declared_step_table(step));
         // A `cargo` that answers its version, as the row's tool probe asks.
         common::write(&repo.dir, "bin/cargo", "#!/bin/sh\necho 'cargo 1.0.0'\n");
-        // One of the row's own inputs, tracked: the config is never an input
-        // (CLOUD-2960), so without it the row's set resolves to nothing.
-        common::write(&repo.dir, "Cargo.toml", "[workspace]\n");
-        common::git_in(&repo.dir, &["add", "Cargo.toml"]);
+        // The row's own non-config input, tracked: the config is never an
+        // input (CLOUD-2960), so without it the row's set resolves to nothing.
+        common::write(&repo.dir, "schema/batten.schema.json", "{}\n");
+        common::git_in(&repo.dir, &["add", "schema/batten.schema.json"]);
         common::git_in(&repo.dir, &["commit", "-qam", "the row"]);
         common::git_in(
             &repo.dir,
