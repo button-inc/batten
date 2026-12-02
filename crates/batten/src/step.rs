@@ -1504,11 +1504,10 @@ pub fn run_step(
     let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
     let answer = check(step, args, Some(command), artefacts);
     let _ = writeln!(err, "{}", answer.line(step));
-    if let Answer::Hit(key) = &answer {
-        return Ok(answer_hit(step, key, err));
-    }
-    if let Answer::Red(key, failure) = &answer {
-        return answer_red(step, key, failure, err);
+    match &answer {
+        Answer::Hit(key) => return Ok(answer_hit(step, key, err)),
+        Answer::Red(key, failure) => return answer_red(step, key, failure, err),
+        _ => {}
     }
     let started = std::time::Instant::now();
     // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
@@ -1522,12 +1521,11 @@ pub fn run_step(
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
     let journaled = journal_for(step, command, artefacts);
-    let running = running_argv(
-        journaled
-            .as_ref()
-            .map_or(command, |(argv, _)| argv.as_slice()),
-        archived.as_ref().map(|(archive, _)| archive.as_path()),
-    );
+    let declared_argv = journaled
+        .as_ref()
+        .map_or(command, |(argv, _)| argv.as_slice());
+    let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
+    let running = running_argv(declared_argv, archive);
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -1541,11 +1539,7 @@ pub fn run_step(
         .and_then(|strace| Some((strace, run_trace_file(step)?)));
     let (ran, trace_files) = run_miss(
         &running,
-        (
-            journaled.as_ref(),
-            archived.as_ref().map(|(archive, _)| archive.as_path()),
-            shards,
-        ),
+        (journaled.as_ref(), archive, shards),
         traced.as_ref(),
         (&settings, &published, &mut report, held.as_ref()),
         err,
