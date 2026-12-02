@@ -747,33 +747,58 @@ fn held_by(
     let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
     let root = lease::commit_tree(&commit)
         .map_err(|err| anyhow::anyhow!("receipt: the published commit will not parse: {err}"))?;
-    let mut set = BTreeMap::new();
-    let mut known = std::collections::BTreeSet::from([fetched.head.clone(), root.clone()]);
-    for (kind, id, is_tree) in entries(&body_of(&objects, repo, &root, lease::ObjectKind::Tree)?)? {
-        if !is_tree {
-            continue;
-        }
-        known.insert(id.clone());
-        for (name, blob, nested) in
-            entries(&body_of(&objects, repo, &id, lease::ObjectKind::Tree)?)?
-        {
-            if nested {
-                continue;
-            }
-            known.insert(blob.clone());
-            let path = format!("{kind}/{name}");
-            let bytes = body_of(&objects, repo, &blob, lease::ObjectKind::Blob)?;
-            if keep(&path, &bytes) {
-                set.insert(path, bytes);
-            }
-        }
-    }
+    let read = |id: &str, kind| body_of(&objects, repo, id, kind);
+    let (set, mut known) = walk_published(&root, read, keep)?;
+    known.insert(fetched.head.clone());
     Ok(Held {
         head: fetched.head,
         root,
         set: paired(set),
         known,
     })
+}
+
+/// What [`walk_published`] reads: the admitted bodies by path, and every
+/// object id seen.
+type Walked = (
+    BTreeMap<String, Vec<u8>>,
+    std::collections::BTreeSet<String>,
+);
+
+/// The two-level tree under `root`: each `kind/name` blob `keep` admits, and
+/// every object id seen.
+///
+/// **ONE UNREADABLE BLOB DROPS ONLY ITS ENTRY** (CLOUD-2970 part 7): a pulled
+/// record is verified alone, so a body the reader cannot produce is skipped
+/// and its siblings are still pulled. The trees above it are the pull's
+/// structure: one of those unread still fails the whole pull.
+fn walk_published(
+    root: &str,
+    read: impl Fn(&str, lease::ObjectKind) -> Result<Vec<u8>>,
+    keep: impl Fn(&str, &[u8]) -> bool,
+) -> Result<Walked> {
+    let mut set = BTreeMap::new();
+    let mut known = std::collections::BTreeSet::from([root.to_owned()]);
+    for (kind, id, is_tree) in entries(&read(root, lease::ObjectKind::Tree)?)? {
+        if !is_tree {
+            continue;
+        }
+        known.insert(id.clone());
+        for (name, blob, nested) in entries(&read(&id, lease::ObjectKind::Tree)?)? {
+            if nested {
+                continue;
+            }
+            known.insert(blob.clone());
+            let path = format!("{kind}/{name}");
+            let Ok(bytes) = read(&blob, lease::ObjectKind::Blob) else {
+                continue;
+            };
+            if keep(&path, &bytes) {
+                set.insert(path, bytes);
+            }
+        }
+    }
+    Ok((set, known))
 }
 
 /// What a publish or a pull did, as pointers: the ref, the commit it reads, and
@@ -1690,6 +1715,38 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// A raw tree body: each `(mode, name, 20-byte id)` in git's encoding.
+    fn tree(rows: &[(&str, &str, u8)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (mode, name, id) in rows {
+            body.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            body.extend_from_slice(&[*id; 20]);
+        }
+        body
+    }
+
+    /// **ONE UNREADABLE BLOB DROPS ONLY ITS ENTRY** (CLOUD-2970 part 7).
+    ///
+    /// Fails by: the pull failing whole on the one missing body (`held_by`'s
+    /// `?` on every blob), or the unreadable entry kept with empty bytes.
+    #[test]
+    fn one_unreadable_blob_drops_only_its_entry() {
+        let hex = |id: u8| format!("{id:02x}").repeat(20);
+        let root = tree(&[("40000", "step", 1)]);
+        let kind = tree(&[("100644", "good", 2), ("100644", "torn", 3)]);
+        let read = |id: &str, _: lease::ObjectKind| -> Result<Vec<u8>> {
+            match id {
+                found if found == hex(0) => Ok(root.clone()),
+                found if found == hex(1) => Ok(kind.clone()),
+                found if found == hex(2) => Ok(b"body".to_vec()),
+                other => Err(anyhow::anyhow!("receipt: {other} unreadable")),
+            }
+        };
+        let (set, known) = super::walk_published(&hex(0), read, |_, _| true).unwrap();
+        assert_eq!(set.keys().collect::<Vec<_>>(), ["step/good"]);
+        assert!(known.contains(&hex(3)), "the torn blob is still known");
+    }
     use super::*;
 
     /// One reach record at `base/name`, proven or not.
