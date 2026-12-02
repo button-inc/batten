@@ -2070,10 +2070,14 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
         if entry.mode.contains(gix::index::entry::Mode::COMMIT) {
             continue;
         }
-        // Unstaged: the index entry against the file on disk. Compared by CONTENT
-        // hash rather than by stat, because a stat match is a cache hint and this
-        // is being asked whether work exists.
+        // Unstaged: the index entry against the file on disk. By CONTENT hash,
+        // except where git's stat cache proves the content (`stat_unchanged`):
+        // a stat match on a non-racy entry is how git itself answers "is there
+        // work here", and a racy one is still hashed (CLOUD-2974).
         let absolute = root.join(path);
+        if stat_unchanged(&absolute, entry, &index) {
+            continue;
+        }
         let Ok(metadata) = std::fs::symlink_metadata(&absolute) else {
             // Tracked and gone is a deletion, which is a change.
             changed.insert(path.to_owned());
@@ -7478,7 +7482,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
             oid: entry.id.to_string(),
             stage: entry.stage_raw(),
         };
-        let diverged = entry_diverges(&root, path, entry, hash, filemode);
+        let diverged = entry_diverges(&root, path, entry, hash, filemode, &index);
         for spec in selecting {
             let Some(fact) = facts.get_mut(spec) else {
                 continue;
@@ -7509,12 +7513,35 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
 
 /// Whether the working tree's copy of an index entry differs from it — one
 /// path's `git diff --name-only`.
+/// Whether git's stat cache proves a regular file still holds the blob its
+/// index entry records, so it need not be read and hashed (CLOUD-2974).
+///
+/// GIT'S OWN RULE, and its soundness argument: a file whose size, mtime, ctime,
+/// inode and device match the entry's is unchanged, UNLESS the entry is racy (the
+/// file was modified at or after the index was written, within the timestamp's
+/// resolution), where an edit can keep every stat field. A racy entry answers
+/// `false` here and is hashed. Hashing every file instead cost a hook-time step
+/// 88% of 3.15 G instructions, 5.5 s on this tree.
+fn stat_unchanged(absolute: &Path, entry: &gix::index::Entry, index: &gix::index::File) -> bool {
+    let options = gix::index::entry::stat::Options::default();
+    let Ok(on_disk) = gix::index::fs::Metadata::from_path_no_follow(absolute) else {
+        return false;
+    };
+    let Ok(now) = gix::index::entry::Stat::from_fs(&on_disk) else {
+        return false;
+    };
+    on_disk.is_file()
+        && entry.stat.matches(&now, options)
+        && !entry.stat.is_racy(index.timestamp(), options)
+}
+
 fn entry_diverges(
     root: &Path,
     path: &str,
     entry: &gix::index::Entry,
     hash: gix::hash::Kind,
     filemode: bool,
+    index: &gix::index::File,
 ) -> bool {
     use gix::index::entry::{Flags, Mode};
     // AN UNMERGED PATH IS A DIFFERENCE, whatever the file holds: `git diff`
@@ -7547,6 +7574,9 @@ fn entry_diverges(
     } else if metadata.is_file() {
         if want_link {
             return true;
+        }
+        if stat_unchanged(&absolute, entry, index) {
+            return filemode && mode_diverges(&metadata, entry.mode == Mode::FILE_EXECUTABLE);
         }
         crate::fsio::read(&absolute)
     } else {
