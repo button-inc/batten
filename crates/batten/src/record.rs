@@ -1065,6 +1065,26 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     Ok(common.join("batten-records").join("units.redb"))
 }
 
+/// The unit store of the repository at `root`, or `None` where it is not a
+/// repository or the store will not open: every caller treats that as a miss
+/// and runs the work, so a missing store costs time, never a verdict.
+#[must_use]
+pub fn open_units(root: &Path) -> Option<batten_facts::unit_store::Units> {
+    batten_facts::unit_store::open(&units_path(root).ok()?).ok()
+}
+
+/// A step receipt's row key in the `step` table: `<step id> 0x00 <content
+/// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
+/// step id can never run into the key that follows it.
+#[must_use]
+pub fn receipt_key(step: &str, key: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(step.len() + 1 + key.len());
+    bytes.extend_from_slice(step.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(key.as_bytes());
+    bytes
+}
+
 /// The bullets under a row body's "Mechanism (decided)" heading (CLOUD-2810).
 ///
 /// The heading is matched by its words at any markdown level or in bold

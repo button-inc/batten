@@ -139,8 +139,36 @@ pub const RECEIPTS: &str = "step-receipts";
 /// write under [`RECEIPTS`] removes its record here, so none is left unread.
 const SUPERSEDED_RECEIPTS: &str = "steps";
 
-/// How many receipts a step keeps. Past it, the oldest go first ([`evict`]).
-const KEPT_RECEIPTS: usize = 32;
+/// A step's receipt for content key `key`, from the unit store's `step` table
+/// (CLOUD-2979): one row per key the step passed or failed under, kept until
+/// the commit it was written at lands ([`crate::record::prune_landed`]), never
+/// evicted by count. `None` where there is none or the store will not open.
+fn receipt_read(step: &str, key: &str) -> Option<String> {
+    let units = crate::record::open_units(Path::new("."))?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::STEP,
+            &crate::record::receipt_key(step, key),
+        )
+        .ok()??;
+    String::from_utf8(bytes).ok()
+}
+
+/// Store `receipt` as the step's receipt for `key`, at the commit checked out,
+/// in one durable transaction. `None` where the store will not open or take it.
+fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
+    let here = Path::new(".");
+    let units = crate::record::open_units(here)?;
+    let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+    units
+        .put(
+            batten_facts::unit_store::STEP,
+            &crate::record::receipt_key(step, key),
+            receipt.as_bytes(),
+            &commit,
+        )
+        .ok()
+}
 
 /// The keyed family `check` files the key under that a `record` must match.
 pub const PENDING: &str = "step-pending";
@@ -1244,9 +1272,7 @@ fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
     // THE RECEIPT FOR THIS KEY, among the step's many (CLOUD-2784): one record
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
-    let body = git_dir
-        .as_deref()
-        .and_then(|git_dir| crate::record::keyed_group_read(git_dir, RECEIPTS, step, &key));
+    let body = receipt_read(step, &key);
     let stored = body.as_deref().and_then(stored_key);
     if stored.as_deref() == Some(key.as_str()) {
         return Answer::Hit(key);
@@ -1391,10 +1417,7 @@ fn record_as(
     if let Some((failure, flaky)) = failed {
         receipt = failure_body(&receipt, failure, flaky);
     }
-    let written = git_dir.as_deref().map(|git_dir| {
-        crate::record::keyed_group_write(git_dir, RECEIPTS, step, &expected, &receipt)
-    });
-    if !matches!(written, Some(Ok(()))) {
+    if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,
             "step record: {step} — could not write the receipt; the next run re-derives"
@@ -1405,14 +1428,6 @@ fn record_as(
         // Housekeeping after the receipt is durable, so its failure costs disk,
         // never the receipt just written.
         let _ = crate::record::keyed_remove(git_dir, SUPERSEDED_RECEIPTS, step);
-        let entries: Vec<(String, String)> =
-            crate::record::keyed_group_entries(git_dir, RECEIPTS, step)
-                .into_iter()
-                .map(|(name, value)| (name, receipt_stamp(&value)))
-                .collect();
-        for name in evict(&entries, KEPT_RECEIPTS) {
-            let _ = crate::record::keyed_group_remove(git_dir, RECEIPTS, step, &name);
-        }
     }
     let what = if failed.is_some() { "failure " } else { "" };
     writeln!(
@@ -1662,10 +1677,7 @@ pub fn run_step(
 /// milliseconds: a resumed lap must not look faster than the work was. The
 /// matched record is the one for this key (CLOUD-2784).
 fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
-    let recorded = crate::git::store_git_dir(Path::new("."))
-        .ok()
-        .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
-        .and_then(|body| recorded_millis(&body));
+    let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);
@@ -2173,10 +2185,7 @@ fn record_pass(step: &str) {
 /// supervising lap, which stops at once. The code is the recorded run's.
 fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> Result<ExitCode> {
     say_failure(step, failure, err);
-    let recorded = crate::git::store_git_dir(Path::new("."))
-        .ok()
-        .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
-        .and_then(|body| recorded_millis(&body));
+    let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
