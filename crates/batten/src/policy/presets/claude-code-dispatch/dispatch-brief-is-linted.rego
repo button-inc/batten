@@ -70,3 +70,16 @@ test_a_call_that_is_not_a_dispatch_raises_nothing if {
 		"facts": {"dispatch-brief": null},
 	}
 }
+
+# A compound shell line is a call too, and it is no dispatch (the case
+# `module-tested-bare-only` asks every mediated module for).
+test_a_compound_shell_call_raises_nothing if {
+	count(violation) == 0 with input as {
+		"call": {
+			"event": "pre-tool", "tool": "Bash",
+			"command": "git status && batten lint brief",
+			"segments": [{"words": ["git", "status"], "terminator": "&&"}, {"words": ["batten", "lint", "brief"]}],
+		},
+		"facts": {"dispatch-brief": null},
+	}
+}
