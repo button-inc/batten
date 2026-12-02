@@ -440,6 +440,71 @@ fn every_invocation_shape_is_answered_by_the_pinned_engine() {
     }
 }
 
+/// A scratch repo whose `batten.toml` pins the served fixture release, which
+/// this build is not.
+fn pinned_to_the_fixture(name: &str) -> (PathBuf, impl Sized, Vec<(String, String)>) {
+    let dir = common::scratch_repo(name);
+    let (host, served) = release_host(&dir, WANTED, WANTED);
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("version = 1\nengine = {{ release = \"{WANTED}\" }}\n"),
+    );
+    (dir, host, served)
+}
+
+/// `artifacts write` DESCRIBES THE RUNNING ENGINE, NOT THE PIN (CLOUD-2985):
+/// handed to the pin, a branch that adds a config field writes the pinned
+/// engine's schema instead of its own.
+///
+/// Fails by: deleting `"artifacts"` from `SELF_DESCRIBING_VERBS` — the fixture
+/// release answers and no schema is written.
+#[test]
+fn artifacts_write_describes_the_running_engine_not_the_pin() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (dir, _host, env) = pinned_to_the_fixture("engine-pin-artifacts-own");
+    let env = served_env(&env);
+    let output = following(
+        &dir,
+        &["artifacts", "write", "--schema", "schema"],
+        &env,
+        None,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(FIXTURE_SAYS),
+        "the pinned release answered: {}",
+        text(&output)
+    );
+    let written = std::fs::read_to_string(dir.join("schema/batten.schema.json"))
+        .expect("the running engine wrote its schema");
+    let derived = batten::config::schema().expect("schema derives");
+    assert_eq!(written, format!("{derived}\n"));
+}
+
+/// `generate schema` DESCRIBES THE RUNNING ENGINE, NOT THE PIN (CLOUD-2985):
+/// the drift check compares the committed schema against this verb.
+///
+/// Fails by: deleting `"generate"` from `SELF_DESCRIBING_VERBS` — the fixture
+/// release answers.
+#[test]
+fn generate_schema_describes_the_running_engine_not_the_pin() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (dir, _host, env) = pinned_to_the_fixture("engine-pin-generate-own");
+    let env = served_env(&env);
+    let output = following(&dir, &["generate", "schema"], &env, None);
+    assert!(output.status.success(), "{}", text(&output));
+    let derived = batten::config::schema().expect("schema derives");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{derived}\n")
+    );
+}
+
 #[test]
 fn a_config_without_a_pin_gains_one_after_a_clean_load() {
     let release = this_build();
