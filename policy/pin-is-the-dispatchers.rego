@@ -1,6 +1,6 @@
 #MUTANT-SUITE crates/batten/tests/it/pin_write.rs
 #MUTANT parent-unread|s@^\tinput.facts\["session-parent"\].parent == true$@\ttrue@|a_session_with_no_parent_moves_the_pin
-#MUTANT pin-verbs-unread|s@^\tshell_pin_move\(program\)$@\tfalse@|a_dispatched_session_is_refused_a_pin_move
+#MUTANT pin-verbs-unread|s@^\tshell_pin_move(program)$@\tfalse@|a_dispatched_session_is_refused_a_pin_move
 #
 # CLOUD-3000, the owner's ruling (2026-12-02): no dispatched session re-pins,
 # and a session that reaches the landing gate messages its dispatcher. On a
