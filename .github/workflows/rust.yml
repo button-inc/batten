@@ -203,7 +203,7 @@ jobs:
           # unreadable entries. Same posture as every warmed family's readers
           # (`ci.yml:420`, `:846`, `commit-lint.yml:138`).
           save-if: false
-      - run: mise run cross-check
+      - run: mise run batten -- step graph run cross
         env:
           # Only the triple cross-check type-checks. doctor's default pair would
           # additionally pull the Darwin std, which darwin-link's own job owns.
@@ -522,7 +522,7 @@ jobs:
           # completed job on that pull request behind `semver`, and it is in
           # `CI_REQUIRED_CHECKS` — so every ready paid it.
           save-if: false
-      - run: mise run batten -- ci step --arg-env DOCTOR_TARGETS -- mise run darwin-link --
+      - run: mise run batten -- step graph run darwin-link
         env:
           # Exactly the target being linked; doctor's default would also fetch
           # the Windows std that cross-check's own job owns.
@@ -649,7 +649,7 @@ jobs:
         with:
           # The profile is part of the key — see `ci.yml`'s `ci` job.
           shared-key: semver-
-      - run: mise run batten -- step run semver
+      - run: mise run batten -- step graph run semver
 
   # THE OS MATRIX, and the only job here that EXECUTES rather than type-checks
   # on a foreign platform (CLOUD-113). `cross` runs `cargo check` against

@@ -168,4 +168,4 @@ jobs:
           # receipt check that needed `jq`; the step cache is an engine verb, and
           # an engine build here would cost more than the analysis it skips.
           install_args: zizmor
-      - run: mise run batten -- step run zizmor
+      - run: mise run batten -- step graph run zizmor

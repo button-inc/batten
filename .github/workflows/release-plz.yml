@@ -384,7 +384,7 @@ jobs:
       # Compile only when there is nothing to restore, as every warm job here
       # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
       # target's artifacts.
-      - run: mise run cross-check
+      - run: mise run batten -- step graph run cross
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
           DOCTOR_TARGETS: x86_64-pc-windows-gnu
@@ -488,7 +488,7 @@ jobs:
       # Compile only when there is nothing to restore, as every warm job here
       # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
       # target's artifacts.
-      - run: mise run batten -- ci step --arg-env DOCTOR_TARGETS -- mise run darwin-link --
+      - run: mise run batten -- step graph run darwin-link
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
           DOCTOR_TARGETS: ${{ matrix.target }}
