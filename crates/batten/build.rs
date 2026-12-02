@@ -193,6 +193,11 @@ fn stamp_identity(manifest: &Path) -> Built {
         "cargo:rustc-env=BATTEN_BUILD_VERSION={}",
         identity::identity(&facts)?
     );
+    // THE HOST TRIPLE (CLOUD-2973), key material for every step receipt.
+    println!(
+        "cargo:rustc-env=BATTEN_HOST_TRIPLE={}",
+        std::env::var("TARGET").unwrap_or_default()
+    );
     Ok(())
 }
 
