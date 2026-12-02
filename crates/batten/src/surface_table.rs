@@ -7507,6 +7507,21 @@ pub const SURFACE: &[CommandDecl] = &[
     // remote-tracking refs, writes nothing, and always exits `0` — it is advice
     // on stderr, never a refusal, because verifying without landing is
     // legitimate (CLOUD-2707).
+    // `read`: it compares two values from its environment and writes nothing
+    // (CLOUD-2970 part 12). The fast-forward workflow calls it after reading the
+    // pull request's head, so the sha an agent named only ever narrows the push.
+    // NO FLAGS, for `land push`'s reason: both inputs are the workflow's.
+    // unreached: "land head-is" CLOUD-2970 the fast-forward workflow step that calls it is a protected edit, applied once a released engine carries the verb;
+    // nothing in the tree invokes it yet.
+    CommandDecl {
+        path: "land head-is",
+        id: "land.head-is",
+        about: "Whether the head the workflow read is the commit the fast-forward ask named",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Read,
+        flags: &[],
+    },
     CommandDecl {
         path: "land placed",
         id: "land.placed",
