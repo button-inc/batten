@@ -659,13 +659,25 @@ pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Resu
 /// A lap freezes its commit here: the worktree shares every ref with the
 /// checkout it was linked from, so the replay must name no branch, or the
 /// checkout's branch would move under the agent. `dir`'s `HEAD` must already be
-/// at `tip`, as [`link_detached`] or [`move_detached`] leave it.
+/// at `tip`, as [`link_detached`] or [`move_detached`] leave it. A range
+/// carrying a merge flattens onto the base as the lap's own rebase does, when
+/// the bound is the base.
 ///
 /// # Errors
 ///
 /// As [`rebase`].
 pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Result<Rebase> {
-    replay_range(dir, tip, "HEAD", upstream, onto, &[], None, false).map(|(rebase, _)| rebase)
+    replay_range(
+        dir,
+        tip,
+        "HEAD",
+        upstream,
+        onto,
+        &[],
+        None,
+        upstream == onto,
+    )
+    .map(|(rebase, _)| rebase)
 }
 
 /// The replay every entry point above funnels into.

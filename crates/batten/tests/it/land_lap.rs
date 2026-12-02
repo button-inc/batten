@@ -671,107 +671,6 @@ fn land_names_checks_still_running_when_it_stops_red() {
     );
 }
 
-/// **A GATE JUDGES THE TREE IT STARTED ON** (CLOUD-2781).
-///
-/// Every stage a lap's gate dispatches reads the working tree, so a commit made
-/// while it ran reached the stages after it. The gate here commits and then
-/// passes: the run must come back voided, never clean, and its new head must
-/// never be recorded as verified, so no later push publishes it on this gate's
-/// word. Today the same gate comes back `Verified::Clean`.
-#[test]
-fn a_commit_made_while_the_gate_ran_voids_it() {
-    let dir = common::scratch("land-lap-tree-moved");
-    common::init_repo(&dir);
-    std::fs::write(dir.join("tracked.txt"), "base\n").expect("write the tracked file");
-    common::git_in(&dir, &["add", "tracked.txt"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "base"]);
-    let start = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-
-    let command = vec![
-        String::from("sh"),
-        String::from("-c"),
-        // `-C`: the gate inherits the CALLER's working directory (`land` runs it
-        // from the checkout's root as `.`), so the fixture is named, never assumed.
-        // No hooks: the host's global ones would run inside this fixture.
-        format!(
-            "git -C {} -c core.hooksPath=/dev/null commit -q --allow-empty -m moved 2>{}",
-            dir.display(),
-            dir.with_extension("err").display()
-        ),
-    ];
-    let verified = land::verify(&dir, "work", &command, &[], &[], &land::Boundary::Group)
-        .expect("run the gate");
-    let moved = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-
-    assert_ne!(
-        moved,
-        start,
-        "the gate's own commit moved HEAD: {verified:?} {}",
-        std::fs::read_to_string(dir.with_extension("err")).unwrap_or_default()
-    );
-    assert!(
-        matches!(
-            verified,
-            land::Verified::Refused {
-                cause: land::Refusal::Voided { ref to, .. },
-                ..
-            } if *to == moved
-        ),
-        "a gate whose tree moved is voided: {verified:?}"
-    );
-    assert_ne!(
-        land::last_verified(&dir, "work").as_deref(),
-        Some(moved.as_str()),
-        "the moved head is never recorded as verified"
-    );
-}
-
-/// **AN EDIT LEFT IN THE TREE VOIDS IT TOO** (CLOUD-2780, CLOUD-2781).
-///
-/// HEAD does not move here: the gate edits a tracked file and leaves it dirty,
-/// so the stages after the edit compiled bytes no commit holds. The dirty count
-/// the comparison starts from was read AFTER the gate returned, equal to the
-/// count it ends on, so this came back clean and was recorded against HEAD.
-#[test]
-fn an_edit_left_while_the_gate_ran_voids_it() {
-    let dir = common::scratch("land-lap-tree-dirtied");
-    common::init_repo(&dir);
-    std::fs::write(dir.join("tracked.txt"), "base\n").expect("write the tracked file");
-    common::git_in(&dir, &["add", "tracked.txt"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "base"]);
-    let head = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-
-    let command = vec![
-        String::from("sh"),
-        String::from("-c"),
-        format!("printf 'edited\\n' > {}", dir.join("tracked.txt").display()),
-    ];
-    let verified = land::verify(&dir, "work", &command, &[], &[], &land::Boundary::Group)
-        .expect("run the gate");
-
-    assert!(
-        matches!(
-            verified,
-            land::Verified::Refused {
-                cause: land::Refusal::Voided { dirty, .. },
-                ..
-            } if dirty == 1
-        ),
-        "a gate whose tree was edited under it is voided: {verified:?}"
-    );
-    assert_ne!(
-        land::last_verified(&dir, "work").as_deref(),
-        Some(head.as_str()),
-        "and HEAD is never recorded as verified on that run's word"
-    );
-}
-
 /// A bench registering ONLY `path write held`, from its committed bytes, so no
 /// other row's refusal can stand in for this one's.
 fn lap_tree_bench(name: &str) -> std::path::PathBuf {
@@ -1509,5 +1408,304 @@ fn an_unread_merge_state_runs_no_carried_step() {
     assert_eq!(
         land::carry_fate(&batten::fast_forward::Merged::Yes),
         land::CarryFate::Retire
+    );
+}
+
+// ---- CLOUD-2971: the lap runs in its own worktree at a frozen commit ----
+
+/// A checkout on `work` one commit past a base `origin/main` has moved on from,
+/// with an untracked file and an unstaged edit, so a replay that wrote the
+/// checkout would show in every field [`checkout_snapshot`] takes.
+fn lap_fixture(name: &str) -> (std::path::PathBuf, String) {
+    let _ = common::scratch_state_root();
+    let dir = common::scratch(name);
+    common::init_repo(&dir);
+    std::fs::write(dir.join("tracked.txt"), "base\n").expect("write the tracked file");
+    common::git_in(&dir, &["add", "tracked.txt"]);
+    common::git_in(&dir, &["commit", "-q", "-m", "base"]);
+    let base = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    std::fs::write(dir.join("trunk.txt"), "trunk\n").expect("write the trunk file");
+    common::git_in(&dir, &["add", "trunk.txt"]);
+    common::git_in(&dir, &["commit", "-q", "-m", "trunk"]);
+    let trunk = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", &trunk]);
+    common::git_in(&dir, &["checkout", "-q", "-B", "work", &base]);
+    std::fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
+    common::git_in(&dir, &["add", "work.txt"]);
+    common::git_in(&dir, &["commit", "-q", "-m", "work"]);
+    std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
+    std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
+    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    (dir, tip)
+}
+
+/// Every byte §2 compares: HEAD, the branch ref, the index, and each file.
+fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut taken = vec![
+        (
+            String::from("HEAD"),
+            common::git_in(dir, &["rev-parse", "HEAD"]).into_bytes(),
+        ),
+        (
+            String::from("refs/heads/work"),
+            common::git_in(dir, &["rev-parse", "refs/heads/work"]).into_bytes(),
+        ),
+        (
+            String::from(".git/index"),
+            std::fs::read(dir.join(".git/index")).expect("read the index"),
+        ),
+    ];
+    for file in ["tracked.txt", "work.txt", "untracked.txt", "trunk.txt"] {
+        taken.push((
+            file.to_owned(),
+            std::fs::read(dir.join(file)).unwrap_or_else(|_| b"<absent>".to_vec()),
+        ));
+    }
+    taken
+}
+
+/// Fails by: a replay or a gate that writes the checkout, or a red or killed
+/// lap whose worktree the checkout still sees (CLOUD-2971).
+#[test]
+fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
+    let (dir, tip) = lap_fixture("land-lap-tree-identical");
+    let before = checkout_snapshot(&dir);
+    // RED: the replay onto the moved trunk, then a refusing gate.
+    {
+        let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+        let abandon = batten::lap_tree::Abandon::new(tree);
+        let at = &abandon.tree().dir;
+        let replayed =
+            land::replay_onto(at, "refs/remotes/origin/main", "work", &[]).expect("replay");
+        assert!(
+            matches!(replayed, land::Replay::Replayed { .. }),
+            "{replayed:?}"
+        );
+        let red = vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from("exit 1"),
+        ];
+        let verified =
+            land::verify(at, "work", &red, &[], &[], &land::Boundary::Group).expect("gate");
+        assert!(
+            matches!(verified, land::Verified::Refused { .. }),
+            "{verified:?}"
+        );
+    }
+    assert_eq!(
+        checkout_snapshot(&dir),
+        before,
+        "a red lap left the checkout as it was"
+    );
+    // KILLED: the guard never runs.
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    land::replay_onto(&tree.dir, "refs/remotes/origin/main", "work", &[]).expect("replay");
+    std::mem::forget(batten::lap_tree::Abandon::new(tree));
+    assert_eq!(
+        checkout_snapshot(&dir),
+        before,
+        "a killed lap left the checkout as it was"
+    );
+}
+
+/// Fails by: the gate run from the checkout, at any commit but the frozen
+/// one, or building into the worktree a removal would delete (CLOUD-2971).
+#[test]
+fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
+    let (dir, tip) = lap_fixture("land-lap-tree-gate");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    land::replay_onto(&at, "refs/remotes/origin/main", "work", &[]).expect("replay");
+    let frozen = common::git_in(&at, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let out = dir.with_extension("gate-saw");
+    let gate = vec![
+        String::from("sh"),
+        String::from("-c"),
+        format!(
+            "{{ pwd -P; git rev-parse HEAD; echo \"$CARGO_TARGET_DIR\"; echo \"$BATTEN_LAP_BRANCH\"; }} > {}",
+            out.display()
+        ),
+    ];
+    let verified =
+        land::verify(&at, "work", &gate, &[], &[], &land::Boundary::Group).expect("gate");
+    assert!(matches!(verified, land::Verified::Clean(_)), "{verified:?}");
+    let saw = std::fs::read_to_string(&out).expect("the gate wrote what it saw");
+    let lines: Vec<&str> = saw.lines().collect();
+    assert_eq!(
+        std::path::Path::new(lines[0]),
+        at.canonicalize().expect("canonical").as_path()
+    );
+    assert_eq!(lines[1], frozen);
+    assert_ne!(
+        frozen, tip,
+        "the frozen commit is the replay onto the moved trunk"
+    );
+    let owner = dir.canonicalize().expect("canonical");
+    assert_eq!(
+        std::path::Path::new(lines[2]),
+        owner.join("target").join("lap")
+    );
+    assert_eq!(lines[3], "work");
+}
+
+/// Fails by: an edit or a commit in the checkout mid-lap reaching the frozen
+/// worktree (CLOUD-2971).
+#[test]
+fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
+    let (dir, tip) = lap_fixture("land-lap-tree-write");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    let gate = vec![
+        String::from("sh"),
+        String::from("-c"),
+        format!(
+            "echo moved > {checkout}/work.txt && git -C {checkout} -c core.hooksPath=/dev/null commit -qam moved && test \"$(cat work.txt)\" = work",
+            checkout = dir.display()
+        ),
+    ];
+    let verified =
+        land::verify(&at, "work", &gate, &[], &[], &land::Boundary::Group).expect("gate");
+    assert!(
+        matches!(verified, land::Verified::Clean(ref sha) if *sha == tip),
+        "{verified:?}"
+    );
+}
+
+/// Fails by: a dirty checkout refusing the lap's tree, or its edit reaching it.
+#[test]
+fn a_dirty_checkout_does_not_stop_a_lap() {
+    let (dir, tip) = lap_fixture("land-lap-tree-dirty");
+    assert!(
+        !common::git_in(&dir, &["status", "--porcelain"])
+            .trim()
+            .is_empty()
+    );
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("a dirty checkout provisions");
+    assert_eq!(
+        std::fs::read_to_string(tree.dir.join("tracked.txt")).expect("read"),
+        "base\n"
+    );
+    assert!(!tree.dir.join("untracked.txt").exists());
+}
+
+/// Fails by: the lap's record kept in the worktree, so the checkout's own read
+/// of the same commit misses it and a removal deletes it (CLOUD-2971).
+#[test]
+fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
+    let (dir, tip) = lap_fixture("land-lap-tree-receipt");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    let green = vec![String::from("true")];
+    land::verify(&at, "work", &green, &[], &[], &land::Boundary::Group).expect("gate");
+    assert_eq!(
+        batten::store_root::store_git_dir(&at).expect("resolve"),
+        batten::git::git_dir(&dir).expect("git dir")
+    );
+    drop(abandon);
+    assert_eq!(
+        land::last_verified(&dir, "work").as_deref(),
+        Some(tip.as_str())
+    );
+}
+
+/// Fails by: a killed lap's admin entry or directory left for the next lap to
+/// trip on, or the next lap linked at the killed lap's commit (CLOUD-2971).
+#[test]
+fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
+    let (dir, tip) = lap_fixture("land-lap-tree-killed");
+    let base = common::git_in(&dir, &["rev-parse", "HEAD~1"])
+        .trim()
+        .to_owned();
+    let (killed, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
+    // The kill: the directory is gone, the admin entry is not.
+    std::fs::remove_dir_all(&killed.dir).expect("the kill");
+    assert!(killed.admin().exists());
+    let (next, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
+    assert_eq!(
+        common::git_in(&next.dir, &["rev-parse", "HEAD"]).trim(),
+        tip
+    );
+    let marker = next.marker().expect("a marker");
+    assert_eq!(
+        (marker.state.as_str(), marker.commit.as_str()),
+        ("running", tip.as_str())
+    );
+}
+
+/// Fails by: a lap that did not retire leaving a reusable worktree, or a
+/// retired one not marked green (CLOUD-2971).
+#[test]
+fn the_marker_is_green_only_after_a_confirmed_retirement() {
+    let (dir, tip) = lap_fixture("land-lap-tree-green");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let kept = tree.clone();
+    drop(batten::lap_tree::Abandon::new(tree));
+    assert!(
+        !kept.dir.exists() && kept.marker().is_none(),
+        "an exit that is not a retirement abandons"
+    );
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let kept = tree.clone();
+    let retired = batten::lap_tree::Abandon::new(tree);
+    retired.green(&tip).expect("green");
+    drop(retired);
+    assert_eq!(kept.marker().expect("a marker").state, "green");
+    assert!(kept.dir.exists());
+}
+
+/// Fails by: a green lap's worktree relinked, rewriting files whose content
+/// did not change and so cargo's fingerprints (CLOUD-2971).
+#[test]
+fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
+    let (dir, tip) = lap_fixture("land-lap-tree-reuse");
+    let base = common::git_in(&dir, &["rev-parse", "HEAD~1"])
+        .trim()
+        .to_owned();
+    let (tree, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
+    let mtime = |tree: &batten::lap_tree::LapTree| {
+        std::fs::metadata(tree.dir.join("tracked.txt"))
+            .and_then(|meta| meta.modified())
+            .expect("mtime")
+    };
+    let before = mtime(&tree);
+    batten::lap_tree::Abandon::new(tree)
+        .green(&base)
+        .expect("green");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    assert_eq!(provisioned, batten::lap_tree::Provisioned::Reused);
+    assert_eq!(mtime(&tree), before);
+    assert!(tree.dir.join("work.txt").is_file());
+}
+
+/// Fails by: a green worktree with an edit in it reused, so the lap judges a
+/// tree no commit holds (CLOUD-2971).
+#[test]
+fn a_dirty_green_worktree_is_removed_and_relinked() {
+    let (dir, tip) = lap_fixture("land-lap-tree-dirty-green");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let at = tree.dir.clone();
+    batten::lap_tree::Abandon::new(tree)
+        .green(&tip)
+        .expect("green");
+    std::fs::write(at.join("tracked.txt"), "left behind\n").expect("dirty it");
+    let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
+    assert_eq!(
+        std::fs::read_to_string(tree.dir.join("tracked.txt")).expect("read"),
+        "base\n"
     );
 }
