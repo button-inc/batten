@@ -609,7 +609,8 @@ pub fn rebase_resolving(
     onto: &str,
     resolutions: &[String],
 ) -> Result<Rebase> {
-    replay_range(dir, branch, branch, onto, onto, resolutions, None, true).map(|(rebase, _)| rebase)
+    replay_range(dir, branch, branch, (onto, onto), resolutions, None, true)
+        .map(|(rebase, _)| rebase)
 }
 
 /// One conflicted path's candidate, if a shape covered every region of it
@@ -651,8 +652,7 @@ pub fn rebase_proposing(
         dir,
         branch,
         branch,
-        onto,
-        onto,
+        (onto, onto),
         resolutions,
         Some(into),
         true,
@@ -677,7 +677,7 @@ pub fn rebase_proposing(
 ///
 /// As [`rebase`].
 pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Result<Rebase> {
-    replay_range(dir, branch, branch, upstream, onto, &[], None, false).map(|(rebase, _)| rebase)
+    replay_range(dir, branch, branch, (upstream, onto), &[], None, false).map(|(rebase, _)| rebase)
 }
 
 /// Replay `upstream..tip` onto `onto` in the linked worktree `dir`, moving only
@@ -698,8 +698,7 @@ pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Res
         dir,
         tip,
         "HEAD",
-        upstream,
-        onto,
+        (upstream, onto),
         &[],
         None,
         upstream == onto,
@@ -711,14 +710,13 @@ pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Res
 ///
 /// `resolutions` is [`rebase_resolving`]'s and is empty for every other caller,
 /// which is what makes the added parameter behaviour-preserving rather than a
-/// second replay to keep in step.
-#[allow(clippy::too_many_arguments)]
+/// second replay to keep in step. `range` is `(upstream, onto)`: the bound the
+/// walk hides and the base the replay grafts onto.
 fn replay_range(
     dir: &Path,
     branch: &str,
     target: &str,
-    upstream: &str,
-    onto: &str,
+    (upstream, onto): (&str, &str),
     resolutions: &[String],
     propose_into: Option<&Path>,
     merge_ok: bool,
