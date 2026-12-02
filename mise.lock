@@ -816,7 +816,7 @@ version = "3.10.1"
 backend = "npm:prettier"
 
 [[tools."npm:renovate"]]
-version = "45.6.4"
+version = "45.9.0"
 backend = "npm:renovate"
 
 [tools."npm:renovate".options]
