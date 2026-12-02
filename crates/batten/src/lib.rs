@@ -16639,7 +16639,7 @@ fn run_land_verify_gate(
         lap_counts::clear(git_dir, pid);
         *counted = Some((git_dir.clone(), pid));
     }
-    let head = git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = anyhow::Context::context(git::head_commit(root), "land: read this clone's HEAD")?;
     let scenario = land::scenario_of(root, last, pulled, &head)?;
     let ceiling = lap_ceiling(root, scenario, git_dir.as_deref(), pid);
     let environment = verify_environment(root);
