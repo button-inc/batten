@@ -4226,7 +4226,8 @@ mod tests {
         let pkl = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hk.pkl"),
         )
-        .expect("hk.pkl reads");
+        .unwrap_or_default();
+        assert!(!pkl.is_empty(), "hk.pkl reads");
         let arms = commit_arms("batten", "x.toml");
         let mut seen = 0;
         for (id, argv) in &arms {
