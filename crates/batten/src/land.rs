@@ -2416,7 +2416,7 @@ pub fn verify(
     // A LAP WORKTREE'S STAGES BUILD INTO THE OWNER'S `target/lap` AND KNOW THEIR
     // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
     let mut published = published.to_vec();
-    published.extend(crate::lap_tree::stage_env(&started, branch));
+    published.extend(crate::lap_tree::stage_env(root, branch));
     let classified =
         crate::exec::classify_in_env(&started, command, environment, &VERIFY_SETTINGS, &published)
             .map(|(code, found, handles)| {

@@ -21,6 +21,9 @@ use anyhow::{Context, Result};
 use crate::gitwrite;
 use crate::store_root::{MARKER, Marker};
 
+/// The variable naming the lap worktree a stage runs in; `exec` makes it the
+/// stage's working directory.
+pub const TREE_VAR: &str = "BATTEN_LAP_TREE";
 /// A marker state: the lap is running, or ended red, lost a bet or was killed.
 pub const RUNNING: &str = "running";
 /// A marker state: the lap's landing retired the branch.
@@ -182,6 +185,7 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
                 .to_string(),
         ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
+        (String::from(TREE_VAR), root.display().to_string()),
     ]
 }
 

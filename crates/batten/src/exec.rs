@@ -3117,7 +3117,13 @@ fn run_one(
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
     let forwarding = Forwarding::arm(decision)?;
-    let lap_tree = crate::lap_tree::is_lap_tree(repo_root);
+    // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
+    // names in the environment it hands its stages; `repo_root` stays the owner
+    // checkout, which keys the capture store.
+    let lap_tree = published
+        .iter()
+        .find(|(name, _)| name == crate::lap_tree::TREE_VAR)
+        .map(|(_, dir)| std::path::PathBuf::from(dir));
     #[expect(
         clippy::disallowed_types,
         reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
@@ -3132,10 +3138,9 @@ fn run_one(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .envs(published.iter().map(|(name, value)| (name, value)));
-        // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), never in the
-        // checkout the landing process stands in; every other run inherits.
-        if lap_tree {
-            builder.current_dir(repo_root);
+        // Every other run inherits the caller's working directory.
+        if let Some(dir) = &lap_tree {
+            builder.current_dir(dir);
         }
         group_at_spawn(&mut builder, decision);
         builder.spawn()
