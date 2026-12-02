@@ -1063,3 +1063,39 @@ fn only_the_changed_binarys_cases_rerun() {
         "only the changed binary's case reruns\n{err}"
     );
 }
+
+/// **A LONG STEP PRINTS PROGRESS BEFORE IT ENDS** (CLOUD-2970 part 11).
+///
+/// 120 quick cases and one that waits: the `stage suite …` line must appear
+/// once the first 100 finish, which is before the slow case lets the run end.
+///
+/// Fails by: a journaled step silent until its one end line, or a line
+/// printed on a clock with nothing finished.
+#[test]
+fn a_long_step_prints_progress_before_it_ends() {
+    use std::fmt::Write as _;
+    let repo = journal_fixture("step-journal-progress");
+    let mut cases = String::from("#[cfg(test)]\nmod many {\n");
+    for n in 0..120 {
+        let _ = writeln!(cases, "    #[test]\n    fn quick_{n}() {{}}");
+    }
+    cases.push_str(
+        "    #[test]\n    fn slow() {\n        \
+         std::thread::sleep(std::time::Duration::from_secs(3));\n    }\n}\n",
+    );
+    common::write(&repo, "src/many.rs", &cases);
+    common::write(&repo, "src/lib.rs", &format!("mod many;\n{LIB}"));
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-qm", "many cases"]);
+    let log = common::scratch("step-journal-progress-log");
+    let (passed, err) = journal_step(&repo, &log, ("BATTEN_STEP_RECEIPT_BYPASS", "1"));
+    assert!(passed, "{err}");
+    let line = err
+        .lines()
+        .find(|line| line.starts_with("stage suite reused "))
+        .unwrap_or_else(|| panic!("no progress line\n{err}"));
+    assert!(
+        line.contains(", ran ") && line.contains(", remaining "),
+        "{line}"
+    );
+}
