@@ -365,16 +365,35 @@ fn material(
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
-    material_with(root, row, args, command, None)
+    material_on(root, row, args, command, HOST)
 }
 
-/// [`material`], with a line for each test binary in `artefacts`.
+/// [`material`], keyed as the host `triple` keys it.
+#[cfg(test)]
+fn material_on(
+    root: &Path,
+    row: &Step,
+    args: &[String],
+    command: Option<&[String]>,
+    triple: &str,
+) -> Option<String> {
+    material_with(root, row, args, command, None, triple)
+}
+
+/// The target triple this engine was built for (`build.rs` exports cargo's
+/// `TARGET`). THE HOST IS KEY MATERIAL (CLOUD-2973): two containers of one
+/// triple share keys; two triples never do.
+pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
+
+/// [`material`], with a line for each test binary in `artefacts`, keyed on
+/// the host `triple`.
 fn material_with(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
     artefacts: Option<&Artefacts>,
+    triple: &str,
 ) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
     let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
@@ -384,6 +403,7 @@ fn material_with(
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
     lines.push(row_line(row)?);
+    lines.push(format!("host {}", quoted(triple)));
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
         let var = |name: &str| std::env::var(name).ok();
@@ -1233,7 +1253,7 @@ fn check(
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let key = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts))
+        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST))
         .map(|material| key_of(&material));
     let Some(key) = key else {
         // Blank the pending slot so a later `record` has nothing to match.
@@ -1352,7 +1372,7 @@ fn record_as(
     let row = declared(step);
     let key = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts))
+        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST))
         .map(|material| key_of(&material));
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
@@ -4532,9 +4552,16 @@ mod tests {
                 .iter()
                 .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
                 .collect();
-            super::material_with(&root, &row, &[], Some(&command), Some(&artefacts))
-                .map(|material| super::key_of(&material))
-                .expect("the row keys")
+            super::material_with(
+                &root,
+                &row,
+                &[],
+                Some(&command),
+                Some(&artefacts),
+                super::HOST,
+            )
+            .map(|material| super::key_of(&material))
+            .expect("the row keys")
         };
         let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
         assert_eq!(
@@ -4957,7 +4984,8 @@ mod tests {
     // existed. A row whose `tools` carry no `batten step env` entry keys
     // exactly as it did, so no receipt is lost to the declaration's arrival.
     // The literal was captured on unix, where the index mode it hashes is
-    // `100644`; elsewhere the absence of env lines is the whole assertion.
+    // `100644`; elsewhere the absence of env lines is the whole assertion. It
+    // keys one fixed triple, since the host is key material (CLOUD-2973).
     #[test]
     fn a_row_without_env_keys_as_before() {
         let root = crate::scratch::scratch("step-env-pin");
@@ -4965,15 +4993,38 @@ mod tests {
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let row = env_row("cloud-2786-pin");
-        let material = material(&root, &row, &[], None).unwrap();
+        let material = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
         assert!(!material.contains("\nenv "), "{material}");
         if cfg!(unix) {
             assert_eq!(
                 key_of(&material),
-                "aedfe39d1eaff13ff2e4b62d52458580c648174bf67fc2b392c9d30f3901c162",
+                "b28421b6aded411792cff9f3a418afb974a8d820181ef7137495c581a884cc6e",
                 "{material}"
             );
         }
+    }
+
+    /// Fails by: a key that omits the host triple, so a receipt minted on one
+    /// host answers a step on another (CLOUD-2973 part E).
+    #[test]
+    fn two_host_triples_never_share_a_key() {
+        let root = crate::scratch::scratch("step-host-triple");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let row = env_row("cloud-2973-host");
+        let linux = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        let darwin = material_on(&root, &row, &[], None, "aarch64-apple-darwin").unwrap();
+        assert_ne!(key_of(&linux), key_of(&darwin));
+        assert!(
+            linux.contains("\nhost \"x86_64-unknown-linux-gnu\""),
+            "{linux}"
+        );
+        assert_eq!(
+            material(&root, &row, &[], None),
+            material_on(&root, &row, &[], None, HOST),
+            "the running engine keys its own triple"
+        );
     }
 
     /// Fails by: a declared variable's value, a newly set declared variable,
