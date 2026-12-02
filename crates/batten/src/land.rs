@@ -6541,7 +6541,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &crate::exec::Boundary::Group,
+            &Boundary::Group,
             None,
         ) else {
             panic!("an empty command must refuse rather than run something");

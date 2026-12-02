@@ -1573,7 +1573,10 @@ fn checkout_between(
         }
     }
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .map_err(|err| anyhow::anyhow!("gitwrite: the index will not write: {err}"))?;
 
     // Writing ADDS and OVERWRITES; nothing above removes. So a path the new tree
@@ -2150,7 +2153,10 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
     .map_err(|err| anyhow::anyhow!("gitwrite: could not commit {}: {err}", dir.display()))?;
     repo.index_from_tree(&tree)
         .map_err(|err| anyhow::anyhow!("gitwrite: no index for {}: {err}", dir.display()))?
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .map_err(|err| anyhow::anyhow!("gitwrite: the index will not write: {err}"))?;
     Ok(())
 }
@@ -2239,7 +2245,10 @@ pub fn borrow_repository(source: &Path, dest: &Path) -> Result<()> {
         .detach();
     repo.index_from_tree(&tree)
         .map_err(|err| anyhow::anyhow!("gitwrite: no index for {}: {err}", dest.display()))?
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .map_err(|err| anyhow::anyhow!("gitwrite: the index will not write: {err}"))?;
     Ok(())
 }
@@ -2297,7 +2306,10 @@ pub fn stage_paths(dir: &Path, paths: &[String]) -> Result<()> {
         entry.stat = gix::index::entry::Stat::from_fs(&landed).unwrap_or_default();
     }
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .map_err(|err| anyhow::anyhow!("gitwrite: the index will not write: {err}"))
 }
 

@@ -972,7 +972,10 @@ fn a_directory_the_base_deleted_leaves_the_worktree() {
         .index_from_tree(&repo.find_commit(tip).expect("tip").tree_id().expect("tree"))
         .expect("index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .expect("write index");
 
     let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
@@ -1023,7 +1026,10 @@ fn an_untracked_file_keeps_its_deleted_directory() {
         .index_from_tree(&repo.find_commit(tip).expect("tip").tree_id().expect("tree"))
         .expect("index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .expect("write index");
 
     let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");

@@ -28,6 +28,7 @@ flate2.workspace = true
 getrandom.workspace = true
 gix.workspace = true
 gix-diff.workspace = true
+gix-fs.workspace = true
 gix-packetline.workspace = true
 globset.workspace = true
 ignore.workspace = true
