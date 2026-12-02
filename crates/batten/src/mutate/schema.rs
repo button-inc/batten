@@ -14107,8 +14107,13 @@ fn build_flags_in(
         .filter(|(key, _)| {
             matches!(
                 key.as_str(),
-                "RUSTC" | "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS"
+                "RUSTC"
+                    | "RUSTFLAGS"
+                    | "CARGO_ENCODED_RUSTFLAGS"
+                    | "RUSTC_WRAPPER"
+                    | "RUSTC_WORKSPACE_WRAPPER"
             ) || key.starts_with("CARGO_PROFILE_")
+                || key.starts_with("CARGO_BUILD_")
         })
         .collect()
 }
@@ -28525,6 +28530,31 @@ pub fn repo() -> u8 {{ scratch() }}
         .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)));
         let kept: Vec<String> = build_flags_in(vars.into_iter()).into_keys().collect();
         assert_eq!(kept, ["CARGO_PROFILE_TEST_OPT_LEVEL", "RUSTFLAGS"]);
+    }
+
+    /// Fails by: a compiler wrapper or a `CARGO_BUILD_*` override (target,
+    /// rustflags, rustc) changing what the sweep builds with the build key
+    /// unmoved, so a sweep carries verdicts from another build (CLOUD-2959).
+    #[test]
+    fn a_changed_rustc_wrapper_or_cargo_build_variable_moves_the_build_key() {
+        let vars = [
+            ("RUSTC_WRAPPER", "sccache"),
+            ("RUSTC_WORKSPACE_WRAPPER", "w"),
+            ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-musl"),
+            ("CARGO_BUILD_RUSTFLAGS", "-Cy"),
+            ("CARGO_TARGET_DIR", "/t"),
+        ]
+        .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)));
+        let kept: Vec<String> = build_flags_in(vars.into_iter()).into_keys().collect();
+        assert_eq!(
+            kept,
+            [
+                "CARGO_BUILD_RUSTFLAGS",
+                "CARGO_BUILD_TARGET",
+                "RUSTC_WORKSPACE_WRAPPER",
+                "RUSTC_WRAPPER"
+            ]
+        );
     }
 
     /// A leftover is sealed only over the snapshot its context was written
