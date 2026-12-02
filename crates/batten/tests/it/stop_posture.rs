@@ -1821,92 +1821,15 @@ fn a_filed_row_naming_the_diff_is_pointed_at_under_its_real_row_id() {
     );
 }
 
-/// A row this branch's own commits close is answered: the merge lands it, so
-/// asking for it on every Stop asks a question the branch already settled.
+/// The filed-rows checklist is off (CLOUD-3002): it asked the agent to vouch,
+/// by number, for every row the branch filed, a question no gate decides. An
+/// open filed row naming no file in the diff draws no line at all.
 ///
-/// Fails by: a row named in closing form still listed, or a row merely
-/// mentioned (not closed) dropped from the checklist.
+/// Fails by: the Stop ladder printing `CLOUD-7 filed` or `issue list unclear`,
+/// which the rung did before it was switched off.
 #[test]
-fn a_row_the_branch_closes_leaves_the_filed_checklist() {
-    let dir = scratch("filed-row-closed-here");
-    common::init_repo(&dir);
-    // THE CLOSING GRAMMAR AND THE TRUNK, from the committed authority: the
-    // closing read needs both, and the fixture carries neither.
-    let base = format!("{CONFIG}{FILED_ROWS}");
-    let committed: toml::Table = fs::read_to_string(common::committed_config_file("stop_posture"))
-        .expect("read the committed authority")
-        .parse()
-        .expect("the committed authority parses");
-    let grammar: Vec<toml::Value> = committed["pattern"]
-        .as_array()
-        .expect("the authority declares patterns")
-        .iter()
-        .filter(|row| {
-            row["id"].as_str().is_some_and(|id| {
-                (id.starts_with("ready-") || id == "clause-label")
-                    && !base.contains(&format!("\"{id}\""))
-            })
-        })
-        .cloned()
-        .collect();
-    let mut patterns = toml::Table::new();
-    patterns.insert("pattern".to_owned(), toml::Value::Array(grammar));
-    fs::write(
-        dir.join("batten.toml"),
-        format!(
-            "must_land_on = \"origin/main\"\n{base}\n{}",
-            toml::to_string(&patterns).expect("the patterns serialize")
-        ),
-    )
-    .expect("write config");
-    fs::create_dir_all(dir.join("policy")).expect("policy dir");
-    install_modules(&dir);
-    fs::copy(
-        common::at_root("policy/filed-here.rego"),
-        dir.join("policy/filed-here.rego"),
-    )
-    .expect("install the filed-here module");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
-    common::pin_origin_main(&dir);
-    common::write(&dir, "src/b.rs", "fn main() {}\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(
-        &dir,
-        &[
-            "commit",
-            "--quiet",
-            "-m",
-            "fix: the thing\n\nCloses CLOUD-9\nSee CLOUD-7",
-        ],
-    );
-    let receipts = dir.join(".git/batten-receipts");
-    fs::create_dir_all(&receipts).expect("receipts dir");
-    fs::write(
-        receipts.join("board-writes.main"),
-        "issue CLOUD-7 2099-01-01T00:00:00Z ready 0 - 0\n\
-         issue CLOUD-9 2099-01-01T00:00:00Z ready 0 - 0\n",
-    )
-    .expect("write the board record");
-    let stdout = stdout_of(&hook(&dir, &stop_payload("Done.", false)));
-    assert!(
-        stdout.contains("CLOUD-7 filed"),
-        "a row only mentioned stays listed: {stdout}"
-    );
-    assert!(
-        !stdout.contains("CLOUD-9 filed"),
-        "the row the branch closes is off the checklist: {stdout}"
-    );
-}
-
-/// The checklist re-evaluates OPEN rows: one the tracker last said was a
-/// duplicate is closed, and listing it asks for a groom it does not need.
-#[test]
-fn a_closed_row_leaves_the_filed_checklist() {
-    use std::io::Write as _;
-    let dir = scratch("filed-row-closed");
-    let home = dir.join(".home");
-    fs::create_dir_all(&home).expect("a state home");
+fn a_stop_lists_no_filed_rows_for_a_by_number_answer() {
+    let dir = scratch("filed-row-no-checklist");
     common::init_repo(&dir);
     fs::write(dir.join("batten.toml"), format!("{CONFIG}{FILED_ROWS}")).expect("write config");
     fs::create_dir_all(dir.join("policy")).expect("policy dir");
@@ -1919,49 +1842,21 @@ fn a_closed_row_leaves_the_filed_checklist() {
     common::git_in(&dir, &["add", "-A"]);
     common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
     common::pin_origin_main(&dir);
+    common::write(&dir, "src/b.rs", "fn main() {}\n");
     let receipts = dir.join(".git/batten-receipts");
     fs::create_dir_all(&receipts).expect("receipts dir");
     fs::write(
         receipts.join("board-writes.main"),
-        "issue CLOUD-7 2099-01-01T00:00:00Z ready 0 - 0\n\
-         issue CLOUD-8 2099-01-01T00:00:00Z ready 0 - 0\n",
+        "issue CLOUD-7 2099-01-01T00:00:00Z ready 0 - 0\n",
     )
     .expect("write the board record");
-    // The tracker's answer for CLOUD-8, stored by the engine's own post-tool hook.
-    let read = serde_json::json!({
-        "hook_event_name": "PostToolUse",
-        "session_id": common::session_id("filed-closed"),
-        "tool_name": "mcp__tracker__get_issue",
-        "tool_input": {},
-        "tool_response": [{ "type": "text", "text": serde_json::json!({
-            "id": "CLOUD-8", "status": "Duplicate", "statusType": "duplicate",
-        }).to_string() }],
-    })
-    .to_string();
-    let mut command = common::batten();
-    command
-        .args(["adjudicate", "--harness", "claude-code"])
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    common::state_home(&mut command, &home);
-    let mut child = command.spawn().expect("spawn the post-tool hook");
-    let _ = child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(read.as_bytes());
-    let seeded = child.streamed_wait().expect("store the read");
-    assert_eq!(seeded.status.code(), Some(0), "{}", common::stderr(&seeded));
-
-    let stdout = stdout_of(&hook_in(&dir, &home, &stop_payload("Done.", false)));
+    let stdout = stdout_of(&hook(&dir, &stop_payload("Done.", false)));
     assert!(
-        stdout.contains("CLOUD-7 filed"),
-        "the open row stays listed: {stdout}"
+        !stdout.contains("CLOUD-7 filed"),
+        "the open filed row is not listed: {stdout}"
     );
     assert!(
-        !stdout.contains("CLOUD-8 filed"),
-        "the duplicate is off the checklist: {stdout}"
+        !stdout.contains("issue list unclear"),
+        "the checklist finding is not emitted: {stdout}"
     );
 }
