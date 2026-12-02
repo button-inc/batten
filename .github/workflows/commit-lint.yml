@@ -182,7 +182,7 @@ jobs:
         with:
           shared-key: ci-
           save-if: false
-      - run: mise run commit-lint
+      - run: mise run batten -- step graph run commit-lint
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
