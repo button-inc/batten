@@ -7579,7 +7579,8 @@ pub(crate) fn suite_input_of(
 }
 
 /// Whether one policy module's own `test_<case>` rule passes under `root`'s
-/// committed config: `Some(true)` passed, `Some(false)` failed, `None` when no
+/// committed config, read from `config_root` when it holds a `batten.toml`:
+/// `Some(true)` passed, `Some(false)` failed, `None` when no
 /// registered rule's module is `module` or the module declares no such test
 /// (CLOUD-2255).
 ///
@@ -7594,8 +7595,23 @@ pub(crate) fn suite_input_of(
 ///
 /// When the config under `root` does not resolve or a bundle does not load:
 /// could-not-look, never a pass.
-pub fn case(root: &Path, module: &str, case: &str) -> Result<Option<bool>> {
-    let config = crate::resolve::resolve(root, &crate::resolve::Overrides::default())?;
+pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result<Option<bool>> {
+    // THE AUTHORITY IS THE CHECKOUT'S, THE MODULES THE STAGED TREE'S (CLOUD-2986).
+    // The engine pin admits a tree's own build only when the running binary lives
+    // inside the tree holding the `batten.toml`; a sweep's staged copy holds none,
+    // so resolving there refused every own-case row before it was judged.
+    let overrides = if config_root.join("batten.toml").is_file() {
+        let Some(dir) = config_root.to_str() else {
+            anyhow::bail!("{}: the config root is not UTF-8", config_root.display());
+        };
+        crate::resolve::Overrides {
+            config_in: Some(dir.to_owned()),
+            ..crate::resolve::Overrides::default()
+        }
+    } else {
+        crate::resolve::Overrides::default()
+    };
+    let config = crate::resolve::resolve(root, &overrides)?;
     let Some(rule) = config.rules.iter().find(|rule| {
         rule.kind == crate::config_model::RuleKind::Policy && rule.module.as_deref() == Some(module)
     }) else {
