@@ -352,50 +352,29 @@ backend = "aqua:ossf/scorecard"
 checksum = "sha256:4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_arm64.tar.gz"
 
-[tools."aqua:ossf/scorecard"."platforms.linux-arm64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
-
 [tools."aqua:ossf/scorecard"."platforms.linux-arm64-musl"]
 checksum = "sha256:4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_arm64.tar.gz"
-
-[tools."aqua:ossf/scorecard"."platforms.linux-arm64-musl".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-x64"]
 checksum = "sha256:3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_amd64.tar.gz"
 
-[tools."aqua:ossf/scorecard"."platforms.linux-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
-
 [tools."aqua:ossf/scorecard"."platforms.linux-x64-musl"]
 checksum = "sha256:3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_amd64.tar.gz"
-
-[tools."aqua:ossf/scorecard"."platforms.linux-x64-musl".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.macos-arm64"]
 checksum = "sha256:5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_darwin_arm64.tar.gz"
 
-[tools."aqua:ossf/scorecard"."platforms.macos-arm64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
-
 [tools."aqua:ossf/scorecard"."platforms.macos-x64"]
 checksum = "sha256:d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_darwin_amd64.tar.gz"
 
-[tools."aqua:ossf/scorecard"."platforms.macos-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
-
 [tools."aqua:ossf/scorecard"."platforms.windows-x64"]
 checksum = "sha256:f050ec52248c434764e4f2228cba150151568b8bcc1c2b095d027afe0c32bea2"
 url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_windows_amd64.tar.gz"
-
-[tools."aqua:ossf/scorecard"."platforms.windows-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [[tools."aqua:release-plz/release-plz"]]
 version = "0.4.3"
