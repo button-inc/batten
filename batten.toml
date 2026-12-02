@@ -19667,6 +19667,7 @@ run = [
   "step_graph::",
   "step_journal::",
   "step_receipt::",
+  "unit_store::",
 ]
 # KEEPS `.` (CLOUD-2784): its traced run is red here (3 of 375 cases), so the
 # lint cannot judge a narrower set, and `this_repositorys_own_census_is_closed`
