@@ -34,9 +34,6 @@
 #MUTANT dependabot-may-return|s@not dependabot_absent@false@|a_returned_dependabot_config_is_refused
 #MUTANT cache-path-may-carry-the-base|s@^\tpath_varies_between_runs(step)$@\tfalse@|a_cached_path_carrying_an_expression_is_refused
 #MUTANT lander-may-not-abandon|s@not lander_calls_abandon@false@|a_lander_that_never_abandons_is_refused
-#MUTANT cover-may-be-asserted-unchecked|s@\tnot covering_holds(task, covering)@\tfalse@|a_declared_cover_whose_bodies_no_longer_hold_is_refused
-#MUTANT cover-may-skip-the-reach|s@\tlane_reaches(covering)@\ttrue@|a_covered_lane_verify_never_reaches_is_still_refused
-#MUTANT both-lanes-may-be-named|s@\tnames_the_covering_lane(list, covering)@\tfalse@|a_depends_list_naming_a_lane_and_its_cover_is_refused
 #MUTANT leg-may-go-unseen|s@^\tnot leg_reached(task, leg)$@\tfalse@|a_ci_leg_verify_never_runs_is_refused
 #MUTANT called-workflow-may-go-unseen|s@^\tcalls(caller, name) == path$@\tfalse@|a_task_a_called_workflow_runs_verify_does_not_is_refused
 #MUTANT include-legs-may-go-unseen|s@^\tsome entry in object.get(job, \["strategy", "matrix", "include"\], \[\])$@\tsome entry in []@|an_include_shaped_leg_verify_never_runs_is_refused
@@ -314,7 +311,6 @@ violation contains {
 	governed
 	some [path, task] in ci_task_used
 	not contains(verify_text, task)
-	not covered_by_a_lane_verify_runs(task)
 	not approximated_by_a_lane_verify_runs(task)
 	not run_by_a_hook_step_verify_runs(task)
 }
@@ -347,11 +343,22 @@ exempt_job(name) if {
 
 job_name(path, key) := object.get(workflow[path].jobs[key], "name", key)
 
+# A JOB OF A CALLED WORKFLOW IS NAMED `<caller job> / <job>` on the forge, which
+# is the name `CI_EXEMPT_CHECKS` lists (`dist / dist (*`).
+exempt_job_at(path, key) if exempt_job(job_name(path, key))
+
+exempt_job_at(path, key) if {
+	some caller, _ in workflow
+	some caller_key, _ in workflow[caller].jobs
+	calls(caller, caller_key) == path
+	exempt_job(concat(" / ", [job_name(caller, caller_key), job_name(path, key)]))
+}
+
 judged_run contains [path, key, step.run] if {
 	some path, _ in workflow
 	some key, _ in workflow[path].jobs
 	judged_job(path, key)
-	not exempt_job(job_name(path, key))
+	not exempt_job_at(path, key)
 	some step in workflow[path].jobs[key].steps
 	is_string(step.run)
 }
@@ -509,35 +516,10 @@ run_by_a_hook_step_verify_runs(task) if {
 	split(fragment, " ")[2] == task
 }
 
-# --- a task verify does not NAME may still be one verify RUNS -----------------
+# --- the task bodies and the lanes verify reaches ------------------------------
 #
-# THE PROPERTY IS "CI DISCOVERS NOTHING A FREE LOCAL RUN WOULD HAVE CAUGHT", and
-# the name search above is a PROXY for it. The proxy is wrong in one direction
-# that costs real time: two lanes where one is the other with a filter applied.
-# CI selects between them (`ci.yml`, on `steps.slow.outputs.needed`); a local
-# `verify` that named both would run every step of the narrow lane twice, once on
-# its own and once inside the wide one, and the wide lane is this repository's
-# single most expensive gate. So the manifest is asked the question the proxy was
-# standing in for: is there a lane verify runs of which this one is a subset.
-#
-# THE RELATION IS OVER TWO DECLARED BODIES, NEVER A WALK OF THE GRAPH. The header
-# refuses a reader that follows `mise run` transitively — "a second authority on
-# the task graph mise owns" — and that refusal stands here. Nothing below resolves
-# a task or expands a dependency chain: it reads two `run` strings that mise has
-# already written down and compares them. A shape this cannot see leaves the
-# relation FALSE and the original clause fires, which is the direction a miss must
-# fail in.
-#
-# THE PAIRS ARE DATA AND SMALL ON PURPOSE, like `maintained_ecosystems` above and
-# for the same reason: a claim of coverage cannot be detected as absent against an
-# open world, so the claim is stated and then CHECKED. The pair is not the gate —
-# it says which coverage this repository asserts, and `covering_holds` is what
-# makes the assertion earn itself against the bodies as they are today.
-#
-# `ci:quick` is `hk check --all --profile '!slow'`; `hooks`, which `ci` depends on
-# and `verify:gated` names, is `hk check --all`. Every step the profile selects,
-# the unfiltered run selects too.
-covering_lane := {"ci:quick": "hooks"}
+# THE `ci:quick` COVER IS RETIRED (CLOUD-2974): the lane is gone, and each CI job
+# runs its group whole, so no lane is a filtered copy of another.
 
 task_run(name) := body_text(object.get(input.tree.documents["mise.toml"].tasks, [name, "run"], ""))
 
@@ -553,34 +535,9 @@ body_text(run) := text if {
 	text := concat("\n", [entry | some entry in run; is_string(entry)])
 }
 
-# NARROWING IS A PREFIX, AND THE DIRECTION IS THE WHOLE SOUNDNESS OF IT. `covered`
-# holds when the COVERING body is a prefix of the covered one — the covered lane
-# invokes the same program, in the same words, and then adds arguments. The
-# reverse reading would admit a body that merely starts the same way and then
-# does something else entirely.
-#
-# PREFIX IS NECESSARY AND NOT SUFFICIENT, and this comment is where that is
-# admitted rather than glossed. An appended argument usually narrows and sometimes
-# WIDENS — `--all-features` is the standing counter-example — so the prefix alone
-# does not prove containment for an arbitrary pair. What makes it decisive HERE is
-# that the pair is declared: a human states the two lanes stand in this relation
-# and gives the reason, and this predicate is the sensor that the bodies still
-# bear it out. Adding a pair is a judgement; keeping one is mechanised. Do not
-# generalise this into an undeclared prefix rule over every task — that would
-# silently admit the widening case.
-covering_holds(task, covering) if {
-	narrowed = task_run(task)
-	full = task_run(covering)
-	narrowed != ""
-	full != ""
-	startswith(narrowed, full)
-	narrowed != full
-}
-
 # `verify` reaches a lane it NAMES, or one named in the `depends` of a task it
-# names. Exactly one level, which is the depth this tree has
-# (`verify:gated` -> `ci` -> `hooks`); a third link leaves this undefined and the
-# parity clause fires, rather than this quietly following the graph.
+# names. Exactly one level; a third link leaves this undefined and the parity
+# clause fires, rather than this quietly following the graph.
 lane_reaches(lane) if contains(verify_text, lane)
 
 lane_reaches(lane) if {
@@ -589,68 +546,28 @@ lane_reaches(lane) if {
 	lane in object.get(task, "depends", [])
 }
 
-covered_by_a_lane_verify_runs(task) if {
-	covering = covering_lane[task]
-	covering_holds(task, covering)
-	lane_reaches(covering)
+# AND A STEP ROW OF A GROUP THE LAP RUNS (CLOUD-2974): a lane that was a task is
+# a row now, and the lap reaches it through `step graph run`.
+lane_reaches(lane) if {
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.id == lane
+	row.group in graph_groups
 }
 
-# AND THE DUPLICATION ITSELF, which is the mechanism this relation SHIPS WITH
-# rather than the judgement it replaces. Permitting a narrowed lane to go unnamed
-# is only half the change; the other half is that naming BOTH is now a defect, and
-# nothing above notices it. A `depends` list carrying a lane and the lane that
-# covers it runs every step of the narrow one twice per lap — which is the cost
-# the relation exists to let this repository stop paying, and it would come
-# straight back the next time someone adds `ci:quick` to the list "to be sure".
-#
-# THE SUBJECT IS THE DEPENDS LIST, NOT THE PAIR. The pair is sound in both these
-# trees; what is wrong is a caller electing to run both members of it. So this
-# reads the one place that election is made.
-depends_of(name) := object.get(input.tree.documents["mise.toml"].tasks, [name, "depends"], [])
+# A lane's body: its task's, or its step row's `run` (CLOUD-2974).
+lane_body(name) := task_run(name) if task_run(name) != ""
 
-# The covering lane may be named DIRECTLY in the list, or reached through one it
-# names — `ci:quick` beside `ci` is the shape this repository actually had, and a
-# rule that only caught `ci:quick` beside `hooks` would have missed it entirely.
-names_the_covering_lane(list, covering) if covering in list
-
-names_the_covering_lane(list, covering) if {
-	some named in list
-	covering in depends_of(named)
-}
-
-violation contains {
-	"rule": "job run other",
-	"verdict": "task run duplicate",
-	"subjects": [{"path": "mise.toml"}, {"artifact": task}],
-} if {
-	governed
-	some task, covering in covering_lane
-	some caller in ["verify", "verify:gated"]
-	list = depends_of(caller)
-	task in list
-	names_the_covering_lane(list, covering)
-}
-
-# ANTI-VACUITY, and it is the half that keeps the data above from becoming a
-# permanent exemption. A declared pair whose bodies no longer stand in the
-# relation is a task exempted from parity for a reason that has stopped being
-# true — which is exactly the silent hole the pair was allowed in order to avoid.
-# It fires on a retired task, a renamed one, and a `ci:quick` respelled to
-# something `hooks` does not subsume.
-violation contains {
-	"rule": "job run other",
-	"verdict": "task cover stale",
-	"subjects": [{"path": "mise.toml"}, {"artifact": task}],
-} if {
-	governed
-	some task, covering in covering_lane
-	not covering_holds(task, covering)
+lane_body(name) := concat(" ", row.run) if {
+	task_run(name) == ""
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.id == name
+	is_array(row.run)
 }
 
 # --- a lane verify CANNOT run locally, approximated by one it can (CLOUD-1840) --
 #
 # A SECOND RELATION RATHER THAN A WIDENING OF THE FIRST, because it answers a
-# different question about the same premise. `covering_lane` above is about
+# different question about the same premise. the retired `ci:quick` cover was about
 # CONTAINMENT: one body is the other with a filter applied, so running the wide
 # one runs every step of the narrow one and naming both is waste. Nothing about
 # that shape fits here, which is why reusing it was tried and refused — see the
@@ -674,7 +591,7 @@ violation contains {
 # runnable by name. The same reasoning is why `windows` and `macos` keep their
 # jobs while taking the runner exemption.
 #
-# THE CLAIM IS STATED AND THEN CHECKED, exactly as `covering_lane` is and for the
+# THE CLAIM IS STATED AND THEN CHECKED, exactly as the retired `ci:quick` cover was, for the
 # same reason (see its own paragraph): a claim of coverage cannot be detected as
 # absent against an open world. Here the claim is that `cross-check` approximates
 # `test:musl`, and `over` names WHAT makes the approximation true — the triple
@@ -691,7 +608,7 @@ approximated_lane := {"test:musl": {"by": "cross-check", "over": "x86_64-unknown
 # only the exempted task would let `cross-check` drop the triple silently.
 approximation_holds(task, entry) if {
 	contains(task_run(task), entry.over)
-	contains(task_run(entry.by), entry.over)
+	contains(lane_body(entry.by), entry.over)
 }
 
 approximated_task_runs_in_ci(task) if {
@@ -712,7 +629,7 @@ approximated_by_a_lane_verify_runs(task) if {
 }
 
 # ANTI-VACUITY, three ways a declared approximation stops being true. Same role as
-# `task cover stale` one clause up: the data above is allowed to exempt a lane
+# the retired `task cover stale`: the data above is allowed to exempt a lane
 # only for as long as the reason it was allowed still holds.
 violation contains {
 	"rule": "job run other",
@@ -2505,149 +2422,6 @@ test_a_ci_task_in_a_group_nothing_runs_is_refused if {
 	f.verdict == "task run missing"
 	some s in f.subjects
 	s.artifact == "smoke"
-}
-
-# --- a lane verify runs by containment rather than by name --------------------
-
-# THE SUBTRACTION THIS RELATION EXISTS FOR. `ci:quick` is `hooks` with a profile
-# filter, so a `verify` that names both runs every non-slow step twice. Naming
-# only the wide lane has to stay parity-clean, or the duplication is load-bearing.
-test_a_ci_job_running_the_narrowed_lane_is_covered if {
-	wf := {
-		"on": {"pull_request": {"types": ["opened"]}},
-		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run ci:quick"}]}},
-	}
-	found := violation with input as swap(".github/workflows/ci.yml", wf)
-	every f in found {
-		f.verdict != "task run missing"
-	}
-}
-
-# THE REGRESSION THIS PR'S SUBTRACTION OWES A MECHANISM. Permitting the narrowed
-# lane to go unnamed is only half the change: naming BOTH is now the defect, and
-# nothing else in this module notices it. This is the shape `verify:gated` carried
-# — `ci` and `ci:quick` side by side, so every non-slow hk step ran twice a lap.
-test_a_depends_list_naming_a_lane_and_its_cover_is_refused if {
-	both := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint", "depends": ["ci", "ci:quick"]}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": both})
-	found := violation with input as swap("mise.toml", m)
-	some f in found
-	f.verdict == "task run duplicate"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
-}
-
-# REACHED THROUGH A NAMED TASK, NOT ONLY NAMED DIRECTLY. `ci:quick` sat beside
-# `ci`, and `ci` is what depends on `hooks` — a rule that only caught the pair
-# spelled `ci:quick` beside `hooks` would have missed the tree it was written for.
-# This is the case that pins the indirect arm.
-test_a_cover_reached_through_a_named_task_is_still_a_duplicate if {
-	found := violation with input as sound_input
-	every f in found {
-		f.verdict != "task run duplicate"
-	}
-
-	both := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint", "depends": ["ci", "ci:quick"]}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": both})
-	dup := violation with input as swap("mise.toml", m)
-	some f in dup
-	f.verdict == "task run duplicate"
-}
-
-# THE MIRROR: naming ONLY the wide lane is the shape this change moves the tree
-# to, and it must be silent. Without this the rule above could be one that fires
-# on every `depends` list carrying `ci`, which would refuse the fix along with the
-# defect.
-test_naming_only_the_covering_lane_is_clean if {
-	found := violation with input as sound_input
-	every f in found {
-		f.verdict != "task run duplicate"
-	}
-}
-
-# THE ANTI-VACUITY TERM FOR THE DATA. A declared pair is an exemption from
-# parity, and an exemption whose reason has stopped being true is the silent hole
-# the pair was permitted in order to avoid. Here `ci:quick` is respelled to a body
-# `hooks` does not subsume — the shape a lane gains when someone changes what it
-# runs and forgets it was claimed as covered.
-test_a_declared_cover_whose_bodies_no_longer_hold_is_refused if {
-	# NOT MERELY A DIFFERENT PROFILE: `hk check --all --profile slow` is still
-	# `hooks`' body with words appended, so it would satisfy the relation and this
-	# case would pass over a predicate that never fired. The drift that matters is
-	# a lane that stops being the same invocation at all.
-	drifted := object.union(sound_manifest.tasks, {"ci:quick": {"run": "cargo nextest run --workspace"}})
-	found := violation with input as swap("mise.toml", object.union(sound_manifest, {"tasks": drifted}))
-	some f in found
-	f.verdict == "task cover stale"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
-}
-
-# THE PREFIX HAS A DIRECTION. `hooks` must be a prefix of `ci:quick`, never the
-# other way about: a covering body that merely STARTS like the covered one proves
-# nothing about what the rest of it does. With the bodies swapped the assertion is
-# false and must be refused rather than read as coverage in either direction.
-test_the_covering_body_must_be_the_prefix_not_the_suffix if {
-	swapped := object.union(sound_manifest.tasks, {
-		"hooks": {"run": "hk check --all --profile '!slow'"},
-		"ci:quick": {"run": "hk check --all"},
-	})
-	found := violation with input as swap("mise.toml", object.union(sound_manifest, {"tasks": swapped}))
-	some f in found
-	f.verdict == "task cover stale"
-}
-
-# A RETIRED LANE IS A STALE COVER, not a vacuous pass. The pair names two tasks; a
-# manifest that no longer declares one of them cannot bear the relation out, and
-# reading an absent body as satisfied is how the exemption would outlive its
-# subject.
-test_a_cover_naming_a_task_the_manifest_dropped_is_refused if {
-	gone := object.remove(sound_manifest.tasks, ["ci:quick"])
-	found := violation with input as swap("mise.toml", object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": gone}))
-	some f in found
-	f.verdict == "task cover stale"
-}
-
-# CONTAINMENT IS NOT ENOUGH ON ITS OWN: the covering lane has to be one `verify`
-# ACTUALLY REACHES. `ci:quick` is still a subset of `hooks` here, but nothing
-# verify runs reaches `hooks` at all, so CI would be discovering a failure no local
-# run could have caught — which is the property, and it must still fire.
-test_a_covered_lane_verify_never_reaches_is_still_refused if {
-	# `object.union` is a DEEP merge, so unioning `{"run": ...}` over `verify:gated`
-	# would KEEP the `depends` that reaches `ci` and this case would be the sound
-	# tree wearing a different hat. The key has to be removed outright.
-	detached := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint"}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": detached})
-
-	# AND THE SAME DEEP MERGE ONE LEVEL UP: unioning a replacement `mise.toml` over
-	# `documents` merges it INTO the original, so `verify:gated` would get its
-	# `depends` back and this case would test the sound tree again. Both documents
-	# are removed before being put back.
-	docs := object.union(
-		object.remove(sound_input.tree.documents, ["mise.toml", ".github/workflows/ci.yml"]),
-		{
-			"mise.toml": m,
-			".github/workflows/ci.yml": {
-				"on": {"pull_request": {"types": ["opened"]}},
-				"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run ci:quick"}]}},
-			},
-		},
-	)
-	tree := object.union(object.remove(sound_input.tree, ["documents"]), {"documents": docs})
-	found := violation with input as {"tree": tree}
-	some f in found
-	f.verdict == "task run missing"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
 }
 
 # THE FOREIGN-RUNNER EXEMPTION, and it is an allowlist of foreign labels rather

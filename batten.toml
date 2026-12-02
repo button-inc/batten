@@ -320,6 +320,12 @@ path = ".claude/.transcript.jsonl"
 harness = "claude-code"
 tasks = "~/.claude/tasks/{session}"
 
+# CLOUD-3003: the Stop rung that asks one isolated reviewer to label each row
+# this claim filed, `punt` or `independent`. Setting the brief is what turns the
+# rung on; the engine names no path of its own.
+[filed_rows]
+review_brief = "skills/groom/references/filed-row-brief.md"
+
 # ---------------------------------------------------------------------------
 # Pinned tools (CLOUD-90), fetched and cached out of tree.
 #
@@ -12045,6 +12051,7 @@ gates = [
   "digest-major-agreement",
   "egress-fencing",
   "filed-here",
+  "filed-unrefined",
   "could-not-look-laundered",
   "fixture-forks",
   "forge-verdict-required",
@@ -15885,27 +15892,6 @@ kind = "command"
 target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
 
 [[verdict]]
-id = "task cover stale"
-gloss = "a lane is exempted from parity by a claim the manifest no longer bears out"
-class = """
-`ci-task-parity` asks whether CI runs a task a local `verify` does not, and one \
-shape defeats the name search it asks that with: two lanes where one is the \
-other with a filter applied. CI selects between them, so naming both locally \
-would run every step of the narrow lane twice. The manifest may therefore \
-DECLARE that one lane covers another, and this is the sensor on that \
-declaration — the covering body must still be a prefix of the covered one. A \
-pair whose bodies have drifted apart is no longer a statement about \
-containment; it is a task exempted from parity for a reason that has stopped \
-being true, which is the silent hole the declaration was allowed in order to \
-avoid. Adding a pair is a judgement. Keeping one is mechanised.
-"""
-
-[[verdict.route]]
-id = "task read first"
-kind = "document"
-target = "mise.toml"
-
-[[verdict]]
 id = "task admit stale"
 gloss = "a lane is exempted from the LOCAL gate by a claim the manifest no longer bears out"
 class = """
@@ -15925,27 +15911,6 @@ about, `verify` no longer reaches the approximator, or no pull-request job runs 
 the exempted lane any more. The third is what keeps the relation from becoming a \
 route to deleting a check rather than moving it: the exemption takes a lane off \
 the LOCAL gate and nowhere else.
-"""
-
-[[verdict.route]]
-id = "task read first"
-kind = "document"
-target = "mise.toml"
-
-[[verdict]]
-id = "task run duplicate"
-gloss = "a depends list names a lane and the lane that covers it, so its steps run twice a lap"
-class = """
-Two lanes where one is the other with a filter applied are a set and one of its \
-subsets, not two jobs. CI selects between them; a `depends` list that names both \
-runs every step of the narrow lane twice per lap, against the most expensive \
-gate this repository has. The containment relation exists so the narrow lane can \
-go unnamed without tripping parity — and this is the other half of that change, \
-because permitting the subtraction does not perform it. The list is the subject \
-rather than the pair: both lanes are sound, and what is wrong is a caller \
-electing to run both. Read through one level of `depends` as well as directly, \
-since the pair that cost this tree was spelled beside the task that reaches the \
-cover rather than beside the cover itself.
 """
 
 [[verdict.route]]
