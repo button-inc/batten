@@ -140,7 +140,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # lacking a `# METADATA schemas:` block is silently unchecked, typing as `Any`.
 # A Regal aggregate rule in `.regal/rules/` requires every rule in the corpus to
 # carry one, so an unannotated rule is a refusal rather than a quiet pass.
-"aqua:open-policy-agent/regal" = "0.42.0"
+"aqua:open-policy-agent/regal" = "0.43.0"
 # mise-tasks/ holds real bash programs, so they get the same lint+format
 # treatment Rust gets: shellcheck is their clippy, shfmt their rustfmt.
 "aqua:koalaman/shellcheck" = "0.11.0"

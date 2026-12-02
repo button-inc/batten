@@ -338,43 +338,36 @@ url = "https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_wi
 url_api = "https://api.github.com/repos/open-policy-agent/opa/releases/assets/797118270"
 
 [[tools."aqua:open-policy-agent/regal"]]
-version = "0.42.0"
+version = "0.43.0"
 backend = "aqua:open-policy-agent/regal"
 
 [tools."aqua:open-policy-agent/regal"."platforms.linux-arm64"]
-checksum = "sha256:13a2ba4a049fa8f3f64ed602a56bad1378eec253d36a977799ff51e694e47c77"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Linux_arm64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238684"
+checksum = "sha256:d4fd44a191d5b12a5ab980f56d7eddfed0718129c43d1ede5e8dbc9d217fdcb8"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Linux_arm64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.linux-arm64-musl"]
-checksum = "sha256:13a2ba4a049fa8f3f64ed602a56bad1378eec253d36a977799ff51e694e47c77"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Linux_arm64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238684"
+checksum = "sha256:d4fd44a191d5b12a5ab980f56d7eddfed0718129c43d1ede5e8dbc9d217fdcb8"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Linux_arm64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.linux-x64"]
-checksum = "sha256:2ebd3c93e4b325b735dbc4851a033e4d7830e88a79c47c8d087ea75c061cec67"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Linux_x86_64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238713"
+checksum = "sha256:5e7d030064e307d54e6ffa3d85b8d9052d3d40b7afa10262c86c886f8a76559d"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Linux_x86_64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.linux-x64-musl"]
-checksum = "sha256:2ebd3c93e4b325b735dbc4851a033e4d7830e88a79c47c8d087ea75c061cec67"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Linux_x86_64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238713"
+checksum = "sha256:5e7d030064e307d54e6ffa3d85b8d9052d3d40b7afa10262c86c886f8a76559d"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Linux_x86_64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.macos-arm64"]
-checksum = "sha256:c3ee16c956b8cd5b3aeb53414afbd2a11b0dff1aa1e726fc91e33e7adef31845"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Darwin_arm64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238681"
+checksum = "sha256:23a6e4ef62f288c53e65d770e9325e6d8a9c35ca3f33f6ffb5943c1f381ef540"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Darwin_arm64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.macos-x64"]
-checksum = "sha256:b8fe86028a9730ab6c6fbdf2ef292596b1a0037c3c1accbd0dd00a8724935ff7"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Darwin_x86_64"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238686"
+checksum = "sha256:f33fc0ac70b6a5783b92c324123c314f7ff127bb970cf1e3dde807925cd821b7"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Darwin_x86_64"
 
 [tools."aqua:open-policy-agent/regal"."platforms.windows-x64"]
-checksum = "sha256:d113463872746511276983575322c5b6706479fd231e865d3584ed98e777c50f"
-url = "https://github.com/open-policy-agent/regal/releases/download/v0.42.0/regal_Windows_x86_64.exe"
-url_api = "https://api.github.com/repos/open-policy-agent/regal/releases/assets/479238685"
+checksum = "sha256:7239b548b0298fd4538b2555cce9b09a359e4d77e12d31e4210b94f154c75215"
+url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Windows_x86_64.exe"
 
 [[tools."aqua:ossf/scorecard"]]
 version = "5.5.0"
