@@ -2702,16 +2702,22 @@ fn a_files_row_with_no_paths_runs_over_its_inputs() {
 /// index bytes are a path, and prettier refuses a link it is handed outright.
 ///
 /// Fails by: `files_of` keeping a `120000` entry (`link.txt` is logged).
-/// Off unix no link is made, and the row still runs over its one file.
+///
+/// The entry is written to the index directly, a blob holding the link target
+/// under mode `120000`, so the case runs on every platform: what `files_of`
+/// reads is the index mode, never the filesystem.
 #[test]
 fn a_files_row_runs_over_regular_files_and_never_a_symlink() {
     let repo = Repo::new("own-files-link");
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("input.txt", repo.path("link.txt")).expect("a symlink");
-        common::git_in(&repo.dir, &["add", "link.txt"]);
-        common::git_in(&repo.dir, &["commit", "-qm", "link"]);
-    }
+    std::fs::write(repo.path("link-target"), "input.txt").expect("the link's target");
+    let blob = common::git_in(&repo.dir, &["hash-object", "-w", "link-target"]);
+    std::fs::remove_file(repo.path("link-target")).expect("the scratch target goes");
+    let cacheinfo = format!("120000,{},link.txt", blob.trim());
+    common::git_in(
+        &repo.dir,
+        &["update-index", "--add", "--cacheinfo", &cacheinfo],
+    );
+    common::git_in(&repo.dir, &["commit", "-qm", "link"]);
     let out = run_own(&repo, "files", &[], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert_eq!(read(&repo.path("bin/files.log")), "input.txt\n");
