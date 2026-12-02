@@ -14051,6 +14051,13 @@ fn build_line(
     )
 }
 
+/// The value half of a sweep's [`Index`], as [`reach_index`] builds it.
+type IndexValues<'i> =
+    Box<dyn Fn(&BTreeSet<String>) -> std::collections::BTreeMap<String, String> + 'i>;
+/// The names half of a sweep's [`Index`], as [`reach_index`] builds it.
+type IndexNames<'i> =
+    Box<dyn Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String> + 'i>;
+
 /// Each case digest of `digests` taken under `build` ([`sweep_build`]) and
 /// its package's unprobed fold ([`super::resume::unprobed_folds`]): a case of
 /// a package no fold names takes every unprobed package.
@@ -14065,7 +14072,6 @@ fn build_line(
 /// - `file:<path>`: a case source file's content id, or a read path's;
 /// - `crate:<binary>`: the test crate whole, its text and include values;
 /// - `untraced`: the fold a case with no read listing is keyed by.
-#[allow(clippy::type_complexity)]
 fn reach_index<'i>(
     root: &'i std::path::Path,
     dirs: &'i std::collections::BTreeMap<String, String>,
@@ -14073,10 +14079,7 @@ fn reach_index<'i>(
     (resources, untraced): (&'i std::collections::BTreeMap<String, String>, &'i str),
     (build, folds): (&'i str, &'i std::collections::BTreeMap<String, String>),
     derived: &'i Derived,
-) -> (
-    impl Fn(&BTreeSet<String>) -> std::collections::BTreeMap<String, String> + 'i,
-    impl Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String> + 'i,
-) {
+) -> (IndexValues<'i>, IndexNames<'i>) {
     let values = move |wanted: &BTreeSet<String>| {
         let none = std::collections::BTreeMap::new();
         let depends = Depends {
@@ -14157,7 +14160,7 @@ fn reach_index<'i>(
             }
             names
         };
-    (values, names)
+    (Box::new(values), Box::new(names))
 }
 
 fn under_build(
