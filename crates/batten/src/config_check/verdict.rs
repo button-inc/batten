@@ -1024,6 +1024,7 @@ the Stop is not refused (CLOUD-2656).",
         routes: &[read("config read first", "batten.toml")],
         applicability: Applicability::Advice,
     },
+    // Nothing emits this while CLOUD-3003 is open: the Stop rung is off (CLOUD-3002).
     VendoredVerdict {
         id: "issue list unclear",
         gloss: "every row this branch filed, for a by-number answer: independent, or a punt",
