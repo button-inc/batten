@@ -13768,6 +13768,9 @@ fn run_land_lap(
             return Ok(code);
         }
         reconcile_at_entry(root, branch, out)?;
+        if let Some(code) = publish_at_landing_entry(root, url, branch, out, err)? {
+            return Ok(code);
+        }
         // EACH COLLECTION REACHES THE LAP RECORD WHEN IT ENDS (CLOUD-2782), not
         // when the landing does: a lap that dies mid-run keeps what the watcher
         // saw. `record_disk` stays the record's one door; the lines are only
@@ -13951,6 +13954,72 @@ fn record_a_landing_at_entry(
 /// replaced it, so it is this branch's own superseded push, AND no
 /// other clone holds the lease ([`no_rival_holds_lease`]), so no live lander is
 /// waiting on those runs.
+/// EVERY COMMIT ON THE REMOTE BEFORE ANY LAP VERIFIES (CLOUD-1353), after the
+/// entry reconcile, which may have made a stale ready pull request a draft.
+///
+/// The decisions are [`land_entry_push`] and [`land::publish_at_entry`], which
+/// the suite drives; this is their shell. `Some(code)` stops the landing: a
+/// conflicting replay or a race past the bound. A skip or a transport error is
+/// one line and the landing proceeds. No repository slug is no forge to ask.
+fn publish_at_landing_entry(
+    root: &Path,
+    url: &str,
+    branch: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<ExitCode>> {
+    let Some(repo) = repo_slug(root) else {
+        return Ok(None);
+    };
+    // A THROWAWAY BET, as `land verify` reads one: the lap's own is not
+    // pre-adopted. A ref store that will not answer reads as a bet, since
+    // skipping is the safe direction.
+    let mut standing = speculation::Bet::default();
+    let bet_live = speculation::recover(root, &mut standing).map_or(true, |_| standing.live());
+    let local = git::head_commit(root).ok();
+    let read = push_read(&repo, branch);
+    let rival = || {
+        let reading = lease_reading(root);
+        lease_rival(
+            reading
+                .as_ref()
+                .map(|(observed, holder, now)| (observed, holder.as_str(), *now)),
+            branch,
+        )
+    };
+    match land_entry_push(bet_live, local.as_deref(), &read, rival) {
+        EntryPush::Skip(reason) => writeln!(out, "land: entry push skipped — {reason}")?,
+        EntryPush::Push => match land::publish_at_entry(root, url, branch)? {
+            land::EntryPublish::Pushed(head) => {
+                writeln!(out, "land: entry — {branch} on the remote now reads {head}")?;
+            }
+            land::EntryPublish::Unreached(error) => writeln!(
+                out,
+                "land: entry — the push did not reach the remote, so this clone's commits are still only local: {error}"
+            )?,
+            land::EntryPublish::Raced(attempts) => {
+                writeln!(
+                    out,
+                    "land: entry — {branch} raced {attempts} times on the remote; this clone's commits are still only local"
+                )?;
+                return Ok(Some(ExitCode::Violation));
+            }
+            land::EntryPublish::Conflicted { commit, paths } => {
+                let stop = land_conflict_stop(branch, branch, &commit, &paths);
+                output::verdict(
+                    err,
+                    &format!(
+                        "::error:: land: {}",
+                        stop.render_finding(refusal::Arm::Full)
+                    ),
+                )?;
+                return Ok(Some(ExitCode::Violation));
+            }
+        },
+    }
+    Ok(None)
+}
+
 fn reconcile_at_entry(root: &Path, branch: &str, out: &mut dyn Write) -> Result<()> {
     let Some(repo) = repo_slug(root) else {
         return Ok(());
@@ -35225,6 +35294,114 @@ pub fn land_push_owes(
         })
     });
     Ok((!buys_nothing).then_some(owed))
+}
+
+/// What the forge says about this branch's pull request, as one read.
+#[derive(Debug, Clone)]
+pub enum PushRead {
+    /// The branch has no open pull request.
+    NoPullRequest,
+    /// The lookup or the draft state would not answer.
+    Unreadable,
+    /// The pull request's number and what one read of it says.
+    Found {
+        /// Its number.
+        pr: String,
+        /// Its draft state, node and forge head.
+        readiness: land::Readiness,
+    },
+}
+
+/// This branch's pull request: the lookup, then one draft-state read. A found
+/// pull request whose draft state will not read is [`PushRead::Unreadable`].
+#[must_use]
+pub fn push_read(repo: &str, branch: &str) -> PushRead {
+    match fast_forward::look_up_pull_request(repo, branch) {
+        fast_forward::Lookup::Found(pr) => match land::draft_state(repo, &pr) {
+            Some(readiness) => PushRead::Found { pr, readiness },
+            None => PushRead::Unreadable,
+        },
+        fast_forward::Lookup::None => PushRead::NoPullRequest,
+        fast_forward::Lookup::Unreadable(_) => PushRead::Unreadable,
+    }
+}
+
+/// What a landing does at ENTRY with this clone's own commits, by
+/// [`land_entry_push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryPush {
+    /// Publish HEAD to the branch now.
+    Push,
+    /// Leave the remote as it is, for the reason given (a pointer line).
+    Skip(&'static str),
+}
+
+// CLOUD-1353: a draft at another head is what the entry push exists for.
+//MUTANT-SUITE crates/batten/tests/it/land_lap.rs
+//MUTANT entry-push-skips-a-draft|s@} else if readiness.draft {@} else if !readiness.draft {@|a_landing_pushes_its_own_commits_before_any_lap_verifies
+
+/// Whether a landing pushes this clone's commits before its first lap
+/// (CLOUD-1353): **EVERY COMMIT ON THE REMOTE BEFORE ANY LAP VERIFIES.**
+///
+/// A reclaim during `verify` takes whatever is only local, and the lap's own
+/// `Push` cannot move earlier: the bet is placed before the replay. So the entry
+/// push goes only where it spends nothing and moves nobody's landing:
+///
+/// * a recorded SPECULATION skips, because HEAD may carry borrowed commits;
+/// * NO pull request pushes, since no workflow runs on a branch push;
+/// * a DRAFT at another head pushes: its jobs are draft-gated;
+/// * a head the forge already reads skips: there is nothing new;
+/// * a READY pull request at another head skips: the push would buy a run no
+///   review covered;
+/// * a forge that could not say skips;
+/// * ANOTHER CLONE LANDING THIS BRANCH skips. `rival` is asked last, and only
+///   for a push, because it is a round trip ([`lease_rival`]).
+#[must_use]
+pub fn land_entry_push(
+    bet_live: bool,
+    local_head: Option<&str>,
+    read: &PushRead,
+    rival: impl FnOnce() -> bool,
+) -> EntryPush {
+    if bet_live {
+        return EntryPush::Skip("a speculation is recorded on this head");
+    }
+    let decided = match read {
+        PushRead::NoPullRequest => EntryPush::Push,
+        PushRead::Unreadable => EntryPush::Skip("the pull request could not be read"),
+        PushRead::Found { readiness, .. } => {
+            if local_head == Some(readiness.head.as_str()) {
+                EntryPush::Skip("the remote already reads this head")
+            } else if readiness.draft {
+                EntryPush::Push
+            } else {
+                EntryPush::Skip(
+                    "the pull request is ready; pushing would buy a run no review covered",
+                )
+            }
+        }
+    };
+    if decided == EntryPush::Push && rival() {
+        return EntryPush::Skip("another clone may be landing this branch");
+    }
+    decided
+}
+
+/// Is another clone landing `branch` under a lease it holds now? `reading` is
+/// the lease as `lease_reading` returns it, `None` for one that will not read.
+///
+/// [`lease::authorises_this_clone`] narrowed to the lease's (advisory) `branch`.
+/// A lease that will not parse or read counts as a rival: the closed direction
+/// for a write that is only durability.
+#[must_use]
+pub fn lease_rival(reading: Option<(&lease::Observed, &str, i64)>, branch: &str) -> bool {
+    reading.is_none_or(|(observed, holder, now)| {
+        !lease::authorises_this_clone(observed, holder, now)
+            && observed
+                .state(now)
+                .live()
+                .is_none_or(|body| body.branch.is_empty() || body.branch == branch)
+    })
 }
 
 /// Write the receipt refusal `land` stops on, in the one shape both its ready
