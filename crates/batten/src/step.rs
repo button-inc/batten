@@ -3177,6 +3177,15 @@ fn env_lines(
 /// selects. A probe of it is judged as any path's.
 ///
 /// [`Access::Probe`]: crate::mutate::trace::Access::Probe
+/// The task runner's root config, which every stage's shim reads before the
+/// step's own program runs (CLOUD-2971).
+const RUNNER_CONFIG: [&str; 4] = [
+    "mise.toml",
+    "mise.lock",
+    "mise.agent.toml",
+    "mise.agent.lock",
+];
+
 fn undeclared(
     root: &Path,
     inputs: &[String],
@@ -3197,6 +3206,16 @@ fn undeclared(
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
         if relative.is_empty() || relative == ".git" || relative.starts_with(".git/") {
+            continue;
+        }
+        // THE RUNNER'S OWN CONFIG IS A RUNNER READ, as `.git/` is (CLOUD-2971):
+        // in a lap worktree the stage's cwd is the tree, so the mise shim
+        // inside the trace re-reads the root's config, which the owner's mise
+        // read before the trace began. A row that declares one still keys on
+        // its bytes; only the refusal is lifted, and only for a read.
+        if RUNNER_CONFIG.contains(&relative.as_str())
+            && *access != crate::mutate::trace::Access::Write
+        {
             continue;
         }
         let probe = *access == crate::mutate::trace::Access::Probe;
@@ -3892,6 +3911,32 @@ mod tests {
             Linted::Undeclared(1, listing.clone())
         );
         assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "other\n");
+    }
+
+    // Fails by: a lap worktree's stage refused for its mise shim re-reading
+    // the root's runner config (CLOUD-2971), or the exemption widened to a
+    // nested file of the same name.
+    #[test]
+    fn the_runner_config_read_from_a_lap_tree_is_not_undeclared() {
+        use crate::mutate::trace::Access;
+        let (root, file) = lint_fixture("step-lint-runner");
+        let mut accessed: Vec<_> = RUNNER_CONFIG
+            .iter()
+            .map(|name| (root.join(name), Access::Read))
+            .collect();
+        accessed.push((root.join("mise.toml"), Access::Probe));
+        accessed.push((root.join("src/a.rs"), Access::Read));
+        assert_eq!(lint(&root, &file, &accessed), Linted::Declared);
+        accessed.push((root.join("sub/mise.toml"), Access::Read));
+        let listing = file.with_extension("undeclared");
+        assert_eq!(
+            lint(&root, &file, &accessed),
+            Linted::Undeclared(1, listing.clone())
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(&listing).unwrap(),
+            "sub/mise.toml\n"
+        );
     }
 
     // Fails by: a hazard or an undeclared read letting the step record, a
