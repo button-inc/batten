@@ -1041,8 +1041,15 @@ fn mutate_state(case: &str, journal: &str, sealed: Option<&str>) -> PathBuf {
     batten::mutate::schema::journal(&dir.join("verdicts"), journal).unwrap();
     if let Some(sealed) = sealed {
         let reach = dir.join("reach");
-        std::fs::create_dir_all(reach.join("cases/one")).unwrap();
-        std::fs::write(reach.join("cases/one/depends"), "Ffn_a\nT12\n").unwrap();
+        std::fs::create_dir_all(reach.join("one")).unwrap();
+        std::fs::write(reach.join("one/case"), "one\tbin").unwrap();
+        // PROVEN, so a pull merges it on its own proof (CLOUD-2970 part 7):
+        // an unproven record is re-run, never carried.
+        std::fs::write(
+            reach.join("one/depends"),
+            "Ffn_a\nT12\nPfrom seal_dir e t 1@1\n",
+        )
+        .unwrap();
         std::fs::write(reach.join("context.json"), "{}\n").unwrap();
         std::fs::write(reach.join("sealed"), sealed).unwrap();
     }
@@ -1085,20 +1092,22 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
     let pulled = receipts::pull_mutate(REMOTE, &two.join(".git"), &name, &b).expect("pull");
     assert_eq!(
         pulled.count, 2,
-        "one line appended, one archive: {pulled:?}"
+        "one line appended, one proven record merged: {pulled:?}"
     );
     assert_eq!(
         batten::mutate::schema::journal_text(&b.join("verdicts")),
         "k1\tcaught\tm1\nk2\tmissed\tm2\nk3\tcaught\tm3\n",
         "every line held, B's own kept"
     );
-    for file in ["sealed", "context.json", "cases/one/depends"] {
-        assert_eq!(
-            std::fs::read(b.join("reach").join(file)).ok(),
-            std::fs::read(a.join("reach").join(file)).ok(),
-            "{file}"
-        );
-    }
+    assert_eq!(
+        std::fs::read(b.join("reach/one/depends")).ok(),
+        std::fs::read(a.join("reach/one/depends")).ok(),
+        "A's proven record reaches B"
+    );
+    assert!(
+        !b.join("reach/sealed").exists(),
+        "a pulled seal is never kept: B seals what it verified itself"
+    );
 
     let c = mutate_state(&format!("{case}-c"), "", Some(&"b".repeat(64)));
     receipts::pull_mutate(REMOTE, &two.join(".git"), &name, &c).expect("pull over a record");
