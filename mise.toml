@@ -157,7 +157,7 @@ pkl = "0.33.1"                        # evaluates hk.pkl as a check, not only wh
 deno = "2.9.8"
 # prettier formats the Markdown (AGENTS.md, CONTRIBUTING.md). It is the one
 # npm tool here, so node comes with it and nothing else depends on either.
-node = "24.20.0"
+node = "26.14.0"
 "npm:prettier" = "3.10.1"
 # The validator for `renovate.json5` (CLOUD-655), run by `mise run record-verdicts`
 # and adjudicated by `policy/validator-verdict-clean.rego` off the
