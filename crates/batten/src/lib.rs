@@ -286,6 +286,225 @@ pub use refusal::{Denial, Fix, Refusal};
 pub use resolve::{Contributor, Origin, Overrides, Resolved, Source};
 pub use severity::{AdvisoryTier, Mapping, ReportLevel, RuleSeverity};
 
+/// What [`enter`] leaves for the parse and the run: the one value [`cli::try_parse`]
+/// and [`run`] both take, so neither can be reached without the pin follow
+/// having been decided first (CLOUD-2840).
+///
+/// Its fields are private and [`enter`] is its only constructor. That is the
+/// whole mechanism: a second entry point that parses argv has to get one of
+/// these, and the only way to get one is to have followed.
+#[derive(Debug)]
+#[must_use = "the parse and the run take the entry; dropping it skips both"]
+pub struct Entry {
+    /// The pinned engine the hook path resolved and left unspawned, which
+    /// `run_hook` hands the payload to (CLOUD-2376), or which
+    /// [`Entry::unparsed`] runs when this build cannot parse the argv at all.
+    pinned: Option<FollowTarget>,
+    /// The hook call's repository opens, one scope from the follow through
+    /// `run_hook` (CLOUD-2840's perf-gate).
+    opens: Option<git::OpenScope>,
+}
+
+impl Entry {
+    /// When this build refused the argv — an argument, a subcommand, `--help`
+    /// or `--version` it answers itself — and a pinned engine is pending, run
+    /// that engine over the same argv and take its code.
+    ///
+    /// Only the hook path leaves one pending, and its payload is unread: this
+    /// process will never read it, so the child inherits stdin as every other
+    /// verb's follow does. `None` where nothing is pending, so the refusal is
+    /// what it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`follow_pin`]'s spawn.
+    #[must_use = "a pending engine's code is this invocation's answer"]
+    pub fn unparsed(self) -> Option<Result<ExitCode>> {
+        let target = self.pinned?;
+        Some(run_followed(&target.root, &target.argv, &target.pinned))
+    }
+}
+
+/// What [`enter`] decided.
+#[derive(Debug)]
+pub enum Entered {
+    /// The pinned engine ran this invocation and answered; its code is ours.
+    Answered(ExitCode),
+    /// Nothing was followed here: parse and run with this entry.
+    Parse(Entry),
+}
+
+/// The facts the pin follow needs, read off the RAW argv, before any parse
+/// (CLOUD-2840).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RawArgs {
+    /// The first operand that is not a flag or a flag's value: the verb.
+    verb: Option<String>,
+    /// `--config-from`, by flag or by `BATTEN_CONFIG_FROM`.
+    config_from: Option<String>,
+    /// `--config-in`, by flag or by `BATTEN_CONFIG_IN`.
+    config_in: Option<String>,
+}
+
+/// Read [`RawArgs`] off `args` (argv without its program), with `env` as the
+/// environment clap would consult for the two config flags.
+///
+/// A SCAN, NOT A PARSE: it must answer for an argv this build's parser refuses,
+/// which is the case the pin follow exists for. It reads only what decides the
+/// follow — whether this is the hook verb, and whose pin is read — and stops at
+/// `--`, past which every token is somebody else's. A token that is a declared
+/// value-taking flag consumes the next one, so `--config-from adjudicate` names
+/// a ref and not a verb.
+fn raw_args(args: &[String], env: impl Fn(&str) -> Option<String>) -> RawArgs {
+    let mut raw = RawArgs::default();
+    let mut tokens = args.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        if let Some(value) = token.strip_prefix("--config-from=") {
+            raw.config_from = Some(value.to_owned());
+        } else if let Some(value) = token.strip_prefix("--config-in=") {
+            raw.config_in = Some(value.to_owned());
+        } else if token == "--config-from" {
+            raw.config_from = tokens.next().cloned();
+        } else if token == "--config-in" {
+            raw.config_in = tokens.next().cloned();
+        } else if surface::consumes_a_value(token) {
+            let _ = tokens.next();
+        } else if !token.starts_with('-') && raw.verb.is_none() {
+            raw.verb = Some(token.clone());
+        }
+    }
+    // clap reads an empty variable as unset, so this does too.
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    raw.config_from = raw.config_from.or_else(|| set("BATTEN_CONFIG_FROM"));
+    raw.config_in = raw.config_in.or_else(|| set("BATTEN_CONFIG_IN"));
+    raw
+}
+
+/// THE BINARY'S ONE ENTRY: follow a stale pin before ANYTHING else is decided,
+/// argument parsing included (CLOUD-2840).
+///
+/// The follow ran inside [`run`], after clap had accepted the argv, so an
+/// argument only the pinned engine knows — `startup --session`, measured on a
+/// fresh container whose PATH release was one behind the branch's pin — was
+/// refused by the stale binary before it could hand off, and the install gate
+/// that admits only that dispatch held the session forever. Here, the argv is
+/// raw, so no shape of it can be refused first: an unknown flag, an unknown
+/// verb, `--help`, `--version`, a hook call and every verb take the same road.
+///
+/// What stops the follow is only what makes it impossible or circular:
+/// `BATTEN_ENGINE_UPDATED` (an engine already followed to never follows again),
+/// the `engine` verbs (the pin's own read, write and install surface),
+/// a binary inside the tree it judges, no readable pin, an argv that is not
+/// UTF-8 (which no spawn here can pass on unchanged), and a source pin with no
+/// build on the hook path (a hook never runs a compiler). Each is in
+/// [`follow_pin`] or below.
+///
+/// Also the process prologue [`run`] used to open with, in the same order: the
+/// hook's parse cache, then the forge declaration (CLOUD-1622) — scoped to the
+/// process, so ahead of every verb and of the follow's own fetch.
+///
+/// # Errors
+///
+/// A follow that failed off the hook path. On the hook path a failed follow is
+/// said on `err` and this build judges the call (CLOUD-2376).
+pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered> {
+    let args: Option<Vec<String>> = argv
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect();
+    let raw = args
+        .as_deref()
+        .map(|args| raw_args(args, |name| std::env::var(name).ok()))
+        .unwrap_or_default();
+    let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
+    // The hook path's parse cache is on from the first read of the authority,
+    // the prologue's included (CLOUD-2315, `config::declare_for_process`).
+    if hook_path {
+        config::persist_parses();
+    }
+    // THE FORGE DECLARATION IS SCOPED TO THE PROCESS, NOT TO A VERB
+    // (CLOUD-1622). `config::parse` declares on every path that loads a policy,
+    // and `land lap` is a verb that reads the forge and loads none — so its entry
+    // gates went out anonymous and the forge answered 403 about a public
+    // repository this session holds a credential for. Here, once, before the
+    // dispatch table, so no arm can be added that reads the forge and forgets.
+    // Best-effort and silent: an unreadable config is the verb's finding to
+    // report, with its span, not this line's.
+    if let Ok(here) = std::env::current_dir() {
+        config::declare_for_process(&here);
+    }
+    // THE HOOK CALL'S OPENS ARE ONE SCOPE FROM HERE (CLOUD-2840's perf-gate):
+    // the pin follow below resolves the same repository `run_hook` then opens,
+    // and outside a scope each was a fresh walk and open. `run_hook`'s own scope
+    // nests in this one and shares it.
+    let opens = hook_path.then(git::open_scope);
+    let overrides = Overrides {
+        config_from: raw.config_from,
+        config_in: raw.config_in,
+        ..Overrides::default()
+    };
+    // THE ONE-HOP GUARD: an engine this invocation already followed to decides.
+    //
+    // AND THE `engine` VERBS ARE THE PIN'S OWN SURFACE: they read, write and
+    // install it, so they are how a pin nothing can fetch is repaired. Following
+    // first would need the very engine the verb is about to change or install
+    // (measured: `engine pin version` over a pin no host served died at the
+    // fetch). Circular, so they run as the build they are.
+    let own_surface = raw.verb.as_deref() == Some(ENGINE_VERB);
+    let may_follow = !own_surface && std::env::var_os(ENGINE_UPDATED).is_none();
+    // ON THE HOOK PATH A FOLLOW THAT ERRS IS NOTHING TO FOLLOW (CLOUD-2376), and
+    // it is decided here, once, rather than at each fallible call inside. A
+    // Batten error is the one answer every harness reads as "run it", so a `?`
+    // out of `follow_pin` — an unreadable own image with no `/proc`, a state dir
+    // that will not resolve — left the hook before anything judged the call.
+    // This binary judges it instead, and says so: a pin that could not be
+    // followed must not read like a pin that is current (CLOUD-43, loud and
+    // never silent). A verb still reports the error.
+    let followed = match args
+        .as_deref()
+        .filter(|_| may_follow)
+        .map(|args| follow_pin(hook_path, &overrides, args))
+    {
+        None => Followed::Nothing,
+        Some(Ok(followed)) => followed,
+        Some(Err(why)) if hook_path => {
+            let _ = writeln!(
+                err,
+                "batten: the engine pin could not be followed ({why:#}); this build judges the call"
+            );
+            Followed::Nothing
+        }
+        Some(Err(error)) => return Err(error),
+    };
+    // THE FOLLOW'S TARGET TRAVELS INTO THE HOOK rather than being spawned here
+    // (CLOUD-2376): `run_hook` reads the payload first and spawns it there, and
+    // the path it ran is what keeps the second hand-off (`already_ran`) from
+    // spawning the same crashing build again. Exhaustive, so a fourth outcome
+    // cannot quietly read as "nothing was handed".
+    Ok(match followed {
+        Followed::Answered(code) => Entered::Answered(code),
+        Followed::Pinned(target) => Entered::Parse(Entry {
+            pinned: Some(target),
+            opens,
+        }),
+        Followed::Nothing => Entered::Parse(Entry {
+            pinned: None,
+            opens,
+        }),
+    })
+}
+
+/// The verb the hook runs under, as argv spells it: `Command::Hook`'s.
+const HOOK_VERB: &str = "adjudicate";
+
+/// The verb family that reads, writes and installs the pin, as argv spells it:
+/// `Command::Engine`'s.
+const ENGINE_VERB: &str = "engine";
+
 /// Execute a parsed [`Cli`], writing any data output to `out`, and return the
 /// [`ExitCode`] to hand back to the OS.
 ///
@@ -318,7 +537,13 @@ pub use severity::{AdvisoryTier, Mapping, ReportLevel, RuleSeverity};
     clippy::too_many_lines,
     reason = "a dispatch table's length is its verb count; splitting it scatters the surface"
 )]
-pub fn run(cli: Cli, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(
+    cli: Cli,
+    entry: Entry,
+    mode: Mode,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let Cli {
         strictness,
         fail_on_warning,
@@ -334,68 +559,13 @@ pub fn run(cli: Cli, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Re
         config_from,
         config_in,
     };
-    // THE FORGE DECLARATION IS SCOPED TO THE PROCESS, NOT TO A VERB
-    // (CLOUD-1622). `config::parse` declares on every path that loads a policy,
-    // and `land lap` is a verb that reads the forge and loads none — so its entry
-    // gates went out anonymous and the forge answered 403 about a public
-    // repository this session holds a credential for. Here, once, before the
-    // dispatch table, so no arm can be added that reads the forge and forgets.
-    // Best-effort and silent: an unreadable config is the verb's finding to
-    // report, with its span, not this line's.
-    // The hook path's parse cache is on from the first read of the authority,
-    // the prologue's included (CLOUD-2315, `config::declare_for_process`).
-    if matches!(command, Some(Command::Hook { .. })) {
-        config::persist_parses();
-    }
-    if let Ok(here) = std::env::current_dir() {
-        config::declare_for_process(&here);
-    }
-    // A STALE ENGINE FOLLOWS ITS PIN BEFORE IT DECIDES ANYTHING (CLOUD-2062),
-    // the way a lockfile's runner execs the version the lockfile names. The hook
-    // path included: refusing there locked every tool call out of the session
-    // whenever a release moved under the installed binary, measured three times
-    // on CLOUD-2059's branch, while the pinned release sat one cached fetch away.
-    // What the hook never does is BUILD — a source pin there is still the
-    // pre-parse refusal's (CLOUD-2061). The `engine` verbs are the update's own
-    // surface, and the guard bounds a session to one hop per invocation.
-    let hook_path = matches!(command, Some(Command::Hook { .. }));
-    // THE HOOK CALL'S OPENS ARE ONE SCOPE FROM HERE (CLOUD-2840's perf-gate):
-    // the pin follow below resolves the same repository `run_hook` then opens,
-    // and outside a scope each was a fresh walk and open. `run_hook`'s own scope
-    // nests in this one and shares it.
-    let _hook_opens = hook_path.then(git::open_scope);
-    let own_surface = matches!(command, Some(Command::Engine { .. }));
-    let may_follow = !own_surface && std::env::var_os(ENGINE_UPDATED).is_none();
-    // ON THE HOOK PATH A FOLLOW THAT ERRS IS NOTHING TO FOLLOW (CLOUD-2376), and
-    // it is decided here, once, rather than at each fallible call inside. A
-    // Batten error is the one answer every harness reads as "run it", so a `?`
-    // out of `follow_pin` — an unreadable own image with no `/proc`, a state dir
-    // that will not resolve — left the hook before anything judged the call.
-    // This binary judges it instead, and says so: a pin that could not be
-    // followed must not read like a pin that is current (CLOUD-43, loud and
-    // never silent). A verb still reports the error.
-    let followed = match may_follow.then(|| follow_pin(hook_path, &overrides)) {
-        None => Followed::Nothing,
-        Some(Ok(followed)) => followed,
-        Some(Err(why)) if hook_path => {
-            let _ = writeln!(
-                err,
-                "batten: the engine pin could not be followed ({why:#}); this build judges the call"
-            );
-            Followed::Nothing
-        }
-        Some(Err(error)) => return Err(error),
-    };
-    // THE FOLLOW'S TARGET TRAVELS INTO THE HOOK rather than being spawned here
-    // (CLOUD-2376): `run_hook` reads the payload first and spawns it there, and
-    // the path it ran is what keeps the second hand-off (`already_ran`) from
-    // spawning the same crashing build again. Exhaustive, so a fourth outcome
-    // cannot quietly read as "nothing was handed".
-    let pinned = match followed {
-        Followed::Answered(code) => return Ok(code),
-        Followed::Pinned(target) => Some(target),
-        Followed::Nothing => None,
-    };
+    // THE PROLOGUE RAN IN `enter`, BEFORE THE PARSE (CLOUD-2840): the forge
+    // declaration, the hook's parse cache and open scope, and the pin follow.
+    // `opens` is bound for the run's whole life, as `_hook_opens` was here.
+    let Entry {
+        pinned,
+        opens: _opens,
+    } = entry;
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -1171,6 +1341,10 @@ fn pin_text(root: &Path, overrides: &Overrides) -> Option<std::sync::Arc<String>
 /// A source pin is built over the running binary as before, and never on the
 /// hook path.
 ///
+/// `args` is this invocation's raw argv without its program, read by
+/// [`enter`] before any parse, so an argv this build would refuse is followed
+/// unchanged (CLOUD-2840).
+///
 /// **IT WRITES NOTHING BUT THE FOLLOW LINE, and that only to a terminal**
 /// (CLOUD-2595 §2e). Every non-hook verb is a
 /// transparent passthrough whose child inherits this process's own descriptors,
@@ -1182,13 +1356,7 @@ fn pin_text(root: &Path, overrides: &Overrides) -> Option<std::sync::Arc<String>
 /// `batten.toml`, there is no pin to honour and the verb runs as it is. The
 /// FETCH is not best-effort — a pin that cannot be fetched is reported, since
 /// running anyway would decide under the very engine the pin refuses.
-fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
-    // THE HOOK FOLLOWS A RELEASE PIN BUT NEVER BUILDS A SOURCE ONE (CLOUD-2062,
-    // narrowed under CLOUD-2059), and that is the same bit rather than a second
-    // one. Two parameters that are provably each other's negation can be passed
-    // inconsistently, and `(hook_path: true, may_build: true)` — a hook running
-    // a cargo build — is exactly the state this derivation forbids.
-    let may_build = !hook_path;
+fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result<Followed> {
     let Ok(root) = git::worktree_root(Path::new(".")) else {
         return Ok(Followed::Nothing);
     };
@@ -1238,16 +1406,20 @@ fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
         // speaks for — and the one `install_source` builds in, inheriting the
         // same value. The hook's load-fault hand-off asks about somebody
         // else's checkout and so asks the other question.
+        //
+        // WHERE THERE IS NO BUILD, A VERB BUILDS ONE AND THE HOOK DOES NOT
+        // (CLOUD-2062, CLOUD-2059): a hook call that ran a cargo build would
+        // hold the session for minutes, and a hook answers in milliseconds.
+        // There the pre-parse refusal names the source pin.
         (None, Some(digest)) => match engine::own_build(&root) {
             Some(build) => build,
-            None if may_build => {
+            None if !hook_path => {
                 install_source(&root, digest, &mut std::io::sink())?;
                 exe
             }
             None => return Ok(Followed::Nothing),
         },
-        // A source pin on the hook path, or a malformed pin: the pre-parse
-        // refusal names it.
+        // A malformed pin is no readable pin: the pre-parse refusal names it.
         _ => return Ok(Followed::Nothing),
     };
     let pin_name = pin
@@ -1256,8 +1428,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
         .or_else(|| pin.source.as_ref().map(|digest| format!("source {digest}")))
         .unwrap_or_default();
     let mut argv: Vec<String> = vec![engine.to_string_lossy().into_owned()];
-    argv.extend(std::env::args().skip(1));
-    let published = [(String::from(ENGINE_UPDATED), String::from("1"))];
+    argv.extend(args.iter().cloned());
     // ON THE HOOK VERB THE CHILD IS JUDGED BEFORE IT IS HEARD (CLOUD-2376).
     // Teeing writes as the child writes, so a build that printed a line and
     // then died put that line on the harness's stdout and its own raw code —
@@ -1288,6 +1459,13 @@ fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
             pinned: pin_name,
         }));
     }
+    run_followed(&root, &argv, &pin_name).map(Followed::Answered)
+}
+
+/// Run the pinned engine `argv` names as this invocation, teed, with stdin
+/// inherited, and take its code: every follow but the hook's payload hand-off.
+fn run_followed(root: &Path, argv: &[String], pin_name: &str) -> Result<ExitCode> {
+    let published = [(String::from(ENGINE_UPDATED), String::from("1"))];
     // OFF THE HOOK PATH every run is its own session, so the follow says itself
     // on each (CLOUD-2595 §2e) — TO A PERSON ONLY. `exec --`, `statusline` and
     // every captured caller read this process's stderr as the pinned engine's
@@ -1297,7 +1475,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
         use std::io::IsTerminal as _;
         let mut stderr = std::io::stderr();
         if stderr.is_terminal() {
-            let _ = writeln!(stderr, "{}", follow_line(&pin_name));
+            let _ = writeln!(stderr, "{}", follow_line(pin_name));
         }
     }
     // TEED EVERYWHERE ELSE, because the pinned engine's output IS this
@@ -1309,14 +1487,13 @@ fn follow_pin(hook_path: bool, overrides: &Overrides) -> Result<Followed> {
         ..crate::config_model::ExecConfig::DEFAULT
     };
     exec::run_in_with_env(
-        &root,
-        &argv,
+        root,
+        argv,
         &[],
         &passthrough,
         &published,
         &mut std::io::sink(),
     )
-    .map(Followed::Answered)
 }
 
 /// What [`follow_pin`] did with this invocation (CLOUD-2376).
@@ -21877,7 +22054,7 @@ fn destructive_call_facts(
 
 /// The per-call memos one `run_hook` holds for its life (CLOUD-2315): one config
 /// load, one evaluation per bundle per input, and one open per repository
-/// (CLOUD-2433). The on-disk parse cache is switched on earlier, in [`run`],
+/// (CLOUD-2433). The on-disk parse cache is switched on earlier, in [`enter`],
 /// because the `[forge]` prologue reads it before this function is reached.
 fn hook_call_memos(
     harness: crate::config_model::Harness,
@@ -34983,6 +35160,43 @@ pub mod build_identity;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// The entry reads the hook verb and whose pin to follow off a RAW argv,
+    /// one this build's parser may refuse (CLOUD-2840).
+    ///
+    /// Fails by: a value-taking flag's value read as the verb, so
+    /// `--config-from adjudicate` would make a hook of a ref; a token past `--`
+    /// read as either flag; an unknown flag stopping the scan before the verb;
+    /// the environment outranking the flag, or an empty variable read as set.
+    #[test]
+    fn the_entry_reads_the_verb_and_the_pin_source_off_a_raw_argv() {
+        let argv =
+            |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_owned).collect() };
+        let none = |_: &str| None;
+        let read = super::raw_args(&argv("--no-such-flag adjudicate --harness x"), none);
+        assert_eq!(read.verb.as_deref(), Some(super::HOOK_VERB));
+        let read = super::raw_args(&argv("--config-from adjudicate startup --session"), none);
+        assert_eq!(read.verb.as_deref(), Some("startup"));
+        assert_eq!(read.config_from.as_deref(), Some("adjudicate"));
+        let read = super::raw_args(&argv("check --config-in=/a -- --config-from b"), none);
+        assert_eq!(read.config_in.as_deref(), Some("/a"));
+        assert_eq!(read.config_from, None);
+        assert_eq!(super::raw_args(&argv("--version"), none).verb, None);
+        let env = |name: &str| match name {
+            "BATTEN_CONFIG_FROM" => Some("origin/main".to_owned()),
+            "BATTEN_CONFIG_IN" => Some(String::new()),
+            _ => None,
+        };
+        let read = super::raw_args(&argv("check"), env);
+        assert_eq!(read.config_from.as_deref(), Some("origin/main"));
+        assert_eq!(read.config_in, None, "an empty variable is unset");
+        let read = super::raw_args(&argv("check --config-from=topic"), env);
+        assert_eq!(
+            read.config_from.as_deref(),
+            Some("topic"),
+            "the flag outranks"
+        );
+    }
 
     /// A fan-in check named is kept; one empty or unset is none.
     ///
