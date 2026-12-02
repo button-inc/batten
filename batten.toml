@@ -21220,7 +21220,9 @@ id = "cargo-fmt"
 group = "ci"
 run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
 inputs = ["*.rs"]
-tools = [["rustfmt", "--version"]]
+# UNTRACED: rustfmt walks every directory above each file for a config, and
+# `${FILES}` takes its set from `inputs`, so those reads cannot be declared.
+tools = [["rustfmt", "--version"], ["batten", "step", "untraced"]]
 
 # THE TASKS HK RAN, AS ROWS (CLOUD-2974): each `run` is the task's body.
 [[step]]
