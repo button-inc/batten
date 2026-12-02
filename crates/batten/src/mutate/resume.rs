@@ -1621,11 +1621,11 @@ fn case(args: &[String]) -> Result<u8> {
         return Ok(0);
     }
     let dependency = state.and_then(|state| dependency_key(state, program, test));
-    if let (Some(state), Some(key)) = (state, dependency.as_deref()) {
-        if has_pass(state, key) {
-            tally(HIT);
-            return Ok(0);
-        }
+    if let (Some(state), Some(key)) = (state, dependency.as_deref())
+        && has_pass(state, key)
+    {
+        tally(HIT);
+        return Ok(0);
     }
     tally(SPAWNED);
     let code = spawn_case(program, rest)?;
