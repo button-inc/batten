@@ -688,10 +688,13 @@ pub fn earliest_fixture_writer(processes: &[Process], trees: &[PathBuf]) -> Opti
 /// `cargo run` binary sits at the profile's top. MEASURED ON #1276: the lap's
 /// own `target/debug/batten land lap`, unkept and alive for hours, rooted 6.8GB
 /// of finished suites' fixtures until the volume filled.
+///
+/// CARGO 1.100 LINKS IT UNDER `build/<package>/<hash>/out/` (CLOUD-3018): read
+/// only as `deps/`, a fresh build's running suite rooted none of its fixtures.
 fn is_test_harness(exe: &Path) -> bool {
-    exe.parent()
-        .and_then(Path::file_name)
-        .is_some_and(|dir| dir == "deps")
+    let dir = |up: usize| exe.ancestors().nth(up).and_then(Path::file_name);
+    dir(1).is_some_and(|name| name == "deps")
+        || (dir(1).is_some_and(|name| name == "out") && dir(4).is_some_and(|name| name == "build"))
 }
 
 /// A build: a [`BUILD_PROGRAMS`] name (each under `p_comm`'s 16 bytes, so macOS
@@ -781,9 +784,6 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
         let Some(profile) = fingerprints.parent().map(Path::to_path_buf) else {
             continue;
         };
-        let Ok(entries) = std::fs::read_dir(&fingerprints) else {
-            continue;
-        };
         // ONE LISTING PER PROFILE, NOT PER UNIT. Measured on #1132: re-reading
         // `deps/` for each unit was thousands of units times ~7,000 entries,
         // which spent the hook's whole deadline before the first removal, so the
@@ -791,15 +791,23 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
         let index = artifact_index(&profile);
         let live = crate::prune::live_units(&fingerprints);
         units.extend(caches_in(tree, &profile));
-        for entry in entries.filter_map(Result::ok) {
-            let fingerprint = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some((_, hash)) = name.rsplit_once('-') else {
-                continue;
+        for (package, hash, fingerprint) in crate::prune::fingerprint_dirs(&fingerprints) {
+            let hash = hash.as_str();
+            // A UNIT UNDER `build/<package>/<hash>/` IS ITS OWN DIRECTORY
+            // (CLOUD-3018): its artifacts are in its `out/`, so the directory is
+            // the one artifact, removed after its fingerprint.
+            let artifacts = if fingerprint.starts_with(&fingerprints) {
+                artifacts_of(&index, &profile, &format!("{package}-{hash}"), hash)
+            } else {
+                fingerprint
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .into_iter()
+                    .collect()
             };
             units.push(Unit {
                 tree: tree.to_path_buf(),
-                artifacts: artifacts_of(&index, &profile, &name, hash),
+                artifacts,
                 in_graph: live.contains(hash),
                 last_use: last_use(&fingerprint),
                 profile: profile.clone(),
@@ -1453,7 +1461,25 @@ fn candidates(locks: &[(PathBuf, TreeLock)], copies: Option<&Path>, halt: Halt<'
         if halted(halt) {
             break;
         }
-        let fingerprints = crate::prune::directories_named(tree, ".fingerprint", walk(halt));
+        let mut fingerprints = crate::prune::directories_named(tree, ".fingerprint", walk(halt));
+        // A PROFILE CARGO 1.100 BUILT HAS NO `.fingerprint/` (CLOUD-3018): its
+        // units are `build/<package>/<hash>/fingerprint/`, four levels below
+        // the profile. It is named here by the `.fingerprint` path it would
+        // have, which `units_in` and `prune::fingerprint_dirs` key on.
+        for unit in crate::prune::directories_named(tree, "fingerprint", walk(halt)) {
+            let Some(profile) = unit.ancestors().nth(4) else {
+                continue;
+            };
+            let named = profile.join(".fingerprint");
+            if unit
+                .ancestors()
+                .nth(3)
+                .is_some_and(|build| build.ends_with("build"))
+                && !fingerprints.contains(&named)
+            {
+                fingerprints.push(named);
+            }
+        }
         let wholes = wholes_in(tree, &fingerprints);
         scratch.extend(whole_units(tree, &wholes));
         units.extend(units_in(tree, fingerprints, &wholes));
@@ -3238,7 +3264,16 @@ mod tests {
             return;
         }
         let exe = std::env::current_exe().unwrap();
-        let profile = exe.parent().and_then(Path::parent).unwrap().to_path_buf();
+        // `deps/<exe>`, or cargo 1.100's `build/<package>/<hash>/out/<exe>`.
+        let profile = exe
+            .ancestors()
+            .find(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name == "deps" || name == "build")
+            })
+            .and_then(Path::parent)
+            .unwrap()
+            .to_path_buf();
         assert!(
             super::fixtures_since(&[profile]).is_some(),
             "this suite is running"
