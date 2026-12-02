@@ -2706,9 +2706,11 @@ reader check it, then present the corrected plan",
     // A sibling-session dispatch whose message fails the brief lint is refused
     // (CLOUD-2858). Its own preset for `claude-code-plan`'s reason: a deny class
     // added to `claude-code-cloud` would rename the consumer's existing row.
+    // VERSION 0.0.2, a patch: a compound-command case for
+    // `module-tested-bare-only` (CLOUD-2864); no verdict changes.
     Manifest {
         name: "claude-code-dispatch",
-        version: semver::Version::new(0, 0, 1),
+        version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
         install: None,
