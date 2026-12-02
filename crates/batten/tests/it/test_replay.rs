@@ -308,7 +308,10 @@ fn a_moved_head_judges_again() {
 }
 
 /// A FAILED UNION BUILD NAMES WHERE ITS COMPILER OUTPUT IS KEPT (#1276), in
-/// the plain report: HEAD drops the function the base body calls.
+/// the plain report: HEAD drops the function the base body calls. It says each
+/// non-compiling body is its own finding, never that the union failed: that
+/// wording sent two sessions to rebuild a charging loop that already shipped
+/// (CLOUD-3014).
 #[test]
 fn a_union_build_that_failed_names_its_kept_output() {
     let (dir, base) = repo("replay-kept-log");
@@ -321,7 +324,8 @@ fn a_union_build_that_failed_names_its_kept_output() {
     );
     let output = replay(&dir, &base);
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("test replay: a union build failed"),
+        String::from_utf8_lossy(&output.stdout)
+            .contains("test replay: some base bodies did not compile against HEAD"),
         "{}",
         text(&output)
     );
@@ -352,7 +356,7 @@ fn a_structural_run_names_no_kept_log() {
     let (ran, ran_base) = repo("replay-structural-run-log");
     narrowed(&ran);
     for (dir, base, log) in [
-        (&built, &base, "a union build failed"),
+        (&built, &base, "did not compile against HEAD"),
         (&ran, &ran_base, "a union test run failed"),
     ] {
         let full = replay(dir, base);

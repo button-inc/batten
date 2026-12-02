@@ -783,7 +783,8 @@ fn admit(
     if !json && !structural && kept.is_file() {
         writeln!(
             out,
-            "test replay: a union build failed; its compiler output is at {}",
+            "test replay: some base bodies did not compile against HEAD; each is its own \
+             finding above, never the union's, and their compiler output is at {}",
             kept.display()
         )?;
     }
