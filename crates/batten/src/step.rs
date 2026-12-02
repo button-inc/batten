@@ -365,25 +365,15 @@ fn material(
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
-    material_as(root, row, args, command, Records::AsFound, None)
+    material_with(root, row, args, command, None)
 }
 
-/// How a key renders the row's [`RECORD`] lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Records {
-    /// As the git directory holds them now.
-    AsFound,
-    /// Every family absent: the key a check took before the run wrote them.
-    Absent,
-}
-
-/// [`material`], with its record lines rendered as `records` says.
-fn material_as(
+/// [`material`], with a line for each test binary in `artefacts`.
+fn material_with(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
-    records: Records,
     artefacts: Option<&Artefacts>,
 ) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
@@ -418,13 +408,7 @@ fn material_as(
     // `tools`, answered in-process by `tool_said`: a row without one keys byte
     // for byte as before, and one that will not parse is no key.
     for tool in tools {
-        let (code, said) = match (records, after(tool, &RECORD)) {
-            (Records::Absent, Some(words)) => (
-                0,
-                record_ask(words).and_then(|families| record_said_as(root, families, false))?,
-            ),
-            _ => tool_said(root, tool)?,
-        };
+        let (code, said) = tool_said(root, tool)?;
         let said = said.trim();
         if code != 0 || said.is_empty() {
             return None;
@@ -499,59 +483,6 @@ pub const EXISTS: [&str; 3] = ["batten", "step", "exists"];
 /// refuses a row field it does not know (`deny_unknown_fields`), while it loads
 /// this line, cannot answer it, keys nothing, and runs the step.
 pub const UNTRACED: [&str; 3] = ["batten", "step", "untraced"];
-
-/// The tool line a row keys a RECORD'S ADDRESS with (CLOUD-2789): `batten step
-/// record -- <family>...`, answered in-process as one `record <family> <name>
-/// present|absent` line per family, `<name>` the file this branch and its claim
-/// key the family under. For a step whose command WRITES a claim-partitioned
-/// record a policy reads (`evaluator-io-record`): a re-claim or a lost record
-/// moves the answer, so the step misses and writes the record the new address
-/// reads, where a key on the tree alone would hit and leave the gate reading
-/// an absent record as silence.
-pub const RECORD: [&str; 3] = ["batten", "step", "record"];
-
-/// The families a `step record` line's words after [`RECORD`] name: every word
-/// after the leading `--`, or `None` for any other shape, an empty list or a
-/// name that is not one path component — which keys nothing.
-fn record_ask(words: &[String]) -> Option<&[String]> {
-    let (first, families) = words.split_first()?;
-    (first == "--"
-        && !families.is_empty()
-        && families.iter().all(|family| {
-            !family.is_empty() && !family.starts_with('.') && !family.contains(['/', '\\'])
-        }))
-    .then_some(families)
-}
-
-/// One line per family in `families`: its record's file name under this
-/// branch's claim, and whether that file is there. `None` outside a repository
-/// or where `HEAD` keys no record.
-fn record_said(root: &Path, families: &[String]) -> Option<String> {
-    record_said_as(root, families, true)
-}
-
-/// [`record_said`], each family's state read from the git directory where
-/// `found`, and rendered `absent` where not.
-fn record_said_as(root: &Path, families: &[String], found: bool) -> Option<String> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
-    let branch = crate::git::record_key(root).ok()?;
-    let lines: Vec<String> = families
-        .iter()
-        .map(|family| {
-            let path = crate::record::family_path(&git_dir, &branch, family);
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            let state = if found && path.is_file() {
-                "present"
-            } else {
-                "absent"
-            };
-            format!("record {family} {} {state}", quoted(&name))
-        })
-        .collect();
-    Some(lines.join("\n"))
-}
 
 /// The tool line a row reads the config through (CLOUD-2960): `batten step
 /// config [-- <part>...]`, answered in-process as one `config <part> <digest>`
@@ -913,9 +844,6 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
     }
     if let Some(words) = after(tool, &EXISTS) {
         return answered(exists_ask(words).and_then(|specs| exists_said(root, specs)));
-    }
-    if let Some(words) = after(tool, &RECORD) {
-        return answered(record_ask(words).and_then(|families| record_said(root, families)));
     }
     if let Some(words) = after(tool, &CONFIG) {
         return answered(config_ask(words).and_then(|ask| config_said(root, &ask)));
@@ -1305,16 +1233,7 @@ fn check(
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let key = row
         .as_ref()
-        .and_then(|row| {
-            material_as(
-                Path::new("."),
-                row,
-                args,
-                command,
-                Records::AsFound,
-                artefacts,
-            )
-        })
+        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts))
         .map(|material| key_of(&material));
     let Some(key) = key else {
         // Blank the pending slot so a later `record` has nothing to match.
@@ -1433,44 +1352,8 @@ fn record_as(
     let row = declared(step);
     let key = row
         .as_ref()
-        .and_then(|row| {
-            material_as(
-                Path::new("."),
-                row,
-                args,
-                command,
-                Records::AsFound,
-                artefacts,
-            )
-        })
+        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts))
         .map(|material| key_of(&material));
-    // A RECORD THE RUN WROTE ITSELF (CLOUD-2329): a row keying `step record`
-    // over a family its own command writes saw `absent` at the check and
-    // `present` now, so the key always moved under the run and the step could
-    // never keep a receipt (`evaluator-io-record`, lap 2 of an unchanged tree).
-    // Where the check's key is this one with every record absent, nothing else
-    // moved: the receipt goes under the key as found, which the next check
-    // takes with the record present.
-    let wrote_its_record = key.as_deref() != Some(expected.as_str())
-        && row
-            .as_ref()
-            .and_then(|row| {
-                material_as(
-                    Path::new("."),
-                    row,
-                    args,
-                    command,
-                    Records::Absent,
-                    artefacts,
-                )
-            })
-            .map(|material| key_of(&material))
-            .as_deref()
-            == Some(expected.as_str());
-    let expected = match (wrote_its_record, &key) {
-        (true, Some(key)) => key.clone(),
-        _ => expected,
-    };
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
             err,
@@ -4111,21 +3994,6 @@ mod tests {
         lint_accessed(&declaration, accessed, file, &mut |_| false)
     }
 
-    // Fails by: a `step record` line without its leading `--` keying its
-    // words as families, or a `--` line naming a family that is not one path
-    // component keying it anyway — either conjunction widened to a disjunction
-    // (CLOUD-2789).
-    #[test]
-    fn a_record_ask_keys_only_dash_dash_and_single_components() {
-        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
-        let asked = words(&["--", "claims", "verdicts"]);
-        assert_eq!(record_ask(&asked), Some(&asked[1..]));
-        assert_eq!(record_ask(&words(&["-x", "claims"])), None);
-        assert_eq!(record_ask(&words(&["--", "claims/inner"])), None);
-        assert_eq!(record_ask(&words(&["--", "claims", ".hidden"])), None);
-        assert_eq!(record_ask(&words(&["--"])), None);
-    }
-
     // Fails by: a run that only READ its declared input read as one that
     // wrote it (the write filter inverted), or an empty write list read as a
     // write hazard. A synthetic trace, so it judges on every host, under a
@@ -4573,16 +4441,9 @@ mod tests {
                 .iter()
                 .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
                 .collect();
-            super::material_as(
-                &root,
-                &row,
-                &[],
-                Some(&command),
-                super::Records::AsFound,
-                Some(&artefacts),
-            )
-            .map(|material| super::key_of(&material))
-            .expect("the row keys")
+            super::material_with(&root, &row, &[], Some(&command), Some(&artefacts))
+                .map(|material| super::key_of(&material))
+                .expect("the row keys")
         };
         let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
         assert_eq!(
