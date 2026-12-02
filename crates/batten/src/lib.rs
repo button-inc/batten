@@ -16017,7 +16017,21 @@ fn run_land_fast_forward(
             return Ok(ExitCode::Internal);
         }
     };
-    let ask = fast_forward::Ask { repo, pr, workflow };
+    // THE GRADED COMMIT IS NAMED (CLOUD-2970 part 12): the workflow refuses any
+    // head other than this one, so a push after green never lands ungraded.
+    let Ok(sha) = git::head_commit(root) else {
+        writeln!(
+            err,
+            "::error:: land fast-forward: could not read {branch}'s head, so no graded commit can be named"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    let ask = fast_forward::Ask {
+        repo,
+        pr,
+        workflow,
+        sha,
+    };
 
     // STAMPED BEFORE THE COMMENT, never after, and that ordering is the whole of
     // the anti-livelock property: a run created by an EARLIER lap of this same

@@ -336,8 +336,7 @@ mod tests {
         let trusted = env
             .iter()
             .find(|(name, _)| name == MISE_TRUSTED)
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, value)| value.clone());
         assert!(
             trusted
                 .split(':')
