@@ -482,97 +482,22 @@ jobs:
           # the family's one writer, which is also what stops two readers
           # racing to fill a fresh key with the thinner of two trees.
           save-if: false
-      # ASK WHETHER THIS DIFF CAN MOVE THE SLOW TIER (CLOUD-398). Measured
-      # 2026-08-21: this job is ~13 of the ~14.7 billed minutes a non-Rust pull
-      # request costs, `test:bats` is ~81% of it, and a one-file change to
-      # `.coderabbit.yaml` bought an 18m10s run. The six `slow`-tagged hk steps
-      # cannot be moved by a diff that touches only the paths `ci-slow-needed`
-      # calls inert, so that diff should not pay for them.
-      #
-      # DECIDED IN-JOB RATHER THAN BY A `paths:` FILTER, and the reason is
-      # branch protection: the ruleset `protect-main` requires exactly one
-      # context, `final`, which is a job in THIS workflow. A workflow that does
-      # not trigger reports nothing, so a filter here would leave that required
-      # check at "Expected" forever and the pull request would be unmergeable
-      # rather than fast. Every job and every check stays exactly where it is;
-      # only the work inside this step is conditional.
-      #
-      # `continue-on-error` is deliberately absent: the task answers on the
-      # engine's table (CLOUD-1991) — `2` is "not needed" and `1`/`3` mean the
-      # question could not be asked — and the steps below must not run on a
-      # verdict that was never taken.
-      - name: Can this diff move the slow tier?
-        id: slow
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: mise run batten -- ci step --verdict needed --on 0=true --on 2=false --arg-env BASE_SHA --arg-env HEAD_SHA -- mise run ci-slow-needed --
-      - run: mise run ci
-        if: steps.slow.outputs.needed == 'true'
+      # THE JOB RUNS ITS GROUP WHOLE (CLOUD-2974): the rows `verify:tiers` runs
+      # as group `ci`, with no skip list and no quick path. Under `CI` no
+      # receipt hits or records, so every row runs here.
+      - run: mise run batten -- step graph run ci
         env:
           # The rustup cross targets are two std downloads this job never uses,
           # since cross-check and darwin-link are their own jobs. Set but empty
           # means "no rust targets"; unset would take the default pair.
           DOCTOR_TARGETS: ""
-          # `batten-check` RUNS IN ITS OWN JOB BELOW, NOT HERE (CLOUD-1413). The
-          # shell suite used to be carved out beside it for the `bats` job
-          # (CLOUD-1140); that suite and its job retired under CLOUD-843.
-          #
-          # `HK_SKIP_STEPS` RATHER THAN A PROFILE OR A SECOND TASK, and each
-          # alternative fails for its own reason. A profile cannot express it:
-          # hk resolves multiple profiles on a step with AND and the CLI value
-          # supplants the config list, so carving a step out needs the whole
-          # lane partition CLOUD-398 costed at ~160s of duplication and
-          # explicitly sequenced after this. A second `mise` task would put a
-          # name in this workflow that `verify` does not run, which is
-          # `ci-local-parity` property 3. An env var changes neither: the task
-          # is still `mise run ci`, and a developer's `verify` — which sets
-          # nothing — still runs the whole gate.
-          #
-          # THE DIRECTION A MISTAKE FAILS IN. A misspelled name here skips
-          # nothing, so the step runs in both jobs: wasteful and loud. The
-          # silent direction — a step skipped here and run by no job at all — is
-          # what `ci-suite-lane` in batten.toml refuses, because
-          # `hook-profile-check` reads `hk check --all --plan` and cannot see
-          # what a workflow job passes.
-          #
-          # `mutant:changed` IS CARVED OUT THE SAME WAY (CLOUD-1746): the
-          # `mutants` job below runs it as a `MUTANT_SHARD` matrix, so CI's
-          # confirmation of a change's mutants costs a shard, not a serial run.
-          HK_SKIP_STEPS: batten-check,mutant:changed
-          # THE TRACED BRANCH, REQUIRED IN THE SUITE ITSELF (CLOUD-2789). Under
-          # `CI=true` this job runs the suite OUTSIDE `step run` (bypassed here),
-          # so with the `strace` installed above every case that asks for a
-          # tracer already takes its traced branch. `verify`'s suite runs under
-          # `step run`'s tracer, which is why `verify` has a separate
-          # `test:traced` lane; here that lane re-ran the same cases on the same
-          # branch, 322 of them. The guard it carried moves here instead: with
-          # this set, a case that cannot trace fails rather than falling back.
+          # With `strace` installed above, a case that cannot trace fails
+          # rather than falling back (CLOUD-2789).
           BATTEN_TEST_TRACED_REQUIRED: "1"
-      # THE GATES LEFT THE CHECKOUT AS THEY FOUND IT (CLOUD-1953). `test:cargo`'s
-      # retired shell body compared tracked state before and after the suite, and
-      # that comparison fired here, inside `mise run ci`. The body is one argv now
-      # (CLOUD-843) and the check is `receipt clean`'s predicate after the lap —
-      # which `verify:gated` reaches through `receipt record`, and which this job
-      # reaches through the same task `verify:gated` names, so `ci-local-parity`
-      # property 3 holds. Gated on the same verdict as the step above: the quick
-      # tier runs no suite that could write.
-      - run: mise run tree-clean
-        if: steps.slow.outputs.needed == 'true'
-      # THE OTHER BRANCH, and it is not merely `ci` minus the slow steps.
-      #
-      # `batten-check` USED TO RUN HERE UNCONDITIONALLY and now runs in the
-      # `batten-check` job below (CLOUD-1413). The reason it was pinned here has
-      # not changed and is why the new job carries no `if:` either: it carries
-      # `batten.toml`'s `no-secrets` rule — `kind = "secrets"`, `glob = "**"`,
-      # `scope = "tree"`, `severity = "deny"` — the repository's ONLY secrets
-      # scan, so leaving it in the skipped tier would let a credential committed
-      # to a memory file land with every required check green. What moved is
-      # which runner pays for it, not whether it is unconditional.
-      - run: mise run ci:quick
-        if: steps.slow.outputs.needed != 'true'
-        env:
-          DOCTOR_TARGETS: ""
+          BASE_SHA: origin/${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CONFIG_LINT_BASE: origin/${{ github.event.pull_request.base.ref }}
+          TEST_REPLAY_BASE: origin/${{ github.event.pull_request.base.ref }}
 
       # CLOUD-236: THE CONFIG TRUST MECHANISM, ARMED AGAINST THIS PR'S OWN BASE.
       # `--config-from` landed with CLOUD-31 and no caller ever passed it, so
