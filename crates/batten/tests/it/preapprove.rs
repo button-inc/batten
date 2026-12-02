@@ -439,30 +439,20 @@ fn a_session_read_is_preapproved_in_plan_mode() {
     assert_granted_by(&read, "call read now");
 }
 
-/// The committed rows plus the row enabling `claude-code-dispatch`, the preset
+/// The committed rows, which enable `claude-code-dispatch`, the preset
 /// `dispatch brief refused` ships in (CLOUD-2858).
 ///
-/// A FIXTURE ROW UNTIL THE PIN CARRIES THE PRESET: a release that does not ship
-/// `claude-code-dispatch` refuses a row naming it, so the committed config
-/// enables it with the pin bump that brings it, as `claude-code-plan`'s row was
-/// (2ef6df8b).
+/// THE COMMITTED ROW, NOT A FIXTURE ONE. The row was appended here while the
+/// pinned release did not ship the preset; the committed config enables it
+/// since the pin that carries it (13651c9b6), and a second copy is a rule
+/// declared twice, which no config loads.
 fn dispatch_root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        let dir = common::committed_fixture_with_substitution(&format!(
+        common::committed_fixture_with_substitution(&format!(
             "preapprove-dispatch-{}",
             std::process::id()
-        ));
-        let config = dir.join("batten.toml");
-        let mut text = std::fs::read_to_string(&config).expect("read the fixture config");
-        text.push_str(
-            "\n[[rule]]\nid = \"dispatch brief refused\"\nno_fix_reason = \"class 3 (a call \
-             rewrite): the subject is a tool call refused before it runs\"\nkind = \"policy\"\n\
-             scope = \"mediated_call\"\npreset = \"claude-code-dispatch\"\nseverity = \"deny\"\n",
-        );
-        std::fs::write(&config, text).expect("write the fixture config");
-        common::git_in(&dir, &["commit", "-qam", "enable the dispatch preset"]);
-        dir
+        ))
     })
     .clone()
 }
