@@ -1004,6 +1004,7 @@ mod tests {
             "engine path".to_owned(),
             "engine pin".to_owned(),
             "engine stamp".to_owned(),
+            "engine tools-outdated".to_owned(),
             "engine update".to_owned(),
             "exec".to_owned(),
             // CLOUD-2690: the forge's door, one event payload on stdin.

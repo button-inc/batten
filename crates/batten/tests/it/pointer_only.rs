@@ -2357,6 +2357,13 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // CLOUD-2980: counts and `[tools]` names, never a version or mise's payload.
+    Verb {
+        path: "engine tools-outdated",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // CLOUD-2203: KEY=VALUE pointers — the path it placed the binary at, the
     // tag, the target — and no byte of any file.
     Verb {

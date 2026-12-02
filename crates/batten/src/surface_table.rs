@@ -707,6 +707,21 @@ pub(crate) const ENGINE_OUTDATED_NOTICE: FlagDecl = FlagDecl {
     value: ValueDecl::Bool,
 };
 
+/// `engine tools-outdated --held <names>` (CLOUD-2980).
+pub(crate) const ENGINE_TOOLS_OUTDATED_HELD: FlagDecl = FlagDecl {
+    id: "held",
+    long: Some("held"),
+    short: None,
+    help: "Comma-separated `[tools]` names held back on purpose, left out of both counts",
+    env: EnvDecl::None,
+    global: false,
+    positional: false,
+    required: false,
+    hidden: false,
+    rung: Rung::None,
+    value: ValueDecl::Str,
+};
+
 /// `engine outdated --record <family>` (CLOUD-2279).
 pub(crate) const ENGINE_OUTDATED_RECORD: FlagDecl = FlagDecl {
     id: "record",
@@ -8137,7 +8152,9 @@ pub const SURFACE: &[CommandDecl] = &[
         id: "engine.outdated",
         about: "Compare the config's release pin with the latest published release",
         data_channel: false,
-        exits: EXITS_STANDARD,
+        // VERDICT, not STANDARD: the verb returns `Violation` when the pin is
+        // behind, which `EXITS_STANDARD` does not declare (CLOUD-2980).
+        exits: EXITS_VERDICT,
         effect: Effect::Write,
         flags: &[
             ENGINE_OUTDATED_NOTICE,
@@ -8145,6 +8162,18 @@ pub const SURFACE: &[CommandDecl] = &[
             ENGINE_OUTDATED_MAX_RELEASES,
             ENGINE_OUTDATED_MAX_DAYS,
         ],
+    },
+    // `Unclassified`: it writes nothing, but it spawns `mise`, so it is not
+    // `Read` (house-style §5, CLOUD-170). `Violation` when a tool outside the
+    // held list is behind, `Internal` when one could not be looked up.
+    CommandDecl {
+        path: "engine tools-outdated",
+        id: "engine.tools_outdated",
+        about: "Compare `[tools]` with each tool's latest release, through `mise outdated`",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Unclassified,
+        flags: &[ENGINE_TOOLS_OUTDATED_HELD],
     },
     CommandDecl {
         path: "engine gate",

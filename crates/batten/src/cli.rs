@@ -657,6 +657,13 @@ pub enum EngineCommand {
         /// More days behind than this is stale.
         max_days: Option<String>,
     },
+    /// `[tools]` against each tool's latest release, through `mise outdated`
+    /// (CLOUD-2980).
+    ToolsOutdated {
+        /// Comma-separated tool names, spelled as `[tools]` spells them, that
+        /// are held back on purpose.
+        held: String,
+    },
 }
 
 /// Subcommands of `artifacts` (CLOUD-1991).
@@ -3906,6 +3913,12 @@ fn engine_of(matches: &ArgMatches) -> Option<EngineCommand> {
             record: matches.get_one::<String>("record").cloned(),
             max_releases: matches.get_one::<String>("max_releases").cloned(),
             max_days: matches.get_one::<String>("max_days").cloned(),
+        }),
+        ("tools-outdated", matches) => Some(EngineCommand::ToolsOutdated {
+            held: matches
+                .get_one::<String>("held")
+                .cloned()
+                .unwrap_or_default(),
         }),
         ("pin", matches) => Some(EngineCommand::Pin {
             value: matches.get_one::<String>("value").cloned(),

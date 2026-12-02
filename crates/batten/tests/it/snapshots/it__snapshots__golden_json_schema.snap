@@ -1738,6 +1738,24 @@ expression: stdout_of(&output)
           "subcommands": []
         },
         {
+          "path": "engine tools-outdated",
+          "id": "engine.tools_outdated",
+          "about": "Compare `[tools]` with each tool's latest release, through `mise outdated`",
+          "effect": "unclassified",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "held",
+              "short": null,
+              "long": "held",
+              "takes_value": true,
+              "positional": false,
+              "help": "Comma-separated `[tools]` names held back on purpose, left out of both counts"
+            }
+          ],
+          "subcommands": []
+        },
+        {
           "path": "engine update",
           "id": "engine.update",
           "about": "Bring every batten declaration in this config forward to the latest release, then install it",

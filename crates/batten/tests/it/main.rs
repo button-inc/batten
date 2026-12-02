@@ -333,6 +333,7 @@ mod outcome_advice;
 mod override_owner;
 mod owner_quote;
 mod ratchet_at_call;
+mod tools_outdated;
 mod turn_report;
 // The decoy is a `#!/bin/sh` script whose permission bits are the mechanism, so
 // the subject does not exist off Unix and `PermissionsExt` does not compile
