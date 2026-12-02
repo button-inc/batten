@@ -3117,29 +3117,23 @@ pub(crate) const STEP_JOBS: FlagDecl = FlagDecl::valued(
     "Run at most this many of the group's rows at once (a positive integer; default: no bound)",
 );
 
-/// `--ref <ref>` on `step base` (CLOUD-2787): the revision whose merge base
-/// with `HEAD` the base lines are read at.
-pub(crate) const STEP_BASE_REF: FlagDecl = FlagDecl {
-    required: true,
-    ..FlagDecl::valued(
-        "ref",
-        "ref",
-        "The ref whose merge base with HEAD the lines are read at",
+/// `--log` on `step base` (CLOUD-2973): the commits over the lap's range in
+/// place of pathspecs.
+pub(crate) const STEP_BASE_LOG: FlagDecl = FlagDecl::switch(
+    "log",
+    "log",
+    "Print each commit's author, committer and message over BATTEN_LAP_BASE..HEAD, in place of paths",
+);
+
+/// The pathspecs `step base` prints a content id for, after `--`; absent
+/// where `--log` is asked instead.
+pub(crate) const STEP_BASE_PATHS: FlagDecl = FlagDecl {
+    required: false,
+    ..FlagDecl::trailing(
+        "paths",
+        "The paths, after `--`: one `base <path> <id>` line each at BATTEN_LAP_BASE, `absent` where missing",
     )
 };
-
-/// `--ref-env <VAR>` on `step base`: the variable that overrides `--ref`.
-pub(crate) const STEP_BASE_REF_ENV: FlagDecl = FlagDecl::valued(
-    "ref_env",
-    "ref-env",
-    "A variable whose value, when set and non-empty, replaces --ref",
-);
-
-/// The pathspecs `step base` prints a content id for, after the mandatory `--`.
-pub(crate) const STEP_BASE_PATHS: FlagDecl = FlagDecl::trailing(
-    "paths",
-    "The paths, after `--`: one `base <path> <id>` line each, `absent` where missing",
-);
 
 /// `--exclude <NAME>` on `step env` (CLOUD-2786), repeatable: a variable a
 /// pattern matches that is never keyed.
@@ -7698,18 +7692,30 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Read,
         flags: &[],
     },
-    // `step base` (CLOUD-2787): reads object ids at the merge base of HEAD and
-    // a ref, and writes nothing: `read`. A ref that does not resolve is
-    // could-not-look, never a verdict, so its exits are the standard set.
+    // `step base` (CLOUD-2787, CLOUD-2973): reads object ids, or the commit log,
+    // at the lap's one base (`BATTEN_LAP_BASE`), and writes nothing: `read`.
+    // An unset base is usage, never a verdict, so its exits are the standard set.
     // unreached: "step base" CLOUD-2787 a [[step]] tools line the step cache answers in-process; nothing spawns it.
     CommandDecl {
         path: "step base",
         id: "step.base",
-        about: "Print one `base <path> <id>` line per path, read at the merge base of HEAD and a ref",
+        about: "Print one `base <path> <id>` line per path, or the commit log, at the lap's base (BATTEN_LAP_BASE)",
         data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
-        flags: &[STEP_BASE_REF, STEP_BASE_REF_ENV, STEP_BASE_PATHS],
+        flags: &[STEP_BASE_LOG, STEP_BASE_PATHS],
+    },
+    // `step lap-base` (CLOUD-2973): reads HEAD, the spec base and the trunk's
+    // tracking ref and writes nothing: `read`. No merge base is could-not-look.
+    // unreached: "step lap-base" CLOUD-2973 mise.toml's [env] template execs it to set BATTEN_LAP_BASE.
+    CommandDecl {
+        path: "step lap-base",
+        id: "step.lap_base",
+        about: "Print the lap's base: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk's tracking ref",
+        data_channel: false,
+        exits: EXITS_STANDARD,
+        effect: Effect::Read,
+        flags: &[],
     },
     // `step env` (CLOUD-2786): reads this process's environment and writes
     // nothing: `read`. A malformed declaration is usage, never a verdict, so
