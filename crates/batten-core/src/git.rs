@@ -3027,6 +3027,68 @@ fn collect_tree(
     }
 }
 
+/// Every object reachable from `tip` in `source` that `local`'s odb lacks
+/// (CLOUD-2993): the upload-pack half of a `file://` remote, answered in process.
+///
+/// **The walk stops at an object `local` already carries**, and that is sound for
+/// the reason a fetch's `have` line is: an odb that holds a commit holds its
+/// closure, so nothing beneath it can be missing.
+///
+/// # Errors
+///
+/// A `source` that will not open, a `tip` that is not an object id, or an object
+/// `source` cannot produce: a remote short one object has not answered the fetch.
+pub fn objects_missing(source: &Path, local: &Path, tip: &str) -> Result<Vec<RawObject>> {
+    let repo = open_fresh(source)?;
+    let held = open(local).ok();
+    let tip = gix::ObjectId::from_hex(tip.as_bytes())
+        .map_err(|err| anyhow::anyhow!("git: {tip} is not an object id: {err}"))?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![tip];
+    let mut out = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if held
+            .as_ref()
+            .is_some_and(|held| held.find_object(id).is_ok())
+        {
+            continue;
+        }
+        let object = repo
+            .find_object(id)
+            .map_err(|err| anyhow::anyhow!("git: the remote cannot produce {id}: {err}"))?;
+        let kind = object.kind;
+        let body = object.data.clone();
+        match kind {
+            gix::object::Kind::Commit => {
+                let commit = object.into_commit();
+                let decoded = commit
+                    .decode()
+                    .map_err(|err| anyhow::anyhow!("git: {id} will not decode: {err}"))?;
+                pending.push(decoded.tree());
+                pending.extend(decoded.parents());
+            }
+            gix::object::Kind::Tree => {
+                let tree = object.into_tree();
+                for entry in tree.iter() {
+                    let entry =
+                        entry.map_err(|err| anyhow::anyhow!("git: {id} will not decode: {err}"))?;
+                    pending.push(entry.inner.oid.to_owned());
+                }
+            }
+            gix::object::Kind::Blob | gix::object::Kind::Tag => {}
+        }
+        out.push(RawObject {
+            id: id.to_string(),
+            kind,
+            body,
+        });
+    }
+    Ok(out)
+}
+
 /// The trailers of a message that is on disk and not yet committed.
 ///
 /// `git interpret-trailers --parse` applies git's own rules for where the

@@ -142,6 +142,68 @@ pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Move `reference` from `old` to `new` only while it still reads `old`: the
+/// receive-pack half of a `file://` remote (CLOUD-2993).
+///
+/// [`crate::lease::ZERO`] on the `old` side is "must not exist", and on the
+/// `new` side a delete, the same command shape the wire carries. `Ok(false)` is
+/// a stale `old`, and nothing moved: a lost race is an answer, not an error.
+///
+/// # Errors
+///
+/// A repository that will not open, an id or name that will not parse, or a
+/// backend that refuses an edit the comparison admitted.
+pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -> Result<bool> {
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+    let zero = crate::lease::ZERO;
+    let repo = crate::git::open_for_write(dir)?;
+    let parse = |id: &str| {
+        gix::ObjectId::from_hex(id.as_bytes())
+            .map_err(|err| anyhow::anyhow!("gitwrite: {id} is not an object id: {err}"))
+    };
+    let name: gix::refs::FullName = reference
+        .try_into()
+        .map_err(|err| anyhow::anyhow!("gitwrite: {reference} is not a ref name: {err}"))?;
+    // THE COMPARISON IS READ FIRST so a stale `old` answers `false` rather than
+    // a backend error; the edit still carries it, so a write landing between the
+    // two is refused by the backend, never overwritten.
+    let current = repo
+        .try_find_reference(reference)
+        .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not read: {err}"))?
+        .and_then(|found| found.target().try_id().map(ToOwned::to_owned));
+    let expected_old = if old == zero { None } else { Some(parse(old)?) };
+    if current != expected_old {
+        return Ok(false);
+    }
+    let expected = match expected_old {
+        None => PreviousValue::MustNotExist,
+        Some(id) => PreviousValue::MustExistAndMatch(gix::refs::Target::Object(id)),
+    };
+    let change = if new == zero {
+        Change::Delete {
+            expected,
+            log: RefLog::AndReference,
+        }
+    } else {
+        Change::Update {
+            log: LogChange {
+                mode: RefLog::AndReference,
+                force_create_reflog: false,
+                message: "batten: push".into(),
+            },
+            expected,
+            new: gix::refs::Target::Object(parse(new)?),
+        }
+    };
+    repo.edit_reference(RefEdit {
+        change,
+        name,
+        deref: false,
+    })
+    .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not move: {err}"))?;
+    Ok(true)
+}
+
 /// A commit's tree, as a detached id.
 ///
 /// A free function rather than a closure because both halves of the replay ask
