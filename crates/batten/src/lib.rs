@@ -13095,7 +13095,7 @@ fn base_moved(
     trunk_poll: &mut main_watch::Poll,
     reference: &str,
     lap: u32,
-    step: land::Step,
+    step: pipeline::Step,
     out: &mut dyn Write,
 ) -> Result<bool> {
     let Some(slug) = repo_slug(root) else {
@@ -13128,7 +13128,7 @@ fn base_moved(
 /// yet. A call site for a condition nothing raises is the dead code this finding
 /// was about, one layer over.
 fn charge_the_lap(
-    step: land::Step,
+    step: pipeline::Step,
     code: ExitCode,
     basis: land::Basis,
     ledger: &mut land::Ledger,
@@ -13143,7 +13143,10 @@ fn charge_the_lap(
     // The pair identifies it without a second channel, exactly as the reclaim arm
     // below does: `Violation` is the gate's own refusal, and `Basis::Borrowed` is
     // the only reason `progress_of` turned that refusal into a lap at all.
-    if step == land::Step::Verify && code == ExitCode::Violation && basis == land::Basis::Borrowed {
+    if step == pipeline::Step::Verify
+        && code == ExitCode::Violation
+        && basis == land::Basis::Borrowed
+    {
         return match ledger.speculative_refusal(speculative_refusal_bound()) {
             land::Charge::Lap => None,
             land::Charge::Stop(bound) => Some(bound),
@@ -13156,13 +13159,13 @@ fn charge_the_lap(
     // loop on a busy trunk. `Refusal::Moved` is the one verify refusal that
     // codes `Internal` rather than `Violation`, which is what makes it a lap
     // rather than a stop, so the pair identifies it without a second channel.
-    if step == land::Step::Verify && code == ExitCode::Internal {
+    if step == pipeline::Step::Verify && code == ExitCode::Internal {
         return match ledger.reclaimed(gate_reclaim_bound()) {
             land::Charge::Lap => None,
             land::Charge::Stop(bound) => Some(bound),
         };
     }
-    if step != land::Step::Lease {
+    if step != pipeline::Step::Lease {
         return None;
     }
     match ledger.waited(lease_wait_bound()) {
@@ -13965,7 +13968,7 @@ struct Laps<'run> {
     /// `land lap --hold` and the held lap's clock (CLOUD-2783).
     hold: land::Hold,
     /// What holds this lap, armed once in `run_land_lap` (CLOUD-2991).
-    boundary: land::Boundary,
+    boundary: exec::Boundary,
     /// The head the entry publish put on the remote, which the first lap
     /// freezes from; `None` freezes from the branch's committed tip (CLOUD-2971).
     start: Option<String>,
@@ -14211,7 +14214,7 @@ fn reconcile_at_entry(root: &Path, branch: &str, out: &mut dyn Write) -> Result<
 /// settle or forget the bet, so a later read would ask about a different world
 /// than the one that answered (CLOUD-1306).
 fn after_the_step(
-    step: land::Step,
+    step: pipeline::Step,
     code: ExitCode,
     seen: Option<land::TapVerdict>,
     lap: Asked<'_>,
@@ -14318,7 +14321,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     // the next lap owing nothing and the deferring path starts it owing what it
     // deferred. `pipeline::unwind` already dedupes, so a step entered twice
     // across two laps is still compensated once.
-    let mut last: Option<land::Step> = None;
+    let mut last: Option<pipeline::Step> = None;
     // Who asked this holder to stand down, latched across laps — see
     // `honour_the_notice` for why it is a latch and why it is read here.
     let mut stood_down: Option<String> = None;
@@ -14514,7 +14517,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
 /// COMMIT, the one this lap judges; and THE NEXT LAP FREEZES FROM WHAT THIS ONE
 /// PUBLISHED (CLOUD-2971). Returns the start the next lap provisions from.
 fn settle_the_step(
-    done: Option<land::Step>,
+    done: Option<pipeline::Step>,
     abandon: &lap_tree::Abandon,
     owner: &Path,
     branch: &str,
@@ -14524,13 +14527,13 @@ fn settle_the_step(
 ) -> Result<Option<String>> {
     let root: &Path = &abandon.tree().dir;
     match done {
-        Some(land::Step::Replay) => {
+        Some(pipeline::Step::Replay) => {
             abandon
                 .tree()
                 .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
             Ok(start)
         }
-        Some(land::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
+        Some(pipeline::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
         _ => Ok(start),
     }
 }
@@ -14540,7 +14543,7 @@ fn settle_the_step(
 /// reclaimed gate from a lease wait, so the charge needs it and a shadow would
 /// hide it (CLOUD-1586). `None` means the lap is charged and the next may open.
 fn lap_or_refuse(
-    step: land::Step,
+    step: pipeline::Step,
     code: ExitCode,
     basis: land::Basis,
     ledger: &mut land::Ledger,
@@ -14556,7 +14559,7 @@ fn lap_or_refuse(
         "land: lap {} — {step:?} says lap; rebasing and retrying",
         this_lap.lap
     )?;
-    if step == land::Step::Lease {
+    if step == pipeline::Step::Lease {
         wait_out_the_lease(this_lap.root, out)?;
     }
     Ok(None)
@@ -14699,7 +14702,7 @@ fn run_on_stop(
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
-    last: &mut Option<land::Step>,
+    last: &mut Option<pipeline::Step>,
     seen: Option<land::TapVerdict>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -14727,10 +14730,10 @@ fn run_on_stop(
         // else's work.
         _ => false,
     };
-    let redrafts = own.contains(&land::Step::Redraft)
+    let redrafts = own.contains(&pipeline::Step::Redraft)
         || carried
             .iter()
-            .any(|carry| carry.steps.contains(&land::Step::Redraft));
+            .any(|carry| carry.steps.contains(&pipeline::Step::Redraft));
     let pr = if redrafts {
         let pr = fast_forward::open_pull_request(&repo, branch);
         if pr.is_none() {
@@ -14810,7 +14813,7 @@ fn carry_the_stop(
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
-    last: &mut Option<land::Step>,
+    last: &mut Option<pipeline::Step>,
     seen: Option<land::TapVerdict>,
     out: &mut dyn Write,
 ) -> Result<()> {
@@ -15045,7 +15048,7 @@ fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
 /// are the driver's, and performing them here would put the compensation cluster
 /// behind two call sites instead of one.
 fn charge_or_refuse(
-    step: land::Step,
+    step: pipeline::Step,
     code: ExitCode,
     basis: land::Basis,
     ledger: &mut land::Ledger,
@@ -15097,10 +15100,10 @@ fn charge_or_refuse(
 /// an unanswered wait are both a lap, and a peer's stand-down notice, which is
 /// latched by the caller and honoured at a lap boundary.
 fn run_the_step(
-    step: land::Step,
+    step: pipeline::Step,
     asked: Asked<'_>,
     bet: &speculation::Bet,
-    boundary: &land::Boundary,
+    boundary: &exec::Boundary,
     ledger: &mut land::Ledger,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -15118,7 +15121,7 @@ fn run_the_step(
         // auto-resolution refusal, reached through the driver rather than a flag.
         // NO PROPOSALS EITHER (CLOUD-1956), for the same reason: nothing unattended
         // is handed a merge to trust.
-        land::Step::Replay => run_land_replay(
+        pipeline::Step::Replay => run_land_replay(
             root,
             url,
             reference,
@@ -15132,7 +15135,7 @@ fn run_the_step(
         )?,
         // A STALLED GATE SAYS SO BESIDE ITS CODE (CLOUD-2369): exit 3 alone is a
         // reclaimed gate, which laps.
-        land::Step::Verify => {
+        pipeline::Step::Verify => {
             // THE LAP'S OWN REGISTRATION: `run_land_singleton` registered this
             // process, so the gate announces into the record this landing owns.
             let registered = Some(std::process::id());
@@ -15148,18 +15151,20 @@ fn run_the_step(
             )?;
             return Ok((code, None, None, stalled));
         }
-        land::Step::Lease => run_land_lease(root, branch, out, err)?,
-        land::Step::Ready => run_land_ready(root, branch, bet, ledger, out, err)?,
-        land::Step::Push => run_land_push_verified(root, url, branch, out)?,
-        land::Step::Wait => {
+        pipeline::Step::Lease => run_land_lease(root, branch, out, err)?,
+        pipeline::Step::Ready => run_land_ready(root, branch, bet, ledger, out, err)?,
+        pipeline::Step::Push => run_land_push_verified(root, url, branch, out)?,
+        pipeline::Step::Wait => {
             let fresh_ready = ledger.take_fresh_ready();
             return run_land_wait(root, reference, branch, fresh_ready, out, err)
                 .map(|(code, seen, asked)| (code, seen, asked, false));
         }
-        land::Step::FastForward => run_land_fast_forward(root, branch, out, err)?,
+        pipeline::Step::FastForward => run_land_fast_forward(root, branch, out, err)?,
         // STOP-ONLY, never walked: `Pipeline::validate` refuses one in `steps`.
         // A composition that reached here anyway is the caller's usage error.
-        land::Step::CancelRuns | land::Step::Redraft | land::Step::HandBackLease => ExitCode::Usage,
+        pipeline::Step::CancelRuns | pipeline::Step::Redraft | pipeline::Step::HandBackLease => {
+            ExitCode::Usage
+        }
     };
     Ok((code, None, None, false))
 }
@@ -15192,7 +15197,7 @@ fn honour_the_notice(
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
-    last: &mut Option<land::Step>,
+    last: &mut Option<pipeline::Step>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -15215,8 +15220,8 @@ fn honour_the_notice(
 /// A successful push under an outstanding bet is the only event that puts the
 /// range there, so the write is here rather than in `run_land_push`: that is a
 /// standalone verb and holds no bet.
-fn note_the_push(step: land::Step, code: ExitCode, bet: &mut speculation::Bet) {
-    if step == land::Step::Push && code == ExitCode::Success && bet.live() {
+fn note_the_push(step: pipeline::Step, code: ExitCode, bet: &mut speculation::Bet) {
+    if step == pipeline::Step::Push && code == ExitCode::Success && bet.live() {
         bet.pushed = true;
     }
 }
@@ -15243,12 +15248,15 @@ fn note_the_push(step: land::Step, code: ExitCode, bet: &mut speculation::Bet) {
 /// nothing about the base's tree), and `Basis::Borrowed` is what makes the
 /// refusal somebody else's candidate rather than this branch's verdict.
 fn note_the_poison(
-    step: land::Step,
+    step: pipeline::Step,
     code: ExitCode,
     basis: land::Basis,
     bet: &mut speculation::Bet,
 ) {
-    if step == land::Step::Verify && code == ExitCode::Violation && basis == land::Basis::Borrowed {
+    if step == pipeline::Step::Verify
+        && code == ExitCode::Violation
+        && basis == land::Basis::Borrowed
+    {
         // The BORROWED base, never the head: the head is this branch's replayed
         // commits and is minted fresh every lap, so recording it would name
         // something no later lap can recognise.
@@ -16551,7 +16559,7 @@ fn run_land_verify(
     bet: &speculation::Bet,
     branch: &str,
     reference: Option<&str>,
-    boundary: &land::Boundary,
+    boundary: &exec::Boundary,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -16669,7 +16677,7 @@ fn run_land_verify_seen(
     branch: &str,
     reference: Option<&str>,
     registered: Option<u32>,
-    boundary: &land::Boundary,
+    boundary: &exec::Boundary,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, bool)> {
@@ -16702,7 +16710,7 @@ fn run_land_verify_gate(
     branch: &str,
     reference: Option<&str>,
     registered: Option<u32>,
-    boundary: &land::Boundary,
+    boundary: &exec::Boundary,
     (last, pulled, receipt): (Option<&str>, bool, &str),
     counted: &mut Option<(PathBuf, u32)>,
     out: &mut dyn Write,
