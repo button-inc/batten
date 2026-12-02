@@ -413,7 +413,7 @@ fn material_as(
         for entry in fact
             .entries
             .iter()
-            .filter(|entry| entry.path != CONFIG_FILE)
+            .filter(|entry| entry.path != CONFIG_FILE && !excluded(row, &entry.path))
         {
             entries.insert(
                 (entry.path.clone(), entry.stage),
@@ -1979,6 +1979,152 @@ pub const PASSES: &str = "step-passes";
 
 /// File that `step` passed at `HEAD`'s tree. Best-effort: a store that will not
 /// take it costs `step cover` a refusal later, never this step its verdict.
+/// Whether `path` is taken back out of the row's `inputs` by its `exclude`.
+fn excluded(row: &Step, path: &str) -> bool {
+    row.exclude
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|spec| crate::git::pathspec_matches(spec, path))
+}
+
+/// The tracked paths a `${FILES}` row runs over with no paths given: the index
+/// entries its `inputs` select, minus `exclude`, sorted and once each. `None`
+/// when the index cannot be read.
+fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
+    let facts = crate::git::index_facts(root, row.inputs()).ok()?;
+    let paths: std::collections::BTreeSet<String> = facts
+        .values()
+        .flat_map(|fact| fact.entries.iter().map(|entry| entry.path.clone()))
+        .filter(|path| !excluded(row, path))
+        .collect();
+    Some(paths.into_iter().collect())
+}
+
+/// A graph node's pointer when a `${FILES}` row had no file to run over.
+const NO_FILES: &str = "no-files";
+
+/// The one `run` element that splices the file list in (CLOUD-2974).
+pub const FILES: &str = "${FILES}";
+
+/// A row's `run`, expanded (CLOUD-2974): an element exactly [`FILES`] becomes
+/// one element per path, every other `${NAME}` is replaced from `var` as a
+/// substring, and an argv\[0\] of `batten` is this engine.
+///
+/// # Errors
+///
+/// A [`crate::error::UsageError`] naming the first unset variable: an unset
+/// name is a refusal, never an empty string.
+pub fn expand_run(
+    run: &[String],
+    files: &[String],
+    var: &dyn Fn(&str) -> Option<String>,
+    engine: &dyn Fn() -> Option<String>,
+) -> Result<Vec<String>> {
+    let mut argv = Vec::with_capacity(run.len() + files.len());
+    for (at, element) in run.iter().enumerate() {
+        if element == FILES {
+            argv.extend(files.iter().cloned());
+            continue;
+        }
+        let mut expanded = String::with_capacity(element.len());
+        let mut rest = element.as_str();
+        while let Some(open) = rest.find("${") {
+            expanded.push_str(&rest[..open]);
+            let after = &rest[open + 2..];
+            let Some(close) = after.find('}') else {
+                expanded.push_str(&rest[open..]);
+                rest = "";
+                break;
+            };
+            let name = &after[..close];
+            let value = var(name).ok_or_else(|| {
+                crate::error::UsageError::raise(format!(
+                    "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
+                     unset variable is never an empty string"
+                ))
+            })?;
+            expanded.push_str(&value);
+            rest = &after[close + 1..];
+        }
+        expanded.push_str(rest);
+        if at == 0 && expanded == "batten" {
+            if let Some(engine) = engine() {
+                expanded = engine;
+            }
+        }
+        argv.push(expanded);
+    }
+    Ok(argv)
+}
+
+/// What `step run <id> [-- …]` starts, decided from the row (CLOUD-2974).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// Run this argv.
+    Run(Vec<String>),
+    /// A `${FILES}` row with no paths given and none selected: run nothing,
+    /// record a pass, take no receipt.
+    NoFiles,
+}
+
+/// Resolve `step run`'s command against the row's `run`.
+///
+/// A row without `run` runs what follows `--`, as before. A row with `run`
+/// runs it; paths after `--` are accepted only where `run` spells [`FILES`].
+///
+/// # Errors
+///
+/// A [`crate::error::UsageError`] for a command after `--` on a row whose
+/// `run` takes no files, an unset variable, an unreadable index, or no command
+/// at all.
+pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
+    let row = declared(step);
+    let Some((row, run)) = row.as_ref().and_then(|row| Some((row, row.run.as_ref()?))) else {
+        if command.is_empty() {
+            return Err(crate::error::UsageError::raise(format!(
+                "step run {step}: no command after `--` and no `run` on the row"
+            )));
+        }
+        return Ok(Resolved::Run(command.to_vec()));
+    };
+    let takes_files = run.iter().any(|element| element == FILES);
+    if !command.is_empty() && !takes_files {
+        return Err(crate::error::UsageError::raise(format!(
+            "step run {step}: the row declares its own `run`, so nothing may follow `--` — \
+             a command has one definition"
+        )));
+    }
+    let files = if command.is_empty() && takes_files {
+        let files = files_of(Path::new("."), row).ok_or_else(|| {
+            crate::error::UsageError::raise(format!("step run {step}: the index could not be read"))
+        })?;
+        if files.is_empty() {
+            return Ok(Resolved::NoFiles);
+        }
+        files
+    } else {
+        command.to_vec()
+    };
+    let var = |name: &str| std::env::var(name).ok();
+    let engine = || {
+        std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+    };
+    expand_run(run, &files, &var, &engine).map(Resolved::Run)
+}
+
+/// A `${FILES}` row whose set is empty: say so, record a pass, exit 0.
+pub fn answer_no_files(step: &str, err: &mut dyn Write) -> ExitCode {
+    let _ = writeln!(
+        err,
+        "no files — {step}: no tracked file matches its inputs; not running the step"
+    );
+    record_pass(step);
+    ExitCode::Success
+}
+
 fn record_pass(step: &str) {
     let root = Path::new(".");
     let (Ok(git_dir), Ok(Some(tree))) = (
@@ -3203,7 +3349,39 @@ fn graph_phase(
     let run = |row: &Step| {
         let mut settings = crate::config_model::ExecConfig::DEFAULT;
         settings.tee = true;
-        let argv = row.run.clone().unwrap_or_default();
+        // A KEYED ROW IS ANSWERED THROUGH ITS RECEIPT (CLOUD-2974): the node
+        // is this engine's own `step run <id>`, a hit or a run and a record.
+        // A `${FILES}` row whose set is empty starts nothing and passes.
+        let takes_files = row
+            .run
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|element| element == FILES);
+        if row.is_keyed()
+            && takes_files
+            && files_of(Path::new("."), row).is_some_and(|files| files.is_empty())
+        {
+            record_pass(&row.id);
+            return (0, Some(String::from(NO_FILES)));
+        }
+        let engine = || {
+            std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        let argv = if row.is_keyed() {
+            let Some(engine) = engine() else {
+                return (ExitCode::Internal.code(), None);
+            };
+            vec![engine, "step".into(), "run".into(), row.id.clone()]
+        } else {
+            let var = |name: &str| std::env::var(name).ok();
+            match expand_run(row.run.as_deref().unwrap_or_default(), &[], &var, &engine) {
+                Ok(argv) => argv,
+                Err(_) => return (ExitCode::Usage.code(), None),
+            }
+        };
         // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
         // pointer a node's verdict line carries ([`logged`]).
         let mut report = Vec::new();
@@ -3247,7 +3425,9 @@ fn verdict_line(group: &str, id: &str, code: i32, seconds: f64, log: Option<&str
             })
         })
         .collect();
-    let pointer = if handles.is_empty() {
+    let pointer = if log == Some(NO_FILES) {
+        String::from(NO_FILES)
+    } else if handles.is_empty() {
         String::from("-")
     } else {
         handles.join(",")
