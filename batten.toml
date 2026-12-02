@@ -6685,6 +6685,20 @@ scope = "mediated_call"
 preset = "claude-code-state"
 severity = "deny"
 
+# CLOUD-2858, consumer #1 first. The owner's ruling (2026-11-23): the gate
+# decides a dispatch, never a question to the owner. A `create_session` or
+# `send_message` whose message fails the brief lint is refused with the section
+# ids it lacks. Withheld until the pin shipped the preset (635e829a2); the dev
+# pin does, so the row is enabled here. A landing pin that does not ship
+# `claude-code-dispatch` refuses this row, so it travels with the pin.
+[[rule]]
+id = "dispatch brief refused"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs"
+kind = "policy"
+scope = "mediated_call"
+preset = "claude-code-dispatch"
+severity = "deny"
+
 # CLOUD-1028, and consumer #1 eating the same food again. The practice is that a
 # program this project's pin provides is reached through the pin; the incident
 # behind it is this repository's own, and the fact the preset reads is resolved
