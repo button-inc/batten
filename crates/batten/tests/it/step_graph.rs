@@ -558,11 +558,12 @@ const HOLD: &str = "#!/bin/sh\nexec 3>\"$TICK\"\n\
     echo \"end hold\" >>\"$GRAPH_LOG\"\n";
 
 /// The killed-lap table: `fast` and `hold` (after `fast`) in group `g`, each
-/// keyed on `input.txt` and one tool, and run through `step run`; group `outer` runs `g`.
+/// keyed on `input.txt` and one tool, so the graph runs each through `step run`
+/// (CLOUD-2974); group `outer` runs `g`.
 const LAP: &str = "[[step]]\nid = \"fast\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
-    run = [\"sh\", \"-c\", \"exec \\\"$BATTEN_BIN\\\" step run fast -- bin/node fast\"]\n\n\
+    run = [\"bin/node\", \"fast\"]\n\n\
     [[step]]\nid = \"hold\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\ndepends_on = [\"fast\"]\n\
-    run = [\"sh\", \"-c\", \"exec \\\"$BATTEN_BIN\\\" step run hold -- bin/hold\"]\n\n\
+    run = [\"bin/hold\"]\n\n\
     [[step]]\nid = \"lap\"\ngroup = \"outer\"\n\
     run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step graph run g; :\"]\n\n";
 
