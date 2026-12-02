@@ -8727,7 +8727,10 @@ mod tests {
             }
         }
         index
-            .write(gix::index::write::Options::default())
+            .write(
+                gix::index::write::Options::default(),
+                gix_fs::SharedPermissions::Umask,
+            )
             .expect("write the index");
         fs::write(dir.join("dirty.txt"), "edited\n").unwrap();
         // `link.txt` becomes a symlink whose target spells the blob it was.

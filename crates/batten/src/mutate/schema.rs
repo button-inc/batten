@@ -2815,8 +2815,13 @@ fn written_as(token: &ra_ap_syntax::SyntaxToken, root: &str) -> String {
         .and_then(ast::Path::segment)
         .and_then(|segment| segment.type_anchor())
     {
-        return match anchor
-            .path_type()
+        // The anchor's FIRST path-type child, as `path_type()` read it before
+        // ra_ap_syntax 0.0.369 split it into `self_ty` and `trait_`.
+        let first_path = match anchor.self_ty() {
+            Some(ast::Type::PathType(self_ty)) => Some(self_ty),
+            _ => anchor.trait_(),
+        };
+        return match first_path
             .and_then(|trait_path| trait_path.path())
             .as_ref()
             .and_then(path_segments)
