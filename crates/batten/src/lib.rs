@@ -14240,15 +14240,11 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         reference,
         branch,
         budget: laps,
-        ..
-    } = run;
-    let Laps {
         pipeline,
         guard,
         mut hold,
         boundary,
         mut start,
-        ..
     } = run;
     // THE CHECKOUT, which no lap writes (CLOUD-2971): each lap below runs in its
     // own worktree and shadows `root` with it.
@@ -14339,13 +14335,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         // table, read here rather than re-derived per step — and what each step
         // leaves behind is its row's `compensate`.
         // The lap's identity, gathered once: every precheck reads a subset of it.
-        let this_lap = Asked {
-            root,
-            url,
-            reference,
-            branch,
-            lap,
-        };
+        let this_lap = Asked::new(root, url, reference, branch, lap);
         for row in &pipeline.steps {
             let step = row.step;
             // THE ROW'S OWN QUESTION, where the driver used to carry a
@@ -14354,12 +14344,11 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // settles the bet before the replay that would otherwise build on
             // somebody else's commits.
             let asked = asks_before_the_step(row, this_lap, &mut trunk_poll, &mut bet, out, err)?;
-            if let Answered::Stop(code) = asked {
+            if asked != Answered::Go {
                 run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
-                return Ok(code);
-            }
-            if asked == Answered::Lap {
-                run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                if let Answered::Stop(code) = asked {
+                    return Ok(code);
+                }
                 continue 'laps;
             }
             // THE PHASE, PUSHED BEFORE THE STEP RUNS RATHER THAN AFTER IT. A step
@@ -14374,16 +14363,8 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // latched rather than acted on here — see `honour_the_notice`.
             seen = verdict.or(seen);
             stood_down = stood_down.or(asked);
-            // THE MARKER NAMES THE REPLAYED COMMIT, the one this lap judges.
-            if step == land::Step::Replay && code == ExitCode::Success {
-                abandon
-                    .tree()
-                    .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
-            }
-            // THE NEXT LAP FREEZES FROM WHAT THIS ONE PUBLISHED (CLOUD-2971).
-            if step == land::Step::Push && code == ExitCode::Success {
-                start = follow_the_push(owner, root, branch, &from, start, out)?;
-            }
+            let done = (code == ExitCode::Success).then_some(step);
+            start = settle_the_step(done, &abandon, owner, branch, &from, start, out)?;
             // ENTERED ON SUCCESS, OR ON THE ATTEMPT WHERE THE UNDO SAYS SO. The
             // first half is the discrimination the undo rests on: a `Ready` that
             // REFUSED bought no matrix, so re-drafting over it would draft a pull
@@ -14447,22 +14428,16 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     // `refusal` rather than shadowing `code`: the STEP's code is
                     // what tells a reclaimed gate from a lease wait, so the
                     // charge needs it and a shadow would hide it (CLOUD-1586).
-                    if let Some(refusal) = charge_or_refuse(step, code, basis, &mut ledger, err)? {
-                        run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
-                        return Ok(refusal);
-                    }
-                    writeln!(
-                        out,
-                        "land: lap {lap} — {step:?} says lap; rebasing and retrying"
-                    )?;
-                    if step == land::Step::Lease {
-                        wait_out_the_lease(root, out)?;
-                    }
+                    let refused =
+                        lap_or_refuse(step, code, basis, &mut ledger, this_lap, out, err)?;
                     // A LAP COMPENSATES TOO, and missing this is what a
                     // `Progress::Compensate` variant would have done: a lap that
                     // readied, spent and then laps has a ready pull request and a
                     // live matrix for a SHA about to be replaced.
                     run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
+                    if let Some(refusal) = refused {
+                        return Ok(refusal);
+                    }
                     continue 'laps;
                 }
                 // CARRYING THE STEP'S OWN CODE rather than a code of the loop's.
@@ -14524,6 +14499,58 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
 /// **CONDITIONAL RATHER THAN APPENDED**, because the two cases want opposite
 /// advice — run it again, versus go and read the failure — and printing both
 /// would be the hedge that leaves a reader no better off.
+/// What a step that SUCCEEDED leaves on the lap: THE MARKER NAMES THE REPLAYED
+/// COMMIT, the one this lap judges; and THE NEXT LAP FREEZES FROM WHAT THIS ONE
+/// PUBLISHED (CLOUD-2971). Returns the start the next lap provisions from.
+fn settle_the_step(
+    done: Option<land::Step>,
+    abandon: &lap_tree::Abandon,
+    owner: &Path,
+    branch: &str,
+    from: &str,
+    start: Option<String>,
+    out: &mut dyn Write,
+) -> Result<Option<String>> {
+    let root: &Path = &abandon.tree().dir;
+    match done {
+        Some(land::Step::Replay) => {
+            abandon
+                .tree()
+                .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
+            Ok(start)
+        }
+        Some(land::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
+        _ => Ok(start),
+    }
+}
+
+/// A lap the step asked for: charged, or refused when the budget says so.
+/// `refusal` rather than shadowing `code`: the STEP's code is what tells a
+/// reclaimed gate from a lease wait, so the charge needs it and a shadow would
+/// hide it (CLOUD-1586). `None` means the lap is charged and the next may open.
+fn lap_or_refuse(
+    step: land::Step,
+    code: ExitCode,
+    basis: land::Basis,
+    ledger: &mut land::Ledger,
+    this_lap: Asked<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Option<ExitCode>> {
+    if let Some(refusal) = charge_or_refuse(step, code, basis, ledger, err)? {
+        return Ok(Some(refusal));
+    }
+    writeln!(
+        out,
+        "land: lap {} — {step:?} says lap; rebasing and retrying",
+        this_lap.lap
+    )?;
+    if step == land::Step::Lease {
+        wait_out_the_lease(this_lap.root, out)?;
+    }
+    Ok(None)
+}
+
 /// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
 /// when a push moved it, else the checkout's own head.
 fn provision_the_lap(
@@ -18385,6 +18412,24 @@ struct Asked<'lap> {
     reference: &'lap str,
     branch: &'lap str,
     lap: u32,
+}
+
+impl<'lap> Asked<'lap> {
+    const fn new(
+        root: &'lap Path,
+        url: &'lap str,
+        reference: &'lap str,
+        branch: &'lap str,
+        lap: u32,
+    ) -> Self {
+        Self {
+            root,
+            url,
+            reference,
+            branch,
+            lap,
+        }
+    }
 }
 
 /// The two prechecks a row can carry that end a lap before it spends.
