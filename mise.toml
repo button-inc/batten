@@ -252,7 +252,7 @@ node = "26.14.0"
 # at this pin, measured above), and any upstream publish can turn CI red on a
 # commit that did not move. That is `lock-complete` versus `lock-currency`'s own
 # distinction arriving from the npm side, and it is CLOUD-1136's second finding.
-"npm:renovate" = { version = "45.6.4", trust_policy_excludes = [
+"npm:renovate" = { version = "45.9.0", trust_policy_excludes = [
   "@yarnpkg/core@4.4.4",
   "@yarnpkg/libzip@3.2.2",
   "fastq@1.20.2",
