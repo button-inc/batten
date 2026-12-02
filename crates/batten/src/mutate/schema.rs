@@ -13351,21 +13351,34 @@ fn built_outputs(
         .filter(|build| build.is_dir())
         .collect();
     for (name, dir) in packages {
-        let mut outs: Vec<std::path::PathBuf> = builds
-            .iter()
-            .filter_map(|build| std::fs::read_dir(build).ok())
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|file| file.to_str())
-                    .and_then(|file| file.rsplit_once('-'))
-                    .is_some_and(|(package, _)| package == name)
-                    && path.join("out").is_dir()
-            })
-            .map(|path| path.join("out"))
-            .collect();
+        // BOTH OF CARGO'S LAYOUTS (CLOUD-3011): `build/<package>-<hash>/out`,
+        // and from rust 1.100 `build/<package>/<hash>/out`, where a package
+        // name alone matched no hyphenated split and every sweep refused.
+        let mut outs: Vec<std::path::PathBuf> = Vec::new();
+        for build in &builds {
+            let hyphenated = std::fs::read_dir(build)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|file| file.to_str())
+                        .and_then(|file| file.rsplit_once('-'))
+                        .is_some_and(|(package, _)| package == name)
+                });
+            let per_package = std::fs::read_dir(build.join(name))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path());
+            outs.extend(
+                hyphenated
+                    .chain(per_package)
+                    .map(|unit| unit.join("out"))
+                    .filter(|out| out.is_dir()),
+            );
+        }
         if outs.is_empty() {
             continue;
         }
@@ -28966,6 +28979,42 @@ pub fn repo() -> u8 {{ scratch() }}
         .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)));
         let kept: Vec<String> = build_flags_in(vars.into_iter()).into_keys().collect();
         assert_eq!(kept, ["CARGO_PROFILE_TEST_OPT_LEVEL", "RUSTFLAGS"]);
+    }
+
+    /// A target holding one package's build-script output at `out`, under
+    /// `build/<entry>` of profile `debug`, as `layout` places it.
+    fn target_with_output(scratch: &str, layout: &str) -> std::path::PathBuf {
+        let target = crate::scratch::scratch(scratch);
+        let out = target.join("debug").join("build").join(layout).join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("table.rs"), "pub const N: u8 = 1;").unwrap();
+        target
+    }
+
+    /// Fails by: cargo's per-package layout (`build/<package>/<hash>/out`,
+    /// rust 1.100 on) read as no output, so every sweep refuses (CLOUD-3011).
+    #[test]
+    fn a_build_output_in_the_per_package_layout_is_read() {
+        let target = target_with_output("schema-built-per-package", "batten/0984bc316511ae15");
+        let packages = [(String::from("batten"), String::from("crates/batten"))].into();
+        let produced = built_outputs(&target, &packages);
+        assert!(
+            produced.contains_key(&built_target("crates/batten/src/lib.rs")),
+            "{produced:?}"
+        );
+    }
+
+    /// Fails by: the hyphenated layout (`build/<package>-<hash>/out`) no
+    /// longer read once the per-package one is (CLOUD-3011).
+    #[test]
+    fn a_build_output_in_the_hyphenated_layout_is_read() {
+        let target = target_with_output("schema-built-hyphenated", "batten-dfee496b0486fee9");
+        let packages = [(String::from("batten"), String::from("crates/batten"))].into();
+        let produced = built_outputs(&target, &packages);
+        assert!(
+            produced.contains_key(&built_target("crates/batten/src/lib.rs")),
+            "{produced:?}"
+        );
     }
 
     /// Fails by: a compiler wrapper or a `CARGO_BUILD_*` override (target,
