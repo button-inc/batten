@@ -4,6 +4,8 @@
 #MUTANT unwatch-refused-in-plan|s@^\tnot unwatch_method(input.call.tool)$@\ttrue@|an_unsubscribe_is_preapproved_in_every_mode
 #MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch$@\ttrue@|a_plan_mode_session_dispatches_its_setup
 #MUTANT done-setup-dispatch-admitted|s@^\tinput.facts\["install-pending"\].state != "ok"$@\ttrue@|a_plan_mode_session_dispatches_its_setup
+#MUTANT state-attach-refused-in-plan|s@^\tnot state_attach$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
+#MUTANT attached-state-attach-admitted|s@^\tinput.facts\["state-repo"\].state == "unattached"$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
 # In plan mode, a call either reads or is refused — never prompted (CLOUD-1949).
 #
 # The owner's ruling, verbatim: "either you're banned from making writes during
@@ -48,6 +50,27 @@ violation contains {
 
 	# The session's own setup dispatch is not a write to the tree (CLOUD-2840).
 	not setup_dispatch
+
+	# The state gate's remedy, while that gate holds (CLOUD-3001).
+	not state_attach
+}
+
+# THE ONE CALL THE STATE GATE NAMES WHILE THE STATE REPOSITORY IS UNATTACHED,
+# admitted here too. Measured 2026-12-02: with the state repository refused and
+# the session in plan mode, `lease carry blocked` held `ExitPlanMode` and named
+# the host's `add_repo` as its remedy, and this rule refused that attach as a
+# write, naming `ExitPlanMode`. Each gate refused the other's remedy, the shape
+# `setup_dispatch` closed for the install gate. Each gate that holds a session
+# names a remedy, and plan mode admits it while that gate holds.
+#
+# THE ENGINE SAYS WHICH STATE IT IS: `state-repo` is the fact the state gate
+# reads, null once access is recorded, so an attach after that is a plan-mode
+# write again. The tool regex is the state gate's own
+# (`state-repo-is-attached.rego`), written out because a consumer may enable
+# this preset without that one.
+state_attach if {
+	input.facts["state-repo"].state == "unattached"
+	regex.match(`^mcp__[^_].*__add_repo$`, input.call.tool)
 }
 
 # THE ONE CALL THE INSTALL GATE ADMITS BEFORE SETUP IS DISPATCHED, admitted here
@@ -196,6 +219,21 @@ test_a_write_beside_an_undispatched_setup_is_refused if {
 			"arguments": {"file_path": "/repo/src/lib.rs"},
 		},
 		"facts": {"install-pending": {"dispatching": false, "state": "undispatched"}},
+	}
+	v.rule == "plan write refused"
+}
+
+test_the_state_attach_is_not if {
+	count(violation) == 0 with input as {
+		"call": {"event": "pre-tool", "permission-mode": "plan", "tool": "mcp__claude-code-remote__add_repo"},
+		"facts": {"state-repo": {"state": "unattached"}},
+	}
+}
+
+test_the_attach_once_attached_is_refused if {
+	some v in violation with input as {
+		"call": {"event": "pre-tool", "permission-mode": "plan", "tool": "mcp__claude-code-remote__add_repo"},
+		"facts": {"state-repo": null},
 	}
 	v.rule == "plan write refused"
 }
