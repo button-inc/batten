@@ -4011,6 +4011,21 @@ pub(crate) fn committed_config() -> String {
     batten::step::config_view(&text).expect("this repository's batten.toml parses")
 }
 
+/// The committed step table's rows, read whole (CLOUD-2974): a case whose
+/// subject is a row's `run`, `group` or `exclude` reads what [`committed_config`]'s
+/// view strips, so the one other read of the checkout config is here too.
+#[allow(dead_code, reason = "not every test binary reads the step table")]
+pub(crate) fn committed_steps() -> Vec<toml::Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
+    let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
+    let table: toml::Value = toml::from_str(&text).expect("this repository's batten.toml parses");
+    table
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// [`committed_config`] written as `batten.toml` in a scratch directory of its
 /// own, for a case that loads the config by path (CLOUD-2960).
 #[allow(dead_code, reason = "not every test binary loads the committed config")]

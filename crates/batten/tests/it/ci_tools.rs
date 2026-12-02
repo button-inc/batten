@@ -662,12 +662,55 @@ fn tasks_after(words: &[String], at: usize) -> Vec<String> {
 /// `mutate sweep` runs the suites its rows name, `test replay` every modified
 /// case through nextest, `land lap` runs `verify`, and `enforce`, or `check`,
 /// runs `batten.toml`'s `[[rule]] check` commands (only the `--rule` named).
+/// The suite facts of every committed step row `select` takes, given its id and
+/// group: each row's `run` read as one command.
+fn step_row_facts(select: impl Fn(&str, Option<&str>) -> bool) -> (bool, Vec<String>) {
+    let mut direct = false;
+    let mut tasks = Vec::new();
+    for row in common::committed_steps() {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let group = row.get("group").and_then(toml::Value::as_str);
+        if !select(id, group) {
+            continue;
+        }
+        let words: Vec<String> = row
+            .get("run")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let (inner, more) = command_facts(&words, &[]);
+        direct |= inner;
+        tasks.extend(more);
+    }
+    (direct, tasks)
+}
+
 fn batten_facts(args: &[String]) -> (bool, Vec<String>) {
     let mut next = operands_of(args, BATTEN_VALUED);
     match (next.next(), next.next()) {
         (Some("mutate"), Some("sweep"))
         | (Some("test"), Some("replay"))
         | (Some("land"), Some("lap")) => (true, Vec::new()),
+        // A STEP ROW RUNS ITS OWN `run` (CLOUD-2974): `step run <id>` is that
+        // row's command, and `step graph run <group>...` is every row of each
+        // group (a `=N` budget suffix dropped).
+        (Some("step"), Some("run")) => {
+            let ids: Vec<String> = next.next().map(str::to_owned).into_iter().collect();
+            step_row_facts(|id, _| ids.iter().any(|named| named == id))
+        }
+        (Some("step"), Some("graph")) => {
+            let groups: Vec<String> = next
+                .skip_while(|word| *word == "run")
+                .map(|word| word.split('=').next().unwrap_or(word).to_owned())
+                .collect();
+            step_row_facts(|_, group| group.is_some_and(|group| groups.iter().any(|g| g == group)))
+        }
         (Some("enforce" | "check"), _) => {
             // `--rule` repeats, and is spelled `--rule X` or `--rule=X`.
             let only: Vec<&str> = args
@@ -1338,7 +1381,6 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     let suite = suite_tasks(&manifest);
     for task in [
         "ci",
-        "test:cargo",
         "test:musl",
         "coverage",
         "hooks",
@@ -1349,7 +1391,7 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     }
     // hk's own test step is what makes `hk check --all` a suite run.
     let hk = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap();
-    assert!(hk.contains(r#"check = "mise run test:cargo""#));
+    assert!(hk.contains(r#"check = "\(batten) step run test:cargo""#));
     for run in [
         "mise run ci",
         "mise run -q ci",

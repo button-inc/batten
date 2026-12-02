@@ -19633,7 +19633,7 @@ tools = [
 id = "test:cargo"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["cargo", "nextest", "run", "--workspace"]
+run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
 # KEEPS `.` (CLOUD-2784): its cases read across the tree (fixtures, policy,
 # rules, tasks), more than half the top-level entries; it narrows when plan
 # steps 5-6 key it by case.
@@ -19701,6 +19701,11 @@ id = "test:traced"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
+  "env",
+  "BATTEN_TEST_SCRATCH_LANE=narrow",
+  "BATTEN_TEST_TRACED_REQUIRED=1",
+  "INSTA_UPDATE=no",
+  "NEXTEST_PROFILE=narrow",
   "cargo",
   "nextest",
   "run",
@@ -19773,6 +19778,11 @@ id = "test:traced:lib"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
+  "env",
+  "BATTEN_TEST_SCRATCH_LANE=narrow",
+  "BATTEN_TEST_TRACED_REQUIRED=1",
+  "INSTA_UPDATE=no",
+  "NEXTEST_PROFILE=narrow",
   "cargo",
   "nextest",
   "run",
@@ -20120,7 +20130,7 @@ tools = [
 ]
 
 #MUTANT-SUITE crates/batten/tests/it/cross_check.rs
-#MUTANT short-format-dropped|s@, "--message-format=short"\]$@]@|the_cross_check_asks_the_compiler_for_one_line_per_diagnostic
+#MUTANT short-format-dropped|s@^  "--message-format=short",$@@|the_cross_check_asks_the_compiler_for_one_line_per_diagnostic
 [[step]]
 id = "cross-check"
 group = "cross"

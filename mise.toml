@@ -517,7 +517,7 @@ CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-ch
 # through them. `action*`: the composite action, exercised on hosted runners.
 # `dist / dist (*`: release artifact builds per target.
 # THE GROUPS THE LAP RUNS AND NO CI JOB DOES (CLOUD-2974), read by
-# `ci-parity`'s `step run unseen`. `dist` until part 4 item 3 moves the dist
+# `ci-parity`'s unseen-group verdict. `dist` until part 4 item 3 moves the dist
 # legs off `CI_EXEMPT_CHECKS` and onto the group.
 LAP_ONLY_GROUPS = "dist"
 CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist (*"
