@@ -2682,6 +2682,23 @@ pub enum GenerateCommand {
     },
 }
 
+/// The proof [`try_parse`] takes that the pin follow was decided (CLOUD-2840).
+///
+/// DEFINED HERE, NOT AT THE CRATE ROOT: a parameter naming `crate::Entry`
+/// joined `cli`, which reaches nearly every module, to the root's cycle
+/// (modules-ratchet, cycle 84 -> 114). Its constructor is crate-private and
+/// only [`crate::enter`] calls it, so a caller outside the crate still cannot
+/// make one.
+#[derive(Debug)]
+pub struct Followed(());
+
+impl Followed {
+    /// Only [`crate::enter`] calls this, once it has decided the follow.
+    pub(crate) const fn decided() -> Self {
+        Self(())
+    }
+}
+
 /// Parse the process arguments into a [`Cli`].
 ///
 /// # Errors
@@ -2691,10 +2708,11 @@ pub enum GenerateCommand {
 /// distinguishes them with [`clap::Error::use_stderr`] so a help request is not
 /// charged as a usage error.
 ///
-/// `_entry` is the proof the pin follow was decided first (CLOUD-2840): only
-/// [`crate::enter`] makes one, so no caller can parse argv under a stale pin
-/// without having followed it.
-pub fn try_parse(_entry: &crate::Entry) -> Result<Cli, clap::Error> {
+/// `_followed` is the proof the pin follow was decided first (CLOUD-2840):
+/// only [`crate::enter`] makes one, carried in the entry it returns, so no
+/// caller outside this crate can parse argv under a stale pin without having
+/// followed it.
+pub fn try_parse(_followed: &Followed) -> Result<Cli, clap::Error> {
     // NARROWED TO THE VERB NAMED, when argv[1] is exactly one (CLOUD-2315); see
     // `surface::command_for` for why every other first argument builds it whole.
     // `args_os`, never `args`: the latter panics on an argument that is not

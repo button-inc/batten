@@ -200,7 +200,7 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
         batten::Entered::Answered(code) => return Ok(code),
         batten::Entered::Parse(entry) => entry,
     };
-    let cli = match batten::cli::try_parse(&entry) {
+    let cli = match batten::cli::try_parse(entry.followed()) {
         Ok(cli) => cli,
         Err(failure) => {
             // A HOOK CALL THIS BUILD CANNOT PARSE still goes to the engine its
