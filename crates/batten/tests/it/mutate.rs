@@ -693,12 +693,15 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
     write(
         &root,
         "policy/limit.rego",
-        "#MUTANT limit-moved|s/^limit := 10$/limit := 11/|limit_is_ten\n\
+        "#MUTANT-SUITE tests/limit.rs\n\
+         #MUTANT limit-moved|s/^limit := 10$/limit := 11/|limit_is_ten\n\
          package batten\n\nrules contains \"limit-probe\"\n\nlimit := 10\n\n\
          violation contains {\n\t\"rule\": \"limit-probe\",\n\t\"verdict\": \"the limit moved\",\n\
          } if {\n\tlimit != 10\n}\n\n\
          test_limit_is_ten if {\n\tlimit == 10\n}\n",
     );
+    // Declared so the gate is runnable; an own-case row never runs it.
+    write(&root, "tests/limit.rs", "");
     write(&root, ".gitignore", "target/\n");
     track(&root);
     common::git_in(&root, &["commit", "-q", "-m", "fixture"]);
@@ -720,10 +723,12 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
             .expect("run the in-tree binary")
     };
     let tested = in_tree(&["policy", "test"]);
-    assert_eq!(
-        tested.status.code(),
-        Some(0),
-        "precondition: the checkout answers its own pin\n{}",
+    // The toy rule's predicate is unexercised, a finding (exit 2) this case
+    // does not judge; what it needs is that the pin let the module's test run.
+    let tested_out = String::from_utf8_lossy(&tested.stdout);
+    assert!(
+        tested_out.contains("1 passed, 0 failed"),
+        "precondition: the checkout answers its own pin\n{tested_out}\n{}",
         String::from_utf8_lossy(&tested.stderr)
     );
     let swept = in_tree(&["mutate", "sweep"]);
