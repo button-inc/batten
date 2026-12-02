@@ -552,11 +552,11 @@ for word in "$@"; do
   esac
 done
 {{
-  printf '{{"results":['
+  printf '{{"schema_version":2,"primary_metric":"time_wall_clock","results":['
   index=0
   while [ "$index" -lt "$commands" ]; do
     [ "$index" -gt 0 ] && printf ','
-    printf '{{"mean":0.01,"times":[0.01,0.02,0.03]}}'
+    printf '{{"measurements":[{{"time_wall_clock":{{"value":0.01,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.02,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.03,"unit":"second"}}}}],"summary":{{"time_wall_clock":{{"unit":"second","mean":0.01}}}}}}'
     index=$((index + 1))
   done
   printf ']}}'

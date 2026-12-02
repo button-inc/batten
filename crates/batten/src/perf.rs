@@ -2312,19 +2312,28 @@ fn unprefixed(dir: &Path, argv: Vec<String>) -> (Vec<(String, String)>, Vec<Stri
 }
 
 /// One arm's record, with `perf`'s own percentile convention.
+///
+/// Reads hyperfine 2's export (schema version 2, CLOUD-2980): one entry per run
+/// under `measurements`, each metric an object whose `value` is in seconds for a
+/// time, and hyperfine's own mean under `summary.time_wall_clock`. The 1.x keys
+/// `times` and `mean` no longer exist, so a 1.x export is reported as carrying no
+/// times rather than read under a shape it does not have.
 fn record(arm: &'static str, id: &str, result: &serde_json::Value) -> Result<Record> {
     let times: Vec<f64> = result
-        .get("times")
+        .get("measurements")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("perf-pair: the {id} {arm} arm carried no times."))?
         .iter()
-        .filter_map(serde_json::Value::as_f64)
+        .filter_map(|run| {
+            run.pointer("/time_wall_clock/value")
+                .and_then(serde_json::Value::as_f64)
+        })
         .collect();
     if times.is_empty() {
         bail!("perf-pair: the {id} {arm} arm carried no times.");
     }
     let mean = result
-        .get("mean")
+        .pointer("/summary/time_wall_clock/mean")
         .and_then(serde_json::Value::as_f64)
         .ok_or_else(|| anyhow::anyhow!("perf-pair: the {id} {arm} arm carried no mean."))?;
     summarise(arm, id, &times, Some(mean))
