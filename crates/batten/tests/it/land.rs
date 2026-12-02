@@ -637,6 +637,78 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
     }
 }
 
+/// **A KILLED LAND LAP LEAVES NO PROCESS ONCE THE NEXT LAP STARTS**
+/// (CLOUD-2970 part 8). As the verify case above, but through `land lap`: the
+/// lap's gate starts a child outside any `step run`, in a session of its own,
+/// the lap is killed with `SIGKILL`, and the next lap's start ends it by the
+/// boundary it armed. On `group` the known gap is pinned, as above.
+///
+/// Fails by: a lap whose boundary is armed only after its gate, so the next
+/// start finds no leaf holding the escaped child.
+#[test]
+fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let clone = feature_clone_asserted("land-killed-lap", false);
+    let leak = scratch("land-killed-lap-fifo").join("leak");
+    let _ = std::fs::remove_file(&leak);
+    common::fifo(&leak);
+    let wedged = script(
+        &clone,
+        "wedged.sh",
+        &format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
+            leak.display()
+        ),
+    );
+    let mut first = batten();
+    first
+        .args(["land", "lap", "refs/heads/main"])
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("LAND_ENTRY_GATES")
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", &wedged)
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .current_dir(&clone)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = first.spawn().expect("spawn batten land lap");
+    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    let pid = pid.trim().to_owned();
+    let raw: i32 = pid.parse().expect("a pid");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(raw).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the escaped child");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    assert!(
+        alive(&pid),
+        "THE PREMISE: the escaped child outlives the kill"
+    );
+    let (_, out, err) = land_lap(&clone, "1", "/bin/false");
+    let said = format!("{out}{err}");
+    if said.contains("land: boundary cgroup") {
+        common::await_gone_fd(&pidfd);
+        assert!(!alive(&pid), "the killed lap's child still runs: {pid}");
+    } else {
+        assert!(
+            said.contains("land: boundary group"),
+            "the start names no boundary: {said}"
+        );
+        assert!(
+            alive(&pid),
+            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches it"
+        );
+        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
+            .expect("end the escaped child");
+        common::await_gone_fd(&pidfd);
+    }
+}
+
 /// `batten land verify` under a registered task, with the self-stall bound
 /// and a one-second beat (CLOUD-2369).
 fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (i32, String) {
