@@ -1254,15 +1254,20 @@ hooks {
   // `commit-attribution` (dab29c3d, committer `Claude <noreply@…>`). The same
   // verb that step runs judges the same range here, author and committer,
   // signature and trailers, so the push refuses it naming the commit.
+  //
+  // THE RANGE IS WHAT THE PUSH ADDS: from the branch's own remote tip, which
+  // every earlier push already judged, falling back to the trunk only for a
+  // branch with no upstream. Ranging from the trunk re-judged every commit of a
+  // long bundle on each push, minutes in which a sibling's push took the ref.
   ["pre-push"] {
     steps {
       ["commit-subjects"] {
         check =
-          "BASE_SHA=$(git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-check"
+          "BASE_SHA=$(git merge-base HEAD '@{upstream}' 2>/dev/null || git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-check"
       }
       ["commit-attribution"] {
         check =
-          "BASE_SHA=$(git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-attribution"
+          "BASE_SHA=$(git merge-base HEAD '@{upstream}' 2>/dev/null || git merge-base HEAD origin/main) HEAD_SHA=$(git rev-parse HEAD) batten step run commit-attribution"
       }
       // AND WHETHER THE PINNED ENGINE RESOLVES EVERY ROW (CLOUD-2999): a pushed
       // `batten.toml` carrying a row newer than the pin holds every sibling that
