@@ -1750,3 +1750,59 @@ fn a_dirty_green_worktree_is_removed_and_relinked() {
         "base\n"
     );
 }
+
+/// `batten land head-is` with the workflow's two inputs, from a scratch dir.
+fn head_is(body: &str, head: &str) -> (i32, String) {
+    let dir = common::scratch_repo("head-is");
+    let output = common::batten()
+        .args(["land", "head-is"])
+        .env("COMMENT_BODY", body)
+        .env("HEAD_SHA", head)
+        .env("PR_NUMBER", "7")
+        .current_dir(&dir)
+        .output()
+        .expect("run batten land head-is");
+    (
+        output.status.code().expect("exit code"),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+/// **A HEAD THAT MOVED AFTER GREEN IS NOT FAST-FORWARDED** (CLOUD-2970 part 12).
+///
+/// The workflow calls this verb after reading the pull request's head; any
+/// non-zero exit fails the job before a check is read or a push made. Exit `1`
+/// cannot pass this by accident: a moved head must answer `2`, an equal one `0`.
+#[test]
+fn a_head_moved_after_green_is_not_fast_forwarded() {
+    let graded = "0123456789abcdef0123456789abcdef01234567";
+    let moved = "fedcba9876543210fedcba9876543210fedcba98";
+    let body = format!("/fast-forward {graded}");
+
+    let (code, line) = head_is(&body, moved);
+    assert_eq!(
+        code,
+        ExitCode::Violation as i32,
+        "a moved head is refused: {line}"
+    );
+    assert!(
+        line.contains(graded) && line.contains(moved) && line.contains("#7"),
+        "{line}"
+    );
+
+    assert_eq!(
+        head_is(&body, graded).0,
+        ExitCode::Success as i32,
+        "the graded head passes"
+    );
+    assert_eq!(
+        head_is("/fast-forward", graded).0,
+        ExitCode::Violation as i32,
+        "a body naming none"
+    );
+    assert_eq!(
+        head_is(&body, "").0,
+        ExitCode::Internal as i32,
+        "an unread head"
+    );
+}

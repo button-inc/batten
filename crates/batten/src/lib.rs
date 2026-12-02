@@ -12839,6 +12839,12 @@ fn run_land(
             run_land_verify(root, &standing, &branch, None, &boundary, out, err)
         }
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
+        cli::LandCommand::HeadIs => run_land_head_is(
+            &std::env::var("COMMENT_BODY").unwrap_or_default(),
+            &std::env::var("HEAD_SHA").unwrap_or_default(),
+            &std::env::var("PR_NUMBER").unwrap_or_default(),
+            out,
+        ),
         cli::LandCommand::Placed => run_land_placed(root, err),
         cli::LandCommand::Replay {
             reference,
@@ -15928,6 +15934,35 @@ fn bot_answer(
             return verdict;
         }
         pause();
+    }
+}
+
+/// `land head-is`: the workflow's head against the sha the ask named.
+///
+/// `0` on equal; `2` on a different head or a body naming none; `3` when the
+/// head could not be read (an empty `$HEAD_SHA`).
+fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -> Result<ExitCode> {
+    let head = head.trim();
+    if head.is_empty() {
+        writeln!(out, "land head-is: no head read ($HEAD_SHA is empty)")?;
+        return Ok(ExitCode::Internal);
+    }
+    match fast_forward::named_sha(body) {
+        None => {
+            writeln!(
+                out,
+                "land head-is: #{pr} head {head} named none: body names no sha"
+            )?;
+            Ok(ExitCode::Violation)
+        }
+        Some(named) if named == head => Ok(ExitCode::Success),
+        Some(named) => {
+            writeln!(
+                out,
+                "land head-is: #{pr} head {head} named {named}: head moved"
+            )?;
+            Ok(ExitCode::Violation)
+        }
     }
 }
 
