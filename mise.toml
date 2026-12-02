@@ -19,7 +19,7 @@
 # rejected a third.
 rust = { version = "1.100.1", components = "rustfmt,clippy" }
 hk = "1.56.1"                                                 # git-hook runner (see hk.pkl)
-"aqua:cli/cli" = "2.98.0"                                     # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
+"aqua:cli/cli" = "2.106.0"                                    # gh — reads CI checks (repo scope bundles checks-read) and drives PRs; `gh pr checks --watch`
 "aqua:EmbarkStudios/cargo-deny" = "0.20"                      # dependency license/advisory policy (deny.toml)
 "aqua:anchore/syft" = "1.51.1"                                # SBOM of the tagged source: cargo-deny judges that tree, this inventories it ([tasks.sbom])
 "aqua:release-plz/release-plz" = "0.3"                        # conventional-commit-driven semver + changelog
@@ -72,7 +72,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # by a scheduled workflow, deliberately absent from `verify` and from `final`.
 # Unlike cargo-msrv above, this one ships aarch64-unknown-linux-gnu, so a
 # release-asset backend locks every platform `lock-complete` requires.
-"aqua:taiki-e/cargo-llvm-cov" = "0.9.0"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.2"
 # Repo-practice scoring as a REPORT, never a gate (CLOUD-582), on the same terms
 # coverage holds above. Measured 2026-08-13: this repository scores 5.2/10, and
 # three of the four zero-scores are scorecard disagreeing with choices made
@@ -134,7 +134,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # adds 28 packages including `jsonschema` (`evaluator-closure-check`'s IO_CRATES)
 # and `core-foundation-sys` via chrono (`macos-link-check`'s FRAMEWORK_CRATES).
 # Feature unification is additive, so it is not fixable from this manifest.
-"aqua:open-policy-agent/opa" = "1.2.0"
+"aqua:open-policy-agent/opa" = "1.23.0"
 # The Rego linter, and the half that makes the type check honest rather than
 # theatre: with a schema DIRECTORY, `input` gets no global schema and any rule
 # lacking a `# METADATA schemas:` block is silently unchecked, typing as `Any`.
@@ -144,7 +144,7 @@ hk = "1.56.1"                                                 # git-hook runner 
 # mise-tasks/ holds real bash programs, so they get the same lint+format
 # treatment Rust gets: shellcheck is their clippy, shfmt their rustfmt.
 "aqua:koalaman/shellcheck" = "0.11.0"
-"aqua:mvdan/sh" = "3.13.1"            # shfmt
+"aqua:mvdan/sh" = "3.15.0"            # shfmt
 "aqua:rhysd/actionlint" = "1.7.12"    # workflow mistakes (zizmor covers workflow security)
 "aqua:tamasfe/taplo" = "0.10.0"       # TOML lint + format — mise.toml is edited constantly
 pkl = "0.32.1"                        # evaluates hk.pkl as a check, not only when hk runs it
@@ -154,11 +154,11 @@ pkl = "0.32.1"                        # evaluates hk.pkl as a check, not only wh
 # plugin and `pretty_yaml` are compiled in (`cli/tools/fmt.rs`), so there is no
 # plugin host, no format-time download, and no hash-optional Wasm. That is why
 # it is here and dprint-as-a-host is not (CLOUD-104).
-deno = "2.9.6"
+deno = "2.9.8"
 # prettier formats the Markdown (AGENTS.md, CONTRIBUTING.md). It is the one
 # npm tool here, so node comes with it and nothing else depends on either.
 node = "24.20.0"
-"npm:prettier" = "3.9.6"
+"npm:prettier" = "3.10.1"
 # The validator for `renovate.json5` (CLOUD-655), run by `mise run record-verdicts`
 # and adjudicated by `policy/validator-verdict-clean.rego` off the
 # `renovate-config` row (CLOUD-1199, CLOUD-1262). It ships inside the `renovate`
@@ -307,8 +307,8 @@ zig = "0.16" # the linker for the macOS release build and the darwin-link gate: 
 # binary cargo-dist built. Chosen over cargo-deb, whose releases ship only its own
 # .deb and no binary `[tools]` can pin (`no-source-built-tool` forbids the build).
 "aqua:goreleaser/nfpm" = "2.48.0"
-zizmor = "1.30.0"                 # GitHub Actions static analysis; run via `mise run zizmor` (in `verify` and CI)
-uv = "0.12.5"                     # the installer the pipx: backend runs; ntia-conformance-checker below, and mise.agent.toml's Serena
+zizmor = "1.33.1"                 # GitHub Actions static analysis; run via `mise run zizmor` (in `verify` and CI)
+uv = "0.13.10"                    # the installer the pipx: backend runs; ntia-conformance-checker below, and mise.agent.toml's Serena
 # NO AGENT TOOLING HERE (CLOUD-2553). This file is the build, test and release
 # toolchain; what only an agent session runs (Serena, see .mcp.json) is pinned
 # in `mise.agent.toml`, which mise loads only under `MISE_ENV=agent`. A release
