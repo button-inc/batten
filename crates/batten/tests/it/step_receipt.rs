@@ -84,6 +84,10 @@ const BREAK: &str = "#!/bin/sh\necho ran >>bin/ran.log\nprintf 'version = [\\n' 
 /// case can see whether the journal's `--config-file` was added to it.
 const CARGO: &str = "#!/bin/sh\necho \"$@\" >>bin/cargo.log\n";
 
+/// A tool that leaves a mark each time it is SPAWNED, so a key computed is
+/// observable apart from a command run (CLOUD-2972).
+const COUNTED: &str = "#!/bin/sh\necho x >>bin/tool.log\necho counted-1\n";
+
 /// A committed authority that will not parse.
 const UNLOADABLE: &str = "version = [\n";
 
@@ -160,6 +164,21 @@ tools = [["toolv"], ["batten", "step", "untraced"]]
 run = ["sh", "-c", "echo \"$@\" >>bin/files.log", "sh", "${FILES}"]
 
 [[step]]
+id = "atcommit"
+inputs = ["input.txt"]
+tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "at-commit"]]
+
+[[step]]
+id = "unmarked"
+inputs = ["input.txt"]
+tools = [["counted"], ["batten", "step", "untraced"]]
+
+[[step]]
+id = "datedmarked"
+inputs = ["input.txt"]
+tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "dated"], ["batten", "step", "at-commit"]]
+
+[[step]]
 id = "nofiles"
 inputs = ["*.zzz"]
 tools = [["toolv"], ["batten", "step", "untraced"]]
@@ -184,6 +203,7 @@ impl Repo {
             ("bin/red", RED),
             ("bin/break", BREAK),
             ("bin/cargo", CARGO),
+            ("bin/counted", COUNTED),
         ] {
             common::write(&dir, file, body);
             #[cfg(unix)]
@@ -295,6 +315,25 @@ impl Repo {
 
     fn path(&self, rel: &str) -> PathBuf {
         self.dir.join(rel)
+    }
+
+    /// Every at-commit index entry's value (CLOUD-2972).
+    fn at_commit_entries(&self) -> Vec<String> {
+        let Ok(units) = batten_facts::unit_store::open(&self.dir.join(STORE).join("units.redb"))
+        else {
+            return Vec::new();
+        };
+        units
+            .scan(batten_facts::unit_store::STEP_AT_COMMIT)
+            .unwrap()
+            .into_iter()
+            .map(|row| String::from_utf8(row.value).unwrap())
+            .collect()
+    }
+
+    /// How many lines `bin/<log>` holds.
+    fn lines(&self, log: &str) -> usize {
+        read(&self.path(&format!("bin/{log}"))).lines().count()
     }
 
     /// How many times the `ok` stub has run.
@@ -2662,4 +2701,182 @@ fn a_files_row_with_no_matching_inputs_exits_zero_and_records_only_a_pass() {
         repo.receipts().is_empty(),
         "no receipt for a run that never happened"
     );
+}
+
+/// A SECOND RUN AT THE SAME COMMIT IS ONE LOOKUP (CLOUD-2972): no tool line is
+/// spawned and the command does not run.
+#[test]
+fn a_second_run_at_the_same_commit_spawns_no_tool_line() {
+    let repo = Repo::new("at-commit-hit");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let spawned = repo.lines("tool.log");
+    assert!(spawned > 0, "the first run computes the key");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(
+        repo.lines("tool.log"),
+        spawned,
+        "the second run spawned the tool"
+    );
+    assert_eq!(repo.runs(), 1, "the second run ran the command");
+}
+
+#[test]
+fn a_red_step_is_answered_red_at_the_same_commit_without_spawning() {
+    let repo = Repo::new("at-commit-red");
+    let red = || repo.run_step(&["atcommit"], &["red"], &[("STUB_CODE", "3")]);
+    let out = red();
+    assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
+    let spawned = repo.lines("tool.log");
+    let out = red();
+    assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("red.log"), 1);
+    assert_eq!(repo.lines("tool.log"), spawned);
+}
+
+#[test]
+fn a_clean_run_writes_one_entry() {
+    let repo = Repo::new("at-commit-one");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let entries = repo.at_commit_entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let receipts = repo.receipts();
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    assert!(
+        receipts[0].contains(entries[0].as_str()),
+        "the entry is the receipt's content key: {entries:?} {receipts:?}"
+    );
+}
+
+#[test]
+fn a_staged_edit_writes_no_entry_and_computes_the_key() {
+    let repo = Repo::new("at-commit-staged");
+    repo.stage("two\n");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(repo.at_commit_entries().is_empty());
+    assert!(repo.lines("tool.log") > 0, "the key was computed");
+}
+
+#[test]
+fn an_entry_whose_receipt_is_gone_is_a_miss() {
+    let repo = Repo::new("at-commit-gone");
+    assert_eq!(
+        repo.run_step(&["atcommit"], &["ok"], &[]).status.code(),
+        Some(0)
+    );
+    {
+        let units = batten_facts::unit_store::open(&repo.path(STORE).join("units.redb")).unwrap();
+        for row in units.scan(batten_facts::unit_store::STEP).unwrap() {
+            units
+                .delete(batten_facts::unit_store::STEP, &row.key)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        repo.run_step(&["atcommit"], &["ok"], &[]).status.code(),
+        Some(0)
+    );
+    assert_eq!(repo.runs(), 2, "an entry without its receipt answered");
+}
+
+/// Two runs of `first` then `second`, and whether the second spawned the tool.
+fn second_spawns(repo: &Repo, first: (&[&str], &[&str]), second: (&[&str], &[&str])) -> bool {
+    assert_eq!(repo.run_step(first.0, first.1, &[]).status.code(), Some(0));
+    let spawned = repo.lines("tool.log");
+    assert_eq!(
+        repo.run_step(second.0, second.1, &[]).status.code(),
+        Some(0)
+    );
+    repo.lines("tool.log") > spawned
+}
+
+#[test]
+fn other_arguments_do_not_share_an_entry() {
+    let repo = Repo::new("at-commit-args");
+    assert!(second_spawns(
+        &repo,
+        (&["atcommit", "--arg", "one"], &["ok"]),
+        (&["atcommit", "--arg", "two"], &["ok"]),
+    ));
+}
+
+#[test]
+fn another_argv_does_not_share_an_entry() {
+    let repo = Repo::new("at-commit-argv");
+    assert!(second_spawns(
+        &repo,
+        (&["atcommit"], &["ok"]),
+        (&["atcommit"], &["ok", "extra"]),
+    ));
+}
+
+#[test]
+fn an_unmarked_row_takes_no_entry() {
+    let repo = Repo::new("at-commit-unmarked");
+    assert!(second_spawns(
+        &repo,
+        (&["unmarked"], &["ok"]),
+        (&["unmarked"], &["ok"])
+    ));
+    assert!(repo.at_commit_entries().is_empty());
+}
+
+#[test]
+fn a_marked_row_with_a_dated_line_takes_no_entry() {
+    let repo = Repo::new("at-commit-dated");
+    assert!(second_spawns(
+        &repo,
+        (&["datedmarked"], &["ok"]),
+        (&["datedmarked"], &["ok"])
+    ));
+    assert!(repo.at_commit_entries().is_empty());
+}
+
+#[test]
+fn a_step_that_commits_while_running_takes_no_entry() {
+    let repo = Repo::new("at-commit-commits");
+    let out = repo.run_step(
+        &["atcommit"],
+        &[
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(repo.at_commit_entries().is_empty());
+}
+
+#[test]
+fn a_step_that_dirties_the_tree_takes_no_entry() {
+    let repo = Repo::new("at-commit-dirties");
+    let out = repo.run_step(&["atcommit"], &["sh", "-c", "touch stray"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(repo.at_commit_entries().is_empty());
+}
+
+#[test]
+fn under_ci_the_index_is_neither_read_nor_written() {
+    let repo = Repo::new("at-commit-ci");
+    for _ in 0..2 {
+        assert_eq!(
+            repo.run_step(&["atcommit"], &["ok"], &[("CI", "1")])
+                .status
+                .code(),
+            Some(0)
+        );
+    }
+    assert!(repo.at_commit_entries().is_empty());
+    assert_eq!(repo.runs(), 2);
 }
