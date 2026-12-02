@@ -6549,11 +6549,6 @@ fn polled(
         if stopped() {
             over = true;
         } else {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "a poll bounded by a terminal state, `stopped()`: the suite's end ends \
-                          the iterator, and `pause` only spaces the reads of `done_count`"
-            )]
             std::thread::sleep(pause);
         }
         Some(read())

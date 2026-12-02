@@ -2385,16 +2385,10 @@ fn measure_arm(
 /// One invocation rather than one per arm, because arms measured back to back in
 /// a single process share a machine state that separate runs do not — which for
 /// a ratio is the whole point, and for an absolute figure costs nothing.
-fn bench(
-    dir: &Path,
-    out: &Path,
-    id: &str,
-    input: Option<&Path>,
-    arms: &[(&'static str, Vec<String>)],
-    state: &str,
-    count: bool,
-) -> Result<Vec<Record>> {
-    let json = out.join(format!("{id}.json"));
+/// The pair's fixed hyperfine arguments: warmup and runs (each overridable
+/// by its variable), argv run directly (`--shell=none`), the JSON export to
+/// `json`, no progress style, and `input` as every run's stdin when named.
+fn hyperfine_args(json: &Path, input: Option<&Path>) -> Vec<String> {
     let mut args: Vec<String> = vec![
         String::from("--warmup"),
         env_or(WARMUP_VAR, DEFAULT_WARMUP),
@@ -2410,6 +2404,20 @@ fn bench(
         args.push(String::from("--input"));
         args.push(input.to_string_lossy().into_owned());
     }
+    args
+}
+
+fn bench(
+    dir: &Path,
+    out: &Path,
+    id: &str,
+    input: Option<&Path>,
+    arms: &[(&'static str, Vec<String>)],
+    state: &str,
+    count: bool,
+) -> Result<Vec<Record>> {
+    let json = out.join(format!("{id}.json"));
+    let mut args = hyperfine_args(&json, input);
 
     let single = arms.len() == 1;
     let mut arm_env: Vec<(String, String)> = Vec::new();
