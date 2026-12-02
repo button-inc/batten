@@ -80,8 +80,9 @@ Nothing in it is committed. It installs exactly the release the branch's own
 6. **Attach the state repository** when `lease carry blocked` names it.
 7. **Run `batten startup --session` as a background task.** Session setup
    never ran in this container.
-8. **Set the LOCAL git identity of the checkout and of any clone.** Take
-   `user.name` and `user.email` from the last repository-identity commit, and
-   set `commit.gpgsign false`. The container's global identity is the vendor
-   one, with signing on, and `identity_deny` refuses its commits.
+8. **Set the LOCAL git identity of the checkout and of any clone.** Run
+   `batten attribution identity` and `batten attribution signing` in each,
+   before its first commit. The container's global identity is the vendor
+   one, with signing on, and `commit name refused` refuses a commit stamping
+   it wherever the call points (CLOUD-2976).
 9. **Run `batten record plan </dev/null` before the first lap.**
