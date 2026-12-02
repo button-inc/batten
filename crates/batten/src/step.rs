@@ -504,6 +504,119 @@ pub const EXISTS: [&str; 3] = ["batten", "step", "exists"];
 /// this line, cannot answer it, keys nothing, and runs the step.
 pub const UNTRACED: [&str; 3] = ["batten", "step", "untraced"];
 
+/// The tool line a row opts into the at-commit index with (CLOUD-2972):
+/// `batten step at-commit`, answered in-process as one fixed line. Declared only
+/// where every spawned tool is pinned and the command reads nothing outside the
+/// commit. A TOOL LINE, NOT A FIELD, for [`UNTRACED`]'s reason.
+pub const AT_COMMIT: [&str; 3] = ["batten", "step", "at-commit"];
+
+/// A tree clean at commit `head`, and the shard count of the run over it: the
+/// state a [`run_step`] reads and writes the at-commit index under (CLOUD-2972).
+struct AtCommit {
+    head: String,
+    shards: Option<u32>,
+}
+
+/// The [`AtCommit`] for `root`, or `None` where any change is staged, unstaged
+/// or untracked, or `HEAD` will not resolve.
+fn at_commit(root: &Path, shards: Option<u32>) -> Option<AtCommit> {
+    let status = crate::git::status_fact(root).ok()?;
+    if status.uncommitted == 0 {
+        let head = crate::git::head_commit(root).ok()?;
+        return Some(AtCommit { head, shards });
+    }
+    None
+}
+
+/// Whether `row` may take an at-commit entry: it keys material (both lists
+/// declared), declares [`AT_COMMIT`], and carries no line that reads a ref, the
+/// clock or the working tree outside the commit.
+fn qualifies(row: &Step) -> bool {
+    let tools = row.tools();
+    let line = |tool: &Vec<String>, line: &[&str]| {
+        tool.iter().map(String::as_str).eq(line.iter().copied())
+    };
+    let excluded = tools.iter().any(|tool| {
+        after(tool, &BASE).is_some() || line(tool, &DATED) || line(tool, &INPUTS_DIGEST)
+    });
+    row.inputs.is_some()
+        && row.tools.is_some()
+        && tools.iter().any(|tool| line(tool, &AT_COMMIT))
+        && !excluded
+}
+
+/// The at-commit index key: the step, its arguments, shards, the argv exactly
+/// as received, the commit and the host, newline-joined and digested.
+fn at_commit_key(step: &str, args: &[String], command: &[String], at: &AtCommit) -> String {
+    let mut lines = vec![String::from("sac1"), step.to_owned()];
+    lines.extend(args.iter().cloned());
+    lines.push(
+        at.shards
+            .map_or_else(|| String::from("-"), |shards| shards.to_string()),
+    );
+    lines.push(serde_json::to_string(command).unwrap_or_default());
+    lines.push(at.head.clone());
+    lines.push(format!(
+        "{} {}",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    ));
+    crate::tools::digest(lines.join("\n").as_bytes())
+}
+
+/// The answer the at-commit index gives, or `None` for a miss: an entry whose
+/// receipt is gone, or whose receipt neither passes nor fails cleanly at its key.
+fn at_commit_answer(
+    step: &str,
+    args: &[String],
+    command: &[String],
+    at: &AtCommit,
+) -> Option<Answer> {
+    let units = crate::record::open_units(Path::new("."))?;
+    let entry = units
+        .get(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            at_commit_key(step, args, command, at).as_bytes(),
+        )
+        .ok()??;
+    let key = String::from_utf8(entry).ok()?;
+    let body = receipt_read(step, &key)?;
+    if stored_key(&body).as_deref() == Some(key.as_str()) {
+        return Some(Answer::Hit(key));
+    }
+    match failure_of(&body, &key) {
+        Some((failure, false)) => Some(Answer::Red(key, failure)),
+        _ => None,
+    }
+}
+
+/// Write the at-commit entry for a run that began at `start`, pointing at the
+/// receipt `value`: only off CI, for a qualifying row, over a tree still clean
+/// at the same commit. Best-effort: an error is ignored.
+fn index_at_commit(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: &AtCommit,
+    value: &str,
+) {
+    if bypassed() || !declared(step).as_ref().is_some_and(qualifies) {
+        return;
+    }
+    let end = at_commit(root, start.shards);
+    if end.is_some_and(|end| end.head == start.head)
+        && let Some(units) = crate::record::open_units(root)
+    {
+        let key = at_commit_key(step, args, command, start);
+        let _ = units.put(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            key.as_bytes(),
+            value.as_bytes(),
+            &start.head,
+        );
+    }
+}
+
 /// The tool line a row reads the config through (CLOUD-2960): `batten step
 /// config [-- <part>...]`, answered in-process as one `config <part> <digest>`
 /// line per part of the config's view ([`config_view`]), every part where none
@@ -854,6 +967,9 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
     }
     if tool.iter().map(String::as_str).eq(UNTRACED) {
         return answered(Some(String::from("untraced")));
+    }
+    if tool.iter().map(String::as_str).eq(AT_COMMIT) {
+        return answered(Some(String::from("at-commit")));
     }
     if tool.iter().map(String::as_str).eq(DATED) {
         return answered(dated_said(root));
@@ -1243,13 +1359,21 @@ fn check(
     step: &str,
     args: &[String],
     command: Option<&[String]>,
-    artefacts: Option<&Artefacts>,
+    (artefacts, at): (Option<&Artefacts>, Option<&AtCommit>),
 ) -> Answer {
     announce(step);
     if bypassed() {
         return Answer::Off;
     }
     let row = declared(step);
+    // THE AT-COMMIT INDEX ANSWERS FIRST (CLOUD-2972), before any key is
+    // computed or tool spawned, for a qualifying row over a clean tree.
+    if let (Some(at), Some(command)) = (at, command)
+        && row.as_ref().is_some_and(qualifies)
+        && let Some(answer) = at_commit_answer(step, args, command, at)
+    {
+        return answer;
+    }
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let material = row
         .as_ref()
@@ -1448,7 +1572,7 @@ fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
 ///
 /// An I/O error when the answer cannot be written.
 pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
-    let answer = check(step, args, None, None);
+    let answer = check(step, args, None, (None, None));
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -1529,12 +1653,11 @@ pub fn run_step(
         Err(code) => return code,
     };
     let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
-    let answer = check(step, args, Some(command), artefacts);
+    let start = at_commit(Path::new("."), shards);
+    let answer = check(step, args, Some(command), (artefacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
-    match &answer {
-        Answer::Hit(key) => return Ok(answer_hit(step, key, err)),
-        Answer::Red(key, failure) => return answer_red(step, key, failure, err),
-        _ => {}
+    if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
+        return done;
     }
     let started = std::time::Instant::now();
     // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
@@ -1635,7 +1758,31 @@ pub fn run_step(
     }
     let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
+    if let (Some(start), Some(value)) = (&start, answer.recording()) {
+        index_at_commit(Path::new("."), (step, args), command, start, value);
+    }
     ran
+}
+
+/// The exit of a run answered from a receipt, a hit or a red, after indexing it
+/// at the commit it began at; `None` for an answer that must run the step.
+fn answered(
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: Option<&AtCommit>,
+    answer: &Answer,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    let (Answer::Hit(key) | Answer::Red(key, _)) = answer else {
+        return None;
+    };
+    if let Some(start) = start {
+        index_at_commit(Path::new("."), (step, args), command, start, key);
+    }
+    match answer {
+        Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
+        _ => Some(Ok(answer_hit(step, key, err))),
+    }
 }
 
 /// The variables a step's command is handed.
