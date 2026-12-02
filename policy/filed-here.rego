@@ -271,6 +271,104 @@ cites_only(id) if {
 	}) == 0
 }
 
+# A ROW AN ISOLATED REVIEWER LABELLED `independent` LEAVES THE LAND GATE
+# (CLOUD-3003). The label is the reviewer's, never the gated session's: it is
+# read from `filed-row-review`, and it COUNTS only where its source column
+# equals the delivery the pair was asked under in `filed-row-asked`, so a
+# natively asked row cannot be labelled through the shim verb. The first
+# counting line for a pair wins.
+#
+# FRESH ONLY AT THE ROW'S NEWEST `updated`: an edited row re-records itself in
+# `board-writes`, which moves `latest[id].updated` past the label's, and the
+# label stops exempting it. Absent, stale or from the other delivery reads as
+# `punt` — the row stays priced.
+asked_delivery(id, updated) := deliveries[0] if {
+	deliveries := [columns[4] |
+		some raw in input.tree.records["filed-row-asked"]
+		columns := split(trim_space(raw), " ")
+		count(columns) == 5
+		columns[0] == "ask"
+		columns[2] == id
+		columns[3] == updated
+	]
+	count(deliveries) > 0
+}
+
+counting_labels(id, updated) := [columns[2] |
+	delivery := asked_delivery(id, updated)
+	some raw in input.tree.records["filed-row-review"]
+	columns := split(trim_space(raw), " ")
+	count(columns) == 4
+	columns[0] == id
+	columns[1] == updated
+	columns[3] == delivery
+]
+
+independent(id) if {
+	labels := counting_labels(id, latest[id].updated)
+	labels[0] == "independent"
+}
+
+# `with_diff` over one row naming the diff, plus the two review records.
+labelled(review, asked) := {"tree": {
+	"records": {
+		"board-writes": ["issue CLOUD-1 2026-02-01T00:00:00Z ready 1,src/a.rs - 1,src/a.rs"],
+		"pr-closes": ["closes 0"],
+		"filed-row-review": review,
+		"filed-row-asked": asked,
+	},
+	"base-delta": {"added": ["src/a.rs"], "edited": [], "deleted": [], "code-changed": [], "base-date": "2026-01-01T00:00:00Z"},
+}}
+
+test_a_fresh_independent_label_exempts_the_row if {
+	count(violation) == 0 with input as labelled(
+		["CLOUD-1 2026-02-01T00:00:00Z independent native"],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+}
+
+test_a_stale_label_is_a_punt if {
+	some v in violation with input as labelled(
+		["CLOUD-1 2026-01-15T00:00:00Z independent native"],
+		["ask t1 CLOUD-1 2026-01-15T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+test_an_absent_label_is_a_punt if {
+	some v in violation with input as labelled([], ["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"])
+	v.verdict == "issue file same"
+}
+
+test_a_label_for_another_row_exempts_nothing if {
+	some v in violation with input as labelled(
+		["CLOUD-2 2026-02-01T00:00:00Z independent native"],
+		["ask t1 CLOUD-2 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+test_a_label_from_another_delivery_than_the_ask_does_not_count if {
+	some v in violation with input as labelled(
+		["CLOUD-1 2026-02-01T00:00:00Z independent shim"],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+# THE FIRST COUNTING LINE WINS: a later `independent` after a counting `punt`
+# exempts nothing.
+test_a_later_label_does_not_override_the_first if {
+	some v in violation with input as labelled(
+		[
+			"CLOUD-1 2026-02-01T00:00:00Z punt native",
+			"CLOUD-1 2026-02-01T00:00:00Z independent native",
+		],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
 # `filed-over-own-diff`: a row this branch filed names code this branch has open.
 #
 # ONE FINDING PER PATH, as the shell emitted, so a reviewer sees which file rather
@@ -286,6 +384,7 @@ violation contains {
 	not closes_unreadable
 	not predates_the_branch(id)
 	not cites_only(id)
+	not independent(id)
 }
 
 # THE RECORDER THAT SUPPLIES `closes` COULD NOT RUN (CLOUD-1126).
@@ -359,6 +458,7 @@ violation contains {
 	not id in closes
 	not predates_the_branch(id)
 	cites_only(id)
+	not independent(id)
 }
 
 # The predicate's own tests. The SILENT cases are the load-bearing half: every
