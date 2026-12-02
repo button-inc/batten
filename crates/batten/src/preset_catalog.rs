@@ -967,9 +967,14 @@ than its producer, which writes whole or removes, and reads the same way.",
     // live assignment (`PATH=./bin ls`), a program spelled with a path outside
     // the system directories, an assigning reader onto a sensitive name, and a
     // gawk directive, all of which 0.1.0 granted.
+    //
+    // VERSION 1.1.0, a minor bump (admits what it refused): in plan mode the
+    // session's own setup dispatch is no write to the tree while setup has not
+    // said `ok` (CLOUD-2840). 1.0.0 refused it, and the install gate held
+    // `ExitPlanMode`, so a restarted plan-mode session could leave neither.
     Manifest {
         name: "claude-code-cloud",
-        version: semver::Version::new(1, 0, 0),
+        version: semver::Version::new(1, 1, 0),
         suggested: true,
         install: None,
         modules: &[

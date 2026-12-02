@@ -2,6 +2,8 @@
 #MUTANT plan-mode-unread|s@^\tinput.call\["permission-mode"\] == "plan"$@\tinput.call["permission-mode"] == "none"@|a_plan_mode_write_is_refused
 #MUTANT plan-file-refused|s@^\tnot plan_file_write(input.call)$@\ttrue@|the_plan_file_is_writable_in_plan_mode
 #MUTANT unwatch-refused-in-plan|s@^\tnot unwatch_method(input.call.tool)$@\ttrue@|an_unsubscribe_is_preapproved_in_every_mode
+#MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch$@\ttrue@|a_plan_mode_session_dispatches_its_setup
+#MUTANT done-setup-dispatch-admitted|s@^\tinput.facts\["install-pending"\].state != "ok"$@\ttrue@|a_plan_mode_session_dispatches_its_setup
 # In plan mode, a call either reads or is refused — never prompted (CLOUD-1949).
 #
 # The owner's ruling, verbatim: "either you're banned from making writes during
@@ -43,6 +45,24 @@ violation contains {
 	# never refused here. One definition, `unwatch_method` in
 	# `unwatch-is-preapproved.rego`, decides both this exemption and the grant.
 	not unwatch_method(input.call.tool)
+
+	# The session's own setup dispatch is not a write to the tree (CLOUD-2840).
+	not setup_dispatch
+}
+
+# THE ONE CALL THE INSTALL GATE ADMITS BEFORE SETUP IS DISPATCHED, admitted here
+# too. Measured 2026-12-02: a container restarted under a session in plan mode.
+# The install gate held every call but the dispatch and a read, `ExitPlanMode`
+# and the plan file included, and this rule refused the dispatch as a write,
+# naming `ExitPlanMode` as its remedy. Each gate refused the other's remedy and
+# only a human switching the mode ended it.
+#
+# THE ENGINE SAYS WHICH CALL IT IS: `install-pending.dispatching` is the fact the
+# install gate reads, so no command text is matched here. Only while setup has
+# not said `ok`: after that the dispatch is a plan-mode write like any other.
+setup_dispatch if {
+	input.facts["install-pending"].dispatching == true
+	input.facts["install-pending"].state != "ok"
 }
 
 # What a plan-mode refusal names: the first program of a shell call that is not a
@@ -144,6 +164,40 @@ test_dropping_a_pr_subscription_is_not if {
 
 test_leaving_plan_mode_is_not if {
 	count(violation) == 0 with input as {"call": {"event": "pre-tool", "permission-mode": "plan", "tool": "ExitPlanMode"}}
+}
+
+test_the_setup_dispatch_is_not if {
+	count(violation) == 0 with input as {
+		"call": {
+			"event": "pre-tool", "permission-mode": "plan", "tool": "Bash",
+			"command": "batten startup --session",
+			"programs": [{"name": "batten", "arguments": ["startup", "--session"], "reads-only": false}],
+		},
+		"facts": {"install-pending": {"dispatching": true, "state": "undispatched"}},
+	}
+}
+
+test_the_dispatch_after_setup_said_ok_is_refused if {
+	some v in violation with input as {
+		"call": {
+			"event": "pre-tool", "permission-mode": "plan", "tool": "Bash",
+			"command": "batten startup --session",
+			"programs": [{"name": "batten", "arguments": ["startup", "--session"], "reads-only": false}],
+		},
+		"facts": {"install-pending": {"dispatching": true, "state": "ok"}},
+	}
+	v.rule == "plan write refused"
+}
+
+test_a_write_beside_an_undispatched_setup_is_refused if {
+	some v in violation with input as {
+		"call": {
+			"event": "pre-tool", "permission-mode": "plan", "tool": "Edit",
+			"arguments": {"file_path": "/repo/src/lib.rs"},
+		},
+		"facts": {"install-pending": {"dispatching": false, "state": "undispatched"}},
+	}
+	v.rule == "plan write refused"
 }
 
 test_outside_plan_mode_nothing_is if {
