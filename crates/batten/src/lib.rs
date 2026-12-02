@@ -16769,12 +16769,15 @@ fn run_land_verify_gate(
     let trunk = raced.as_ref().zip(reference);
     // THE ARM THIS GATE RUNS UNDER, one line (CLOUD-2991).
     writeln!(err, "land: boundary {}", boundary.as_str())?;
+    let gate = land::Gate {
+        command: &command,
+        published: &published,
+        environment: &environment,
+    };
     let verified = land::verify_raced(
         root,
         branch,
-        &command,
-        &published,
-        &environment,
+        gate,
         trunk,
         stall.as_ref(),
         boundary,
