@@ -691,6 +691,32 @@ impl Hold {
     }
 }
 
+/// Write a wait's entry line (CLOUD-2970 part 9) to the lap record of the
+/// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
+/// the rest. A detached `HEAD` writes nothing, and so does a record that
+/// cannot be written: the line marks the wait, it never stops it.
+pub fn record_wait_entry(root: &Path, line: &str) {
+    if let Ok(Some(branch)) = crate::git::current_branch(root) {
+        let _ = record_line(root, &branch, &format!("wait {line}"));
+    }
+}
+
+/// The lap-record name of a phase a kill can land inside (CLOUD-2970 part 1):
+/// `phase <name> <sha>` is written as it is entered. `None` for a step that
+/// is not one of those phases.
+#[must_use]
+pub const fn phase_name(step: crate::pipeline::Step) -> Option<&'static str> {
+    use crate::pipeline::Step;
+    match step {
+        Step::Lease => Some("lease"),
+        Step::Push => Some("push"),
+        Step::Ready => Some("ready"),
+        Step::Wait => Some("wait"),
+        Step::FastForward => Some("fast-forward"),
+        _ => None,
+    }
+}
+
 /// Append one line (a held lap, an engine use) to this branch's lap record, through the record's
 /// one door.
 ///
@@ -6928,6 +6954,47 @@ mod tests {
             super::branch_lap_lines(&root, "work"),
             [String::from("engine used x")]
         );
+    }
+
+    /// CLOUD-2970 parts 1 and 9: a wait's entry line reaches the lap record
+    /// of the branch `HEAD` names, and the five phases a kill can land in each
+    /// have a name while the rest have none.
+    ///
+    /// Fails by: an entry line written under another branch or not at all, or
+    /// a phase that records nothing as it is entered.
+    #[test]
+    fn a_waits_entry_line_reaches_the_branch_head_names() {
+        use crate::pipeline::Step;
+        let root = crate::scratch::scratch("land-wait-entry");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        super::record_wait_entry(&root, "ci abc");
+        assert_eq!(
+            super::branch_lap_lines(&root, "main"),
+            [String::from("wait ci abc")]
+        );
+        let named: Vec<_> = [
+            Step::Lease,
+            Step::Push,
+            Step::Ready,
+            Step::Wait,
+            Step::FastForward,
+        ]
+        .into_iter()
+        .map(super::phase_name)
+        .collect();
+        assert_eq!(
+            named,
+            [
+                Some("lease"),
+                Some("push"),
+                Some("ready"),
+                Some("wait"),
+                Some("fast-forward")
+            ]
+        );
+        assert_eq!(super::phase_name(Step::Verify), None);
+        assert_eq!(super::phase_name(Step::Replay), None);
     }
 
     /// CLOUD-2970 part 3: a lap killed mid-append leaves a torn tail with no
