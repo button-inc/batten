@@ -1106,28 +1106,32 @@ fn a_lap_over_a_clone_with_no_remote_stops_rather_than_lapping_toward_nothing() 
     );
 }
 
-/// A lap over a dirty tree stops first, naming the count, before it spends a
-/// fetch or a compile on work it could not push: measured on #1276, a lap that
-/// asked this last stopped on one uncommitted line after two compiles.
+/// A lap over a dirty checkout runs, and leaves the edit exactly as it was
+/// (CLOUD-2971): the lap judges a committed head in its own worktree, so an
+/// edit in the checkout reaches no stage and is no reason to stop.
 ///
-/// Fails by: the dirty-tree question answered "clean" for a dirty tree, which
-/// the sweep on #1276 found unguarded.
+/// Fails by: the retired dirty-tree refusal back in front of the lap, or a lap
+/// that writes over the checkout's uncommitted edit.
 #[test]
-fn a_lap_over_a_dirty_tree_stops_before_anything_else() {
+fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     let repo = repo("land-lap-dirty");
-    // A REMOTE TO RESOLVE, since the lap names its base before it opens; the
-    // dirty-tree question is then the first one the lap itself asks.
+    // A REMOTE TO RESOLVE, since the lap names its base before it opens.
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
     std::fs::write(repo.join("lib.rs"), "edited\n").unwrap();
     let (code, out, err) = land_lap(&repo, "3", "true");
-    assert_eq!(
-        code, 2,
-        "a dirty tree is the lap's own refusal: {out} {err}"
-    );
+    assert!(out.contains("land: lap 1"), "the lap opens: {out} {err}");
     assert!(
-        err.contains("differs from HEAD in 1 path(s)"),
-        "the refusal names the count: {err}"
+        !err.contains("differs from HEAD"),
+        "no dirty-tree refusal: {err}"
+    );
+    // The fixture has no forge, so the lap spends its count at Ready; that
+    // stop is about the fixture, not about the dirty tree.
+    let _ = code;
+    assert_eq!(
+        std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+        "edited\n",
+        "the checkout's edit survives the lap"
     );
 }
 

@@ -990,7 +990,8 @@ pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
 /// moves the branch never leaves the checkout's index at the old commit.
 ///
 /// `Ok(false)`, moving nothing, unless `dir` has `branch` checked out, its ref
-/// reads `was` or `to`, and `to` carries `was`: a fast-forward only.
+/// reads `was` or `to`, `to` carries `was`, and no path the move writes was
+/// edited since `was`: a fast-forward that loses nothing only.
 ///
 /// # Errors
 ///
@@ -1017,8 +1018,53 @@ pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bo
     if from == into {
         return Ok(false);
     }
+    // AN EDIT IN THE CHECKOUT IS NEVER WRITTEN OVER: a lap runs while the agent
+    // works, so a path the move would write must still hold `was`'s bytes.
+    if !unedited_since(&repo, from, into)? {
+        return Ok(false);
+    }
     set_ref(dir, &reference, &into.to_hex().to_string())?;
     update_worktree(&repo, from, into)?;
+    Ok(true)
+}
+
+/// Whether every path that differs between `was` and `to` still reads, in the
+/// worktree, exactly as `was` has it: its blob's bytes, or absent where `was`
+/// has none. A path that cannot be read is an edit, the safe direction.
+fn unedited_since(repo: &gix::Repository, was: gix::ObjectId, to: gix::ObjectId) -> Result<bool> {
+    let Some(workdir) = repo.workdir().map(Path::to_path_buf) else {
+        return Ok(true);
+    };
+    let (before, after) = (tree_of(repo, was)?, tree_of(repo, to)?);
+    let read = |id: gix::ObjectId| -> Result<gix::Tree<'_>> {
+        repo.find_tree(id)
+            .map_err(|err| anyhow::anyhow!("gitwrite: tree {id} will not read: {err}"))
+    };
+    let (before, after) = (read(before)?, read(after)?);
+    let changes = repo
+        .diff_tree_to_tree(Some(&before), Some(&after), None)
+        .map_err(|err| anyhow::anyhow!("gitwrite: the worktree delta will not compute: {err}"))?;
+    for change in &changes {
+        let location = change.location().to_string();
+        let on_disk = std::fs::symlink_metadata(workdir.join(&location))
+            .ok()
+            .map(|_| std::fs::read(workdir.join(&location)).ok());
+        let held = before
+            .lookup_entry_by_path(&location)
+            .ok()
+            .flatten()
+            .filter(|entry| !entry.mode().is_tree());
+        let matches = match (held, on_disk) {
+            (None, None) => true,
+            (Some(entry), Some(Some(bytes))) => entry
+                .object()
+                .is_ok_and(|blob| blob.data == bytes || entry.mode().is_link()),
+            _ => false,
+        };
+        if !matches {
+            return Ok(false);
+        }
+    }
     Ok(true)
 }
 
@@ -3387,6 +3433,28 @@ mod tests {
             !follow_branch(&top, "other", &first, &second).unwrap_or_else(|err| panic!("{err}"))
         );
         assert_eq!(crate::git::head_commit(&top).ok(), Some(second));
+    }
+
+    /// Fails by: an uncommitted edit to a path the follow writes overwritten
+    /// by it, while the lap ran and the agent kept working.
+    #[test]
+    fn a_checkout_edit_is_never_written_over_by_the_follow() {
+        let (top, first) = seeded("follow-branch-dirty");
+        let common = top.join(".git");
+        let lap = top.with_extension("lap");
+        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&lap).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "edited\n").unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            !follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(top.join("plain")).unwrap_or_else(|err| panic!("{err}")),
+            "edited\n"
+        );
+        assert_eq!(crate::git::head_commit(&top).ok(), Some(first));
     }
 
     /// Fails by: a lap worktree that cannot move a shared tracking ref, which
