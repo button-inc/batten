@@ -4242,11 +4242,8 @@ fn baseline_red(passed: bool, junit: Option<&str>, recorded: Red) -> anyhow::Res
 /// Every case under the reach directory `base` whose record finished with a
 /// non-zero exit.
 fn failed_records(base: &std::path::Path) -> BTreeSet<Case> {
-    std::fs::read_dir(base)
+    case_dirs(base)
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
         .filter(|dir| {
             CaseRecord::at(dir)
                 .read(DONE)
@@ -4846,11 +4843,8 @@ fn listed_cases(
 /// Every case a record under `base` holds finished, red or green
 /// ([`finished`]): what the recorder would skip.
 fn finished_cases(base: &std::path::Path) -> BTreeSet<Case> {
-    std::fs::read_dir(base)
+    case_dirs(base)
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
         .filter(|dir| finished(dir))
         .filter_map(|dir| kept_case(&dir))
         .collect()
@@ -6179,6 +6173,7 @@ fn carried_unless_ci(
     // is free and [`super::stable::judge`] compares the two.
     let (_, _, reasons) = carry_counted(base, inputs, identity, carry, false)?;
     let witnesses = super::stable::witnesses(base);
+    drop_cases(base);
     cleared(std::fs::remove_dir_all(base))?;
     std::fs::create_dir_all(base)?;
     for (case, functions) in &witnesses {
@@ -6364,10 +6359,10 @@ fn record_into(
     if finished(&dir) {
         // MARKED, so the near-zero this skip reports is never sealed as the
         // case's time ([`measured_seconds`]).
-        crate::durable::replace(dir.join(SKIPPED), "")?;
+        CaseRecord::at(&dir).write(SKIPPED, "")?;
         return Ok(0);
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    CaseRecord::at(&dir).drop_all();
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
     if let Ok(over) = crate::fsio::read_to_string(base.join(TREE)) {
@@ -6437,6 +6432,9 @@ fn record_into(
         )?,
     }
     crate::durable::replace(dir.join(DONE), code.to_string())?;
+    // ONE ROW PER FINISHED CASE (CLOUD-2979): the directory the case spooled
+    // into goes into the unit store whole, and no file per case is left.
+    pack_record(&dir)?;
     Ok(code)
 }
 
@@ -6491,29 +6489,239 @@ fn finished_passing(dir: &std::path::Path) -> bool {
 }
 
 /// One case's reach record, read by file name (CLOUD-2979): the seam every
-/// reader goes through, so the record can move from a directory of files into
-/// one `reach` row of the unit store without any reader learning where it is.
+/// reader goes through. A case still running spools into its directory; once
+/// it exits, [`pack_record`] moves the directory into one `reach` row of the unit
+/// store, keyed by the directory's path, and removes it. A reader sees the
+/// live directory where there is one, else the row.
 #[derive(Debug, Clone, Copy)]
 struct CaseRecord<'a> {
     dir: &'a std::path::Path,
 }
 
 impl<'a> CaseRecord<'a> {
-    /// The record held in the case directory `dir`.
+    /// The record of the case whose directory is, or was, `dir`.
     const fn at(dir: &'a std::path::Path) -> Self {
         Self { dir }
     }
 
     /// Whether the record holds `name`.
     fn has(self, name: &str) -> bool {
-        self.dir.join(name).is_file()
+        if self.dir.is_dir() {
+            return self.dir.join(name).is_file();
+        }
+        row_of(self.dir).is_some_and(|files| files.contains_key(name))
     }
 
     /// What the record holds under `name`, or `None` when it holds nothing
     /// there or it cannot be read.
     fn read(self, name: &str) -> Option<String> {
-        crate::fsio::read_to_string(self.dir.join(name)).ok()
+        if self.dir.is_dir() {
+            return crate::fsio::read_to_string(self.dir.join(name)).ok();
+        }
+        String::from_utf8(row_of(self.dir)?.remove(name)?).ok()
     }
+
+    /// Every (name, text) the record holds.
+    fn files(self) -> Vec<(String, String)> {
+        if self.dir.is_dir() {
+            return std::fs::read_dir(self.dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let text = crate::fsio::read_to_string(entry.path()).unwrap_or_default();
+                    Some((name, text))
+                })
+                .collect();
+        }
+        row_of(self.dir)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap_or_default()))
+            .collect()
+    }
+
+    /// Store `text` under `name`: into the live directory where the case is
+    /// still running, else into its row, made if there is none.
+    ///
+    /// # Errors
+    ///
+    /// The file or the row cannot be written.
+    fn write(self, name: &str, text: impl AsRef<[u8]>) -> anyhow::Result<()> {
+        if self.dir.is_dir() {
+            crate::durable::replace(self.dir.join(name), text.as_ref())?;
+            return Ok(());
+        }
+        let mut files = row_of(self.dir).unwrap_or_default();
+        files.insert(name.to_owned(), text.as_ref().to_vec());
+        put_row(self.dir, &files)
+    }
+
+    /// Keep only the names `keep` accepts.
+    ///
+    /// # Errors
+    ///
+    /// The row cannot be written.
+    fn retain(self, keep: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+        if self.dir.is_dir() {
+            for (name, _) in self.files() {
+                if !keep(&name) {
+                    let _ = std::fs::remove_file(self.dir.join(&name));
+                }
+            }
+            return Ok(());
+        }
+        let Some(mut files) = row_of(self.dir) else {
+            return Ok(());
+        };
+        files.retain(|name, _| keep(name));
+        put_row(self.dir, &files)
+    }
+
+    /// Remove the record, directory and row alike. Best-effort: a record that
+    /// stays is one the next carry drops again.
+    fn drop_all(self) {
+        let _ = std::fs::remove_dir_all(self.dir);
+        if let (Some(units), Some(key)) = (units_of(self.dir, false), row_key(self.dir)) {
+            let _ = units.delete(batten_facts::unit_store::REACH, &key);
+        }
+    }
+}
+
+/// Each reach directory's unit store this process opened, by path: one open
+/// per process, so the thousands of record reads of a seal cost one file open.
+static OPENED: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::BTreeMap<
+            std::path::PathBuf,
+            std::sync::Arc<batten_facts::unit_store::Units>,
+        >,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The unit store the records under the reach directory `base` live in:
+/// [`batten_facts::unit_store::REACH_FILE`] inside it, so the directory and
+/// its records are one thing to clear, archive or move.
+///
+/// A READ NEVER MAKES ONE: `create` is set only by a write, so asking after a
+/// record under a directory that holds none leaves it as it was.
+fn units_for(
+    base: &std::path::Path,
+    create: bool,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    let path = base.join(batten_facts::unit_store::REACH_FILE);
+    let held = path.is_file();
+    let mut opened = OPENED.lock().ok()?;
+    if !held {
+        opened.remove(&path);
+        if !create {
+            return None;
+        }
+    }
+    if let Some(units) = opened.get(&path) {
+        return Some(std::sync::Arc::clone(units));
+    }
+    let units = std::sync::Arc::new(batten_facts::unit_store::open(&path).ok()?);
+    opened.insert(path, std::sync::Arc::clone(&units));
+    Some(units)
+}
+
+/// The unit store the record whose directory is `dir` lives in.
+fn units_of(
+    dir: &std::path::Path,
+    create: bool,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    units_for(dir.parent()?, create)
+}
+
+/// A record's row key: its directory's name under the reach directory.
+fn row_key(dir: &std::path::Path) -> Option<Vec<u8>> {
+    dir.file_name()?
+        .to_str()
+        .map(|name| name.as_bytes().to_vec())
+}
+
+/// The files the row of the record at `dir` holds, or `None` where it has
+/// none.
+fn row_of(dir: &std::path::Path) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+    let bytes = units_of(dir, false)?
+        .get(batten_facts::unit_store::REACH, &row_key(dir)?)
+        .ok()??;
+    batten_facts::unit_store::unpack_files(&bytes)
+}
+
+/// Write `files` as the row of the record at `dir`.
+///
+/// # Errors
+///
+/// The store will not open or take the row.
+fn put_row(
+    dir: &std::path::Path,
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> anyhow::Result<()> {
+    let units = units_of(dir, true)
+        .ok_or_else(|| anyhow::anyhow!("reach: the unit store will not open"))?;
+    let key = row_key(dir).ok_or_else(|| anyhow::anyhow!("reach: a record name is not UTF-8"))?;
+    let value = batten_facts::unit_store::pack_files(files);
+    units
+        .put(batten_facts::unit_store::REACH, &key, &value, "-")
+        .map_err(|error| anyhow::anyhow!("reach: {error}"))
+}
+
+/// Move the finished case's directory `dir` into its row and remove it, so a
+/// reach directory holds no file per case once its cases exit (CLOUD-2979).
+///
+/// # Errors
+///
+/// The row cannot be written; the directory is then left as it is.
+fn pack_record(dir: &std::path::Path) -> anyhow::Result<()> {
+    let files = CaseRecord::at(dir)
+        .files()
+        .into_iter()
+        .map(|(name, text)| (name, text.into_bytes()))
+        .collect();
+    put_row(dir, &files)?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+/// Every case record under the reach directory `base`, by its directory's
+/// path: the live directories of cases still running, and every row under it.
+fn case_dirs(base: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs: BTreeSet<std::path::PathBuf> = std::fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    if base.join(batten_facts::unit_store::REACH_FILE).is_file()
+        && let Some(units) = units_for(base, false)
+    {
+        for row in units
+            .scan(batten_facts::unit_store::REACH)
+            .unwrap_or_default()
+        {
+            if let Ok(name) = std::str::from_utf8(&row.key) {
+                dirs.insert(base.join(name));
+            }
+        }
+    }
+    dirs.into_iter().collect()
+}
+
+/// Remove every case record under `base`, rows included, and the store
+/// itself, so a reach directory cleared holds nothing a reader could find.
+fn drop_cases(base: &std::path::Path) {
+    let path = base.join(batten_facts::unit_store::REACH_FILE);
+    if let Ok(mut opened) = OPENED.lock() {
+        opened.remove(&path);
+    }
+    for dir in case_dirs(base) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 /// Whether the case recorded at `dir` finished, passing or not: a red record
@@ -6598,28 +6806,23 @@ const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How many records under the reach directory `base` hold their [`DONE`] file.
 fn done_count(base: &std::path::Path) -> usize {
-    std::fs::read_dir(base).map_or(0, |dirs| {
-        dirs.filter_map(Result::ok)
-            .filter(|entry| entry.path().join(DONE).is_file())
-            .count()
-    })
+    case_dirs(base)
+        .iter()
+        .filter(|dir| CaseRecord::at(dir).has(DONE))
+        .count()
 }
 
 /// The records an in-flight seal has sealed under the reach directory `base`
 /// (CLOUD-2994): finished passing, holding [`DEPENDS`], made over the tree
 /// [`TREE`] names — the ones [`seal_leftovers`] takes. A red record, an
 /// unfinished one and one over another tree are left out.
+#[must_use]
 pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
     let tree = crate::fsio::read_to_string(base.join(TREE)).ok();
-    let Ok(dirs) = std::fs::read_dir(base) else {
-        return Vec::new();
-    };
-    let mut records: Vec<std::path::PathBuf> = dirs
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
+    let mut records: Vec<std::path::PathBuf> = case_dirs(base)
+        .into_iter()
         .filter(|dir| {
-            dir.is_dir()
-                && finished_passing(dir)
+            finished_passing(dir)
                 && CaseRecord::at(dir).has(DEPENDS)
                 && tree.is_some()
                 && CaseRecord::at(dir).read(OVER) == tree
@@ -6632,11 +6835,8 @@ pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// Every red record under `base` ([`failed_records`]) with its stored failure
 /// line ([`FAILURE`]), or a line saying none was stored.
 fn red_records(base: &std::path::Path) -> Red {
-    std::fs::read_dir(base)
+    case_dirs(base)
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
         .filter(|dir| finished(dir) && !finished_passing(dir))
         .filter_map(|dir| {
             let line = CaseRecord::at(&dir)
@@ -6657,13 +6857,12 @@ fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
     if red.is_empty() {
         return Ok(());
     }
-    for entry in std::fs::read_dir(base)? {
-        let dir = entry?.path();
+    for dir in case_dirs(base) {
         let Some(line) = kept_case(&dir).and_then(|case| red.get(&case).cloned()) else {
             continue;
         };
         if CaseRecord::at(&dir).has(DONE) && !finished_passing(&dir) {
-            crate::durable::replace(dir.join(FAILURE), line)?;
+            CaseRecord::at(&dir).write(FAILURE, line)?;
         }
     }
     Ok(())
@@ -7127,11 +7326,7 @@ fn carry_indexed(
     let mut candidates: Vec<(std::path::PathBuf, Case, Carried, bool)> = Vec::new();
     let mut resumed = 0;
     super::stable::clear(base)?;
-    for entry in std::fs::read_dir(base)? {
-        let dir = entry?.path();
-        if !dir.is_dir() {
-            continue;
-        }
+    for dir in case_dirs(base) {
         let depends = CaseRecord::at(&dir).read(DEPENDS);
         let record = depends.as_deref().and_then(carried);
         let case = CaseRecord::at(&dir).read("case").map(|head| {
@@ -7155,7 +7350,7 @@ fn carry_indexed(
             (_, record, case) => {
                 let reason = dropped_because(&dir, (depends.is_some(), record, case));
                 *reasons.entry(reason).or_default() += 1;
-                let _ = std::fs::remove_dir_all(&dir);
+                CaseRecord::at(&dir).drop_all();
             }
         }
     }
@@ -7176,7 +7371,7 @@ fn carry_indexed(
         let carried = carried && !reads_fresh;
         if now.get(&case) != Some(&record.digest) {
             *reasons.entry("dependency-changed").or_default() += 1;
-            let _ = std::fs::remove_dir_all(&dir);
+            CaseRecord::at(&dir).drop_all();
         } else if carried {
             let touched = read.get(&case).cloned();
             kept.push((dir, case, (record.functions, touched)));
@@ -7190,7 +7385,7 @@ fn carry_indexed(
             };
             *reasons.entry(reason).or_default() += 1;
             super::stable::keep(base, &case, &record.functions)?;
-            let _ = std::fs::remove_dir_all(&dir);
+            CaseRecord::at(&dir).drop_all();
         }
     }
     // THE SELECTION DIGEST IS AN ECONOMY: one that cannot be taken leaves the
@@ -7271,7 +7466,7 @@ fn retest_carried(
             },
         );
         if !standing {
-            crate::durable::replace(dir.join(TESTED), tested_line(&key, digest, &from))?;
+            CaseRecord::at(dir).write(TESTED, tested_line(&key, digest, &from))?;
         }
     }
     Ok(())
@@ -7333,11 +7528,7 @@ fn measured_seconds(
 ///
 /// The reach directory cannot be read.
 pub fn collect_reach(base: &std::path::Path, identity: &Identity<'_>) -> anyhow::Result<Reach> {
-    let mut dirs = Vec::new();
-    for entry in std::fs::read_dir(base)? {
-        dirs.push(entry?.path());
-    }
-    collect_dirs(dirs, identity)
+    collect_dirs(case_dirs(base), identity)
 }
 
 /// [`collect_reach`] over the case directories `dirs` alone, so a sweep can
@@ -7395,21 +7586,14 @@ fn collect_dirs(
             }
             continue;
         }
-        for file in std::fs::read_dir(&dir)? {
-            let path = file?.path();
-            if path.file_name().is_some_and(|f| {
-                f == "case"
-                    || f == DONE
-                    || f == TRACE
-                    || f == READ
-                    || f == UNTRACED
-                    || f == OVER
-                    || f == SKIPPED
-                    || f == FAILURE
-            }) {
+        for (name, text) in CaseRecord::at(&dir).files() {
+            if [
+                "case", DONE, TRACE, READ, UNTRACED, OVER, SKIPPED, FAILURE, TESTED, DEPENDS,
+            ]
+            .contains(&name.as_str())
+            {
                 continue;
             }
-            let text = crate::fsio::read_to_string(&path).unwrap_or_default();
             for line in text.lines().map(str::trim) {
                 if let Some(probe) = line.strip_prefix('f') {
                     if let Ok(probe) = probe.parse::<usize>() {
@@ -7451,8 +7635,7 @@ pub fn seal_reach(
             reached.entry(case).or_default().insert(*site);
         }
     }
-    for entry in std::fs::read_dir(base)? {
-        let dir = entry?.path();
+    for dir in case_dirs(base) {
         let Some(case) = kept_case(&dir) else {
             continue;
         };
@@ -7565,23 +7748,9 @@ fn seal_dir(
         run: run_id().to_owned(),
     };
     let _ = writeln!(record, "P{}", from.field());
-    crate::durable::replace(dir.join(DEPENDS), record)?;
-    for file in std::fs::read_dir(dir)? {
-        let path = file?.path();
-        let own = path.file_name().is_some_and(|f| {
-            f == "case"
-                || f == DONE
-                || f == READ
-                || f == DEPENDS
-                || f == OVER
-                || f == TESTED
-                || f == FAILURE
-        });
-        if !own {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-    Ok(())
+    let record_at = CaseRecord::at(dir);
+    record_at.write(DEPENDS, record)?;
+    record_at.retain(|name| ["case", DONE, READ, DEPENDS, OVER, TESTED, FAILURE].contains(&name))
 }
 
 /// The file under the reach directory holding what a stopped run's records
@@ -7730,10 +7899,8 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     // context it would key a run it never made.
     let tree = crate::fsio::read_to_string(base.join(TREE)).ok();
     let mut dirs = Vec::new();
-    for entry in std::fs::read_dir(base)? {
-        let dir = entry?.path();
-        if dir.is_dir()
-            && finished_passing(&dir)
+    for dir in case_dirs(base) {
+        if finished_passing(&dir)
             && !CaseRecord::at(&dir).has(DEPENDS)
             && CaseRecord::at(&dir).read(OVER) == tree
         {
@@ -7849,11 +8016,7 @@ fn filtered_config(
 
 /// How many case records the reach store holds.
 fn records_held(base: &std::path::Path) -> usize {
-    std::fs::read_dir(base).map_or(0, |dirs| {
-        dirs.filter_map(Result::ok)
-            .filter(|entry| entry.path().is_dir())
-            .count()
-    })
+    case_dirs(base).len()
 }
 
 /// One suite run, with the in-flight watcher beside it when one is asked for:
@@ -8020,10 +8183,9 @@ pub fn record_reach(
         for (case, functions) in super::stable::passing(&first.executed, identity.probes, &red) {
             super::stable::keep(&base, &case, &functions)?;
         }
-        for entry in std::fs::read_dir(&base)? {
-            let dir = entry?.path();
+        for dir in case_dirs(&base) {
             if kept_case(&dir).is_some() {
-                std::fs::remove_dir_all(&dir)?;
+                CaseRecord::at(&dir).drop_all();
             }
         }
         passed = suite()?;
@@ -15355,6 +15517,37 @@ pub fn seal_tested(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A FINISHED CASE IS ONE ROW, NO DIRECTORY (CLOUD-2979): packed, the
+    /// record reads back the same through the seam, is still listed, takes a
+    /// later write, and goes whole when dropped.
+    ///
+    /// Fails by: `pack_record` leaving the directory, a reader that looks only
+    /// at files, or a listing that walks only directories.
+    #[test]
+    fn a_packed_case_reads_back_from_its_row_and_leaves_no_directory() {
+        let base = crate::scratch::scratch("schema-packed-case").join("reach");
+        let dir = base.join("0123456789abcdef");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("case"), "name\tbin").unwrap();
+        std::fs::write(dir.join(DONE), "0").unwrap();
+        pack_record(&dir).unwrap();
+        assert!(!dir.exists(), "no file per case");
+        let record = CaseRecord::at(&dir);
+        assert_eq!(record.read("case").as_deref(), Some("name\tbin"));
+        assert!(finished_passing(&dir));
+        assert_eq!(case_dirs(&base), vec![dir.clone()]);
+        record.write(SKIPPED, "").unwrap();
+        assert!(record.has(SKIPPED) && !dir.exists());
+        record.drop_all();
+        assert!(row_of(&dir).is_none() && case_dirs(&base).is_empty());
+        assert!(
+            CaseRecord::at(&base.join("absent")).read(DONE).is_none(),
+            "a read of no record finds none"
+        );
+        drop_cases(&base);
+        assert!(!base.join(batten_facts::unit_store::REACH_FILE).exists());
+    }
 
     /// A MACRO CALL ITEM HAS NO NAME `Shared::of` COULD TAKE (CLOUD-2789): the
     /// premise that let its `MacroCall => None` arm go, since the catch-all

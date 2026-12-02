@@ -151,6 +151,44 @@ impl std::fmt::Debug for Units {
     }
 }
 
+/// The unit store a reach directory holds for its own case records
+/// (CLOUD-2979): one `reach` row per finished case, keyed by the case's
+/// directory name, so the directory travels whole with its records.
+pub const REACH_FILE: &str = "units.redb";
+
+/// A case record's files as one row value: each name then its bytes, each
+/// behind its `u32` little-endian length.
+#[must_use]
+pub fn pack_files(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (name, value) in files {
+        for part in [name.as_bytes(), value.as_slice()] {
+            bytes.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_le_bytes());
+            bytes.extend_from_slice(part);
+        }
+    }
+    bytes
+}
+
+/// [`pack_files`]'s inverse, or `None` for bytes it did not write.
+#[must_use]
+pub fn unpack_files(mut bytes: &[u8]) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+    fn take(bytes: &mut &[u8]) -> Option<Vec<u8>> {
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        let part = rest.get(..len)?.to_vec();
+        *bytes = rest.get(len..)?;
+        Some(part)
+    }
+    let mut files = std::collections::BTreeMap::new();
+    while !bytes.is_empty() {
+        let name = String::from_utf8(take(&mut bytes)?).ok()?;
+        let value = take(&mut bytes)?;
+        files.insert(name, value);
+    }
+    Some(files)
+}
+
 /// Opens or creates the store at `path`, in `MultiWriter` mode. Never retried:
 /// a file another process holds exclusively is `OpenError::AlreadyOpen` at once.
 ///
@@ -526,6 +564,19 @@ mod tests {
             writeln!(out, "committed {n}").expect("a unit-store fixture step");
             out.flush().expect("a unit-store fixture step");
         }
+    }
+
+    #[test]
+    fn a_packed_record_unpacks_to_the_same_files() {
+        let files: std::collections::BTreeMap<String, Vec<u8>> = [
+            ("case".to_owned(), b"name\tbin".to_vec()),
+            ("done".to_owned(), b"0".to_vec()),
+            ("empty".to_owned(), Vec::new()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(unpack_files(&pack_files(&files)), Some(files));
+        assert_eq!(unpack_files(&[1, 0, 0]), None, "a cut length is no record");
     }
 
     #[test]
