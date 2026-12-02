@@ -2672,7 +2672,11 @@ pub enum GenerateCommand {
 /// `--version`, which `clap` reports through the same channel. The binary
 /// distinguishes them with [`clap::Error::use_stderr`] so a help request is not
 /// charged as a usage error.
-pub fn try_parse() -> Result<Cli, clap::Error> {
+///
+/// `_entry` is the proof the pin follow was decided first (CLOUD-2840): only
+/// [`crate::enter`] makes one, so no caller can parse argv under a stale pin
+/// without having followed it.
+pub fn try_parse(_entry: &crate::Entry) -> Result<Cli, clap::Error> {
     // NARROWED TO THE VERB NAMED, when argv[1] is exactly one (CLOUD-2315); see
     // `surface::command_for` for why every other first argument builds it whole.
     // `args_os`, never `args`: the latter panics on an argument that is not

@@ -380,6 +380,66 @@ fn a_pin_over_a_file_this_build_refuses_is_followed_before_the_parse() {
     assert!(output.status.success(), "{}", text(&output));
 }
 
+/// EVERY INVOCATION IS ANSWERED BY THE PINNED ENGINE, never the stale build
+/// (CLOUD-2840): the follow happens at the binary's one entry, before argv is
+/// parsed, so no shape of argv — one this build refuses, one it answers itself
+/// (`--help`, `--version`, a bare call), a verb, a hook call — is decided
+/// here first. The `engine` verbs are not in the list: they are the pin's own
+/// surface and run as the build they are.
+///
+/// Fails by: any path that reaches the parse, or decides anything, under a
+/// stale release pin without having followed. Measured on a fresh container:
+/// the PATH release refused `startup --session` ("unexpected argument") before
+/// any follow, and the install gate held the session forever.
+#[test]
+fn every_invocation_shape_is_answered_by_the_pinned_engine() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = common::scratch_repo("engine-pin-every-shape");
+    let (_host, served) = release_host(&dir, WANTED, WANTED);
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("version = 1\nengine = {{ release = \"{WANTED}\" }}\n"),
+    );
+    let payload = serde_json::json!({
+        "session_id": "cloud-2840-every-shape",
+        "transcript_path": "/dev/null",
+        "cwd": dir.display().to_string(),
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "ls" },
+    })
+    .to_string();
+    let hook = Some(payload.as_str());
+    let shapes: &[(&[&str], Option<&str>)] = &[
+        (&["--version"], None),
+        (&["--help"], None),
+        (&["startup", "--help"], None),
+        (&[], None),
+        (&["startup", "--session"], None),
+        (&["startup", "--no-such-flag"], None),
+        (&["no-such-verb"], None),
+        (&["config", "show"], None),
+        (&["adjudicate", "--harness", "claude-code"], hook),
+        (
+            &["adjudicate", "--harness", "claude-code", "--no-such-flag"],
+            hook,
+        ),
+    ];
+    for (args, stdin) in shapes {
+        let output = following(&dir, args, &served_env(&served), *stdin);
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(FIXTURE_SAYS),
+            "`batten {}` was answered by the stale build, not the pinned engine: {}",
+            args.join(" "),
+            text(&output)
+        );
+    }
+}
+
 #[test]
 fn a_config_without_a_pin_gains_one_after_a_clean_load() {
     let release = this_build();

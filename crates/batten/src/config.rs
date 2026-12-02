@@ -5138,8 +5138,9 @@ mod tests {
         assert_eq!(key.row_index(), None);
     }
 
-    /// The source of [`crate::run`]'s body, from its signature to the end of the
-    /// file.
+    /// The source from [`crate::enter`]'s signature to the end of the file:
+    /// the process prologue, then [`crate::run`] directly below it with its
+    /// dispatch table (CLOUD-2840 moved the prologue ahead of the parse).
     ///
     /// Anchored on the signature rather than read whole, because the landmarks
     /// the ordering gate below reads are not unique in a file this size — a
@@ -5149,9 +5150,20 @@ mod tests {
     fn run_body() -> &'static str {
         let entry = include_str!("lib.rs");
         let at = entry
-            .find("pub fn run(cli: Cli")
+            .find("pub fn enter(argv: &[std::ffi::OsString]")
             .expect("the library entry point is still spelled this way");
-        &entry[at..]
+        let body = &entry[at..];
+        let run_at = body
+            .find("pub fn run(\n    cli: Cli,")
+            .expect("`run` follows the entry");
+        let table = body
+            .find("\n    match command {")
+            .expect("a dispatch table follows the entry");
+        assert!(
+            run_at < table,
+            "`run` and its dispatch table follow the entry, so the table found is `run`'s"
+        );
+        body
     }
 
     /// The seam this gate holds: a verb that reads the forge without loading a

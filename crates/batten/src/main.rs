@@ -192,9 +192,22 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
     // Clap's render is *not* ladder-gated, and cannot be: the flags may not have
     // parsed, so suppressing the usage message would leave a bare `1` explaining
     // nothing (`an_unknown_flag_is_a_usage_error_even_under_silent`).
-    let cli = match batten::cli::try_parse() {
+    //
+    // THE PIN IS FOLLOWED FIRST, OVER THE RAW ARGV (CLOUD-2840): a stale binary
+    // that parsed first refused what only the pinned engine knows. `try_parse`
+    // and `run` both take the entry, so neither is reachable without it.
+    let entry = match batten::enter(&std::env::args_os().collect::<Vec<_>>(), err)? {
+        batten::Entered::Answered(code) => return Ok(code),
+        batten::Entered::Parse(entry) => entry,
+    };
+    let cli = match batten::cli::try_parse(&entry) {
         Ok(cli) => cli,
         Err(failure) => {
+            // A HOOK CALL THIS BUILD CANNOT PARSE still goes to the engine its
+            // pin resolved, which would have been handed the payload.
+            if let Some(code) = entry.unparsed() {
+                return code;
+            }
             // `--help` and `--version` are an answer on stdout, untouched; a
             // usage error is a classed finding like every other refusal.
             if !failure.use_stderr() {
@@ -218,7 +231,7 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
     // the stderr handle above; flushed explicitly before exit so buffered output is
     // never dropped.
     let mut out = io::stdout();
-    let code = batten::run(cli, mode, &mut out, err)?;
+    let code = batten::run(cli, entry, mode, &mut out, err)?;
     out.flush()?;
     Ok(code)
 }
