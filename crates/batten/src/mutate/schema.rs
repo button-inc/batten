@@ -17225,6 +17225,7 @@ mod tests {
             "fold:p",
             "probe:fa",
             "crate:p::t",
+            "file:a.rs",
             "untraced",
         ]
         .into_iter()
