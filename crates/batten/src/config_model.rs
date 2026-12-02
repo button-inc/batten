@@ -484,17 +484,12 @@ pub struct Config {
     /// Batten; the type and the counting are [`crate::markers`].
     #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
-    /// The designed escape hatch (CLOUD-208): per-rule waivers, each carrying a
-    /// required justification and a required expiry.
-    ///
-    /// A waiver suppresses findings of the rule it names, and **lapses on its own
-    /// date** — which is what makes the suppression set stop growing
-    /// monotonically without anyone having to look at it. Not a severity: the
-    /// filter runs over findings before the verdict, and [`crate::severity`]'s
-    /// three axes are untouched. The type and the predicate are
-    /// [`crate::waiver`].
-    #[serde(default, rename = "waiver", skip_serializing_if = "Vec::is_empty")]
-    pub waivers: Vec<Waiver>,
+    /// Present only so the load refusal can name it (CLOUD-2973): the dated
+    /// `[[waiver]]` table is removed from the engine, because a waived gate is
+    /// a dead gate and no date decides a verdict.
+    #[serde(default, rename = "waiver", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub waivers: Option<serde_json::Value>,
     /// Decisions deferred on a condition the tree can check (CLOUD-759).
     ///
     /// The condition lives here as DATA rather than as prose in a tracker body,
@@ -953,7 +948,7 @@ impl Config {
             // right in the common case — the safe direction for an authority
             // that could not be read.
             verify_environment_patterns: Vec::new(),
-            waivers: Vec::new(),
+            waivers: None,
             // An authority that declares no budget grants no exemption from one
             // either — there is simply no threshold, which is what `None` says.
             budget: None,
@@ -1063,11 +1058,12 @@ impl Config {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Perf {
-    /// The accepted regressions. Absent or empty means every path is judged at
-    /// the ordinary threshold, which is the safe direction: an absent table
-    /// cannot exempt anything.
-    #[serde(default, rename = "exempt", skip_serializing_if = "Vec::is_empty")]
-    pub exempt: Vec<PerfExempt>,
+    /// Present only so the load refusal can name it (CLOUD-2973): dated
+    /// `[[perf.exempt]]` rows are removed from the engine, and every path is
+    /// judged at the gate's one threshold.
+    #[serde(default, rename = "exempt", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub exempt: Option<serde_json::Value>,
     /// The wall-clock budget `batten perf latency` holds a command to
     /// (CLOUD-843). Absent means the verb has nothing to time, which it refuses
     /// rather than reporting a measurement it never took.
@@ -1100,34 +1096,6 @@ pub struct PerfLatency {
     pub loose_factor: u64,
 }
 
-/// One accepted regression: a path, its raised ratio, an expiry and a reason.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PerfExempt {
-    /// The measured path this accepts, matched exactly against a record's
-    /// `path=` field.
-    pub path: String,
-    /// The ratio this path may reach. **It only ever RAISES the bar**: a branch
-    /// already inside the ordinary threshold is judged by the ordinary
-    /// threshold, so an accepted regression cannot become a licence to drift up
-    /// to it.
-    ///
-    /// **Text rather than a float, and the reason is [`Config`]'s own derive.**
-    /// `Config` is `Eq`, which no `f64` field can be, and the alternative was to
-    /// drop `Eq` from the whole authority so that one row could hold a number —
-    /// a change to every comparison in the crate to save one parse here. The
-    /// value is validated as a positive finite number at load, so the parse
-    /// below cannot be reached with anything else, and text is what the retired
-    /// shell held it as anyway.
-    pub ratio: String,
-    /// The date this acceptance lapses, `YYYY-MM-DD`. A lapsed row stops
-    /// exempting rather than quietly continuing.
-    pub expires: String,
-    /// Why this regression is accepted. Required and non-empty: an exemption
-    /// nobody explained is indistinguishable from a threshold nobody defends.
-    pub reason: String,
-}
-
 impl Perf {
     /// Prove every row well formed at LOAD, which is where the shell read them
     /// one at a time and could only refuse the row it happened to reach.
@@ -1155,49 +1123,6 @@ impl Perf {
                      measurement that decides nothing"
                         .to_owned(),
                 ));
-            }
-        }
-        for (index, row) in self.exempt.iter().enumerate() {
-            let at = format!("[[perf.exempt]] #{}", index + 1);
-            if row.path.trim().is_empty() {
-                return Err(UsageError::raise(format!("{at}: `path` is empty")));
-            }
-            if row.reason.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "{at} ({}): `reason` is empty. An exemption nobody explained is a \
-                     threshold nobody defends.",
-                    row.path
-                )));
-            }
-            if !row
-                .ratio
-                .parse::<f64>()
-                .is_ok_and(|ratio| ratio.is_finite() && ratio > 0.0)
-            {
-                return Err(UsageError::raise(format!(
-                    "{at} ({}): `ratio` must be a positive number, not `{}`",
-                    row.path, row.ratio
-                )));
-            }
-            // Compared as fixed-width text against `YYYY-MM-DD`, which is what
-            // the shell's `[[ "$expires" < "$TODAY" ]]` did and what keeps this
-            // free of a date dependency. The shape check is what makes that
-            // comparison meaningful: `2026-9-1` sorts before `2026-11-30` and
-            // would lapse a row that has not.
-            let shaped =
-                row.expires.len() == 10
-                    && row.expires.chars().enumerate().all(
-                        |(position, character)| match position {
-                            4 | 7 => character == '-',
-                            _ => character.is_ascii_digit(),
-                        },
-                    );
-            if !shaped {
-                return Err(UsageError::raise(format!(
-                    "{at} ({}): `expires` must be YYYY-MM-DD, not `{}`. It is compared as \
-                     text, so a short field lapses a row that has not.",
-                    row.path, row.expires
-                )));
             }
         }
         Ok(())
@@ -7327,30 +7252,6 @@ pub struct DeclaredVerdict {
     pub withdrawn: Option<String>,
 }
 
-/// One declared waiver: which rule, why, until when, and optionally where.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Waiver {
-    /// The [`crate::config_model::Rule::id`] this waiver suppresses findings of.
-    pub rule: String,
-    /// Why the finding is being waived. Required, and required to be non-empty:
-    /// an unjustified waiver is the undesigned hatch this table replaces, and a
-    /// reason nobody had to write is one nobody can review.
-    pub reason: String,
-    /// The last day this waiver applies, `YYYY-MM-DD`. Required — see the module
-    /// docs on why a waiver with no expiry is the rot rather than a convenience.
-    pub expires: String,
-    /// A glob narrowing the waiver to some of the rule's findings.
-    ///
-    /// Absent means the whole rule, which is the widest a waiver can be and
-    /// therefore the one that must be typed deliberately rather than reached by
-    /// omitting a field nobody noticed. Matched with
-    /// [`crate::selector::glob_match`], so a waiver's path vocabulary is the one the
-    /// rules use and not a second dialect.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
 /// The harness adapters `batten hook` can speak. Each owns the decode of its
 /// host's payload into an [`Envelope`] and the encode of a [`Decision`] into
 /// what that host consumes; the core between them is harness-blind.
@@ -7540,14 +7441,11 @@ pub struct Handler {
     /// [`Handler::transitional_defect`] for why the enforcement is tree-scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// The date past which this handler is overdue, `YYYY-MM-DD`.
-    ///
-    /// Not an expiry that switches the handler OFF: a dispatched program that
-    /// silently stopped running is the fail-open this whole surface exists to
-    /// close. It is a date past which the DIAGNOSIS says so, which is the only
-    /// form of pressure that cannot itself become an outage.
+    /// Present only so the load refusal can name it (CLOUD-2973): no date
+    /// decides a handler's standing; its `owner` names the issue retiring it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires: Option<String>,
+    #[schemars(skip)]
+    pub expires: Option<serde_json::Value>,
     /// Whether this handler's advisory is a **pre-approval** rather than a note.
     ///
     /// CLOUD-191's channel, and the reason it is a column rather than a new exit

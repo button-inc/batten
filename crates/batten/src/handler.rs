@@ -203,11 +203,11 @@ pub trait HandlerExt: Sized {
     /// noticed. The failure mode of a strictness is not always strictness.
     ///
     /// So the shape is checked where a red costs a diagnosis rather than the
-    /// mediation: `doctor` reads this, and a tree-scoped row can too. `today` is
-    /// passed in rather than read, because a predicate that consults the clock
-    /// cannot be tested at the boundary it actually fires on.
+    /// mediation: `doctor` reads this, and a tree-scoped row can too. NO DATE
+    /// DECIDES IT (CLOUD-2973): a handler's retirement is its `owner` issue, and
+    /// the count of handlers is a ratchet, so nothing here reads the clock.
     #[must_use]
-    fn transitional_defect(&self, today: crate::waiver::Date) -> Option<&'static str>;
+    fn transitional_defect(&self) -> Option<&'static str>;
 }
 
 impl HandlerExt for Handler {
@@ -247,28 +247,14 @@ impl HandlerExt for Handler {
             .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
     }
 
-    fn transitional_defect(&self, today: crate::waiver::Date) -> Option<&'static str> {
+    fn transitional_defect(&self) -> Option<&'static str> {
         match self.owner.as_deref() {
-            None => return Some("handler-unowned"),
+            None => Some("handler-unowned"),
             // A key that is not a key names nobody, which is the state the
             // column exists to prevent — the same reading `wiring-declaration-unowned`
             // takes of a declared row whose owner is a word.
-            Some(owner) if !is_issue_key(owner) => return Some("handler-owner-unkeyed"),
-            Some(_) => {}
-        }
-        match self.expires.as_deref() {
-            None => Some("handler-undated"),
-            // `waiver::Date` rather than a string comparison, and rather than a
-            // second date type: it is already the repository's one answer to
-            // "what is a date in committed config", it validates the calendar
-            // (`2026-02-31` is refused, where a lexicographic compare would sort
-            // it happily), and its `Ord` is chronological. A second notion of a
-            // date here would be a second authority for one fact.
-            Some(text) => match crate::waiver::Date::parse(text) {
-                Err(_) => Some("handler-date-malformed"),
-                Ok(expiry) if expiry < today => Some("handler-overdue"),
-                Ok(_) => None,
-            },
+            Some(owner) if !is_issue_key(owner) => Some("handler-owner-unkeyed"),
+            Some(_) => None,
         }
     }
 }
@@ -1110,83 +1096,41 @@ mod tests {
         }
     }
 
-    fn dated(id: &str, owner: Option<&str>, expires: Option<&str>) -> Handler {
+    fn owned(id: &str, owner: Option<&str>) -> Handler {
         let mut row = handler(id, "user-prompt-submit", &["mise-tasks/x.sh"]);
         row.owner = owner.map(str::to_owned);
-        row.expires = expires.map(str::to_owned);
         row
     }
 
-    const fn on(year: u64, month: u64, day: u64) -> crate::waiver::Date {
-        crate::waiver::Date { year, month, day }
-    }
-
     /// A transitional declaration is judged, and every way it can be wrong has
-    /// its own reason id (CLOUD-984).
+    /// its own reason id (CLOUD-984): nobody named, or a word where a key
+    /// belongs.
     ///
-    /// A handler is an antipattern with a ratchet, so the column that names who
-    /// retires it is the difference between a debt and a destination. Each arm
-    /// sends the reader somewhere different — nobody named, a word where a key
-    /// belongs, no date, a date that is not one, and a date that has passed — so
-    /// one shared reason would be a pointer that answers none of them.
-    ///
-    /// Fails by: collapsing any two arms onto one reason id.
+    /// Fails by: collapsing the two arms onto one reason id.
     #[test]
     fn every_way_a_transitional_declaration_can_be_wrong_has_its_own_reason() {
-        let today = on(2026, 8, 26);
-
         assert_eq!(
-            dated("a", None, Some("2099-01-01")).transitional_defect(today),
+            owned("a", None).transitional_defect(),
             Some("handler-unowned")
         );
         assert_eq!(
-            dated("a", Some("soon"), Some("2099-01-01")).transitional_defect(today),
+            owned("a", Some("soon")).transitional_defect(),
             Some("handler-owner-unkeyed"),
             "a word is not a key: it reads as a decision and records nobody to ask"
         );
-        assert_eq!(
-            dated("a", Some("CLOUD-984"), None).transitional_defect(today),
-            Some("handler-undated")
-        );
-        assert_eq!(
-            dated("a", Some("CLOUD-984"), Some("next tuesday")).transitional_defect(today),
-            Some("handler-date-malformed")
-        );
-        assert_eq!(
-            dated("a", Some("CLOUD-984"), Some("2026-08-25")).transitional_defect(today),
-            Some("handler-overdue"),
-            "yesterday has passed"
-        );
-
-        // In good standing: today itself is not yet overdue, which is the
-        // boundary an off-by-one would move.
-        assert_eq!(
-            dated("a", Some("CLOUD-984"), Some("2026-08-26")).transitional_defect(today),
-            None
-        );
-        assert_eq!(
-            dated("a", Some("CLOUD-984"), Some("2099-01-01")).transitional_defect(today),
-            None
-        );
+        assert_eq!(owned("a", Some("CLOUD-984")).transitional_defect(), None);
     }
 
-    /// The date is a calendar date, not a string comparison.
+    /// NO DATE DECIDES A HANDLER'S STANDING (CLOUD-2973): a handler with no
+    /// `expires` loads and, owned by an issue key, has no defect at all.
     ///
-    /// `waiver::Date` is reused rather than a second notion of a date, and this
-    /// is what that buys: an impossible day is refused where a lexicographic
-    /// compare would sort it happily and read as live until the year 2027.
-    ///
-    /// Fails by: swapping `Date::parse` for a shape-only check and `<` on `&str`.
+    /// Fails by: an undated or lapsed-date reason coming back, which makes the
+    /// verdict move with the calendar over an unchanged tree.
     #[test]
-    fn an_impossible_date_is_malformed_rather_than_merely_late() {
-        let today = on(2026, 8, 26);
-        for impossible in ["2026-02-31", "2026-13-01", "2026-00-10", "2026-8-1"] {
-            assert_eq!(
-                dated("a", Some("CLOUD-984"), Some(impossible)).transitional_defect(today),
-                Some("handler-date-malformed"),
-                "{impossible} is not a date"
-            );
-        }
+    fn no_handler_verdict_reads_the_date() {
+        let row = owned("a", Some("CLOUD-984"));
+        assert!(row.validate().is_ok());
+        assert_eq!(row.transitional_defect(), None);
     }
 
     /// `validate` does not read the transitional columns, and that is deliberate.
@@ -1206,7 +1150,7 @@ mod tests {
             "an unowned handler must not fail config load — that is fail-open on every call"
         );
         assert!(
-            bare.transitional_defect(on(2026, 8, 26)).is_some(),
+            bare.transitional_defect().is_some(),
             "and it is still a finding where findings are cheap"
         );
     }

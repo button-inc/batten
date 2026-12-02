@@ -444,27 +444,6 @@ fn the_report_is_byte_stable_across_runs_in_both_channels() {
     }
 }
 
-#[test]
-fn a_waiver_suppresses_a_ledger_finding_like_any_other() {
-    // The proof that the gate joins the one funnel rather than growing a second
-    // verdict path: waivers reach it for free.
-    let base = format!("{}\n", row("d-1", "false-green", "a.rs:1"));
-    let dir = ledger_repo("defects-waived", Some(&base));
-    common::write(
-        &dir,
-        "batten.toml",
-        &format!(
-            "{CONFIG}\n[[waiver]]\nrule = \"defect-not-append-only\"\nreason = \"tracked in CLOUD-1; the ledger is being migrated\"\nexpires = \"2999-01-01\"\n"
-        ),
-    );
-    common::write(
-        &dir,
-        "defects.jsonl",
-        &format!("{}\n", row("d-1", "false-green", "z.rs:9")),
-    );
-    assert_eq!(check(&dir).status.code(), Some(0));
-}
-
 // --- the verbs -----------------------------------------------------------
 
 #[test]
