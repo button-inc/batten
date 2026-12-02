@@ -1102,7 +1102,7 @@ impl Index {
         }
         self.modules
             .get(&(krate.to_owned(), module.to_vec()))
-            .map(|held| {
+            .map_or_default(|held| {
                 held.aliases
                     .iter()
                     .filter(|(_, target)| {
@@ -1111,7 +1111,6 @@ impl Index {
                     .map(|(name, _)| (krate.to_owned(), module.to_vec(), name.clone()))
                     .collect()
             })
-            .unwrap_or_default()
     }
 }
 

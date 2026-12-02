@@ -124,20 +124,18 @@ pub struct Capabilities {
 /// the filesystem, so `show agent` cannot become a writer by accident.
 #[must_use]
 pub fn capabilities(resolved: Option<&Resolved>) -> Capabilities {
-    let mut gates: Vec<Gate> = resolved
-        .map(|resolved| {
-            resolved
-                .rules
-                .iter()
-                .map(|rule| Gate {
-                    id: rule.id.clone(),
-                    severity: rule
-                        .severity
-                        .map_or_else(|| String::from("default"), |sev| sev.as_str().to_owned()),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut gates: Vec<Gate> = resolved.map_or_default(|resolved| {
+        resolved
+            .rules
+            .iter()
+            .map(|rule| Gate {
+                id: rule.id.clone(),
+                severity: rule
+                    .severity
+                    .map_or_else(|| String::from("default"), |sev| sev.as_str().to_owned()),
+            })
+            .collect()
+    });
     // Sorted, so the document is a function of what is declared rather than
     // of the order it was typed in (§6 byte-stability).
     gates.sort();

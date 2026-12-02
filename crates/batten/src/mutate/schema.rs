@@ -2043,8 +2043,7 @@ impl FileScope {
         let mut parts: Vec<String> = relative.split('/').map(str::to_owned).collect();
         let stem = parts
             .pop()
-            .map(|last| last.trim_end_matches(".rs").to_owned())
-            .unwrap_or_default();
+            .map_or_default(|last| last.trim_end_matches(".rs").to_owned());
         let crate_dir = match parts.as_slice() {
             [] => true,
             [first] => ["tests", "examples", "benches"].contains(&first.as_str()),
@@ -2325,8 +2324,7 @@ fn definitions(item: &ast::Item, place: &FileScope, widened: &BTreeSet<String>) 
     // impl's self type and trait are written with, so `T::f` names the
     // members of `T`'s impls alone.
     let owned = impl_owner(item, place)
-        .map(|owner| format!("{}{owner}", home_suffix(place, &module, widened)))
-        .unwrap_or_default();
+        .map_or_default(|owner| format!("{}{owner}", home_suffix(place, &module, widened)));
     free.into_iter()
         .chain(
             associated_names(item)
@@ -2504,13 +2502,12 @@ fn owner_type_names(item: &ast::Item, owned: &str) -> Vec<String> {
         .parent()
         .and_then(|list| list.parent())
         .and_then(ast::Impl::cast)
-        .map(|it| {
+        .map_or_default(|it| {
             impl_names(&it)
                 .into_iter()
                 .map(|name| format!("{name}{owned}{IMPL_DEFINED}"))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// The names of every member an impl or trait defines, probed functions
@@ -5510,8 +5507,7 @@ fn control_batch(
         let mut found = xml.as_deref().and_then(junit_failures).unwrap_or_default();
         let undecided: BTreeSet<Case> = if fail_fast && ran.outcome == super::Outcome::TimedOut {
             xml.as_deref()
-                .map(bound_ended)
-                .unwrap_or_default()
+                .map_or_default(bound_ended)
                 .intersection(&open)
                 .cloned()
                 .collect()
@@ -10140,11 +10136,7 @@ impl Derived {
     /// how many artifacts were kept and removed. Best effort: what cannot be
     /// removed is left.
     fn retain_touched(&self) -> (usize, usize) {
-        let touched = self
-            .touched
-            .lock()
-            .map(|held| held.clone())
-            .unwrap_or_default();
+        let touched = self.touched.lock().map_or_default(|held| held.clone());
         let mut removed = self.drop_other_versions();
         let mut kept = 0;
         if let Ok(artifacts) = std::fs::read_dir(&self.dir) {
@@ -12237,19 +12229,15 @@ fn handback_cases(
     schema: &Schema,
     reach: &Reach,
 ) -> Option<BTreeSet<Case>> {
-    let enclosing: BTreeSet<usize> = schema
-        .mutant_fns
-        .get(&id)
-        .map(|digest| {
-            schema
-                .probes
-                .iter()
-                .enumerate()
-                .filter(|(_, probe)| *probe == digest)
-                .map(|(at, _)| at)
-                .collect()
-        })
-        .unwrap_or_default();
+    let enclosing: BTreeSet<usize> = schema.mutant_fns.get(&id).map_or_default(|digest| {
+        schema
+            .probes
+            .iter()
+            .enumerate()
+            .filter(|(_, probe)| *probe == digest)
+            .map(|(at, _)| at)
+            .collect()
+    });
     let name = mutant
         .function
         .as_ref()
@@ -12746,14 +12734,12 @@ fn pair_lines(
     let line = |case: &Case, verdict: &str| {
         pairs
             .get(case)
-            .map(|key| journal_line(Some(key), verdict, mutant))
-            .unwrap_or_default()
+            .map_or_default(|key| journal_line(Some(key), verdict, mutant))
     };
     match name {
         "missed" => ran.iter().map(|case| line(case, PASSED)).collect(),
         "caught" => handback_killer(&uncoloured(&handback_logs(output)), ran)
-            .map(|case| line(&case, "caught"))
-            .unwrap_or_default(),
+            .map_or_default(|case| line(&case, "caught")),
         _ => String::new(),
     }
 }
@@ -28259,10 +28245,9 @@ pub fn repo() -> u8 {{ scratch() }}
                 .flatten()
                 .map(|row| {
                     let filter = row["filter"].as_str().unwrap_or_default().to_owned();
-                    let cut = row
-                        .get("slow-timeout")
-                        .map(|cut| cut.to_string().split_whitespace().collect::<String>())
-                        .unwrap_or_default();
+                    let cut = row.get("slow-timeout").map_or_default(|cut| {
+                        cut.to_string().split_whitespace().collect::<String>()
+                    });
                     (filter, cut)
                 })
                 .collect();

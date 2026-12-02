@@ -2806,8 +2806,7 @@ fn drop_key(
     }
     let key = source
         .get(span.start..span.end)
-        .map(str::trim)
-        .unwrap_or_default()
+        .map_or_default(str::trim)
         .to_owned();
     if key.is_empty() {
         return KeyDrop::Declined;

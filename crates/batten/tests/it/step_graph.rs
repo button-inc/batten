@@ -166,8 +166,7 @@ fn a_files_row_whose_inputs_match_nothing_passes_without_running() {
         "{stderr}"
     );
     let passes = std::fs::read_dir(graph.dir.join(".git/batten-records/step-passes"))
-        .map(Iterator::count)
-        .unwrap_or_default();
+        .map_or_default(Iterator::count);
     assert_eq!(passes, 1, "{stderr}");
 }
 
@@ -333,8 +332,7 @@ fn a_red_tier_stops_no_independent_later_step_and_every_red_is_listed() {
         assert!(graph.started(ran), "{ran} ran: {stderr}");
     }
     let passes = std::fs::read_dir(graph.dir.join(".git/batten-records/step-passes"))
-        .map(Iterator::count)
-        .unwrap_or_default();
+        .map_or_default(Iterator::count);
     assert_eq!(passes, 3, "a-ok, b and c each recorded a pass: {stderr}");
     for red in [
         "step graph: red t1 a ran 2",
@@ -518,8 +516,7 @@ fn a_pass_is_recorded_only_for_a_node_that_exited_zero() {
     let out = graph.run(&["g"]);
     assert_eq!(out.status.code(), Some(2), "{}", common::stderr(&out));
     let passes = std::fs::read_dir(graph.dir.join(".git/batten-records/step-passes"))
-        .map(Iterator::count)
-        .unwrap_or_default();
+        .map_or_default(Iterator::count);
     assert_eq!(passes, 2, "one pass per node that exited 0");
 }
 

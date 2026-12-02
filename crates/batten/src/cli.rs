@@ -2818,8 +2818,7 @@ fn policy_of(matches: &ArgMatches) -> Option<PolicyCommand> {
             // empty query.
             tokens: matches
                 .get_many::<String>("token")
-                .map(|names| names.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|names| names.cloned().collect()),
             json: flag(matches, "json"),
             history: flag(matches, "history"),
         }),
@@ -3040,8 +3039,7 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
         ("backfill", matches) => Some(ReleaseCommand::Backfill {
             tags: matches
                 .get_many::<String>("tag")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             workflow: matches.get_one::<String>("workflow")?.clone(),
             reference: matches.get_one::<String>("ref")?.clone(),
             pattern: matches.get_one::<String>("pattern")?.clone(),
@@ -3065,8 +3063,7 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
         ("in-flight", matches) => Some(ReleaseCommand::InFlight {
             workflows: matches
                 .get_many::<String>("workflow")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("land-state", matches) => Some(ReleaseCommand::LandState {
             tag: matches.get_one::<String>("tag")?.clone(),
@@ -3128,8 +3125,7 @@ fn ci_of(matches: &ArgMatches) -> Option<CiCommand> {
             let many = |id: &str| {
                 matches
                     .get_many::<String>(id)
-                    .map(|values| values.cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
+                    .map_or_default(|values| values.cloned().collect::<Vec<_>>())
             };
             let request = crate::ci_step::StepRequest {
                 outputs: flag(matches, "outputs"),
@@ -3180,8 +3176,7 @@ fn land_of(matches: &ArgMatches) -> Option<LandCommand> {
             reference: reference_of(matches),
             resolve: matches
                 .get_many::<String>("resolve")
-                .map(|found| found.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|found| found.cloned().collect()),
             propose: matches.get_flag("propose"),
         }),
         ("wait", matches) => Some(LandCommand::Wait {
@@ -3358,8 +3353,7 @@ fn receipt_of(matches: &ArgMatches) -> Option<ReceiptCommand> {
             // out in that order, so a reader sees which kind answered.
             or: matches
                 .get_many::<String>("or")
-                .map(|found| found.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|found| found.cloned().collect()),
             key: matches
                 .get_one::<ReceiptKey>("key")
                 .copied()
@@ -3416,8 +3410,7 @@ fn session_of(matches: &ArgMatches) -> Option<SessionCommand> {
             server: matches.get_one::<String>("server").cloned()?,
             sessions: matches
                 .get_many::<String>("session")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         _ => None,
     }
@@ -3609,8 +3602,7 @@ fn pr_of(matches: &ArgMatches) -> Option<PrCommand> {
 fn exec_of(matches: &ArgMatches) -> Option<Command> {
     let command: Vec<String> = matches
         .get_many::<String>("command")
-        .map(|values| values.cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|values| values.cloned().collect());
     if command.is_empty() {
         return None;
     }
@@ -3634,12 +3626,10 @@ fn exec_of(matches: &ArgMatches) -> Option<Command> {
         // flag is an empty selection rather than a parse failure.
         tracked: matches
             .get_many::<String>("tracked")
-            .map(|values| values.cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|values| values.cloned().collect()),
         except: matches
             .get_many::<String>("except")
-            .map(|values| values.cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|values| values.cloned().collect()),
     }))
 }
 
@@ -3760,8 +3750,7 @@ fn mcp_of(matches: &ArgMatches) -> Option<McpCommand> {
 fn step_args(matches: &ArgMatches) -> Vec<String> {
     matches
         .get_many::<String>("arg")
-        .map(|values| values.cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|values| values.cloned().collect())
 }
 
 /// The `step` sub-verb a parse resolved to (CLOUD-843).
@@ -3784,15 +3773,13 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
             shards: matches.get_one::<String>("shards").cloned(),
             command: matches
                 .get_many::<String>("command")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("cover", _) => Some(StepCommand::Cover),
         ("env", matches) => Some(StepCommand::Env {
             exclude: matches
                 .get_many::<String>("exclude")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             patterns: matches
                 .get_many::<String>("patterns")?
                 .cloned()
@@ -3807,8 +3794,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
         ("config", matches) => Some(StepCommand::Config {
             parts: matches
                 .get_many::<String>("parts")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("base", matches) => Some(StepCommand::Base {
             reference: matches.get_one::<String>("ref").cloned()?,
@@ -3857,16 +3843,14 @@ fn board_of(matches: &ArgMatches) -> Option<BoardCommand> {
         ("check", matches) => Some(BoardCommand::Check {
             issues: matches
                 .get_many::<String>("issue")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             cites: flag(matches, "cites"),
             refs: flag(matches, "refs"),
         }),
         ("sweep", matches) => Some(BoardCommand::Sweep {
             issues: matches
                 .get_many::<String>("issue")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         _ => None,
     }
@@ -3906,8 +3890,7 @@ fn engine_of(matches: &ArgMatches) -> Option<EngineCommand> {
         ("gate", matches) => Some(EngineCommand::Gate {
             lanes: matches
                 .get_many::<String>("lane")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             landing: flag(matches, "landing"),
         }),
         _ => None,
@@ -4011,8 +3994,7 @@ fn record_of(matches: &ArgMatches) -> Option<RecordCommand> {
             // is an empty selection rather than a parse failure.
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("keyed", matches) => Some(RecordCommand::Keyed {
             family: matches.get_one::<String>("family")?.clone(),
@@ -4051,8 +4033,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             // the flag never, and an absent repeatable flag is an empty selection.
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("divergence", matches) => Some(RecordCommand::Divergence {
             // Optional on the surface: the verb falls back to the environment the
@@ -4066,16 +4047,13 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             window: matches.get_one::<String>("window").cloned(),
             required_checks: matches
                 .get_many::<String>("required_check")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             exclude_jobs: matches
                 .get_many::<String>("exclude_job")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             verdict_steps: matches
                 .get_many::<String>("verdict_step")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("census", matches) => {
             record_census_of(matches).map(|command| RecordCommand::Census { command })
@@ -4097,8 +4075,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             family: matches.get_one::<String>("family")?.clone(),
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             command: matches
                 .get_many::<String>("command")?
                 .cloned()
@@ -4109,8 +4086,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             family: matches.get_one::<String>("family")?.clone(),
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             rules: matches
                 .get_many::<String>("rule")?
                 .cloned()
@@ -4129,8 +4105,7 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
             // selection the caller widened — `ValueDecl::StrMany`'s own hazard.
             rule: matches
                 .get_many::<String>("rule")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             staged: flag(matches, "staged"),
             since: matches.get_one::<String>("since").cloned(),
         })),
@@ -4138,15 +4113,13 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
             json: flag(matches, "json"),
             rule: matches
                 .get_many::<String>("rule")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             half: matches
                 .get_one::<crate::surface_table::Half>("half")
                 .copied(),
             keyed_base: matches
                 .get_many::<String>("keyed_base")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             inputs_digest: flag(matches, "inputs_digest"),
         })),
         "config" => config_of(matches).map(|command| Command::Config { command }),

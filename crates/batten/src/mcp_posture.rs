@@ -282,8 +282,7 @@ fn spawn_verdict(server: &str, log_name: &str, spawns: Option<&Path>) -> String 
             "launch-failed (the ledger recorded the launch line failing to exec at {}:{line})",
             spawns
                 .map(Path::display)
-                .map(|path| path.to_string())
-                .unwrap_or_default()
+                .map_or_default(|path| path.to_string())
         );
     }
     let hits = records

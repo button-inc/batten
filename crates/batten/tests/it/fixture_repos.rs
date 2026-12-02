@@ -303,8 +303,7 @@ fn cases_in(name: &str) -> Vec<Case> {
     for file in files {
         let file_name = file
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         if file_name == EXPECTED_FILE {
             continue;
         }

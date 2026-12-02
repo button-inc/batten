@@ -45,6 +45,14 @@ unfulfilled_lint_expectations = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+# New in Rust 1.100's clippy (CLOUD-2980), and wrong for this tree. It wants
+# each `assert!(x.is_empty())` respelled `assert_eq!(x, [] as [T; 0])` so a
+# failure prints the contents. That rewrite is not machine-applicable, because
+# each site must spell its element type, and the tree has 496 such asserts
+# across 7 crates, many already carrying a message that names the offenders.
+# Respelling them buys a second rendering of what those messages print, and
+# churns test files other rows are editing on the same branch.
+assert_is_empty = "allow"
 # Byte-stable machine output and explicit error handling are product requirements.
 print_stdout = "warn"
 print_stderr = "warn"

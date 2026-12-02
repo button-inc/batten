@@ -606,15 +606,12 @@ pub fn configs(root: &Path) -> Vec<PathBuf> {
     let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&out) else {
         return Vec::new();
     };
-    parsed
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    parsed.as_array().map_or_default(|rows| {
+        rows.iter()
+            .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
+            .map(PathBuf::from)
+            .collect()
+    })
 }
 
 /// Run the mediator and hand back its stdout, or `None` on any failure.

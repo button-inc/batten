@@ -2159,8 +2159,7 @@ fn perf_exemption_weakenings(base: &Config, working: &Config) -> Vec<Weakening> 
         config
             .perf
             .as_ref()
-            .map(|perf| perf.exempt.clone())
-            .unwrap_or_default()
+            .map_or_default(|perf| perf.exempt.clone())
     };
     let was = rows(base);
     let mut found = Vec::new();
@@ -2262,15 +2261,13 @@ fn shell_census_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     }
     let pairs =
         |census: Option<&crate::config_model::ShellCensus>| -> BTreeSet<(String, Option<String>)> {
-            census
-                .map(|census| {
-                    census
-                        .generated
-                        .iter()
-                        .map(|entry| (entry.path.clone(), entry.check.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
+            census.map_or_default(|census| {
+                census
+                    .generated
+                    .iter()
+                    .map(|entry| (entry.path.clone(), entry.check.clone()))
+                    .collect()
+            })
         };
     let was_pairs = pairs(was_shell.as_ref());
     for (path, check) in pairs(now_shell.as_ref()) {
@@ -3666,8 +3663,7 @@ fn mutate_gate_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         config
             .mutate
             .as_ref()
-            .map(|table| table.gates.clone())
-            .unwrap_or_default()
+            .map_or_default(|table| table.gates.clone())
     };
     removed_entries(
         WeakeningKind::MutateGateRemoved,

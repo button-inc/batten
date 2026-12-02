@@ -2514,8 +2514,7 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
     let steps = crate::resolve::committed(root, &Overrides::default())
-        .map(|config| config.steps)
-        .unwrap_or_default();
+        .map_or_default(|config| config.steps);
     let passed = |target: &str| {
         let members: Vec<&Step> = steps
             .iter()

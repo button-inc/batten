@@ -272,13 +272,11 @@ pub fn package(metadata: &Value) -> std::result::Result<Package, String> {
     let members: Vec<&str> = metadata
         .get("workspace_members")
         .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|ids| ids.iter().filter_map(Value::as_str).collect());
     let packages = metadata
         .get("packages")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+        .map_or_default(Vec::as_slice);
 
     // Every (package, binary) pair among the workspace's own members.
     let mut bins: Vec<(&Value, String)> = Vec::new();
@@ -293,8 +291,7 @@ pub fn package(metadata: &Value) -> std::result::Result<Package, String> {
         let targets = package
             .get("targets")
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         for target in targets {
             let is_bin = target
                 .get("kind")

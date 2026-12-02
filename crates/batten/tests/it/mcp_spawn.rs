@@ -517,14 +517,13 @@ fn a_host_that_cannot_replace_a_process_refuses_the_launch() {
 fn argv(row: &toml::Value, field: &str) -> Vec<String> {
     row.get(field)
         .and_then(toml::Value::as_array)
-        .map(|words| {
+        .map_or_default(|words| {
             words
                 .iter()
                 .filter_map(toml::Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// THE AGENT TOOLCHAIN IS INSTALLED BEFORE ANY CLIENT LAUNCHES (CLOUD-2859).

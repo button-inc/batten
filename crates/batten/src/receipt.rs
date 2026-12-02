@@ -706,8 +706,7 @@ fn file_slot(repo_root: &str, check: &str, statement: &Statement) -> Result<()> 
     let head = statement
         .subject
         .first()
-        .map(|subject| subject.digest.git_commit.as_str())
-        .unwrap_or_default();
+        .map_or_default(|subject| subject.digest.git_commit.as_str());
     let path = slot_path(repo_root, check, head, &statement.predicate.recorded_main)?;
     let dir = slot_dir(repo_root, check)?;
     std::fs::create_dir_all(&dir)
@@ -1832,10 +1831,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
     };
 
     let canonical = receipt_path(&facts.repo_root, check)?;
-    let receipts_dir = canonical
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let receipts_dir = canonical.parent().map_or_default(Path::to_path_buf);
     std::fs::create_dir_all(&receipts_dir)
         .with_context(|| format!("create the receipt store {}", receipts_dir.display()))?;
     let json = serde_json::to_string_pretty(&statement)?;

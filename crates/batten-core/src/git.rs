@@ -1004,8 +1004,7 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 /// the redirecting variables too. Only the ceiling is read, and only here.
 fn ceiling_dirs() -> Vec<PathBuf> {
     std::env::var_os("GIT_CEILING_DIRECTORIES")
-        .map(|raw| std::env::split_paths(&raw).collect())
-        .unwrap_or_default()
+        .map_or_default(|raw| std::env::split_paths(&raw).collect())
 }
 
 /// [`open`], with the discovery ceilings supplied rather than read.
@@ -2593,14 +2592,11 @@ pub fn commit_record(dir: &Path, commit: &str) -> Result<CommitRecord> {
     // message's trailers through it, and one implementation is what keeps a
     // committed record and a pending one agreeing on what a trailer line is.
     let message = object.message().map_err(|_| refusal())?;
-    let trailers = message
-        .body()
-        .map(|body| {
-            body.trailers()
-                .map(|trailer| format!("{}: {}", trailer.token, trailer.value))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let trailers = message.body().map_or_default(|body| {
+        body.trailers()
+            .map(|trailer| format!("{}: {}", trailer.token, trailer.value))
+            .collect::<Vec<_>>()
+    });
     Ok(CommitRecord {
         author: format!("{} <{}>", author.name, author.email),
         committer: format!("{} <{}>", committer.name, committer.email),
@@ -4567,7 +4563,7 @@ pub fn base_delta_within(
         // paying for. A non-UTF-8 working file reads as the empty remainder, the
         // same lens `base_text` applies to the other side.
         let now = String::from_utf8(now).unwrap_or_default();
-        let was = was.map(base_text).unwrap_or_default();
+        let was = was.map_or_default(base_text);
         // THE BASE SIDE, KEPT (CLOUD-1051), and only for a path that moved. The
         // blob was fetched a line above for the remainder comparison, so this is
         // a clone of text already in hand rather than a second read.
@@ -4607,11 +4603,7 @@ pub fn base_delta_within(
     // A deleted path's head remainder is the empty one, which is what lets a
     // pure-prose deletion differ from a module deletion — see `code_changed`.
     for path in &delta.deleted {
-        let was = at_base
-            .get(path)
-            .copied()
-            .map(base_text)
-            .unwrap_or_default();
+        let was = at_base.get(path).copied().map_or_default(base_text);
         if !without_comments(path, &was).is_empty() {
             delta.code_changed.push(path.clone());
         }
@@ -6795,8 +6787,7 @@ pub fn message_of(dir: &Path, sha: &str) -> Result<String> {
         .map_err(|_| UsageError::raise(format!("no commit `{sha}`")))?;
     Ok(commit
         .message_raw()
-        .map(|raw| String::from_utf8_lossy(raw.as_ref()).into_owned())
-        .unwrap_or_default())
+        .map_or_default(|raw| String::from_utf8_lossy(raw.as_ref()).into_owned()))
 }
 
 /// Whether `commit`'s tree carries `path`.
@@ -6814,8 +6805,7 @@ fn subject_of(commit: &gix::Commit<'_>) -> String {
     commit
         .message()
         .ok()
-        .map(|message| message.summary().to_string())
-        .unwrap_or_default()
+        .map_or_default(|message| message.summary().to_string())
 }
 
 /// The commit-metadata facts for the ranges a rule set declared (CLOUD-1187).
@@ -6883,14 +6873,11 @@ fn commit_meta(repo: &gix::Repository, sha: &str) -> Option<CommitMeta> {
     let author = commit.author().ok()?;
     let committer = commit.committer().ok()?;
     let message = commit.message().ok()?;
-    let trailers = message
-        .body()
-        .map(|body| {
-            body.trailers()
-                .map(|trailer| format!("{}: {}", trailer.token, trailer.value))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let trailers = message.body().map_or_default(|body| {
+        body.trailers()
+            .map(|trailer| format!("{}: {}", trailer.token, trailer.value))
+            .collect::<Vec<_>>()
+    });
     // THE HEADER, never the message: a `gpgsig` line in a BODY is prose somebody
     // typed, and the bash this ports matched only up to the first blank line for
     // exactly that reason.

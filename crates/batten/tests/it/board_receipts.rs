@@ -1607,15 +1607,13 @@ fn a_subject_that_is_not_a_safe_component_mints_nothing() {
             &format!(r#"{{"id":{encoded},"updatedAt":"2026-08-25T04:42:01.650Z"}}"#),
         );
     }
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-read."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-read."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "an unsafe subject mints nothing rather than a rewritten filename: {minted:?}"
@@ -1811,15 +1809,13 @@ fn a_detached_head_mints_nothing_rather_than_an_unkeyed_receipt() {
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
     let store = repo.join(".git/batten-receipts");
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-search."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-search."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "a detached HEAD names no branch, so it mints nothing: {minted:?}"

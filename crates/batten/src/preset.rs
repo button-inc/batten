@@ -721,16 +721,14 @@ pub fn mode_sources() -> Vec<(String, String)> {
         "auto-mode-is-preapproved.rego",
         "host-decided.rego",
     ];
-    find("claude-code-cloud")
-        .map(|manifest| {
-            manifest
-                .modules
-                .iter()
-                .filter(|module| MODE.iter().any(|name| module.pointer.ends_with(name)))
-                .map(|module| (module.pointer.to_owned(), module.text().into_owned()))
-                .collect()
-        })
-        .unwrap_or_default()
+    find("claude-code-cloud").map_or_default(|manifest| {
+        manifest
+            .modules
+            .iter()
+            .filter(|module| MODE.iter().any(|name| module.pointer.ends_with(name)))
+            .map(|module| (module.pointer.to_owned(), module.text().into_owned()))
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -1353,8 +1351,7 @@ mod tests {
                 }
                 let relative = path
                     .strip_prefix(crate_dir)
-                    .map(|rest| rest.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
+                    .map_or_default(|rest| rest.to_string_lossy().replace('\\', "/"));
                 let catalog = relative == "src/preset_catalog.rs";
                 let text = crate::fsio::read_to_string(&path).unwrap_or_default();
                 for (index, line) in text.lines().enumerate() {

@@ -282,13 +282,12 @@ impl Repo {
     /// (CLOUD-2784): `step-receipts/<digest(step)>/<digest(key)>`.
     fn receipts(&self) -> Vec<PathBuf> {
         let mut found: Vec<PathBuf> = std::fs::read_dir(self.dir.join(STORE).join("step-receipts"))
-            .map(|groups| {
+            .map_or_default(|groups| {
                 groups
                     .flat_map(|group| std::fs::read_dir(group.unwrap().path()).unwrap())
                     .map(|entry| entry.unwrap().path())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         found.sort();
         found
     }
@@ -2623,8 +2622,7 @@ fn a_files_row_with_no_matching_inputs_exits_zero_and_records_only_a_pass() {
     assert!(!repo.path("marker").exists(), "the command never ran");
     assert!(stderr.contains("no files — nofiles:"), "{stderr}");
     let passes = std::fs::read_dir(repo.path(".git/batten-records/step-passes"))
-        .map(Iterator::count)
-        .unwrap_or_default();
+        .map_or_default(Iterator::count);
     assert_eq!(passes, 1, "a pass at HEAD's tree: {stderr}");
     assert!(
         repo.receipts().is_empty(),

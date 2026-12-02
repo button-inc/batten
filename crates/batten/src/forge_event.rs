@@ -939,8 +939,7 @@ mod tests {
         envelope
             .forge
             .as_ref()
-            .map(|forge| forge.key.clone())
-            .unwrap_or_default()
+            .map_or_default(|forge| forge.key.clone())
     }
 
     /// Fails by: one change keyed differently by its webhook and its Events API

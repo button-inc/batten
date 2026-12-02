@@ -1167,10 +1167,7 @@ mod tests {
         let ((), _) = around(Some(watch), || {
             let _ = filled.recv();
         });
-        let stamps = stamps
-            .lock()
-            .map(|stamps| stamps.clone())
-            .unwrap_or_default();
+        let stamps = stamps.lock().map_or_default(|stamps| stamps.clone());
         let mut gaps: Vec<u128> = stamps
             .windows(2)
             .map(|pair| pair[1].duration_since(pair[0]).as_micros())

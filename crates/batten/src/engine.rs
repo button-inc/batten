@@ -218,9 +218,7 @@ fn committed_second(version: &semver::Version) -> Option<&str> {
 /// nothing about any tree, so it is refused too.
 #[must_use]
 pub fn stamp_refusal(identity: &str, digest: &str) -> Option<String> {
-    let built = crate::version::parse(identity)
-        .map(|version| version.build.to_string())
-        .unwrap_or_default();
+    let built = crate::version::parse(identity).map_or_default(|version| version.build.to_string());
     if built.is_empty() {
         return Some(format!(
             "this binary ({identity}) carries no source digest, so it attests no tree; build it from \

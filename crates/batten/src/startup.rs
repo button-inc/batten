@@ -418,14 +418,12 @@ fn unconfigured(root: &Path, row: &Startup) -> bool {
     else {
         return false;
     };
-    let named: Vec<String> = std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| entry.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let named: Vec<String> = std::fs::read_dir(root).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect()
+    });
     listed
         .split(install.separator)
         .any(|environment| !configured(&named, environment))

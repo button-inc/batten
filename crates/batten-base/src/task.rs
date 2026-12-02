@@ -1791,8 +1791,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap_or_default();
         let task = exe
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         let own = std::process::id().to_string();
         register(&dir, &task, &own, "running", 100);
         register(&dir, "gone", NO_SUCH_PID, "stuck", 100);

@@ -131,23 +131,20 @@ impl Payload {
         let blocked_by = relations
             .and_then(|r| r.get("blockedBy"))
             .and_then(serde_json::Value::as_array)
-            .map(|edges| ids_of(edges))
-            .unwrap_or_default();
+            .map_or_default(|edges| ids_of(edges));
         let all_relations = relations
             .and_then(serde_json::Value::as_object)
-            .map(|map| {
+            .map_or_default(|map| {
                 map.values()
                     .flat_map(|value| match value {
                         serde_json::Value::Array(edges) => ids_of(edges),
                         other => other
                             .get("id")
                             .and_then(serde_json::Value::as_str)
-                            .map(|id| vec![id.to_owned()])
-                            .unwrap_or_default(),
+                            .map_or_default(|id| vec![id.to_owned()]),
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Ok(Self {
             id: value
                 .get("id")
@@ -1145,8 +1142,7 @@ fn check_bump(
         .commit_type
         .find_iter(bump_line)
         .find(|m| (..answer_at).contains(&m.start()))
-        .map(|m| m.as_str().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|m| m.as_str().to_owned());
     let scope = compiled(SCOPE_SUFFIX);
     let commit_type = scope
         .replace_all(&type_token, "")
@@ -1168,8 +1164,7 @@ fn check_bump(
     let mut declared = grammar
         .bump_token
         .find(bump_line)
-        .map(|m| m.as_str().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|m| m.as_str().to_lowercase());
     if declared == "none" {
         "no bump".clone_into(&mut declared);
     }
@@ -1403,7 +1398,7 @@ fn check_claims(
         claims
             .get("tests")
             .and_then(serde_json::Value::as_array)
-            .map(|tests| tests
+            .map_or_default(|tests| tests
                 .iter()
                 .filter_map(|entry| {
                     let file = entry.get("file").and_then(serde_json::Value::as_str)?;
@@ -1412,7 +1407,6 @@ fn check_claims(
                 })
                 .collect::<Vec<_>>()
                 .join(" "))
-            .unwrap_or_default()
     ));
 
     check_claimed_gate(&claims, block_line, report);

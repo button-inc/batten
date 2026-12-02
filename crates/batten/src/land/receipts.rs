@@ -235,7 +235,7 @@ pub fn access(remote: &str) -> Access {
 /// the derived remote, so no spelling routes around the check.
 #[must_use]
 pub fn state_remote(value: Option<&str>, origin: Option<&str>) -> Remote {
-    let value = value.map(str::trim).unwrap_or_default();
+    let value = value.map_or_default(str::trim);
     if value.is_empty() {
         return Remote::Off;
     }
