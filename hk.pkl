@@ -43,6 +43,12 @@ import "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1#/Builtin
 // home; a step spelling `cargo run` bare waited on cargo's lock beside every
 // sibling build.
 local batten = read?("env:BATTEN_BIN") ?? "cargo run --quiet -p batten --"
+// THE ENGINE AN UNPROFILED STEP RUNS (CLOUD-2974): the installed, pinned
+// `batten`, a constant. A commit, commit-msg or push step compiles nothing (the
+// hook budget is 10 ms, 100 ms at most), and a value read from the env is
+// frozen into hk's config cache: a lap's `BATTEN_BIN` outlived the lap, and
+// every commit ran that stale build. Only `slow` steps read `batten` above.
+local pinned = "batten"
 
 local schema_bound_toml =
   List(
@@ -1240,7 +1246,7 @@ hooks {
       // definition (plan item 4c; the row keeps `--assume-in-merge`).
       ["merge-conflict-markers"] {
         glob = List("**")
-        check = "\(batten) step run merge-conflict-markers"
+        check = "\(pinned) step run merge-conflict-markers"
       }
     }
   }

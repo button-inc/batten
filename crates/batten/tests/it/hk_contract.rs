@@ -81,10 +81,24 @@ const COMPILES: &[&str] = &[
     "{{vars.batten}}",
 ];
 
-/// The `check`/`fix` commands of every step a plain commit runs: the `gate`
-/// steps outside a profile, plus the steps the `pre-commit` and `commit-msg`
-/// hooks declare inline. A profiled step (`slow`) runs only where landing asks.
+/// The `check`/`fix` commands of every step a plain commit or push runs: the
+/// `gate` steps outside a profile, plus the steps the `pre-commit`, `commit-msg`
+/// and `pre-push` hooks declare inline. A profiled step (`slow`) runs only where
+/// landing asks. `\\(batten)` is read as `local batten`'s whole definition, every
+/// fallback included, so an engine that may resolve to `cargo run` is seen
+/// (CLOUD-2974: it did, and every commit compiled).
 fn commit_time_commands(pkl: &str) -> Vec<(String, String)> {
+    let engine = pkl
+        .lines()
+        .find_map(|line| line.strip_prefix("local batten = "))
+        .unwrap_or("batten");
+    commit_time_commands_raw(pkl)
+        .into_iter()
+        .map(|(name, cmd)| (name, cmd.replace("\\(batten)", engine)))
+        .collect()
+}
+
+fn commit_time_commands_raw(pkl: &str) -> Vec<(String, String)> {
     let mut commands = Vec::new();
     let mut in_gate = false;
     let mut hook: Option<String> = None;
@@ -118,7 +132,10 @@ fn commit_time_commands(pkl: &str) -> Vec<(String, String)> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("      [\"")
-            && matches!(hook.as_deref(), Some("pre-commit" | "commit-msg"))
+            && matches!(
+                hook.as_deref(),
+                Some("pre-commit" | "commit-msg" | "pre-push")
+            )
         {
             flush(&mut step, &mut commands);
             let name = rest.split('"').next().unwrap_or_default().to_owned();
@@ -238,6 +255,44 @@ fn resolved_commit_time_commands() -> Vec<(String, String)> {
 /// refused only by a landing lap. The `pre-push` hook runs the attribution
 /// verb `commit-attribution` runs, over the same range its subjects step reads.
 ///
+/// A hook command that calls a step row, `[ENV=… ]<engine> step run <id>[ -- {{files}}]`,
+/// read as the row's own `run` (CLOUD-2974: the row is the command's one
+/// definition): `${FILES}` as hk's `{{files}}`, and `batten-pin` as `batten`.
+/// Any other command is returned as written.
+fn row_command(command: &str) -> String {
+    let Some(at) = command.find("step run ") else {
+        return command.to_owned();
+    };
+    let id = command[at + "step run ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    let row = common::committed_steps()
+        .into_iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .unwrap_or_else(|| panic!("`{command}` names a row the table lacks"));
+    row.get("run")
+        .and_then(toml::Value::as_array)
+        .unwrap_or_else(|| panic!("row `{id}` carries its own `run`"))
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .map(|word| match word {
+            "${FILES}" => "{{files}}",
+            "batten-pin" => "batten",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words before a hook command's engine: the env it sets for the row.
+fn env_prefix(command: &str) -> &str {
+    command
+        .split(" batten step run ")
+        .next()
+        .unwrap_or_default()
+}
+
 /// Fails by: the step dropped, run over a narrower range than the subjects (a
 /// commit the push carries left unjudged), or spelled as a second check rather
 /// than the verb (`attribution.rs`'s cases judge that verb, a copy they never run).
@@ -254,12 +309,18 @@ fn the_push_judges_the_attribution_of_every_commit_it_judges_the_subject_of() {
             .and_then(command_text)
             .unwrap_or_else(|| panic!("`pre-push` runs `{name}`: {steps:?}"))
     };
-    let subjects = check("commit-subjects");
+    let (subjects, attribution) = (check("commit-subjects"), check("commit-attribution"));
+    assert_eq!(
+        env_prefix(&attribution),
+        env_prefix(&subjects),
+        "both steps set the same range"
+    );
+    let subjects = row_command(&subjects);
     let range = subjects
         .strip_prefix("batten commit check ")
-        .expect("the subjects step is `batten commit check <range>`");
+        .expect("the subjects row is `batten commit check <range>`");
     assert_eq!(
-        check("commit-attribution"),
+        row_command(&attribution),
         format!("batten attribution check {range}"),
         "the attribution verb, over the range the subjects are judged in"
     );
@@ -396,11 +457,17 @@ fn the_commit_time_formatter_reads_exactly_the_staged_rs_files() {
         "one job over the staged files, not one per Cargo workspace: {step}"
     );
     assert_eq!(
-        step.get("check").and_then(command_text),
+        step.get("check")
+            .and_then(command_text)
+            .map(|command| row_command(&command)),
         Some(staged_rustfmt(edition))
     );
-    for key in ["check_list_files", "fix"] {
-        let command = step.get(key).and_then(command_text).unwrap_or_default();
+    assert!(
+        step["check_list_files"].is_null(),
+        "a row lists no files; hk falls back to `check` (CLOUD-2974): {step}"
+    );
+    for key in ["fix"] {
+        let command = row_command(&step.get(key).and_then(command_text).unwrap_or_default());
         assert!(
             command.starts_with("rustfmt ")
                 && command.ends_with(" {{files}}")
@@ -477,8 +544,14 @@ fn schema_bound_toml_is_linted_at_landing_and_the_rest_at_the_commit() {
     );
     assert_eq!(listed(&landing["glob"]), bound, "over every bound file");
     assert_eq!(
-        landing.get("check").and_then(command_text),
-        commit.get("check").and_then(command_text),
+        landing
+            .get("check")
+            .and_then(command_text)
+            .map(|command| row_command(&command)),
+        commit
+            .get("check")
+            .and_then(command_text)
+            .map(|command| row_command(&command)),
         "with the same lint the commit runs over the rest"
     );
 }
@@ -503,6 +576,7 @@ fn a_staged_crate_root_is_formatted_without_its_children() {
     let command = resolved_hk()["hooks"]["pre-commit"]["steps"]["cargo-fmt"]
         .get("check")
         .and_then(command_text)
+        .map(|command| row_command(&command))
         .expect("cargo-fmt has a check");
     let run = |file: &str| {
         let argv: Vec<String> = command
