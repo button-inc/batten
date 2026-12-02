@@ -377,26 +377,6 @@ fn a_dead_end_wait_stops_the_lap_where_an_unanswered_one_laps() {
     }
 }
 
-/// **THE SHIPPED COMPOSITION LOADS, AND THE COMMIT POINT IS LAST.**
-///
-/// The lap's shape is a declared list now rather than an array literal, so the
-/// property the predecessor asserted by reading its own source is asserted over
-/// the object the driver actually walks.
-#[test]
-fn the_shipped_lap_validates_and_ends_at_the_commit_point() {
-    let shipped = Pipeline::default();
-    assert_eq!(
-        shipped.validate(),
-        Vec::new(),
-        "the composition this repository ships must load"
-    );
-    assert_eq!(
-        shipped.steps.last().map(|row| row.step),
-        Some(COMMIT_POINT),
-        "nothing may run after the irreversible step"
-    );
-}
-
 /// **THE LANDING'S OWN STOP IS STILL RECORDED, so a clean finish does not read
 /// as a container death.**
 ///
@@ -1394,7 +1374,6 @@ fn a_landing_pushes_its_own_commits_before_any_lap_verifies() {
     );
 }
 
-
 /// The live facts a stop reads, for a lap that holds the lease on a ready pull
 /// request.
 fn held_ready(seen: Option<TapVerdict>, head: &str) -> land::StopFacts {
@@ -1416,7 +1395,8 @@ fn held_ready(seen: Option<TapVerdict>, head: &str) -> land::StopFacts {
 /// hand-back last.
 #[test]
 fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
-    let own = Pipeline::default().on_stop(Some(Step::Wait));
+    let shipped = Pipeline::shipped();
+    let own = shipped.on_stop(Some(Step::Wait));
     let acts = land::stop_plan(own, &[], &held_ready(Some(TapVerdict::Red), "a1"));
     assert_eq!(
         acts,
@@ -1450,7 +1430,7 @@ fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
 /// reading), and hands the lease back once.
 #[test]
 fn an_unconfirmed_landing_carries_its_owed_steps_into_the_next_lease_only_stop() {
-    let pipeline = Pipeline::default();
+    let pipeline = Pipeline::shipped();
     let carry = land::Carry {
         sha: String::from("f1rst"),
         verdict: Some(TapVerdict::Green),
@@ -1507,7 +1487,8 @@ fn an_unread_merge_state_runs_no_carried_step() {
     );
     // KEEP means the stop runs its own list alone: no cancel line for the
     // carried head.
-    let own = Pipeline::default().on_stop(Some(Step::Lease));
+    let shipped = Pipeline::shipped();
+    let own = shipped.on_stop(Some(Step::Lease));
     let acts = land::stop_plan(own, &[], &held_ready(None, "s3cond"));
     assert!(
         !acts

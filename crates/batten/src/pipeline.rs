@@ -57,8 +57,11 @@ use crate::land::Step;
 /// raced by a run the stop meant to end.
 pub const STOP_ORDER: [Step; 3] = [Step::CancelRuns, Step::Redraft, Step::HandBackLease];
 
-/// One step of a declared pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One step of a declared pipeline: a `[[stage]]` row (CLOUD-2998).
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StepRow {
     /// Which primitive this row dispatches.
@@ -80,6 +83,7 @@ pub struct StepRow {
     /// wait comes back `Success` only when it is GREEN; red, stale and
     /// unanswered are the outcomes where runs are still billing against a head
     /// nothing will land (PR #848's review). So `Wait` is entered on the attempt.
+    #[serde(default)]
     pub owed_on_attempt: bool,
     /// The steps a lap runs, in order and each once, when it stops without
     /// landing and this is the last row it entered.
@@ -87,11 +91,13 @@ pub struct StepRow {
     /// Stop-only steps ([`Step::is_stop_only`]) and nothing else, ending in
     /// [`Step::HandBackLease`] on any row at or after `Lease` — see
     /// [`Pipeline::validate`].
-    pub on_stop: &'static [Step],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_stop: Vec<Step>,
     /// Whether this row asks a question of its own before dispatching.
     ///
     /// This is where the driver's `step == Verify` exception goes: a per-step
     /// slot rather than an `if` in the loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precheck: Option<Precheck>,
 }
 
@@ -109,7 +115,10 @@ impl StepRow {
 }
 
 /// A question a row asks before its primitive runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum Precheck {
     /// Has the base moved while the previous step ran?
@@ -211,9 +220,13 @@ pub enum Precheck {
 }
 
 /// A declared landing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct Pipeline {
     /// The steps, in the order a lap walks them.
+    #[serde(rename = "stage")]
     pub steps: Vec<StepRow>,
 }
 
@@ -269,7 +282,7 @@ impl Pipeline {
             if row.step.is_stop_only() {
                 found.push(Invalid::StepOutOfPlace(row.step));
             }
-            for step in row.on_stop {
+            for step in &row.on_stop {
                 if !step.is_stop_only() {
                     found.push(Invalid::StepOutOfPlace(*step));
                 }
@@ -309,9 +322,45 @@ impl Pipeline {
     /// does not declare: an entered step naming one is a driver bug, and a stop
     /// is the wrong place to discover it loudly.
     #[must_use]
-    pub fn on_stop(&self, last: Option<Step>) -> &'static [Step] {
+    pub fn on_stop(&self, last: Option<Step>) -> &[Step] {
         last.and_then(|last| self.steps.iter().find(|row| row.step == last))
-            .map_or(&[], |row| row.on_stop)
+            .map_or(&[], |row| row.on_stop.as_slice())
+    }
+
+    /// The composition a lap walks: a consumer's `[[stage]]` rows when there
+    /// are any, which replace the default whole, and otherwise
+    /// [`Pipeline::shipped`].
+    ///
+    /// **NOT VALIDATED HERE**: the caller runs [`Pipeline::validate`] over
+    /// whichever list this returns, so a consumer's list meets every refusal the
+    /// shipped one does, before any stage spends.
+    #[must_use]
+    pub fn load(stages: &[StepRow]) -> Self {
+        if stages.is_empty() {
+            Self::shipped()
+        } else {
+            Self {
+                steps: stages.to_vec(),
+            }
+        }
+    }
+
+    /// The `landing-loop` preset's composition document, parsed.
+    ///
+    /// **APPLIES WHENEVER `[[stage]]` IS EMPTY, preset enabled or not**: presets
+    /// are switched on per rule, with no switch for the whole repository.
+    ///
+    /// # Panics
+    ///
+    /// When the embedded document does not parse — a build defect, which
+    /// `the_shipped_composition_loads_and_validates` catches before a release.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the document is embedded at build time and parsed by a unit test"
+    )]
+    pub fn shipped() -> Self {
+        toml::from_str(SHIPPED).expect("the shipped landing composition parses")
     }
 }
 
@@ -329,108 +378,19 @@ pub fn merge_on_stop(carried: &[Step], own: &[Step]) -> Vec<Step> {
         .collect()
 }
 
-impl Default for Pipeline {
-    /// This repository's own composition — the default an adopter amends.
-    ///
-    /// **`Ready` is the one that buys the matrix**, which its own primitive's
-    /// header says: *"readying is what starts CI, so it is the one site that buys
-    /// a matrix."* So from `Ready` on, a stop re-drafts; from `Wait` on, it also
-    /// cancels the runs the ready bought; and from `Lease` on, it hands the lease
-    /// back, last.
-    fn default() -> Self {
-        // The lists, derived from the newest-first unwind they replace: each
-        // entered row's undo, the shared hand-back at its earliest ower's place.
-        const LEASED: &[Step] = &[Step::HandBackLease];
-        const READIED: &[Step] = &[Step::Redraft, Step::HandBackLease];
-        const SPENDING: &[Step] = &[Step::CancelRuns, Step::Redraft, Step::HandBackLease];
-        Self {
-            steps: vec![
-                StepRow {
-                    step: Step::Replay,
-                    effectful: false,
-                    owed_on_attempt: false,
-                    on_stop: &[],
-                    // SETTLED BEFORE THE REPLAY, never after: the replay is what
-                    // re-linearizes this branch, so a bet unwound here needs no
-                    // second rebase — and a bet left un-settled would have the
-                    // replay build on top of somebody else's commits.
-                    precheck: Some(Precheck::BetSettled),
-                },
-                StepRow {
-                    step: Step::Verify,
-                    effectful: false,
-                    owed_on_attempt: false,
-                    on_stop: &[],
-                    precheck: None,
-                },
-                // THE LEASE IS TAKEN BEFORE THE MATRIX IS BOUGHT (review of
-                // #848). Effectful, because acquiring publishes a claim other
-                // clones read; its stop hands that claim back.
-                StepRow {
-                    step: Step::Lease,
-                    effectful: true,
-                    owed_on_attempt: false,
-                    on_stop: LEASED,
-                    precheck: None,
-                },
-                // **THE PUSH PUBLISHES THE HEAD THE READY THEN BUYS A MATRIX
-                // FOR** (review of #848): with the push first there is one head,
-                // one matrix, and `CancelRuns` reaches it.
-                StepRow {
-                    step: Step::Push,
-                    effectful: true,
-                    owed_on_attempt: false,
-                    on_stop: LEASED,
-                    // THE ROW THAT PUBLISHES IS THE ROW THAT ASKS (CLOUD-1681).
-                    // `Replay` asks whether the bet is worth KEEPING; this asks
-                    // whether it is fit to PUBLISH, and the two answers differ
-                    // for a pending bet — which is the whole gap.
-                    precheck: Some(Precheck::BetLive),
-                },
-                StepRow {
-                    step: Step::Ready,
-                    effectful: true,
-                    owed_on_attempt: false,
-                    on_stop: READIED,
-                    // THE DRIVER'S OLD EXCEPTION, as a row column. It runs after
-                    // `Verify` answered and before `Ready` dispatches.
-                    precheck: Some(Precheck::BaseMoved),
-                },
-                StepRow {
-                    step: Step::Wait,
-                    effectful: true,
-                    owed_on_attempt: true,
-                    on_stop: SPENDING,
-                    precheck: None,
-                },
-                StepRow {
-                    step: COMMIT_POINT,
-                    effectful: true,
-                    owed_on_attempt: false,
-                    // Reached only where the forge says it did NOT merge: after
-                    // a landing nothing runs.
-                    on_stop: SPENDING,
-                    // THE LAST MOMENT THE LEASE STILL MEANS ANYTHING. Every other
-                    // row can be re-run; this one writes `main`, so the authority
-                    // granted at `Step::Lease` is re-read here rather than assumed
-                    // to have survived the wait.
-                    precheck: Some(Precheck::LeaseHeld),
-                },
-            ],
-        }
-    }
-}
+/// The `landing-loop` preset's composition, as committed (CLOUD-2998).
+pub const SHIPPED: &str = include_str!("policy/presets/landing-loop/composition.toml");
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(step: Step, effectful: bool, on_stop: &'static [Step]) -> StepRow {
+    fn row(step: Step, effectful: bool, on_stop: &[Step]) -> StepRow {
         StepRow {
             step,
             effectful,
             owed_on_attempt: false,
-            on_stop,
+            on_stop: on_stop.to_vec(),
             precheck: None,
         }
     }
@@ -440,7 +400,7 @@ mod tests {
     /// the order the newest-first unwind produced names its row.
     #[test]
     fn each_stopping_row_runs_todays_unwind_order() {
-        let shipped = Pipeline::default();
+        let shipped = Pipeline::shipped();
         let stop = |step| shipped.on_stop(Some(step)).to_vec();
         assert!(stop(Step::Replay).is_empty());
         assert!(stop(Step::Verify).is_empty());
@@ -485,11 +445,6 @@ mod tests {
                 "{bad:?} on a row after the lease must not load"
             );
         }
-        assert!(
-            Pipeline::default().validate().is_empty(),
-            "the shipped composition loads: {:?}",
-            Pipeline::default().validate()
-        );
     }
 
     /// **A STOP-ONLY STEP IN `steps`, OR A FORWARD STEP IN `on_stop`, IS
@@ -537,7 +492,7 @@ mod tests {
     /// passes both.
     #[test]
     fn a_refused_ready_and_a_failed_lease_are_not_entered() {
-        let shipped = Pipeline::default();
+        let shipped = Pipeline::shipped();
         let entered = |step: Step, succeeded: bool| {
             shipped
                 .steps
@@ -585,7 +540,7 @@ mod tests {
     /// verifying at all.
     #[test]
     fn the_push_row_asks_about_the_bet_and_the_verify_row_does_not() {
-        let shipped = Pipeline::default();
+        let shipped = Pipeline::shipped();
         let precheck = |step: Step| {
             shipped
                 .steps
@@ -602,7 +557,7 @@ mod tests {
     /// property rather than the presence.
     #[test]
     fn the_bet_settles_before_the_first_effectful_step() {
-        let shipped = Pipeline::default();
+        let shipped = Pipeline::shipped();
         let settles = shipped
             .steps
             .iter()
@@ -673,5 +628,54 @@ mod tests {
             steps: vec![row(COMMIT_POINT, true, &[Step::HandBackLease])],
         };
         assert!(pipeline.on_stop(Some(Step::Ready)).is_empty());
+    }
+
+    /// **THE SHIPPED COMPOSITION LOADS AND VALIDATES**, and ends at the commit
+    /// point: the embedded document is a build input, so its parse is a test.
+    #[test]
+    fn the_shipped_composition_loads_and_validates() {
+        let shipped = Pipeline::shipped();
+        assert_eq!(shipped.validate(), Vec::new());
+        assert_eq!(shipped.steps.len(), 7);
+        assert_eq!(shipped.steps.last().map(|row| row.step), Some(COMMIT_POINT));
+    }
+
+    /// **A CONSUMER'S ROWS REPLACE THE DEFAULT WHOLE**, and none of them leaks
+    /// in from the shipped list.
+    #[test]
+    fn a_consumer_composition_replaces_the_default() {
+        let own = [row(Step::Verify, false, &[]), row(COMMIT_POINT, true, &[])];
+        assert_eq!(Pipeline::load(&own).steps, own.to_vec());
+        assert_eq!(Pipeline::load(&[]), Pipeline::shipped());
+    }
+
+    /// **A `compensate` KEY IS REFUSED**: the undo column went with CLOUD-2996.
+    #[test]
+    fn a_compensate_key_is_refused() {
+        let doc =
+            "[[stage]]\nstep = \"fast-forward\"\neffectful = true\ncompensate = \"redraft\"\n";
+        assert!(toml::from_str::<Pipeline>(doc).is_err());
+        let clean = "[[stage]]\nstep = \"fast-forward\"\neffectful = true\n";
+        assert!(toml::from_str::<Pipeline>(clean).is_ok());
+    }
+
+    /// **A FORWARD STEP IN A DOCUMENT'S `on_stop` LOADS AND IS REFUSED** by the
+    /// same validator the shipped list passes.
+    #[test]
+    fn a_forward_step_in_a_documents_on_stop_is_refused() {
+        let doc = "[[stage]]\nstep = \"ready\"\neffectful = true\non_stop = [\"push\"]\n\n[[stage]]\nstep = \"fast-forward\"\neffectful = true\n";
+        let loaded: Pipeline = toml::from_str(doc).expect("loads");
+        assert_eq!(loaded.validate(), vec![Invalid::StepOutOfPlace(Step::Push)]);
+    }
+
+    /// **A DOCUMENT NOT ENDING IN `fast-forward` IS REFUSED.**
+    #[test]
+    fn a_composition_not_ending_in_fast_forward_is_refused() {
+        let doc = "[[stage]]\nstep = \"fast-forward\"\neffectful = true\n\n[[stage]]\nstep = \"push\"\neffectful = true\nprecheck = \"bet-live\"\n";
+        let loaded: Pipeline = toml::from_str(doc).expect("loads");
+        assert_eq!(
+            loaded.validate(),
+            vec![Invalid::CommitPointNotLast(Step::Push)]
+        );
     }
 }

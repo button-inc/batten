@@ -21070,14 +21070,12 @@ no_fix_reason = "class 3 (a design choice): remove the exception rather than add
 
 [[rule]]
 id = "default table loose"
-kind = "ratchet"
+kind = "forbid"
 glob = "crates/batten/src/pipeline.rs"
-pattern = "impl Default for Pipelin\u0065"
-direction = "non_increasing"
-base = "origin/main"
+regex = "impl Default for Pipelin\u0065"
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2974 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): CLOUD-2998 took this count to zero by loading the lap's stage list from data; keep it there"
 
 [[rule]]
 id = "step table other"
@@ -21158,11 +21156,9 @@ no_fix_reason = "class 3 (a design choice): remove the exception rather than add
 
 [[rule]]
 id = "step fix late"
-kind = "ratchet"
+kind = "forbid"
 glob = "crates/batten/src/pipeline.rs"
-pattern = "compensate: Compensation:\u003A"
-direction = "non_increasing"
-base = "origin/main"
+regex = "compensate: Compensation:\u003A"
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (a design choice): remove the exception rather than add one; CLOUD-2971 takes this count to zero"
+no_fix_reason = "class 3 (a design choice): CLOUD-2996 took this count to zero by declaring each row's on_stop; keep it there"

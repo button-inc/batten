@@ -755,6 +755,7 @@ mod tests {
     const FIXTURE: Manifest = Manifest {
         name: "fixture",
         version: semver::Version::new(3, 1, 0),
+        composition: None,
         suggested: true,
         install: None,
         modules: &[
