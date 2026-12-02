@@ -4096,32 +4096,42 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
     }
 }
 
+/// `check`'s flags, out of [`command_of`] as the other verbs' `*_of` are.
+fn check_of(matches: &ArgMatches) -> Command {
+    Command::Check(CheckFlags {
+        json: flag(matches, "json"),
+        // `get_many`, not `get_one`: the flag is an `Append` action, so
+        // `get_one` would keep only the LAST `--rule` and silently narrow a
+        // selection the caller widened — `ValueDecl::StrMany`'s own hazard.
+        rule: matches
+            .get_many::<String>("rule")
+            .map_or_default(|values| values.cloned().collect()),
+        staged: flag(matches, "staged"),
+        since: matches.get_one::<String>("since").cloned(),
+    })
+}
+
+/// `enforce`'s flags, out of [`command_of`] for the same reason.
+fn enforce_of(matches: &ArgMatches) -> Command {
+    Command::Enforce(EnforceFlags {
+        json: flag(matches, "json"),
+        rule: matches
+            .get_many::<String>("rule")
+            .map_or_default(|values| values.cloned().collect()),
+        half: matches
+            .get_one::<crate::surface_table::Half>("half")
+            .copied(),
+        keyed_base: matches
+            .get_many::<String>("keyed_base")
+            .map_or_default(|values| values.cloned().collect()),
+        inputs_digest: flag(matches, "inputs_digest"),
+    })
+}
+
 fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
     match name {
-        "check" => Some(Command::Check(CheckFlags {
-            json: flag(matches, "json"),
-            // `get_many`, not `get_one`: the flag is an `Append` action, so
-            // `get_one` would keep only the LAST `--rule` and silently narrow a
-            // selection the caller widened — `ValueDecl::StrMany`'s own hazard.
-            rule: matches
-                .get_many::<String>("rule")
-                .map_or_default(|values| values.cloned().collect()),
-            staged: flag(matches, "staged"),
-            since: matches.get_one::<String>("since").cloned(),
-        })),
-        "enforce" => Some(Command::Enforce(EnforceFlags {
-            json: flag(matches, "json"),
-            rule: matches
-                .get_many::<String>("rule")
-                .map_or_default(|values| values.cloned().collect()),
-            half: matches
-                .get_one::<crate::surface_table::Half>("half")
-                .copied(),
-            keyed_base: matches
-                .get_many::<String>("keyed_base")
-                .map_or_default(|values| values.cloned().collect()),
-            inputs_digest: flag(matches, "inputs_digest"),
-        })),
+        "check" => Some(check_of(matches)),
+        "enforce" => Some(enforce_of(matches)),
         "config" => config_of(matches).map(|command| Command::Config { command }),
         "lint" => lint_of(matches).map(|command| Command::Lint { command }),
         "spec" => matches
