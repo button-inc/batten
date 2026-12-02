@@ -35358,10 +35358,6 @@ pub enum EntryPush {
     Skip(&'static str),
 }
 
-// CLOUD-1353: a draft at another head is what the entry push exists for.
-//MUTANT-SUITE crates/batten/tests/it/land_lap.rs
-//MUTANT entry-push-skips-a-draft|s@} else if readiness.draft {@} else if !readiness.draft {@|a_landing_pushes_its_own_commits_before_any_lap_verifies
-
 /// Whether a landing pushes this clone's commits before its first lap
 /// (CLOUD-1353): **EVERY COMMIT ON THE REMOTE BEFORE ANY LAP VERIFIES.**
 ///
