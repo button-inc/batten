@@ -174,12 +174,12 @@ run = ["sh", "-c", "touch marker", "sh", "${FILES}"]
 /// Where the keyed family keeps its records.
 const STORE: &str = ".git/batten-records";
 
-struct Repo {
-    dir: PathBuf,
+pub(crate) struct Repo {
+    pub(crate) dir: PathBuf,
 }
 
 impl Repo {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let dir = common::scratch(&format!("step-receipt-{name}"));
         for (file, body) in [
             ("bin/toolv", TOOL),
@@ -209,7 +209,7 @@ impl Repo {
     }
 
     /// `batten <args>` in the fixture, its `bin/` first on `PATH`, the cache on.
-    fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+    pub(crate) fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
@@ -230,7 +230,7 @@ impl Repo {
     }
 
     /// `step check`, asserting the exit-0 contract and returning the first word.
-    fn check_with(&self, step: &[&str], env: &[(&str, &str)]) -> String {
+    pub(crate) fn check_with(&self, step: &[&str], env: &[(&str, &str)]) -> String {
         let args: Vec<&str> = ["step", "check"].iter().chain(step).copied().collect();
         let out = self.batten(&args, env);
         assert_eq!(
@@ -247,7 +247,7 @@ impl Repo {
             .to_owned()
     }
 
-    fn check(&self, step: &[&str]) -> String {
+    pub(crate) fn check(&self, step: &[&str]) -> String {
         self.check_with(step, &[])
     }
 
@@ -256,12 +256,12 @@ impl Repo {
         self.batten(&args, env)
     }
 
-    fn record(&self, step: &[&str]) -> Option<i32> {
+    pub(crate) fn record(&self, step: &[&str]) -> Option<i32> {
         self.record_with(step, &[]).status.code()
     }
 
     /// `step run <step> -- <command>`.
-    fn run_step(&self, step: &[&str], command: &[&str], env: &[(&str, &str)]) -> Output {
+    pub(crate) fn run_step(&self, step: &[&str], command: &[&str], env: &[(&str, &str)]) -> Output {
         let args: Vec<&str> = ["step", "run"]
             .iter()
             .chain(step)
@@ -273,14 +273,14 @@ impl Repo {
     }
 
     /// One full pass: a miss, the run's stand-in, and the record.
-    fn pass_once(&self) {
+    pub(crate) fn pass_once(&self) {
         assert_eq!(self.check(&["mystep"]), "miss");
         assert_eq!(self.record(&["mystep"]), Some(0));
     }
 
     /// Every receipt body, from the unit store's `step` table (CLOUD-2979),
     /// in key order.
-    fn receipts(&self) -> Vec<String> {
+    pub(crate) fn receipts(&self) -> Vec<String> {
         let Ok(units) = batten_facts::unit_store::open(&self.dir.join(STORE).join("units.redb"))
         else {
             return Vec::new();
@@ -293,7 +293,7 @@ impl Repo {
             .collect()
     }
 
-    fn stage(&self, contents: &str) {
+    pub(crate) fn stage(&self, contents: &str) {
         common::write(&self.dir, "input.txt", contents);
         common::git_in(&self.dir, &["add", "input.txt"]);
     }
@@ -572,7 +572,7 @@ fn under_ci_the_cache_neither_hits_nor_records() {
     let repo = Repo::new("ci");
     repo.pass_once();
     assert_eq!(repo.check_with(&["mystep"], &[("CI", "true")]), "miss");
-    let before = repo.receipts().iter().cloned().collect::<Vec<_>>();
+    let before = repo.receipts();
     repo.stage("two\n");
     assert_eq!(
         repo.record_with(&["mystep"], &[("CI", "true")])
@@ -580,7 +580,7 @@ fn under_ci_the_cache_neither_hits_nor_records() {
             .code(),
         Some(0)
     );
-    let after = repo.receipts().iter().cloned().collect::<Vec<_>>();
+    let after = repo.receipts();
     assert_eq!(before, after, "a record under CI writes nothing");
 }
 

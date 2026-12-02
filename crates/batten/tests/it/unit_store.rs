@@ -1,0 +1,99 @@
+//! The unit store end to end (CLOUD-2979): step receipts are rows of one
+//! store in the common git dir, kept until the commit they were written at
+//! lands, and never evicted by count.
+
+use crate::common;
+use crate::step_receipt::Repo;
+
+/// The commits the fixture's `step` table holds records at, sorted.
+fn recorded_at(repo: &Repo) -> Vec<String> {
+    let path = repo.dir.join(".git/batten-records/units.redb");
+    let Ok(units) = batten_facts::unit_store::open(&path) else {
+        return Vec::new();
+    };
+    let mut commits: Vec<String> = units
+        .scan(batten_facts::unit_store::STEP)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.commit)
+        .collect();
+    commits.sort();
+    commits
+}
+
+/// The commit checked out in `dir`.
+fn head(dir: &std::path::Path) -> String {
+    common::git_in(dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned()
+}
+
+// RETENTION IS ONE RULE, NEVER A COUNT: thirty-two was the cap, and the
+// thirty-third receipt pushed the first out.
+#[test]
+fn the_thirty_third_receipt_of_a_step_does_not_evict_the_first() {
+    let repo = Repo::new("unit-store-33");
+    for n in 0..33 {
+        repo.stage(&format!("input {n}\n"));
+        repo.pass_once();
+    }
+    assert_eq!(repo.receipts().len(), 33);
+    repo.stage("input 0\n");
+    assert_eq!(repo.check(&["mystep"]), "hit", "the first receipt stands");
+}
+
+// THE STORE IS THE COMMON GIT DIR'S: a lap in a worktree reads what the main
+// checkout recorded, where per-worktree receipts made it a miss.
+#[test]
+fn a_worktree_reads_the_main_checkouts_step_record() {
+    let repo = Repo::new("unit-store-worktree");
+    repo.pass_once();
+    let tree = repo.dir.with_extension("tree");
+    let _ = std::fs::remove_dir_all(&tree);
+    common::git_in(
+        &repo.dir,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+    );
+    copy_bin(&repo.dir, &tree);
+    let linked = Repo { dir: tree };
+    assert_eq!(linked.check(&["mystep"]), "hit");
+}
+
+/// The fixture's untracked `bin/` stubs, into the worktree at `to`.
+fn copy_bin(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to.join("bin")).unwrap();
+    for entry in std::fs::read_dir(from.join("bin")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, to.join("bin").join(path.file_name().unwrap())).unwrap();
+    }
+}
+
+// THE PRUNE RUNS AT EVERY STEP END, so a repository that never lands still
+// drops what its trunk has landed.
+#[test]
+fn a_step_run_prunes_without_a_land() {
+    let repo = Repo::new("unit-store-prune");
+    let config = std::fs::read_to_string(repo.dir.join("batten.toml")).unwrap();
+    let config = config.replacen(
+        "version = 1\n",
+        "version = 1\nmust_land_on = \"origin/main\"\n",
+        1,
+    );
+    common::write(&repo.dir, "batten.toml", &config);
+    common::git_in(&repo.dir, &["commit", "-qam", "trunk declared"]);
+    let recorded = head(&repo.dir);
+    repo.pass_once();
+    assert_eq!(recorded_at(&repo), vec![recorded.clone()]);
+    common::write(&repo.dir, "later.txt", "later\n");
+    common::git_in(&repo.dir, &["add", "later.txt"]);
+    common::git_in(&repo.dir, &["commit", "-qm", "later"]);
+    let tip = head(&repo.dir);
+    common::git_in(&repo.dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    let out = repo.run_step(&["mystep"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        !recorded_at(&repo).contains(&recorded),
+        "the landed record is gone: {:?}",
+        recorded_at(&repo)
+    );
+}

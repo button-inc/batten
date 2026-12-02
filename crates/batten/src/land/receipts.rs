@@ -337,7 +337,7 @@ fn step_row(name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 /// `text` decoded from lowercase hex, or `None` for an odd length or any
 /// other character.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !is_hex(text, text.len()) {
+    if !text.len().is_multiple_of(2) || !is_hex(text, text.len()) {
         return None;
     }
     (0..text.len())
@@ -1014,7 +1014,6 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
             local.is_none_or(|bytes| !spent(&bytes)).then_some(target)
         }
         // A step receipt is a row, filed by `step_into`, never a file.
-        STEP => None,
         _ => None,
     }
 }
