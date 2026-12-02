@@ -201,6 +201,12 @@ pub fn settle(step: &str, root: &Path, err: &mut dyn std::io::Write) -> Option<c
     let _ = seed(root);
     let (held, ran) = closing(root);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
+    // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
+    crate::lap_counts::to_supervisor(
+        Some(step),
+        crate::lap_counts::Field::Cases,
+        u64::try_from(ran).unwrap_or(u64::MAX),
+    );
     key_moved(step, &moved_since_start(root).unwrap_or_default(), err)
 }
 
