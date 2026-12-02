@@ -1251,11 +1251,10 @@ fn check(
     }
     let row = declared(step);
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
-    let key = row
+    let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST))
-        .map(|material| key_of(&material));
-    let Some(key) = key else {
+        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST));
+    let Some(key) = material.as_deref().map(key_of) else {
         // Blank the pending slot so a later `record` has nothing to match.
         // Best-effort: a store that will not take it leaves a `record` that
         // recomputes and refuses anyway.
@@ -1279,6 +1278,13 @@ fn check(
         .and_then(|body| failure_of(body, &key));
     if let Some((failure, false)) = failed {
         return Answer::Red(key, failure);
+    }
+    // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
+    // only where that run never looked, so its verdict stands for this one.
+    if let (Some(git_dir), Some(material)) = (&git_dir, &material)
+        && observed_holds(git_dir, material)
+    {
+        return Answer::Hit(key);
     }
     let suspect = failed.is_some();
     // The pending key is what a later `record` must match. A store that will not
@@ -1591,7 +1597,8 @@ pub fn run_step(
     }
     // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
     // hazard's own code, an unread trace leaves the step's verdict standing.
-    match lint_traces(step, &trace_files, passed, err) {
+    let (stop, observed) = lint_traces(step, &trace_files, passed, err);
+    match stop {
         LintStop::Fail => return Ok(ExitCode::Violation),
         LintStop::Unrecorded => return ran,
         LintStop::Go => {}
@@ -1613,6 +1620,15 @@ pub fn run_step(
         );
         let _ = err.write_all(&recorded);
         let _ = err.write_all(&refused);
+        // NOT A JOURNALED OR WATCHED RUN: its reads are made in part outside
+        // the trace (the per-case journal, the watcher's collection), so what
+        // the trace saw is not all the verdict read.
+        if let Some(observed) = observed
+            .as_ref()
+            .filter(|_| journaled.is_none() && watched.is_none())
+        {
+            keep_observed(step, (args, command), artefacts, observed);
+        }
     }
     if passed {
         record_pass(step);
@@ -2414,16 +2430,12 @@ fn lint_traces(
     trace_files: &[std::path::PathBuf],
     passed: bool,
     err: &mut dyn Write,
-) -> LintStop {
-    let stops: Vec<LintStop> = trace_files
-        .iter()
-        .filter(|_| passed)
-        .map(|file| lint_stop(step, lint_trace(step, file), err))
-        .collect();
+) -> (LintStop, Option<Accessed>) {
+    let (stops, observed) = lint_all(step, trace_files, passed, err);
     for file in trace_files {
         let _ = std::fs::remove_file(file);
     }
-    if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
+    let stop = if stops.iter().any(|stop| matches!(stop, LintStop::Fail)) {
         LintStop::Fail
     } else if stops
         .iter()
@@ -2432,7 +2444,8 @@ fn lint_traces(
         LintStop::Unrecorded
     } else {
         LintStop::Go
-    }
+    };
+    (stop, observed)
 }
 
 /// What a traced pass's lint ends the step with, saying why on `err`.
@@ -3239,11 +3252,178 @@ enum Linted {
     RowUnread,
 }
 
+/// A whole trace's paths, each with how the run used it.
+type Accessed = Vec<(std::path::PathBuf, crate::mutate::trace::Access)>;
+
+/// The family a step's observed read sets live under (CLOUD-2784), one record
+/// per digest of its key material short of the tree ([`fixed_part`]).
+pub const OBSERVED: &str = "step-observed";
+
+/// Each trace of a run linted, the gravest stop standing, and the paths every
+/// trace saw where every one was read whole and passed its lint.
+fn lint_all(
+    step: &str,
+    files: &[std::path::PathBuf],
+    passed: bool,
+    err: &mut dyn Write,
+) -> (Vec<LintStop>, Option<Accessed>) {
+    let mut stops = Vec::new();
+    let mut observed = (passed && !files.is_empty()).then(Vec::new);
+    for file in files.iter().filter(|_| passed) {
+        let (linted, accessed) = lint_trace(step, file);
+        let stop = lint_stop(step, linted, err);
+        match (&mut observed, accessed, &stop) {
+            (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
+            _ => observed = None,
+        }
+        stops.push(stop);
+    }
+    (stops, observed)
+}
+
+/// A key's material up to its `inputs` block: the row, its tools, its
+/// command and arguments, everything but the tree.
+fn fixed_part(material: &str) -> &str {
+    material
+        .split_once("\ninputs\n")
+        .map_or(material, |(fixed, _)| fixed)
+}
+
+/// The tracked entries a key's material lists, path to object id.
+fn entries_of(material: &str) -> BTreeMap<&str, &str> {
+    material
+        .split_once("\ninputs\n")
+        .map_or("", |(_, entries)| entries)
+        .lines()
+        .filter_map(|line| {
+            let (head, path) = line.split_once('\t')?;
+            Some((path, head.split(' ').nth(1)?))
+        })
+        .collect()
+}
+
+/// What `path`, relative to `root`, is in a tree whose tracked entries are
+/// `entries`, as one tab-separated line: a tracked file by its object id, a
+/// directory by the digest of its tracked names sorted, a path that is not
+/// there as absent. `None` for an untracked path that is there, which no key
+/// covers (an ignored build output, the config).
+fn observed_line(entries: &BTreeMap<&str, &str>, root: &Path, path: &str) -> Option<String> {
+    if let Some(oid) = entries.get(path) {
+        return Some(format!("file\t{path}\t{oid}"));
+    }
+    let prefix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
+    };
+    let names: std::collections::BTreeSet<&str> = entries
+        .keys()
+        .filter_map(|entry| entry.strip_prefix(prefix.as_str()))
+        .map(|rest| rest.split('/').next().unwrap_or(rest))
+        .collect();
+    if !names.is_empty() {
+        let names: Vec<&str> = names.into_iter().collect();
+        return Some(format!("dir\t{path}\t{}", key_of(&names.join("\n"))));
+    }
+    if root.join(path).exists() {
+        return None;
+    }
+    Some(format!("absent\t{path}\t-"))
+}
+
+/// The read set a run's `accessed` paths make against `material`'s tree: one
+/// [`observed_line`] per path inside `root` it read or probed, sorted.
+/// Writes, the git directory and ignored paths are left out; a path that is
+/// not text is no set.
+fn observed_set(
+    material: &str,
+    root: &Path,
+    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+    ignored: &mut dyn FnMut(&str) -> bool,
+) -> Option<String> {
+    let entries = entries_of(material);
+    let mut lines = std::collections::BTreeSet::new();
+    for (path, access) in accessed {
+        if *access == crate::mutate::trace::Access::Write {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_str()?;
+        if relative == ".git" || relative.starts_with(".git/") {
+            continue;
+        }
+        if !entries.contains_key(relative) && !relative.is_empty() && ignored(relative) {
+            continue;
+        }
+        if let Some(line) = observed_line(&entries, root, relative) {
+            lines.insert(line);
+        }
+    }
+    Some(lines.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether every line of `body` still says the same of `material`'s tree.
+/// An empty set holds nothing: a run that read no tracked path keys no hit.
+fn observed_still(body: &str, material: &str, root: &Path) -> bool {
+    let entries = entries_of(material);
+    !body.trim().is_empty()
+        && body.lines().all(|line| {
+            line.split('\t')
+                .nth(1)
+                .is_some_and(|path| observed_line(&entries, root, path).as_deref() == Some(line))
+        })
+}
+
+/// Whether the read set stored for `material`'s fixed part still holds.
+fn observed_holds(git_dir: &Path, material: &str) -> bool {
+    let Some(body) = crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
+    else {
+        return false;
+    };
+    crate::git::repo_root(Path::new("."))
+        .is_ok_and(|root| observed_still(&body, material, &crate::git::canonical(&root)))
+}
+
+/// Store what a traced, linted pass read, under its key's fixed part, so a
+/// later tree that moved only elsewhere answers `hit`. An economy: any part
+/// that will not form or store is dropped.
+fn keep_observed(
+    step: &str,
+    (args, command): (&[String], &[String]),
+    artefacts: Option<&Artefacts>,
+    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+) {
+    let (Some(row), Ok(root), Ok(git_dir)) = (
+        declared(step),
+        crate::git::repo_root(Path::new(".")),
+        crate::git::store_git_dir(Path::new(".")),
+    ) else {
+        return;
+    };
+    let root = crate::git::canonical(&root);
+    let Some(material) = material_with(Path::new("."), &row, args, Some(command), artefacts, HOST)
+    else {
+        return;
+    };
+    let mut cache = BTreeMap::new();
+    let mut ignored = |path: &str| {
+        *cache
+            .entry(path.to_owned())
+            .or_insert_with(|| crate::git::check_ignore(&root, path).unwrap_or(false))
+    };
+    if let Some(body) = observed_set(&material, &root, accessed, &mut ignored) {
+        let _ =
+            crate::record::keyed_write(&git_dir, OBSERVED, &key_of(fixed_part(&material)), &body);
+    }
+}
+
 /// Read `file`'s trace against `step`'s declared inputs, writing the
 /// undeclared paths, one per line, beside it.
-fn lint_trace(step: &str, file: &Path) -> Linted {
+fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
     let (Some(row), Ok(root)) = (declared(step), crate::git::repo_root(Path::new("."))) else {
-        return Linted::RowUnread;
+        return (Linted::RowUnread, None);
     };
     let root = crate::git::canonical(&root);
     let cwd = std::env::current_dir()
@@ -3253,7 +3433,7 @@ fn lint_trace(step: &str, file: &Path) -> Linted {
         .as_deref()
         .and_then(|text| crate::mutate::trace::accesses(text, cwd.as_deref()))
     else {
-        return Linted::Unread;
+        return (Linted::Unread, None);
     };
     let mut cache = BTreeMap::new();
     let mut ignored = |path: &str| {
@@ -3267,7 +3447,8 @@ fn lint_trace(step: &str, file: &Path) -> Linted {
         exists: &exists_specs(&row),
         config: reads_config(&row),
     };
-    lint_accessed(&declaration, &accessed, file, &mut ignored)
+    let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
+    (linted, Some(accessed))
 }
 
 /// A row's declaration as the trace lint reads it: the worktree it is taken
@@ -4078,6 +4259,95 @@ mod tests {
         assert_eq!(base, loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-b")));
         assert_ne!(base, loaded_digest(&elf(b"\xcc\xc3", b"line 1", b"id-a")));
         assert_ne!(loaded_digest(b"not elf"), loaded_digest(b"not elf!"));
+    }
+
+    /// Key material over `entries`, each `(path, oid)`, as `material_as` lays
+    /// it out.
+    fn tree(entries: &[(&str, &str)]) -> String {
+        let mut lines = vec![String::from("step \"s\""), String::from("inputs")];
+        lines.extend(
+            entries
+                .iter()
+                .map(|(path, oid)| format!("100644 {oid} 0\t{path}")),
+        );
+        lines.join("\n")
+    }
+
+    /// The read set a run of `accessed` paths under `/r` makes over `material`.
+    fn read_set(material: &str, accessed: &[(&str, crate::mutate::trace::Access)]) -> String {
+        let accessed: Vec<_> = accessed
+            .iter()
+            .map(|(path, access)| (std::path::PathBuf::from(path), *access))
+            .collect();
+        observed_set(material, Path::new("/r"), &accessed, &mut |_| false).unwrap()
+    }
+
+    /// Fails by: an edit to a file the run did not read moving the observed
+    /// set (no hit), or one to a file it read, a name added to a directory it
+    /// listed or a file created where it probed leaving the set holding.
+    #[test]
+    fn an_observed_read_set_holds_only_where_the_run_looked() {
+        use crate::mutate::trace::Access::{Probe, Read, Write};
+        let base = tree(&[("a.rs", "1"), ("b.rs", "2"), ("cases/x", "3")]);
+        let body = read_set(
+            &base,
+            &[
+                ("/r/a.rs", Read),
+                ("/r/cases", Probe),
+                ("/r/gone", Probe),
+                ("/r/out", Write),
+                ("/elsewhere/lib.so", Read),
+            ],
+        );
+        assert_eq!(body.lines().count(), 3, "{body}");
+        let root = Path::new("/r");
+        assert_eq!(fixed_part(&base), "step \"s\"");
+        assert!(observed_still(&body, &base, root));
+        assert!(observed_still(
+            &body,
+            &tree(&[("a.rs", "1"), ("b.rs", "9"), ("cases/x", "3")]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[("a.rs", "9"), ("b.rs", "2"), ("cases/x", "3")]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[
+                ("a.rs", "1"),
+                ("b.rs", "2"),
+                ("cases/x", "3"),
+                ("cases/y", "4")
+            ]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[
+                ("a.rs", "1"),
+                ("b.rs", "2"),
+                ("cases/x", "3"),
+                ("gone", "5")
+            ]),
+            root
+        ));
+        assert!(
+            !observed_still("", &base, root),
+            "an empty set holds nothing"
+        );
+    }
+
+    /// Fails by: a listing keyed on anything but its tracked names sorted, so
+    /// an entry's content or a nested path moves it.
+    #[test]
+    fn a_listed_directory_is_keyed_by_its_names_alone() {
+        let line =
+            |material: &str| observed_line(&entries_of(material), Path::new("/r"), "d").unwrap();
+        let base = line(&tree(&[("d/a", "1"), ("d/b/c", "2")]));
+        assert_eq!(base, line(&tree(&[("d/a", "7"), ("d/b/z", "8")])));
+        assert_ne!(base, line(&tree(&[("d/a", "1"), ("d/c", "2")])));
     }
 
     /// A scratch worktree declaring `src/a.rs`, and the trace file a lint of

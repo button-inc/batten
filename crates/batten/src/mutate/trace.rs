@@ -125,7 +125,7 @@ pub(crate) fn trace_args(trace: &Path, program: &str, rest: &[String]) -> Vec<St
         "-q",
         "-y",
         "-e",
-        "trace=%file,openat2,fchdir,clone,clone3,fork,vfork",
+        "trace=%file,openat2,getdents64,fchdir,clone,clone3,fork,vfork",
         "-o",
     ]
     .map(String::from)
@@ -217,7 +217,8 @@ const WRITE_FLAGS: [&str; 4] = ["O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC"];
 
 /// The syscalls that ask whether a path is there, or what it is, and read none
 /// of its bytes (CLOUD-2835).
-const PROBES: [&str; 12] = [
+const PROBES: [&str; 13] = [
+    "getdents64",
     "stat",
     "stat64",
     "lstat",
@@ -260,6 +261,15 @@ fn access_of(line: &str) -> Access {
     }
 }
 
+/// The directory a `getdents64` line lists: the path `-y` prints after its
+/// descriptor, `getdents64(3</dir>, ...`.
+fn listed_dir(line: &str) -> Option<&str> {
+    let (_, args) = line.split_once("getdents64(")?;
+    let (_, rest) = args.split_once('<')?;
+    let (dir, _) = rest.split_once(">,")?;
+    Some(dir)
+}
+
 /// The walk [`touched`] and [`accesses`] share; `second` reads the second path
 /// of a [`TWO_PATHS`] syscall.
 fn walk(trace: &str, cwd: Option<&Path>, second: bool) -> Option<Vec<(PathBuf, Access)>> {
@@ -278,6 +288,15 @@ fn walk(trace: &str, cwd: Option<&Path>, second: bool) -> Option<Vec<(PathBuf, A
         let cwd = cwds.at(pid, index);
         let cwd = cwd.as_deref();
         let access = access_of(line);
+        // A LISTED DIRECTORY (CLOUD-2784): `getdents64` names no path, only
+        // the descriptor `-y` resolves, `3</dir>`, so the directory is read
+        // from there and enters as a probe of its names.
+        if syscall(line) == "getdents64" {
+            if let Some(dir) = listed_dir(line) {
+                out.push((lexical(Path::new(dir)), Access::Probe));
+            }
+            continue;
+        }
         if let Some(resolved) = result_of(line)
             .and_then(|result| result.split_once('<'))
             .and_then(|(_, rest)| rest.strip_suffix('>'))
@@ -1294,6 +1313,24 @@ mod tests {
         let mut found = super::accesses(&whole(lines), Some(Path::new("/repo"))).unwrap();
         found.retain(|(path, _)| path != Path::new("/bin/sh"));
         found
+    }
+
+    /// Fails by: `getdents64` untraced or its descriptor's path unread, so a
+    /// directory listing never enters the read set and a file added to it
+    /// leaves a key that read that listing unmoved (CLOUD-2784).
+    #[test]
+    fn a_listed_directory_enters_the_read_set_as_its_sorted_names() {
+        assert!(
+            super::trace_args(Path::new("t"), "p", &[])
+                .iter()
+                .any(|arg| {
+                    arg.starts_with("trace=") && arg.split(',').any(|call| call == "getdents64")
+                })
+        );
+        assert_eq!(
+            accessed(&["7     getdents64(3</repo/cases>, 0x5581 /* 4 entries */, 32768) = 112"]),
+            vec![(PathBuf::from("/repo/cases"), super::Access::Probe)]
+        );
     }
 
     // THE WRITE HAZARD (CLOUD-2786): an open's flags say whether it wrote, on
