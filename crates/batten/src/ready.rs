@@ -1555,17 +1555,18 @@ fn claimed_paths(
         .collect()
 }
 
-/// `pointer-unresolved` and `pointer-line-past-end` (CLOUD-2969).
+/// `pointer-unresolved`, `pointer-line-past-end` and `pointer-unread`
+/// (CLOUD-2969), as NOTES on the data channel, never findings.
 ///
-/// Resolved at the claims object's `ref` when it declares one — a commit never
-/// moves, so a row about a fixed commit can say so — and otherwise at `HEAD`.
+/// A REPORT, NOT A REFUSAL. The owner ruled on 2 Dec that a ticket is about
+/// requirements, that a line pointer is not one, and that a tree state does not
+/// belong in a ticket. So a pointer that does not resolve leaves `ready lint`
+/// and `claim-check` at exit 0: the author is told, the row is not held. That
+/// also retired the claims `ref` key the first version read — a row pinning a
+/// commit is the tree state the ruling keeps out.
 ///
-/// `HEAD`, NOT THE TRUNK. A row is linted and claimed in the checkout that will
-/// build it, and on a branch ahead of the trunk its code is not on `origin/main`
-/// yet: defaulting there refused fifteen rows on 2 Dec until each was stamped
-/// with a commit id, and a tree state is not what a ticket is about. A declared
-/// ref that does not resolve is could-not-look, never a pass; so is any read
-/// that errors. The path never reaches the finding.
+/// Resolved at `HEAD`, the checkout that will build the row: a branch's own
+/// code is not on the trunk yet. The note carries the body line, never the path.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
     let claims = compiled(CLAIMS_FENCE)
         .captures(&payload.description)
@@ -1573,13 +1574,6 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
         .and_then(|source| serde_json::from_str::<serde_json::Value>(source.as_str()).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
-    let declared = claims
-        .as_ref()
-        .and_then(|claims| claims.get("ref"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|declared| !declared.is_empty())
-        .map(str::to_owned);
 
     let pointer = compiled(POINTER);
     let mut found = Vec::new();
@@ -1602,18 +1596,6 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
         let path = span.split(':').next().unwrap_or_default();
         !exempt.iter().any(|exempt| exempt == path)
     });
-    if found.is_empty() {
-        return;
-    }
-
-    let unjudgeable = |line: usize, report: &mut Report| {
-        report.unjudgeable += 1;
-        if report.unjudged_line == 0 {
-            report.unjudged_line = line;
-        }
-    };
-    let reference = declared.unwrap_or_else(|| "HEAD".to_owned());
-
     for (line, span) in found {
         let mut parts = span.splitn(2, ':');
         let path = parts.next().unwrap_or_default();
@@ -1621,25 +1603,18 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             .next()
             .and_then(|range| range.rsplit('-').next())
             .and_then(|n| n.parse::<usize>().ok());
-        match crate::git::read_at(root, &reference, path) {
+        let note = match crate::git::read_at(root, "HEAD", path) {
             Ok(crate::git::BaseBlob::Found { text, .. }) => {
-                if last.is_some_and(|last| last > text.lines().count()) {
-                    report.findings.push(Finding {
-                        line,
-                        rule: "pointer-line-past-end".to_owned(),
-                    });
+                if !last.is_some_and(|last| last > text.lines().count()) {
+                    continue;
                 }
+                "pointer-line-past-end"
             }
-            Ok(crate::git::BaseBlob::AbsentAtRef { .. }) => report.findings.push(Finding {
-                line,
-                rule: "pointer-unresolved".to_owned(),
-            }),
-            // The ref itself is unreadable: one gap for the row, not one per span.
-            Ok(crate::git::BaseBlob::RefUnreachable { .. }) => {
-                return unjudgeable(line, report);
-            }
-            Err(_) => unjudgeable(line, report),
-        }
+            Ok(crate::git::BaseBlob::AbsentAtRef { .. }) => "pointer-unresolved",
+            // Could not look — no HEAD, or a read that errored. Said, not passed.
+            Ok(crate::git::BaseBlob::RefUnreachable { .. }) | Err(_) => "pointer-unread",
+        };
+        report.emissions.push(format!("{note} {line}"));
     }
 }
 
