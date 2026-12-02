@@ -6727,6 +6727,16 @@ pub fn config_view(text: &str) -> Option<String> {
     Some(doc.to_string())
 }
 
+/// The config `text` with only the top-level `engine` pin removed, in place
+/// (CLOUD-2784): the `step config --raw` view, scheduling fields kept, so a pin
+/// bump moves no raw row and a gate row's `group` edit moves every one.
+#[must_use]
+pub fn config_raw(text: &str) -> Option<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    doc.remove("engine");
+    Some(doc.to_string())
+}
+
 /// This repository's committed config as a step key sees it (CLOUD-2960), for
 /// the crate's own unit tests: the twin of the integration suite's
 /// `common::committed_config`, so no case reads bytes its step does not key.
