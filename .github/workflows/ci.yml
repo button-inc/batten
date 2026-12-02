@@ -1093,6 +1093,13 @@ jobs:
           key: perf-base-perf-arm-${{ runner.os }}-${{ hashFiles('mise.lock', 'Cargo.lock') }}
       # An absent seed is a cold run, which is a pass: the gate builds what it
       # needs.
+      # THE INSTRUCTION COUNTER THE GATE DECIDES ON (CLOUD-2975). `perf pair`
+      # counts each arm with the host's cachegrind and exits 3 without one;
+      # installed from the distribution the way `strace` is above.
+      - name: Refresh the package index for the instruction counter
+        run: sudo apt-get update -q
+      - name: Install the instruction counter
+        run: sudo apt-get install -y -q --no-install-recommends valgrind
       - run: mise run perf-gate
 
   # Single fan-in status. Point branch protection at `final` instead of

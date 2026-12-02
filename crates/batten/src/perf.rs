@@ -3,15 +3,15 @@
 //!
 //! # Why both arms in one run
 //!
-//! Wall clock is the only metric available — `mise registry valgrind` answers
-//! "tool not found in registry", so it cannot be pinned, and `no-source-built-tool`
-//! forbids compiling one. A shared runner's absolute wall clock is exactly the
-//! number CLOUD-172 warns "both hides real regressions and invents fake ones".
-//! The fix is not a better clock, it is a better experiment: build BOTH binaries
-//! and measure them on the same machine within the same few seconds, so whatever
-//! that machine is doing to one arm it is doing to the other, and the comparison
-//! divides the noise out. Measuring the base on some other run, or reading it out
-//! of the recorded series, would put a machine change inside the number.
+//! The pair is DECIDED on instruction counts and REPORTS wall time (CLOUD-2975).
+//! Each arm is counted with the host's cachegrind (`valgrind` on PATH,
+//! installed from the distribution, as CI installs `strace`): measured on one
+//! shared container, a path's wall p50 ratio moved from 1.107x to 1.426x between
+//! two runs of the same code, while its instruction count spread under 0.001%.
+//! A shared runner's absolute wall clock is exactly the number CLOUD-172 warns
+//! "both hides real regressions and invents fake ones", and pairing alone did
+//! not divide that out. Both arms are still built and measured in one run on one
+//! host, so a base counted elsewhere can never stand in for this one.
 //!
 //! # The skip is a correctness argument, not an economy
 //!
@@ -304,6 +304,10 @@ pub struct Record {
     pub p95: f64,
     pub mean: f64,
     pub runs: usize,
+    /// Cachegrind's instruction count for this arm (CLOUD-2975), the number a
+    /// pair is decided on. `None` where nothing was counted — a single-arm
+    /// measurement, the sweep, or a pair arm whose counted run did not exit 0.
+    pub ir: Option<u64>,
 }
 
 impl std::fmt::Display for Record {
@@ -327,7 +331,13 @@ impl std::fmt::Display for Record {
             round2(self.p95),
             round2(self.mean),
             self.runs
-        )
+        )?;
+        // After `runs=`, and only where there is a count: a record with no
+        // `ir=` key reads back as uncounted (CLOUD-2975).
+        if let Some(ir) = self.ir {
+            write!(f, " ir={ir}")?;
+        }
+        Ok(())
     }
 }
 
@@ -507,29 +517,52 @@ fn which(program: &str) -> Option<PathBuf> {
 enum Tool {
     /// A release build of one arm; there is no in-process compiler.
     Cargo,
-    /// The benchmark runner, whose statistics ARE the measurement.
+    /// The benchmark runner, whose wall statistics are reported.
     Hyperfine,
+    /// The instruction counter whose count a pair is decided on (CLOUD-2975):
+    /// the host's `valgrind`, running cachegrind.
+    Valgrind,
 }
 
-/// Run a program to completion in `dir`, returning whether it succeeded.
-fn run(dir: &Path, tool: Tool, args: &[String], env: &[(String, String)]) -> Result<bool> {
+/// Run a program to completion in `dir`, returning its exit status.
+///
+/// `stdin` is the file the program reads, as hyperfine's `--input` is; `None`
+/// inherits. The instruction counter's own output is discarded: the measured
+/// binary's stdout would otherwise land in `perf pair`'s record stream.
+fn run(
+    dir: &Path,
+    tool: Tool,
+    args: &[String],
+    env: &[(String, String)],
+    stdin: Option<&Path>,
+) -> Result<std::process::ExitStatus> {
     let program = match tool {
         Tool::Cargo => "cargo",
         Tool::Hyperfine => "hyperfine",
+        Tool::Valgrind => "valgrind",
     };
     #[expect(
         clippy::disallowed_types,
-        reason = "stays: the two release builds and the benchmark runner ARE this module's effect (CLOUD-875), and `Tool` closes the set to exactly those two. `perf-pair` cannot measure a binary without building it, and Surface::VerifyOnly is the boundary that keeps that off the mediated call"
+        reason = "stays: the two release builds, the benchmark runner and the instruction counter ARE this module's effect (CLOUD-875, CLOUD-2975), and `Tool` closes the set to the release build, the benchmark runner and the instruction counter. `perf-pair` cannot measure a binary without building it, and Surface::VerifyOnly is the boundary that keeps that off the mediated call"
     )]
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(dir);
     for (key, value) in env {
         command.env(key, value);
     }
-    let status = command
+    if let Some(stdin) = stdin {
+        let file = std::fs::File::open(stdin)
+            .with_context(|| format!("perf: could not open {}", stdin.display()))?;
+        command.stdin(file);
+    }
+    if matches!(tool, Tool::Valgrind) {
+        command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
+    command
         .status()
-        .with_context(|| format!("perf: could not run {program}"))?;
-    Ok(status.success())
+        .with_context(|| format!("perf: could not run {program}"))
 }
 
 /// The directory this module owns under the checkout, which is NOT the same
@@ -1075,7 +1108,7 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
         let last = crate::fsio::read_to_string(marker).ok();
         if switches_arm(last.as_deref(), what) {
             let clean = clean_args(profile, dir);
-            if !run(dir, Tool::Cargo, &clean, &env)? {
+            if !run(dir, Tool::Cargo, &clean, &env, None)?.success() {
                 bail!(
                     "perf-pair: could not drop the other arm's `batten` units before the {what} build. No measurement."
                 );
@@ -1083,7 +1116,7 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
             cleaned = true;
         }
     }
-    if !run(dir, Tool::Cargo, &args, &env)? {
+    if !run(dir, Tool::Cargo, &args, &env, None)?.success() {
         bail!(
             "perf-pair: the {what} release build failed, so there is nothing to compare. No measurement."
         );
@@ -1223,7 +1256,7 @@ fn mediation_verb(bin: &Path) -> Result<String> {
 /// invokes the binary directly while the base tree still routed through a
 /// launcher script, so a hardcoded launcher path could not measure the pair at
 /// all — and did not, which is how it was found.
-fn wired_command(tree: &Path, bin: &Path) -> Result<Vec<String>> {
+fn wired_command(tree: &Path, bin: &Path) -> Result<Invocation> {
     let harness = Harness::ClaudeCode;
     let Some(wiring) = harness.wiring() else {
         bail!(
@@ -1298,14 +1331,197 @@ fn wired_command(tree: &Path, bin: &Path) -> Result<Vec<String>> {
     // REPOSITORY's own config, and since CLOUD-824 the binary resolves that from
     // its cwd. A head arm left in the fixture repo would measure a smaller policy
     // and read as a speedup.
-    let mut full = vec![
-        String::from("env"),
-        format!("-C{tree_text}"),
-        format!("{project_dir_var}={tree_text}"),
-        format!("BATTEN_BIN={bin_text}"),
+    Ok(Invocation {
+        dir: Some(tree.to_path_buf()),
+        env: vec![
+            (project_dir_var.to_owned(), tree_text),
+            (String::from("BATTEN_BIN"), bin_text),
+        ],
+        argv,
+    })
+}
+
+/// One arm's invocation: its own directory, its own variables, and its argv
+/// (CLOUD-2975). Hyperfine runs argv under `--shell=none`, so it gets
+/// [`Invocation::rendered`], an `env [-C<dir>] K=V … argv` prefix that appears
+/// only where the arm has a directory or variables of its own; the instruction
+/// counter sets both on its `Command` and runs the binary itself, so the count
+/// is batten's and not `env`'s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Invocation {
+    dir: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    argv: Vec<String>,
+}
+
+impl Invocation {
+    /// The argv hyperfine runs: exactly the prefixed form the pair always ran.
+    fn rendered(&self) -> Vec<String> {
+        if self.dir.is_none() && self.env.is_empty() {
+            return self.argv.clone();
+        }
+        let mut out = vec![String::from("env")];
+        if let Some(dir) = &self.dir {
+            out.push(format!("-C{}", dir.to_string_lossy()));
+        }
+        out.extend(
+            self.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+        out.extend(self.argv.iter().cloned());
+        out
+    }
+
+    /// The inverse of [`Invocation::rendered`], for the arms the plan carries
+    /// as argv: an `env` prefix is read back into a directory and variables.
+    fn from_rendered(argv: &[String]) -> Invocation {
+        let plain = Invocation {
+            dir: None,
+            env: Vec::new(),
+            argv: argv.to_vec(),
+        };
+        if argv.first().map(String::as_str) != Some("env") {
+            return plain;
+        }
+        let mut dir = None;
+        let mut env = Vec::new();
+        let mut rest = argv.iter().skip(1).peekable();
+        while let Some(word) = rest.peek() {
+            if let Some(cwd) = word.strip_prefix("-C") {
+                dir = Some(PathBuf::from(cwd));
+            } else if let Some((name, value)) = word.split_once('=')
+                && !name.is_empty()
+                && !name.starts_with('-')
+            {
+                env.push((name.to_owned(), value.to_owned()));
+            } else {
+                break;
+            }
+            rest.next();
+        }
+        let rest: Vec<String> = rest.cloned().collect();
+        if rest.is_empty() {
+            return plain;
+        }
+        Invocation {
+            dir,
+            env,
+            argv: rest,
+        }
+    }
+}
+
+/// Valgrind's argv for one counted run: cachegrind, no cache simulation, the
+/// count written to `out`, then the arm's own argv with the binary first — no
+/// `env`, no `--trace-children`.
+fn cachegrind_argv(out: &Path, invocation: &Invocation) -> Vec<String> {
+    let mut argv = vec![
+        String::from("--tool=cachegrind"),
+        String::from("--cache-sim=no"),
+        format!("--cachegrind-out-file={}", out.to_string_lossy()),
     ];
-    full.extend(argv);
-    Ok(full)
+    argv.extend(invocation.argv.iter().cloned());
+    argv
+}
+
+/// The counted run's environment: bench's shared state, then the arm's own,
+/// the arm's value replacing a shared one of the same name so two arms keep
+/// separate state.
+fn cachegrind_env(shared: &[(String, String)], invocation: &Invocation) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = shared
+        .iter()
+        .filter(|(name, _)| !invocation.env.iter().any(|(own, _)| own == name))
+        .cloned()
+        .collect();
+    env.extend(invocation.env.iter().cloned());
+    env
+}
+
+/// The total instruction count on a cachegrind file's `summary:` line.
+fn summary_count(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("summary:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|count| count.parse::<u64>().ok())
+}
+
+/// An arm's count stands only for a run that exited 0 with a parsed summary:
+/// a crash, a signal (`code() == None`) or any non-zero exit has no count.
+fn counted(status: std::process::ExitStatus, ir: Option<u64>) -> Option<u64> {
+    if status.success() { ir } else { None }
+}
+
+/// Count one arm's instructions: one unmeasured warm-up, then one cachegrind
+/// run, each with the arm's stdin and, for `posttool`, its capture store
+/// emptied first as hyperfine's `--prepare` empties it.
+///
+/// # Errors
+///
+/// The counter cannot be run, or the counted program is not the arm's binary.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one fact `bench` already holds per arm; a struct would only rename them"
+)]
+fn count(
+    dir: &Path,
+    out: &Path,
+    id: &str,
+    label: &str,
+    input: Option<&Path>,
+    invocation: &Invocation,
+    state: &[(String, String)],
+    store: Option<&Path>,
+) -> Result<Option<u64>> {
+    let file = out.join(format!("{id}.{label}.cg"));
+    let warm = out.join(format!("{id}.{label}.warm.cg"));
+    let env = cachegrind_env(state, invocation);
+    let at = invocation.dir.as_deref().unwrap_or(dir);
+    let stdin = input.unwrap_or_else(|| Path::new("/dev/null"));
+    let mut status = None;
+    for target in [&warm, &file] {
+        if let Some(store) = store {
+            match std::fs::remove_dir_all(store) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(err).with_context(|| {
+                        format!("perf-pair: could not empty {}", store.display())
+                    });
+                }
+                _ => {}
+            }
+        }
+        let _ = std::fs::remove_file(target);
+        status = Some(run(
+            at,
+            Tool::Valgrind,
+            &cachegrind_argv(target, invocation),
+            &env,
+            Some(stdin),
+        )?);
+    }
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    let Some(cmd) = text.lines().find_map(|line| line.strip_prefix("cmd:")) else {
+        return Ok(None);
+    };
+    if !counts_the_binary(cmd, invocation) {
+        bail!(
+            "perf-pair: the {id} {label} count is of `{}`, not the arm's binary. No measurement.",
+            cmd.trim()
+        );
+    }
+    Ok(counted(status, summary_count(&text)))
+}
+
+/// Whether a cachegrind `cmd:` line names the arm's own binary first.
+fn counts_the_binary(cmd: &str, invocation: &Invocation) -> bool {
+    invocation.argv.first().is_some_and(|binary| {
+        !binary.is_empty() && cmd.split_whitespace().next() == Some(binary.as_str())
+    })
 }
 
 /// Take the measurement.
@@ -1326,6 +1542,14 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
                 "perf-pair: {tool} is not installed — run `mise install`; it is pinned in the manifest."
             );
         }
+    }
+    // THE INSTRUMENT THE PAIR IS DECIDED ON (CLOUD-2975), the host's own: there
+    // is no wall-time fallback, because wall time is what a shared container
+    // cannot hold still.
+    if which("valgrind").is_none() {
+        bail!(
+            "perf-pair: valgrind is not on PATH, so no instruction count can be taken. No measurement."
+        );
     }
 
     let out = out_dir(repo)?;
@@ -1819,7 +2043,7 @@ pub fn invocation(repo: &Path) -> Result<Vec<Record>> {
     // longer has, and under match-all the file carries more than one command —
     // a positional read would publish a latency figure for a command nobody
     // waits on, which is the failure this path exists to prevent.
-    let wired = wired_command(repo, &head_bin)?;
+    let wired = wired_command(repo, &head_bin)?.rendered();
 
     let session_repo = stage_session(&out)?;
     let mut plan: Vec<(&str, Option<PathBuf>, Vec<String>, &Path)> = vec![
@@ -1946,13 +2170,11 @@ pub fn on_trunk(repo: &Path) -> Result<Option<String>> {
 ///
 /// # THE LABEL IS LOAD-BEARING
 ///
-/// CLOUD-172 asked for instruction counts with wall clock as the fallback "where
-/// valgrind is unavailable". Measured: `mise registry valgrind` reports the tool
-/// is not in the registry, so it cannot be pinned, and `no-source-built-tool`
-/// refuses compiling it. Wall clock is therefore the metric EVERYWHERE rather
-/// than situationally — which makes saying so in the record mandatory, since a
-/// later reader comparing a wall-clock series against an instruction-count one
-/// would read the instrument change as a regression.
+/// The trunk series records wall clock, while the pair gate decides on
+/// instruction counts (CLOUD-2975). The two are different instruments, so the
+/// record must say which one it carries: a later reader comparing a wall-clock
+/// series against an instruction-count one would read the instrument change as
+/// a regression.
 ///
 /// # Errors
 ///
@@ -2025,8 +2247,8 @@ fn arms(
         ]
     };
 
-    let wired_base = wired_command(base_tree, base_bin)?;
-    let wired_head = wired_command(repo, head_bin)?;
+    let wired_base = wired_command(base_tree, base_bin)?.rendered();
+    let wired_head = wired_command(repo, head_bin)?.rendered();
 
     let plan: Vec<Arm> = vec![
         (
@@ -2134,6 +2356,7 @@ fn hyperfine(
         input,
         &[("base", base_cmd.to_vec()), ("head", head_cmd.to_vec())],
         state,
+        true,
     )
 }
 
@@ -2152,7 +2375,7 @@ fn measure_arm(
     cmd: &[String],
     state: &str,
 ) -> Result<Record> {
-    let mut records = bench(dir, out, id, input, &[("head", cmd.to_vec())], state)?;
+    let mut records = bench(dir, out, id, input, &[("head", cmd.to_vec())], state, false)?;
     records
         .pop()
         .ok_or_else(|| anyhow::anyhow!("perf: the {id} arm produced no record."))
@@ -2170,6 +2393,7 @@ fn bench(
     input: Option<&Path>,
     arms: &[(&'static str, Vec<String>)],
     state: &str,
+    count: bool,
 ) -> Result<Vec<Record>> {
     let json = out.join(format!("{id}.json"));
     let mut args: Vec<String> = vec![
@@ -2190,6 +2414,7 @@ fn bench(
 
     let single = arms.len() == 1;
     let mut arm_env: Vec<(String, String)> = Vec::new();
+    let mut arm_stores: Vec<PathBuf> = Vec::new();
     let arms: Vec<(&'static str, Vec<String>)> = if id == "posttool" {
         // ONE STATE ROOT PER ARM, AND EMPTY BEFORE EVERY RUN. This is the only
         // arm whose binaries WRITE, and both would otherwise share the store: the
@@ -2215,6 +2440,7 @@ fn bench(
                     .map(|state_dir| state_dir.join("captures").to_string_lossy().into_owned())
             })
             .collect::<Result<Vec<String>>>()?;
+        arm_stores.extend(stores.iter().map(PathBuf::from));
         args.push(String::from("--prepare"));
         args.push(format!("rm -rf {}", stores.join(" ")));
         if single {
@@ -2225,7 +2451,7 @@ fn bench(
         } else {
             arms.iter()
                 .zip(&roots)
-                .map(|((label, cmd), root)| (*label, state_prefixed(root, cmd)))
+                .map(|((label, cmd), root)| (*label, state_prefixed(root, cmd).rendered()))
                 .collect()
         }
     } else {
@@ -2259,9 +2485,10 @@ fn bench(
     if let Some(data) = mise_data_dir() {
         env.push((String::from("MISE_DATA_DIR"), data));
     }
+    let shared = env.clone();
     // After the defaults, so a single arm's own root wins over them.
     env.extend(arm_env);
-    if !run(dir, Tool::Hyperfine, &args, &env)? {
+    if !run(dir, Tool::Hyperfine, &args, &env, None)?.success() {
         bail!("perf-pair: measuring the {id} pair failed. No measurement.");
     }
 
@@ -2276,11 +2503,26 @@ fn bench(
 
     arms.iter()
         .enumerate()
-        .map(|(index, (label, _))| {
+        .map(|(index, (label, cmd))| {
             let result = results.get(index).ok_or_else(|| {
                 anyhow::anyhow!("perf: the {id} measurement is missing its {label} arm.")
             })?;
-            record(label, id, result)
+            let mut measured = record(label, id, result)?;
+            if count {
+                // THE NUMBER THE PAIR IS DECIDED ON (CLOUD-2975), taken after
+                // the wall run so the two never share the machine.
+                measured.ir = self::count(
+                    dir,
+                    out,
+                    id,
+                    label,
+                    input,
+                    &Invocation::from_rendered(cmd),
+                    &shared,
+                    arm_stores.get(index).map(PathBuf::as_path),
+                )?;
+            }
+            Ok(measured)
         })
         .collect()
 }
@@ -2288,15 +2530,12 @@ fn bench(
 /// `env VAR=… <argv>`, which is how a per-arm environment is supplied at all:
 /// `--shell=none` runs argv directly, so it can only come from a prefix. The
 /// extra exec is identical on both arms and divides out of the ratio.
-fn state_prefixed(state: &str, argv: &[String]) -> Vec<String> {
-    let mut out = vec![String::from("env")];
-    out.extend(
-        state_env(state)
-            .into_iter()
-            .map(|(name, value)| format!("{name}={value}")),
-    );
-    out.extend(argv.iter().cloned());
-    out
+fn state_prefixed(state: &str, argv: &[String]) -> Invocation {
+    Invocation {
+        dir: None,
+        env: state_env(state),
+        argv: argv.to_vec(),
+    }
 }
 
 /// The environment that points an arm's state at `state`.
@@ -2431,6 +2670,7 @@ fn summarise(
         p95: p95 * 1000.0,
         mean: mean * 1000.0,
         runs: n,
+        ir: None,
     })
 }
 
@@ -2468,9 +2708,14 @@ fn summarise(
 /// by the trunk series instead. Re-measure with `perf pair --null`.
 const REGRESSION_RATIO: f64 = 1.30;
 
-/// The measured null maximum, n=30. **Reported, never compared against** — it is
-/// in the refusal so a reader can see the threshold is clear of the noise.
-const NOISE_FLOOR: f64 = 1.102;
+/// The measured null maximum of the INSTRUCTION ratio (CLOUD-2975): 40
+/// alternating identical-binary pairs over 8 paths, plus the same-arm spread
+/// runs, on `bcd545c83`, 2 Dec 2026. The worst was 1.000890 (`wired`, the same
+/// binary twice with ASLR off), rounded up to the next 0.001. It replaces the
+/// wall-time n=30 null that spread 0.966 to 1.102. **Reported, never compared
+/// against** — it is in the refusal so a reader can see the threshold is clear
+/// of the noise. Re-measure with `perf pair --null`.
+const NOISE_FLOOR: f64 = 1.001;
 
 /// The environment override on the threshold, kept from the shell so the floor
 /// stays re-measurable without an edit.
@@ -2484,6 +2729,9 @@ struct Paired {
     arm: String,
     path: String,
     p50: f64,
+    /// The arm's instruction count (CLOUD-2975): `None` for `ir=none` or a
+    /// record with no `ir=` key, which is an arm whose counted run did not exit 0.
+    ir: Option<u64>,
 }
 
 /// What the comparison decided.
@@ -2499,6 +2747,9 @@ pub struct Comparison {
     pub lapsed: Vec<String>,
     /// The threshold actually applied, for the summary line.
     pub threshold: f64,
+    /// Every compared path's wall p50 ratio, and every path whose base arm had
+    /// no instruction count: printed on stderr, deciding nothing (CLOUD-2975).
+    pub reported: Vec<String>,
 }
 
 impl Comparison {
@@ -2573,6 +2824,12 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
         let arm = parse_field(&words, "arm").unwrap_or_default();
         let path = parse_field(&words, "path").unwrap_or_default();
         let p50 = parse_field(&words, "p50").unwrap_or_default();
+        // `ir=` is plain decimal `u64` or `none`; an absent key reads as `none`,
+        // anything else is a malformed line (CLOUD-2975).
+        let ir = match parse_field(&words, "ir") {
+            None | Some("none") => Ok(None),
+            Some(raw) => raw.parse::<u64>().map(Some).map_err(|_| ()),
+        };
         // `p50 == "0"` is refused with the same words the shell used: a zero
         // denominator is not a measurement, and dividing by it would produce an
         // infinity that reads as a catastrophic regression.
@@ -2581,11 +2838,12 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
             && !path.is_empty()
             && p50 != "0"
             && value.as_ref().is_ok_and(|parsed| parsed.is_finite());
-        match (ok, value) {
-            (true, Ok(p50)) => records.push(Paired {
+        match (ok, value, ir) {
+            (true, Ok(p50), Ok(ir)) => records.push(Paired {
                 arm: arm.to_owned(),
                 path: path.to_owned(),
                 p50,
+                ir,
             }),
             _ => malformed.push(number),
         }
@@ -2596,7 +2854,7 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
             .map(|number| {
                 format!(
                     "  stdin:{number}: not an `arm=<base|head> path=<id> p50=… p95=… mean=… \
-                     runs=…` record"
+                     runs=… [ir=<n|none>]` record"
                 )
             })
             .collect::<Vec<_>>()
@@ -2611,11 +2869,15 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 
 /// Decide the ratios.
 ///
-/// **p50, not p95, and the reason is the pairing.** p95 is the right statistic for
-/// an absolute budget, because a hook's worst case is what an agent feels. It is
-/// the wrong one for a ratio: the tail is where a runner's contention lands, so a
-/// p95 ratio is the noisiest number available, while p50 is the most stable
-/// estimate of what the binary itself costs.
+/// **Instructions, not wall time (CLOUD-2975).** A shared container moved one
+/// path's wall p50 from 1.107x to 1.426x between two runs of the same code, past
+/// the threshold either way; cachegrind's instruction count spread under 0.001%
+/// on the same host. So the ratio decided is `head.ir / base.ir`, and the wall
+/// p50 ratio is printed for every compared path and decides nothing.
+///
+/// A head with no count is could-not-look. A base with no count beside a counted
+/// head is `base uncountable`: reported, never refused, because every base
+/// commit before the `use-libc-auxv` fix crashes under valgrind on `wired`.
 ///
 /// # Errors
 ///
@@ -2656,7 +2918,31 @@ pub fn compare(
                 head.path
             )));
         };
-        let ratio = round3(head.p50 / base.p50);
+        let wall = round3(head.p50 / base.p50);
+        decided.reported.push(format!(
+            "perf-compare: wall {} p50 {}ms -> {}ms ({wall}x), reported, not gated",
+            head.path,
+            round2(base.p50),
+            round2(head.p50)
+        ));
+        let Some(head_ir) = head.ir else {
+            return Err(UsageError::raise(format!(
+                "perf-compare: path '{}' has no instruction count on head, so it was never \
+                 compared. No verdict.",
+                head.path
+            )));
+        };
+        let Some(base_ir) = base.ir else {
+            decided
+                .reported
+                .push(format!("perf-compare: {} base uncountable", head.path));
+            continue;
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an instruction count is far below 2^52, so the ratio is exact to the three places it is rounded to"
+        )]
+        let ratio = round3(head_ir as f64 / base_ir as f64);
         let mut limit = threshold;
         let mut accepted = None;
         if let Some(row) = exempt.iter().find(|row| row.path == head.path) {
@@ -2684,7 +2970,7 @@ pub fn compare(
         }
         if ratio > limit {
             decided.regressed.push(format!(
-                "  {}: base p50={}ms -> head p50={}ms ({ratio}x)",
+                "  {}: base ir={base_ir} -> head ir={head_ir} ({ratio}x); wall p50 {}ms -> {}ms",
                 head.path,
                 round2(base.p50),
                 round2(head.p50)
@@ -3353,6 +3639,7 @@ fn measure_one(
         None,
         &[(arm, vec![format!("{} check", binary.display())])],
         "",
+        false,
     )?;
     records
         .pop()
@@ -4817,6 +5104,7 @@ mod tests {
             p95: 6.0,
             mean: 5.0,
             runs: 100,
+            ir: None,
         };
         let sweep = Sweep {
             arms: vec![arm("acquire-1", 4.75), arm("acquire-256", 6.12)],
@@ -4868,6 +5156,7 @@ mod tests {
             p95: 2.0,
             mean: 1.5,
             runs: 3,
+            ir: None,
         };
         assert_eq!(
             record.measurement(),
@@ -5042,7 +5331,7 @@ mod tests {
         settings(&bare, "batten hook --harness claude-code")?;
         let tree = bare.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(&bare, Path::new("/arm/batten"))?,
+            wired_command(&bare, Path::new("/arm/batten"))?.rendered(),
             [
                 String::from("env"),
                 format!("-C{tree}"),
@@ -5058,7 +5347,9 @@ mod tests {
         settings(&launcher, "$CLAUDE_PROJECT_DIR/bin/batten-launch hook")?;
         let tree = launcher.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(&launcher, Path::new("/arm/batten"))?.get(4..),
+            wired_command(&launcher, Path::new("/arm/batten"))?
+                .rendered()
+                .get(4..),
             Some(&[format!("{tree}/bin/batten-launch"), String::from("hook")][..])
         );
         Ok(())
@@ -5340,12 +5631,93 @@ mod tests {
         Ok(())
     }
 
+    /// Fails by: the `summary:` prefix or the integer parse replaced.
+    #[test]
+    fn the_count_is_the_summary_line() {
+        let text = "desc: I1 cache:\ncmd: /arm/batten hook\nevents: Ir\nsummary: 7089333\n";
+        assert_eq!(summary_count(text), Some(7_089_333));
+        assert_eq!(summary_count("summary: 7,089,333\n"), None);
+        assert_eq!(summary_count("events: Ir\n"), None);
+    }
+
+    /// Fails by: `counted` keeping a count for a run that did not exit 0, or
+    /// `compare` passing a head that has none.
+    #[cfg(unix)]
+    #[test]
+    fn a_head_that_crashes_has_no_count_and_the_gate_exits_3() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let ok = std::process::ExitStatus::from_raw(0);
+        let signalled = std::process::ExitStatus::from_raw(11);
+        let exit3 = std::process::ExitStatus::from_raw(3 << 8);
+        assert_eq!(counted(ok, Some(7)), Some(7));
+        assert_eq!(counted(ok, None), None);
+        assert_eq!(counted(signalled, Some(7)), None);
+        assert_eq!(counted(exit3, Some(7)), None);
+        let input = "arm=base path=hook p50=3 ir=7\narm=head path=hook p50=3 ir=none\n";
+        assert!(compare(input, &[], "2026-12-02").is_err());
+    }
+
+    /// Fails by: the counted argv carrying `env`, the binary moved off the
+    /// first word after the out file, the arm's own variable losing a clash, or
+    /// a `cmd:` naming another program accepted.
+    #[test]
+    fn the_counted_program_is_the_batten_binary() -> Result<()> {
+        let out = Path::new("/o/posttool.head.cg");
+        let posttool = state_prefixed(
+            "/s-head",
+            &[String::from("/arm/batten"), String::from("hook")],
+        );
+        let argv = cachegrind_argv(out, &posttool);
+        assert_eq!(
+            argv,
+            [
+                "--tool=cachegrind",
+                "--cache-sim=no",
+                "--cachegrind-out-file=/o/posttool.head.cg",
+                "/arm/batten",
+                "hook"
+            ]
+        );
+        let shared = [(String::from("XDG_DATA_HOME"), String::from("/shared"))];
+        let env = cachegrind_env(&shared, &posttool);
+        assert_eq!(
+            env.iter()
+                .filter(|(name, _)| name == "XDG_DATA_HOME")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            ["/s-head"]
+        );
+        let plain =
+            Invocation::from_rendered(&[String::from("/arm/batten"), String::from("check")]);
+        assert_eq!(cachegrind_env(&shared, &plain), shared);
+
+        let tree = perf_scratch("counted-wired");
+        let settings = tree.join(".claude");
+        std::fs::create_dir_all(&settings)?;
+        std::fs::write(
+            settings.join("settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"batten hook --harness claude-code"}]}]}}"#,
+        )?;
+        let wired = wired_command(&tree, Path::new("/arm/batten"))?;
+        let argv = cachegrind_argv(out, &wired);
+        assert_eq!(argv.get(3).map(String::as_str), Some("/arm/batten"));
+        assert!(!argv.iter().any(|word| word == "env"), "{argv:?}");
+        assert_eq!(Invocation::from_rendered(&wired.rendered()), wired);
+
+        assert!(counts_the_binary(
+            "/arm/batten hook --harness claude-code",
+            &wired
+        ));
+        assert!(!counts_the_binary("env -C/t /arm/batten hook", &wired));
+        Ok(())
+    }
+
     /// Fails by: the `HOME` exclusion inverted, which keeps `HOME` alone.
     #[test]
     fn a_state_prefix_relocates_everything_but_home() {
         let argv = [String::from("bin"), String::from("x")];
         assert_eq!(
-            state_prefixed("/s", &argv),
+            state_prefixed("/s", &argv).rendered(),
             [
                 "env",
                 "APPDATA=/s",
@@ -5397,6 +5769,7 @@ mod tests {
             p95: p50,
             mean,
             runs: 2,
+            ir: None,
         };
         assert_eq!(
             summarise("head", "id", &[0.25, 0.25], None)?,
@@ -5432,7 +5805,7 @@ mod tests {
         assert_eq!(
             regression_header(1.3),
             "perf-compare: an invocation path is measurably slower than the merge base \
-             (threshold 1.3x, measured noise floor 1.102x):"
+             (threshold 1.3x, measured noise floor 1.001x):"
         );
     }
 
@@ -5454,17 +5827,19 @@ mod tests {
     #[test]
     fn every_malformed_record_is_named_by_its_line() -> Result<()> {
         assert_eq!(
-            parse_pairs("arm=base path=a p50=1.5 p95=2\n\narm=head path=b p50=2\n")?,
+            parse_pairs("arm=base path=a p50=1.5 p95=2 ir=none\n\narm=head path=b p50=2 ir=7\n")?,
             [
                 Paired {
                     arm: String::from("base"),
                     path: String::from("a"),
                     p50: 1.5,
+                    ir: None,
                 },
                 Paired {
                     arm: String::from("head"),
                     path: String::from("b"),
                     p50: 2.0,
+                    ir: Some(7),
                 },
             ]
         );
@@ -5476,6 +5851,7 @@ mod tests {
                      arm=base path=a p50=0\n\
                      arm=base path=a p50=inf\n\
                      arm=base path=a p50=x\n\
+                     arm=base path=a p50=1 ir=1,000\n\
                      arm=head path=a p50=2\n";
         let Err(refused) = parse_pairs(input) else {
             bail!("malformed records must be refused");
@@ -5486,7 +5862,7 @@ mod tests {
             .filter_map(|line| line.trim_start().strip_prefix("stdin:"))
             .filter_map(|rest| rest.split(':').next())
             .collect();
-        assert_eq!(named, ["3", "4", "5", "6", "7", "8"], "{message}");
+        assert_eq!(named, ["3", "4", "5", "6", "7", "8", "9"], "{message}");
         Ok(())
     }
 
@@ -5510,10 +5886,12 @@ mod tests {
     /// `<`, or the applied threshold dropped from the result.
     #[test]
     fn a_comparison_decides_each_path_at_its_boundary() -> Result<()> {
-        let input = "arm=base path=a p50=10\narm=base path=b p50=20\narm=base path=c p50=10\n\
-                     arm=base path=e p50=10\narm=base path=f p50=10\n\
-                     arm=head path=a p50=13\narm=head path=b p50=26.2\narm=head path=c p50=15\n\
-                     arm=head path=e p50=11\narm=head path=f p50=13\n";
+        let input = "arm=base path=a p50=10 ir=10000\narm=base path=b p50=20 ir=20000\n\
+                     arm=base path=c p50=10 ir=10000\n\
+                     arm=base path=e p50=10 ir=10000\narm=base path=f p50=10 ir=10000\n\
+                     arm=head path=a p50=13 ir=13000\narm=head path=b p50=26.2 ir=26200\n\
+                     arm=head path=c p50=15 ir=15000\n\
+                     arm=head path=e p50=11 ir=11000\narm=head path=f p50=13 ir=13000\n";
         let exempt = |path: &str, expires: &str| crate::config_model::PerfExempt {
             path: path.to_owned(),
             ratio: String::from("2.0"),
@@ -5533,7 +5911,7 @@ mod tests {
             decided,
             Comparison {
                 regressed: vec![String::from(
-                    "  b: base p50=20ms -> head p50=26.2ms (1.31x)"
+                    "  b: base ir=20000 -> head ir=26200 (1.31x); wall p50 20ms -> 26.2ms"
                 )],
                 accepted: vec![String::from(
                     "perf-compare: c is 1.5x, past the 1.3x threshold, accepted until \
@@ -5544,6 +5922,21 @@ mod tests {
                      applies. Fix the regression or take the decision again with a new date."
                 )],
                 threshold: 1.3,
+                reported: [
+                    ("a", "10", "13", "1.3"),
+                    ("b", "20", "26.2", "1.31"),
+                    ("c", "10", "15", "1.5"),
+                    ("e", "10", "11", "1.1"),
+                    ("f", "10", "13", "1.3"),
+                ]
+                .iter()
+                .map(|(path, base, head, ratio)| {
+                    format!(
+                        "perf-compare: wall {path} p50 {base}ms -> {head}ms ({ratio}x), \
+                         reported, not gated"
+                    )
+                })
+                .collect(),
             }
         );
         Ok(())
