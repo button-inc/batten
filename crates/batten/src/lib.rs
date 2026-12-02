@@ -22530,6 +22530,7 @@ struct CallFacts {
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
     dispatch_row: facts::Look<serde_json::Value>,
+    row_rulings: facts::Look<serde_json::Value>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
     red_head: facts::Look<serde_json::Value>,
     commit_subject: facts::Look<String>,
@@ -22563,6 +22564,7 @@ fn call_facts(
         dispatch: dispatch_facts(envelope),
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
+        row_rulings: row_rulings_for(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
@@ -23242,7 +23244,6 @@ fn dispatch_envelope(
     // `manifest_for` asks the row table first, so a repository declaring no
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
-    let manifest = manifest_for(policy, &envelope);
     let ((tasks, task_bodies), extracted) = session_facts(policy, &envelope);
     let call = call_facts(policy, &envelope, harness);
     let facts = hook::Facts {
@@ -23265,7 +23266,7 @@ fn dispatch_envelope(
         prospective: &call.prospective,
         budgeted: &call.budgeted,
         ratcheted: &call.ratcheted,
-        manifest,
+        manifest: manifest_for(policy, &envelope),
         pinned: &call.pinned,
         tasks: &tasks,
         task_bodies: &task_bodies,
@@ -23273,6 +23274,7 @@ fn dispatch_envelope(
         dispatch: &call.dispatch,
         owner_quote: &call.owner_quote,
         dispatch_row: &call.dispatch_row,
+        row_rulings: &call.row_rulings,
         red_head: &call.red_head,
         pathspec_status: &call.pathspec_status,
         shell_introduced: &call.shell_introduced,
@@ -27674,6 +27676,84 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
     facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
 }
 
+/// The owner rulings a row edit keeps (CLOUD-2966).
+///
+/// `IsNot` for any call that is not a pre-tool `save_issue` naming its row by a
+/// receipt-safe key in `id`, and for a row whose `issue-read` receipt records no
+/// marker (field 7 `none`) or could not read the body (`-`, or no field 7).
+/// Otherwise `{recorded, kept, patch}`: `recorded` counts field 7's digests,
+/// `kept` the multiset intersection with the call's `description` markers
+/// (`recorded` when there is no `description`), and `patch` whether the call
+/// carries one. Counts only, never a byte of the body.
+fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+    if envelope.event != crate::config_model::Event::PreTool
+        || !envelope.raw_tool.starts_with("mcp__")
+        || envelope.raw_tool.rsplit("__").next() != Some("save_issue")
+    {
+        return facts::Look::IsNot;
+    }
+    let Some(key) = envelope.input.get("id").and_then(serde_json::Value::as_str) else {
+        return facts::Look::IsNot;
+    };
+    if !receipt_safe_key(key) {
+        return facts::Look::IsNot;
+    }
+    let Some(recorded) = crate::git::store_git_dir(hook_authority_root())
+        .ok()
+        .and_then(|git_dir| {
+            receipt_fields(
+                &git_dir
+                    .join("batten-receipts")
+                    .join(format!("issue-read.{key}")),
+            )
+        })
+        .and_then(|fields| fields.get(6).cloned())
+    else {
+        return facts::Look::IsNot;
+    };
+    row_rulings(&recorded, &envelope.input).map_or(facts::Look::IsNot, facts::Look::Is)
+}
+
+/// [`row_rulings_for`]'s judgement of one recorded field 7 against a call's
+/// arguments, or `None` where the field records no marker.
+fn row_rulings(recorded: &str, arguments: &serde_json::Value) -> Option<serde_json::Value> {
+    if recorded == crate::mint::NO_RULING || recorded == "-" || recorded.is_empty() {
+        return None;
+    }
+    let mut remaining: Vec<&str> = recorded.split(',').collect();
+    let count = remaining.len();
+    let kept = match arguments
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+    {
+        None => count,
+        Some(body) => crate::mint::ruling_digests(body)
+            .iter()
+            .filter(|digest| {
+                remaining
+                    .iter()
+                    .position(|held| held == digest)
+                    .map(|at| remaining.swap_remove(at))
+                    .is_some()
+            })
+            .count(),
+    };
+    let patch = arguments.get("patch").is_some_and(|patch| !patch.is_null());
+    Some(serde_json::json!({ "recorded": count, "kept": kept, "patch": patch }))
+}
+
+/// Whether `key` has a tracker key's shape, so it can name a receipt and no
+/// argument byte can name a path outside the store.
+fn receipt_safe_key(key: &str) -> bool {
+    let (prefix, number) = key.split_once('-').unwrap_or(("", ""));
+    prefix.starts_with(|c: char| c.is_ascii_uppercase())
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
 /// One receipt's last non-empty line, split into its fields.
 fn receipt_fields(path: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -27685,14 +27765,7 @@ fn receipt_fields(path: &Path) -> Option<Vec<String>> {
 fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
     // A SAFE SUBJECT ONLY: a tracker key's shape, so no message byte can name a
     // path outside the store.
-    let (prefix, number) = key.split_once('-').unwrap_or(("", ""));
-    let safe = prefix.starts_with(|c: char| c.is_ascii_uppercase())
-        && prefix
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        && !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit());
-    if !safe {
+    if !receipt_safe_key(key) {
         return "unread";
     }
     let Some(read) = receipt_fields(&store.join(format!("issue-read.{key}"))) else {
@@ -39281,6 +39354,71 @@ mod tests {
                 .join("protected-watch")
                 .join("digests")
         );
+    }
+}
+
+/// The `row-rulings` judgement over a recorded field 7 (CLOUD-2966).
+#[cfg(test)]
+mod row_rulings_tests {
+    use super::row_rulings;
+
+    fn body(markers: &[(u64, &str)]) -> String {
+        markers
+            .iter()
+            .map(|(at, answer)| format!("> owner (asked {at}): {answer}\n\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    fn recorded(markers: &[(u64, &str)]) -> String {
+        crate::mint::ruling_digests(&body(markers)).join(",")
+    }
+
+    /// Fails by: counting distinct digests, or a set intersection, either of
+    /// which lets a dropped copy of a duplicated ruling through.
+    #[test]
+    fn dropping_one_of_two_identical_markers_keeps_one_fewer() {
+        let held = recorded(&[(3, "no"), (3, "no")]);
+        let call = serde_json::json!({ "id": "CLOUD-1", "description": body(&[(3, "no")]) });
+        assert_eq!(
+            row_rulings(&held, &call),
+            Some(serde_json::json!({ "recorded": 2, "kept": 1, "patch": false }))
+        );
+    }
+
+    /// Fails by: a byte change inside an answer, or a moved `at`, still
+    /// matching.
+    #[test]
+    fn a_changed_answer_or_at_is_not_kept() {
+        let held = recorded(&[(3, "no")]);
+        for changed in [body(&[(3, "No")]), body(&[(4, "no")])] {
+            let call = serde_json::json!({ "id": "CLOUD-1", "description": changed });
+            assert_eq!(
+                row_rulings(&held, &call),
+                Some(serde_json::json!({ "recorded": 1, "kept": 0, "patch": false }))
+            );
+        }
+    }
+
+    /// Fails by: a call with no `description` read as dropping everything, or
+    /// a `patch` not reported.
+    #[test]
+    fn no_description_keeps_all_and_a_patch_is_reported() {
+        let held = recorded(&[(3, "no")]);
+        let call = serde_json::json!({ "id": "CLOUD-1", "patch": [{ "new_string": "x" }] });
+        assert_eq!(
+            row_rulings(&held, &call),
+            Some(serde_json::json!({ "recorded": 1, "kept": 1, "patch": true }))
+        );
+    }
+
+    /// Fails by: `none`, `-` or an absent field producing a fact.
+    #[test]
+    fn no_recorded_marker_is_no_fact() {
+        let call = serde_json::json!({ "id": "CLOUD-1", "description": "" });
+        for held in ["none", "-", ""] {
+            assert_eq!(row_rulings(held, &call), None, "{held:?}");
+        }
     }
 }
 
