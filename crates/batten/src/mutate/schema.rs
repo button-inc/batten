@@ -5874,7 +5874,7 @@ fn reported_in<'a>(
     cases: &'a BTreeSet<Case>,
 ) -> impl Iterator<Item = Case> + 'a {
     said.lines().filter_map(move |line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
+        let words = super::uncounted(line);
         if words.first() != Some(&status) {
             return None;
         }
@@ -12302,7 +12302,10 @@ fn handback_logs(output: &std::path::Path) -> String {
 fn handback_killer(log: &str, ran: &BTreeSet<Case>) -> Option<Case> {
     failed_in(log, ran).or_else(|| {
         log.lines().find_map(|line| {
-            let name = line.strip_prefix("test ")?.strip_suffix(" ... FAILED")?;
+            let name = line
+                .trim_start()
+                .strip_prefix("test ")?
+                .strip_suffix(" ... FAILED")?;
             let mut named = ran.iter().filter(|(case, _)| case == name);
             let only = named.next()?;
             named.next().is_none().then(|| only.clone())
@@ -15035,6 +15038,37 @@ mod tests {
         let mut twice = cases.clone();
         twice.insert((String::from("tests::pins"), String::from("fix::it")));
         assert_eq!(handback_killer(libtest, &twice), None, "an ambiguous name");
+    }
+
+    /// A hand-back's killer is read off nextest 0.9.152's counted status line
+    /// and its indented libtest line (CLOUD-2992). Fails by: the `(k/n)`
+    /// counter taken for the binary, a padded `( 3/12)` counter left as two
+    /// words, the indented libtest line not trimmed, or a case outside `ran`
+    /// counted.
+    #[test]
+    fn a_hand_backs_killer_is_read_off_a_counted_status_line() {
+        let ran: BTreeSet<Case> = [
+            (String::from("tests::pins"), String::from("fix")),
+            (String::from("tests::runs"), String::from("fix")),
+        ]
+        .into();
+        let pins = Some((String::from("tests::pins"), String::from("fix")));
+        assert_eq!(
+            handback_killer("        FAIL [   0.059s] (2/2) fix tests::pins\n", &ran),
+            pins
+        );
+        assert_eq!(
+            handback_killer("    test tests::pins ... FAILED\n", &ran),
+            pins
+        );
+        assert_eq!(
+            failed_in("        FAIL [   0.059s] (2/2) fix tests::other\n", &ran),
+            None
+        );
+        assert_eq!(
+            handback_killer("        FAIL [   0.059s] ( 3/12) fix tests::pins\n", &ran),
+            pins
+        );
     }
 
     /// THE NAMED-PART MEMO HOLDS NO CASE'S NAMES (the `mutate cargo` OOM: 13.6
