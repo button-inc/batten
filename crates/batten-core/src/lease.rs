@@ -223,6 +223,9 @@ fn base64_of(raw: &str) -> String {
 /// transport failure — all could-not-look (exit `3`), never a verdict about the
 /// lease. A lease gate that could not read the lease has not judged it.
 pub fn advertise(remote: &str, service: Service) -> Result<Advertisement> {
+    if let Some(path) = local_remote(remote) {
+        return local::advertise(path);
+    }
     let response = discovery(remote, service)?;
     if response.status != 200 {
         return Err(anyhow::anyhow!(
@@ -245,6 +248,88 @@ pub fn advertise(remote: &str, service: Service) -> Result<Advertisement> {
 /// access: a remote that did not answer has not said the session lacks it.
 pub fn discovery_status(remote: &str, service: Service) -> Result<u16> {
     Ok(discovery(remote, service)?.status)
+}
+
+/// The bare repository a `file://` remote names, or `None` for any other scheme
+/// (CLOUD-2993). Split by scheme at the entry, as `provision::fetch` splits, so
+/// every https path stays byte-identical.
+fn local_remote(remote: &str) -> Option<&std::path::Path> {
+    remote.strip_prefix("file://").map(std::path::Path::new)
+}
+
+/// The `file://` arm: the two services answered in process over a bare
+/// repository on disk, never by spawning git (CLOUD-2993).
+///
+/// **A path that will not open is a transport failure** — could-not-look, exit
+/// `3`, the class of an https remote that does not answer.
+mod local {
+    use super::{Advertisement, Object, Outcome, Result, Update, objects_in};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn open(path: &Path) -> Result<gix::Repository> {
+        crate::git::open_fresh(path).map_err(|err| {
+            anyhow::anyhow!(
+                "lease: the remote {} will not open as a repository: {err}",
+                path.display()
+            )
+        })
+    }
+
+    /// Every ref the repository carries, peeled to the object it names. The
+    /// same view serves both services: one repository has one set of refs.
+    pub(super) fn advertise(path: &Path) -> Result<Advertisement> {
+        let repo = open(path)?;
+        let references = repo
+            .references()
+            .map_err(|err| anyhow::anyhow!("lease: the remote's refs will not read: {err}"))?;
+        let mut refs = BTreeMap::new();
+        for reference in references
+            .all()
+            .map_err(|err| anyhow::anyhow!("lease: the remote's refs will not read: {err}"))?
+            .flatten()
+        {
+            let name = reference.name().as_bstr().to_string();
+            let mut reference = reference;
+            if let Ok(id) = reference.peel_to_id() {
+                refs.insert(name, id.to_string());
+            }
+        }
+        Ok(Advertisement {
+            refs,
+            capabilities: Vec::new(),
+        })
+    }
+
+    pub(super) fn fetch_object(path: &Path, id: &str) -> Result<Object> {
+        let repo = open(path)?;
+        let oid = gix::ObjectId::from_hex(id.as_bytes())
+            .map_err(|err| anyhow::anyhow!("lease: {id} is not an object id: {err}"))?;
+        let object = repo.find_object(oid).map_err(|_| {
+            anyhow::anyhow!("lease: the answer does not carry the object asked for")
+        })?;
+        Ok(Object {
+            id: id.to_owned(),
+            kind: object.kind,
+            body: object.data.clone(),
+        })
+    }
+
+    /// Decode the pack, write its objects, then move the ref under the CAS. A
+    /// delete carries an empty pack, so it writes nothing.
+    pub(super) fn swap(path: &Path, update: &Update, pack: &[u8]) -> Result<Outcome> {
+        open(path)?;
+        let objects = objects_in(pack)?;
+        crate::gitwrite::write_objects(path, &objects)?;
+        if crate::gitwrite::compare_and_swap_ref(path, &update.name, &update.old, &update.new)? {
+            Ok(Outcome::Applied)
+        } else {
+            // THE REFUSAL `parse_report` yields for receive-pack's `ng` line.
+            Ok(Outcome::Rejected {
+                reason: format!("{} stale info", update.name),
+            })
+        }
+    }
 }
 
 /// One ref-discovery exchange with `remote` for `service`: the answer as the
@@ -511,6 +596,9 @@ pub fn receive_pack_body(update: &Update, pack: &[u8]) -> Result<Vec<u8>> {
 /// lease gate fails OPEN on that**, per the landing loop's own asymmetry — the
 /// cost of failing open is one matrix and the cost of failing closed is the fleet.
 pub fn swap(remote: &str, update: &Update, pack: &[u8]) -> Result<Outcome> {
+    if let Some(path) = local_remote(remote) {
+        return local::swap(path, update, pack);
+    }
     let url = format!(
         "{}/{}",
         remote.trim_end_matches('/'),
@@ -873,12 +961,14 @@ pub fn pack_of(objects: &[Object]) -> Result<Vec<u8>> {
     Ok(pack)
 }
 
-/// Read the undeltified objects out of a packfile.
+/// Read every object out of a packfile, resolving offset and ref deltas against
+/// their bases.
 ///
 /// # Errors
 ///
-/// A body that is not a version-2 pack, an object that is a delta, a member that
-/// will not inflate, or a pack carrying fewer objects than its header claims. All
+/// A body that is not a version-2 pack, a delta whose base is not in the pack, a
+/// member that will not inflate, or a pack carrying fewer objects than its header
+/// claims. All
 /// could-not-look: a lease body that cannot be read has not been read, and the
 /// caller fails open on that rather than deciding from a guess.
 pub fn objects_in(pack: &[u8]) -> Result<Vec<Object>> {
@@ -1225,6 +1315,9 @@ fn pack_header(rest: &[u8]) -> Result<(u8, usize, usize)> {
 /// server answering with some OTHER object is not an answer about this lease, and
 /// accepting it would let a stale or unrelated body decide who holds the matrix.
 pub fn fetch_object(remote: &str, id: &str) -> Result<Object> {
+    if let Some(path) = local_remote(remote) {
+        return local::fetch_object(path, id);
+    }
     let url = format!(
         "{}/{}",
         remote.trim_end_matches('/'),
@@ -3523,6 +3616,21 @@ pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fe
         return Ok(Fetched {
             head: want.to_owned(),
             objects: Vec::new(),
+            advertised: advertisement.refs.keys().cloned().collect(),
+        });
+    }
+    if let Some(path) = local_remote(remote) {
+        let objects = crate::git::objects_missing(path, repo, want)?
+            .into_iter()
+            .map(|raw| Object {
+                id: raw.id,
+                kind: raw.kind,
+                body: raw.body,
+            })
+            .collect();
+        return Ok(Fetched {
+            head: want.to_owned(),
+            objects,
             advertised: advertisement.refs.keys().cloned().collect(),
         });
     }
@@ -6875,5 +6983,179 @@ mod staleness_tests {
             format!("{no_head:?}"),
             "two different could-not-looks must not report the same reason"
         );
+    }
+}
+
+/// The `file://` arm, over real bare repositories (CLOUD-2993).
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture that will not stand is a broken test"
+)]
+mod file_remote {
+    use super::*;
+
+    fn bare(name: &str) -> (std::path::PathBuf, String) {
+        let dir = crate::scratch::scratch(name);
+        crate::gitwrite::init_bare_on_main(&dir).expect("bare");
+        let remote = format!("file://{}", dir.display());
+        (dir, remote)
+    }
+
+    fn minted(text: &str) -> Object {
+        lease_object(text, 1_700_000_000).expect("mint")
+    }
+
+    fn create(remote: &str, name: &str, object: &Object) -> Outcome {
+        let update = Update {
+            old: ZERO.to_owned(),
+            new: object.id.clone(),
+            name: name.to_owned(),
+        };
+        swap(
+            remote,
+            &update,
+            &pack_of(std::slice::from_ref(object)).expect("pack"),
+        )
+        .expect("swapped")
+    }
+
+    /// Fails by: a fetch over a file remote that does not bring the tip, so the
+    /// tracking ref cannot move to it.
+    #[test]
+    fn a_file_remote_fetch_moves_the_tracking_ref_to_its_tip() {
+        let (_dir, remote) = bare("lease-file-fetch-remote");
+        let object = minted("holder: a\nexpires: 1\nnonce: aa\n");
+        assert_eq!(
+            create(&remote, "refs/heads/main", &object),
+            Outcome::Applied
+        );
+        let local = crate::scratch::scratch("lease-file-fetch-local");
+        crate::gitwrite::init_bare_on_main(&local).expect("bare");
+        let fetched = fetch(&remote, &local, "main").expect("fetched");
+        assert_eq!(fetched.head, object.id);
+        assert!(
+            fetched
+                .objects
+                .iter()
+                .any(|carried| carried.id == object.id)
+        );
+        crate::gitwrite::write_objects(&local, &fetched.objects).expect("written");
+        crate::gitwrite::set_ref(&local, "refs/remotes/origin/main", &fetched.head).expect("moved");
+        assert_eq!(
+            crate::git::resolve_ref(&local, "refs/remotes/origin/main").expect("read"),
+            Some(object.id.clone())
+        );
+        assert_eq!(fetch_object(&remote, &object.id).expect("object"), object);
+    }
+
+    /// Fails by: an absent ref answering anything but ZERO, which is the empty
+    /// hold the state repository relies on.
+    #[test]
+    fn a_file_remote_advertises_zero_for_an_absent_ref() {
+        let (_dir, remote) = bare("lease-file-absent");
+        let object = minted("holder: a\nexpires: 1\nnonce: ab\n");
+        create(&remote, "refs/heads/main", &object);
+        for service in [Service::UploadPack, Service::ReceivePack] {
+            let advertisement = advertise(&remote, service).expect("advertised");
+            assert_eq!(advertisement.head_of("refs/heads/main"), object.id);
+            assert_eq!(advertisement.head_of("refs/heads/absent"), ZERO);
+        }
+    }
+
+    /// Fails by: a swap that applies without landing the pack's object, or
+    /// without moving the ref.
+    #[test]
+    fn a_file_remote_swap_decodes_the_pack_and_moves_the_ref() {
+        let (dir, remote) = bare("lease-file-swap");
+        let object = minted("holder: a\nexpires: 1\nnonce: ac\n");
+        assert_eq!(
+            create(&remote, "refs/heads/lease", &object),
+            Outcome::Applied
+        );
+        assert!(crate::git::has_object(&dir, &object.id));
+        assert_eq!(
+            advertise(&remote, Service::ReceivePack)
+                .expect("advertised")
+                .head_of("refs/heads/lease"),
+            object.id
+        );
+    }
+
+    /// Fails by: a stale `old` that moves the ref, or that errors rather than
+    /// answering a refusal.
+    #[test]
+    fn a_file_remote_swap_against_a_stale_old_is_refused_and_moves_nothing() {
+        let (_dir, remote) = bare("lease-file-stale");
+        let first = minted("holder: a\nexpires: 1\nnonce: ad\n");
+        let second = minted("holder: b\nexpires: 1\nnonce: ae\n");
+        create(&remote, "refs/heads/lease", &first);
+        let update = Update {
+            old: second.id.clone(),
+            new: second.id.clone(),
+            name: "refs/heads/lease".to_owned(),
+        };
+        let outcome = swap(
+            &remote,
+            &update,
+            &pack_of(std::slice::from_ref(&second)).expect("pack"),
+        )
+        .expect("answered");
+        assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
+        assert_eq!(create(&remote, "refs/heads/lease", &second), outcome);
+        assert_eq!(
+            advertise(&remote, Service::ReceivePack)
+                .expect("advertised")
+                .head_of("refs/heads/lease"),
+            first.id
+        );
+    }
+
+    /// Fails by: a delete that removes the ref from a value it no longer reads,
+    /// or that does not remove it from the one it does.
+    #[test]
+    fn a_file_remote_delete_removes_the_ref_only_from_its_old() {
+        let (_dir, remote) = bare("lease-file-delete");
+        let held = minted("holder: a\nexpires: 1\nnonce: af\n");
+        let other = minted("holder: b\nexpires: 1\nnonce: b0\n");
+        create(&remote, "refs/heads/lease", &held);
+        let delete = |old: &str| {
+            let update = Update {
+                old: old.to_owned(),
+                new: ZERO.to_owned(),
+                name: "refs/heads/lease".to_owned(),
+            };
+            swap(&remote, &update, &pack_of(&[]).expect("pack")).expect("answered")
+        };
+        assert!(matches!(delete(&other.id), Outcome::Rejected { .. }));
+        let head = |remote: &str| {
+            advertise(remote, Service::ReceivePack)
+                .expect("advertised")
+                .head_of("refs/heads/lease")
+                .to_owned()
+        };
+        assert_eq!(head(&remote), held.id);
+        assert_eq!(delete(&held.id), Outcome::Applied);
+        assert_eq!(head(&remote), ZERO);
+        assert_eq!(
+            delete_ref(&remote, "refs/heads/lease").expect("idempotent"),
+            Outcome::Applied
+        );
+    }
+
+    /// Fails by: a path that is no repository answering an empty advertisement,
+    /// which would read as every lease unheld.
+    #[test]
+    fn a_file_remote_that_will_not_open_is_could_not_look() {
+        let dir = crate::scratch::scratch("lease-file-absent-repo");
+        let remote = format!("file://{}", dir.join("nowhere").display());
+        assert!(advertise(&remote, Service::UploadPack).is_err());
+        assert!(fetch_object(&remote, ZERO).is_err());
+        let update = Update {
+            old: ZERO.to_owned(),
+            new: ZERO.to_owned(),
+            name: "refs/heads/lease".to_owned(),
+        };
+        assert!(swap(&remote, &update, &pack_of(&[]).expect("pack")).is_err());
     }
 }
