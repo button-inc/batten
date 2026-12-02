@@ -145,6 +145,15 @@ test_one_multiedit_entry_changing_the_line_refuses if {
 	v.verdict == "pin write refused"
 }
 
+test_a_pin_move_inside_a_compound_line_is_refused if {
+	some v in violation with input as {"facts": child, "call": {"event": "pre-tool", "tool": "Bash", "command": "git status && batten engine update", "segments": ["git status", "batten engine update"], "programs": [{"program": "git", "arguments": ["status"]}, {"program": "batten", "arguments": ["engine", "update"]}]}}
+	v.verdict == "pin write refused"
+}
+
+test_a_compound_line_without_a_pin_move_raises_nothing if {
+	count(violation) == 0 with input as {"facts": child, "call": {"event": "pre-tool", "tool": "Bash", "command": "git status && batten engine pin --check", "segments": ["git status", "batten engine pin --check"], "programs": [{"program": "git", "arguments": ["status"]}, {"program": "batten", "arguments": ["engine", "pin", "--check"]}]}}
+}
+
 test_a_session_with_no_parent_is_not_judged if {
 	count(violation) == 0 with input as {"facts": {"session-parent": {"parent": false}}, "call": {"programs": [{"program": "batten", "arguments": ["engine", "update"]}]}}
 }
