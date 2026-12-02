@@ -459,6 +459,55 @@ fn every_keyed_row_carries_its_own_command() {
     );
 }
 
+/// EVERY VARIABLE A LAP ROW SPELLS, THE LAP SETS (CLOUD-2974). `step graph run`
+/// refuses an unset `${NAME}`, and the lap's group run is `verify:tiers`, so each
+/// name a grouped row's `run` spells, `${FILES}` aside, is a key of that task's
+/// `env` or of the manifest's `[env]`. Fails by: a grouped row spelling a name the task does not set, as
+/// `dist:lap`'s `${DIST_HOST}` did once the task that set it retired.
+#[test]
+fn every_variable_a_grouped_row_spells_the_lap_sets() {
+    let mise: toml::Table = toml::from_str(
+        &std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest"),
+    )
+    .expect("the manifest parses");
+    let set: Vec<String> = mise
+        .get("tasks")
+        .and_then(|t| t.get("verify:tiers"))
+        .and_then(|t| t.get("env"))
+        .and_then(toml::Value::as_table)
+        .expect("`verify:tiers` declares an env")
+        .keys()
+        .chain(
+            mise.get("env")
+                .and_then(toml::Value::as_table)
+                .expect("the manifest's `[env]`")
+                .keys(),
+        )
+        .cloned()
+        .collect();
+    let mut grouped = 0;
+    for row in step_rows() {
+        if row.get("group").and_then(toml::Value::as_str).is_none() {
+            continue;
+        }
+        grouped += 1;
+        for word in run_of(&row).unwrap_or_default() {
+            let mut rest = word.as_str();
+            while let Some(at) = rest.find("${") {
+                let tail = &rest[at + 2..];
+                let end = tail.find('}').expect("a closed `${`");
+                let name = &tail[..end];
+                assert!(
+                    name == "FILES" || set.iter().any(|k| k == name),
+                    "`${{{name}}}` in a grouped row the lap does not set: {row}"
+                );
+                rest = &tail[end + 1..];
+            }
+        }
+    }
+    assert!(grouped > 0, "no grouped row was read");
+}
+
 /// NO ROW HANDS ITS COMMAND TO A TASK (CLOUD-2974 part 2). Fails by: a row with
 /// no `run`, or a `run` that begins `mise run`.
 #[test]
