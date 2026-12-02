@@ -16752,7 +16752,10 @@ mod tests {
         std::fs::remove_file(base.join(NAMES)).unwrap();
         assert_eq!(indexed_carry(&base, &probes, &index_table(&[])), (3, 3));
         indexed_carry(&base, &probes, &index_table(&[]));
+        // TWO CARRIES NO NAME CAN BE VALUED ON: the second sees no value on
+        // either side, which is no match.
         let empty = std::collections::BTreeMap::new();
+        indexed_carry(&base, &probes, &empty);
         assert_eq!(indexed_carry(&base, &probes, &empty).1, 3, "unvalued");
     }
 
