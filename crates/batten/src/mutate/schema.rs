@@ -20710,6 +20710,49 @@ mod tests {
         assert_ne!(verdict_key(&root, &moved, &cases, &digests), Some(verdict));
     }
 
+    /// **A SEALED RECORD'S KEY SURVIVES A LINE INSERTED ABOVE** (CLOUD-2970
+    /// part 6): with the case's record naming the function digests it ran, a
+    /// line added above the function moves its position and nothing the key
+    /// reads. A pin: it held before the row, and the row says so.
+    ///
+    /// Fails by: a verdict key reading a span, a line number, or the whole
+    /// file's bytes where a record names the functions.
+    #[test]
+    fn a_verdict_key_with_a_sealed_record_survives_a_line_inserted_above() {
+        let root = crate::scratch::scratch("schema-sealed-key");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let dirs = [(String::from("p"), String::new())].into();
+        // THE CASE LIVES IN ITS OWN FILE: a case's source is in its key, so a
+        // case written in the mutated file would move with any edit to it.
+        std::fs::write(root.join("src/t.rs"), "#[test]\nfn x() {}\n").unwrap();
+        let x = (String::from("t::tests::x"), String::from("p"));
+        let cases: BTreeSet<Case> = [x.clone()].into();
+        let executed = [(x, [0].into())].into();
+        let source = "fn f(a: u8, b: u8) -> bool {\n    a == b\n}\n";
+        let key = |text: &str, at: usize| {
+            std::fs::write(root.join("src/lib.rs"), text).unwrap();
+            let rendered = render(text, &[], &BTreeSet::new(), Some(0));
+            let depends = Depends {
+                names: &rendered.names,
+                ..depends(&rendered.probes)
+            };
+            let digests = case_digests(&root, &cases, &dirs, &executed, &depends);
+            let ne = in_function(
+                listed("BinaryOperator", "!=", (at + 1, 7), (at + 1, 9)),
+                (at, 1),
+                (at + 2, 2),
+            );
+            verdict_key(&root, &ne, &cases, &digests).unwrap()
+        };
+        let held = key(source, 1);
+        assert_eq!(key(&format!("\n{source}"), 2), held);
+        assert_ne!(
+            key(&source.replace("a == b", "a == b && true"), 1),
+            held,
+            "an edit inside the function still moves it"
+        );
+    }
+
     /// A lap's reach run starts only the cases no record holds finished: the
     /// rest are filtered out before nextest starts them, none at all where
     /// every case is finished, and no filter where at least half must run or a
