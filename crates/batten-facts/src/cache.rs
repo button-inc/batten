@@ -48,107 +48,111 @@ const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
      # This file is a cache directory tag created by batten.\n\
      # For information about cache directory tags, see https://bford.info/cachedir/\n";
 
-/// How many binaries' partitions one cache directory keeps, least recently
-/// used evicted first. Eight, not fewer: a binary in use refreshes its use
-/// time at most a minute behind its last call ([`USE_REFRESH`]), so the
-/// installed hook is evicted only by eight rebuilds since about then — and
-/// then costs one cold call (code review of CLOUD-2315).
-const KEPT_PARTITIONS: usize = 8;
-
-/// The zero-byte file whose time records a partition's last use (CLOUD-2361).
-///
-/// A FILE, not the partition directory's own time: a directory's time also
-/// moves whenever an entry is made or removed straight inside it, so it records
-/// the last WRITE, not the last use. The mark moves only when a use refreshes
-/// it. (The refresh this replaced also opened the directory plainly, which
-/// Windows refuses, so a binary that only read — the installed hook, warm —
-/// was never marked used there at all.)
-const USE_MARK: &str = "used";
+/// The store every entry lives in (CLOUD-2979): the `facts` table of
+/// `facts.redb` in the tagged `cache/` directory, one row per entry, keyed
+/// `<partition>/<name>`. Spans repositories, as the directory did.
+const STORE: &str = "facts.redb";
 
 /// The running binary's cache directory under `parent`, or `None` when it
-/// cannot be created.
+/// cannot be created. A NAME, not a directory entries are filed in: each entry
+/// is a row keyed by this partition and its own name ([`read`], [`write`]).
 ///
 /// # One partition per binary, because one slot per row thrashed
 ///
-/// Every entry is keyed by the running binary, and each cache keeps one file
+/// Every entry is keyed by the running binary, and each cache keeps one entry
 /// per row it answers. Two binaries on one machine — the installed one a hook
-/// runs and a development build, or two checkouts pinned to different releases
-/// — therefore overwrote each other's entries on every call, and neither was
-/// ever served warm (CLOUD-2315, measured: every policy row recompiled while the
-/// installed binary ran beside the one under test). ccache and Go's build cache
-/// grow by content address instead and evict later; this keeps the per-row
-/// bound and partitions it by binary, so each binary has its own slots.
+/// runs and a development build — therefore overwrote each other's entries on
+/// every call, and neither was ever served warm (CLOUD-2315). Partitioned by
+/// binary, each has its own slots.
 ///
-/// The warm path pays one `stat`, of the partition's [`USE_MARK`]: the mark
-/// existing proves the partition does. A new partition is the rare path: it
-/// tags the directory for backup tools ([`CACHEDIR_TAG`]), marks the partition
-/// and [`prune`]s, so the directory holds at most [`KEPT_PARTITIONS`] binaries,
-/// least recently used evicted first. A partition without a mark — the mark was
-/// lost — takes that path too, and gains one where one can be made; where none
-/// can, it is served from the cold path and neither marked nor pruned.
+/// # A rebuilt binary replaces its predecessor, never a count
+///
+/// The first call of a process files its executable's path against its
+/// partition ([`claim_path`]); a different partition filed at the same path is
+/// the binary this one rebuilt over, and its rows go. A rebuilt
+/// `target/debug/batten` replaces its predecessor, and the installed hook's
+/// partition, filed at another path, stays.
 #[must_use]
 pub fn root_under(parent: &Path) -> Option<PathBuf> {
     // A binary that cannot name itself has no partition, so it caches nothing
     // (code review of CLOUD-2315).
+    static CLAIMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let name = partition()?;
     let root = parent.join("cache");
     let own = root.join(name);
-    let mark = own.join(USE_MARK);
-    if let Ok(meta) = std::fs::metadata(&mark)
-        && meta.is_file()
-    {
-        refresh_use(&own, &meta, std::time::SystemTime::now());
-        return Some(own);
+    if CLAIMED.get().is_none() {
+        std::fs::create_dir_all(&root).ok()?;
+        let tag = root.join("CACHEDIR.TAG");
+        if !tag.exists() {
+            let _ = crate::durable::replace_as(&tag, CACHEDIR_TAG, crate::durable::Persist::Atomic);
+        }
+        retire_directories(&root);
+        if let (Ok(units), Ok(exe)) = (
+            crate::unit_store::open_shared(&root.join(STORE)),
+            std::env::current_exe(),
+        ) {
+            claim_path(&units, &exe.to_string_lossy(), name);
+        }
+        let _ = CLAIMED.set(());
     }
-    std::fs::create_dir_all(&own).ok()?;
-    let tag = root.join("CACHEDIR.TAG");
-    if !tag.exists() {
-        let _ = crate::durable::replace_as(&tag, CACHEDIR_TAG, crate::durable::Persist::Atomic);
-    }
-    // A partition that cannot be marked — or that another process just marked —
-    // is still served but does not prune: without a mark every call lands here,
-    // and a directory scan per call is the cost the warm path exists to avoid.
-    if crate::durable::create_empty(&mark).is_err() {
-        return Some(own);
-    }
-    prune(&root, name);
     Some(own)
 }
 
-/// How stale a partition's use time may grow before a hit refreshes it: short,
-/// so a binary in use ranks among the most recently used to every prune (code
-/// review of CLOUD-2315 — a day let four rebuilds evict the installed hook). The
-/// cost is two timestamp writes a minute, the mark's and its directory's.
-const USE_REFRESH: std::time::Duration = std::time::Duration::from_mins(1);
-
-/// Mark the partition `own` used through its [`USE_MARK`], whose time `meta`
-/// holds, at most once a minute, so [`prune`] ranks partitions by LAST USE (code
-/// review of CLOUD-2315): a binary that only reads — the installed hook, warm —
-/// otherwise ranked as the oldest and was the one pruned.
-///
-/// The partition DIRECTORY's time moves too, best-effort: a release before
-/// CLOUD-2361 ranks by it, and sharing a cache with one, a partition marked
-/// only through its file would read to that release as never used. It can go
-/// once no supported release ranks by the directory.
-///
-/// `now` is the caller's, so the bound itself is a case: a mark exactly one
-/// [`USE_REFRESH`] old is not yet stale.
-fn refresh_use(own: &Path, meta: &std::fs::Metadata, now: std::time::SystemTime) {
-    let stale = meta
-        .modified()
-        .ok()
-        .and_then(|modified| now.duration_since(modified).ok())
-        .is_some_and(|age| age > USE_REFRESH);
-    if stale {
-        let _ = touch(&own.join(USE_MARK), now);
-        let _ = touch(own, now);
+/// Remove what the file-per-entry layout left under the cache directory
+/// `root`: every partition directory and flat entry, so an old layout is
+/// ignored and repopulated as rows. Best-effort.
+fn retire_directories(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == "CACHEDIR.TAG" || name.to_string_lossy().starts_with(STORE) {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
     }
 }
 
-/// Set `path`'s modification time, file or directory, through the handle
-/// [`crate::durable::open_handle`] opens for exactly that on every platform.
-fn touch(path: &Path, at: std::time::SystemTime) -> std::io::Result<()> {
-    crate::durable::open_handle(path).and_then(|file| file.set_modified(at))
+/// File the executable path `exe` against `partition`, dropping every row of
+/// the partition filed there before it, where that was another.
+fn claim_path(units: &crate::unit_store::Units, exe: &str, partition: &str) {
+    let mut at = b"\0exe\0".to_vec();
+    at.extend_from_slice(exe.as_bytes());
+    let table = crate::unit_store::FACTS;
+    let before = units.get(table, &at).ok().flatten();
+    if before.as_deref() == Some(partition.as_bytes()) {
+        return;
+    }
+    if let Some(before) = before {
+        let mut prefix = before;
+        prefix.push(b'/');
+        for row in units.scan(table).unwrap_or_default() {
+            if row.key.starts_with(&prefix) {
+                let _ = units.delete(table, &row.key);
+            }
+        }
+    }
+    let _ = units.put(table, &at, partition.as_bytes(), "-");
+}
+
+/// The store and row key the entry at `path` lives under: `path` is
+/// `<cache>/<partition>/<name>`, as [`root_under`] spells it.
+fn row_of(path: &Path) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<u8>)> {
+    let partition = path.parent()?;
+    let root = partition.parent()?;
+    let key = format!(
+        "{}/{}",
+        partition.file_name()?.to_str()?,
+        path.file_name()?.to_str()?
+    );
+    let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+    Some((units, key.into_bytes()))
 }
 
 /// The running binary's partition name: a short digest of its identity, which
@@ -164,47 +168,9 @@ fn partition() -> Option<&'static str> {
 }
 
 /// Whether `name` is spelled as a partition.
+#[cfg(test)]
 fn is_partition(name: &str) -> bool {
     name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-/// Keep `own` and the most recently used partitions beside it up to
-/// [`KEPT_PARTITIONS`], ranked by last use — the [`USE_MARK`]'s time, or the
-/// directory's where a partition has no mark yet: least recently used goes
-/// first. Remove the rest, and anything that is not a partition — the
-/// flat layout entries were written in before partitions existed. Best-effort:
-/// another process pruning the same directory, or one writing into a partition
-/// removed here, costs a miss and never a wrong answer.
-fn prune(root: &Path, own: &str) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut partitions = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == "CACHEDIR.TAG" || name == own {
-            continue;
-        }
-        let path = entry.path();
-        if !is_partition(&name) {
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
-            continue;
-        }
-        let made = std::fs::metadata(path.join(USE_MARK))
-            .or_else(|_| entry.metadata())
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        partitions.push((made, path));
-    }
-    partitions.sort_by_key(|(made, _)| std::cmp::Reverse(*made));
-    for (_, path) in partitions.into_iter().skip(KEPT_PARTITIONS - 1) {
-        let _ = std::fs::remove_dir_all(path);
-    }
 }
 
 /// The key for an entry: the running binary, a format tag the caller bumps when
@@ -229,7 +195,8 @@ pub fn key(format: &str, inputs: &[&[u8]]) -> String {
 /// decide whether the bytes are the ones written.
 #[must_use]
 pub fn read(path: &Path, key: &str) -> Option<Body> {
-    let bytes = crate::fsio::read(path).ok()?;
+    let (units, row) = row_of(path)?;
+    let bytes = units.get(crate::unit_store::FACTS, &row).ok()??;
     let (head, rest) = split_line(&bytes)?;
     if head != key.as_bytes() {
         return None;
@@ -270,13 +237,11 @@ impl std::ops::Deref for Body {
     }
 }
 
-/// Store `body` at `path` under `key`, atomically and unsynced.
+/// Store `body` at `path` under `key`, in one durable transaction.
 pub fn write(path: &Path, key: &str, body: &[u8]) {
-    if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
-    {
+    let Some((units, row)) = row_of(path) else {
         return;
-    }
+    };
     let check = integrity(body);
     let mut bytes = Vec::with_capacity(key.len() + check.len() + 2 + body.len());
     bytes.extend_from_slice(key.as_bytes());
@@ -284,7 +249,46 @@ pub fn write(path: &Path, key: &str, body: &[u8]) {
     bytes.extend_from_slice(check.as_bytes());
     bytes.push(b'\n');
     bytes.extend_from_slice(body);
-    let _ = crate::durable::replace_as(path, bytes, crate::durable::Persist::Atomic);
+    let _ = units.put(crate::unit_store::FACTS, &row, &bytes, "-");
+}
+
+/// Whether an entry is filed at `path`, whatever it holds.
+#[must_use]
+pub fn held(path: &Path) -> bool {
+    raw(path).is_some()
+}
+
+/// The bytes filed at `path`, key and check lines included, or `None`.
+#[must_use]
+pub fn raw(path: &Path) -> Option<Vec<u8>> {
+    let (units, row) = row_of(path)?;
+    units.get(crate::unit_store::FACTS, &row).ok()?
+}
+
+/// File `bytes` at `path` as they are, unchecked: for a case that forges or
+/// tears an entry. Best-effort, as [`write`] is.
+pub fn put_raw(path: &Path, bytes: &[u8]) {
+    if let Some((units, row)) = row_of(path) {
+        let _ = units.put(crate::unit_store::FACTS, &row, bytes, "-");
+    }
+}
+
+/// Where the entry `name` of some partition under the cache directory `root`
+/// is filed, as `<root>/<partition>/<name>`: for a reader that is not the
+/// binary which wrote it, so cannot derive the partition. `None` where no
+/// partition holds one.
+#[must_use]
+pub fn find(root: &Path, name: &str) -> Option<PathBuf> {
+    let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+    let suffix = format!("/{name}");
+    units
+        .scan(crate::unit_store::FACTS)
+        .ok()?
+        .into_iter()
+        .find_map(|row| {
+            let key = String::from_utf8(row.key).ok()?;
+            key.ends_with(&suffix).then(|| root.join(key))
+        })
 }
 
 /// The length and checksum a body is checked against on read.
@@ -624,7 +628,7 @@ mod tests {
     #[test]
     fn an_entry_answers_its_own_key_with_its_own_bytes() {
         let dir = scratch("roundtrip");
-        let path = dir.join("entry");
+        let path = dir.join("cache").join("0123456789abcdef").join("entry");
         write(&path, "key-a", b"body");
         assert_eq!(read(&path, "key-a").as_deref(), Some(&b"body"[..]));
         assert!(read(&path, "key-b").is_none(), "another key is a miss");
@@ -635,17 +639,19 @@ mod tests {
     #[test]
     fn a_torn_entry_is_a_miss_not_a_wrong_answer() {
         let dir = scratch("torn");
-        let path = dir.join("entry");
+        let path = dir.join("cache").join("0123456789abcdef").join("entry");
+        let (units, row) = row_of(&path).expect("a row");
+        let table = crate::unit_store::FACTS;
         write(&path, "key", b"the whole body");
-        let mut bytes = crate::fsio::read(&path).expect("read");
+        let mut bytes = units.get(table, &row).expect("read").expect("held");
         bytes.truncate(bytes.len() - 3);
-        std::fs::write(&path, &bytes).expect("tear");
+        units.put(table, &row, &bytes, "-").expect("tear");
         assert!(read(&path, "key").is_none(), "a truncated body is a miss");
         write(&path, "key", b"the whole body");
-        let mut bytes = crate::fsio::read(&path).expect("read");
+        let mut bytes = units.get(table, &row).expect("read").expect("held");
         let last = bytes.len() - 1;
         bytes[last] = 0;
-        std::fs::write(&path, &bytes).expect("zero");
+        units.put(table, &row, &bytes, "-").expect("zero");
         assert!(read(&path, "key").is_none(), "a zeroed byte is a miss");
     }
 
@@ -823,117 +829,6 @@ mod tests {
         assert_eq!(read_head(&image).expect("a head").len(), 64 * 1024);
     }
 
-    /// Make `partition` with its use mark, the mark's time at [`stepped`]
-    /// `step` (CLOUD-2361).
-    fn marked(partition: &Path, step: u64) {
-        std::fs::create_dir_all(partition).expect("partition");
-        std::fs::File::create(partition.join(USE_MARK))
-            .and_then(|file| file.set_modified(stepped(step)))
-            .expect("age the mark");
-    }
-
-    /// `step` million seconds past the epoch: a higher step is more recent.
-    fn stepped(step: u64) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 * step)
-    }
-
-    /// A partition a binary keeps hitting is marked used, so a later binary's
-    /// prune ranks it as recent rather than by when it was first created.
-    #[test]
-    fn a_partition_in_use_is_refreshed_and_survives_the_prune() {
-        let dir = scratch("partition-use");
-        let own = root_under(&dir).expect("own partition");
-        let root = own.parent().expect("the partition's directory");
-        // Enough others that with `own` the directory is one past the bound.
-        let others = partition_names(KEPT_PARTITIONS - 1);
-        for (step, name) in (2..).zip(&others) {
-            marked(&root.join(name), step);
-        }
-        marked(&own, 1);
-        let _ = root_under(&dir).expect("a hit");
-        prune(root, "ffffffffffffffff");
-        assert!(own.is_dir(), "the partition in use survives a later prune");
-        assert!(
-            !root.join(&others[0]).exists(),
-            "the least recently used partition goes instead"
-        );
-    }
-
-    /// A partition whose mark was lost is answered through the cold path, which
-    /// gives it one (CLOUD-2361).
-    #[test]
-    fn a_partition_without_a_mark_gains_one() {
-        let dir = scratch("partition-unmarked");
-        let own = dir
-            .join("cache")
-            .join(partition().expect("this binary names itself"));
-        std::fs::create_dir_all(&own).expect("an unmarked partition");
-        assert_eq!(root_under(&dir).as_deref(), Some(own.as_path()));
-        assert!(own.join(USE_MARK).is_file(), "the partition gains its mark");
-    }
-
-    /// A partition whose mark cannot be made is served, and does not prune: a
-    /// scan per call is the cost the warm path exists to avoid (CLOUD-2361).
-    #[test]
-    fn a_partition_that_cannot_be_marked_does_not_prune() {
-        let dir = scratch("partition-unmarkable");
-        let root = dir.join("cache");
-        let own = root.join(partition().expect("this binary names itself"));
-        // A directory where the mark belongs: no file can be made there.
-        std::fs::create_dir_all(own.join(USE_MARK)).expect("an unmarkable partition");
-        let others = partition_names(KEPT_PARTITIONS);
-        for (step, name) in (1..).zip(&others) {
-            marked(&root.join(name), step);
-        }
-        assert_eq!(root_under(&dir).as_deref(), Some(own.as_path()));
-        assert!(
-            others.iter().all(|name| root.join(name).is_dir()),
-            "nothing is pruned past the bound"
-        );
-    }
-
-    /// A stale hit moves the partition DIRECTORY's time as well as the mark's,
-    /// so a release before CLOUD-2361, which ranks by the directory, still reads
-    /// the partition as in use.
-    #[test]
-    fn a_refresh_moves_the_partition_directory_too() {
-        let dir = scratch("partition-directory");
-        let own = root_under(&dir).expect("own partition");
-        marked(&own, 1);
-        touch(&own, stepped(1)).expect("age the directory");
-        let _ = root_under(&dir).expect("a hit");
-        let moved = std::fs::metadata(&own)
-            .and_then(|meta| meta.modified())
-            .expect("the directory's time");
-        assert!(moved > stepped(1), "the directory reads as just used");
-    }
-
-    /// A mark exactly [`USE_REFRESH`] old is not yet stale, and one a second
-    /// older is: the bound is exclusive.
-    #[test]
-    fn a_mark_at_the_refresh_bound_is_left_alone() {
-        let dir = scratch("partition-bound");
-        let own = root_under(&dir).expect("own partition");
-        let mark = own.join(USE_MARK);
-        marked(&own, 1);
-        let read = |path: &Path| {
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .expect("the mark's time")
-        };
-        let meta = std::fs::metadata(&mark).expect("the mark");
-        refresh_use(&own, &meta, stepped(1) + USE_REFRESH);
-        assert_eq!(read(&mark), stepped(1), "at the bound, untouched");
-        let later = stepped(1) + USE_REFRESH + std::time::Duration::from_secs(1);
-        refresh_use(&own, &meta, later);
-        assert_eq!(read(&mark), later, "past it, refreshed to the caller's now");
-    }
-
-    /// `count` partition names, none of them this binary's.
-    fn partition_names(count: usize) -> Vec<String> {
-        (1..=count).map(|n| format!("{n:016x}")).collect()
-    }
-
     /// A file whose coarse change time reads a moment BEFORE the entry's fine
     /// write time may still have changed within that tick: it is racy, and only
     /// one changed clearly earlier is believed.
@@ -960,45 +855,36 @@ mod tests {
         assert!(tag.starts_with("Signature: 8a477f597d28d172789f06886806bc55"));
     }
 
-    /// CLOUD-2315: another binary's partition survives this one's creation, so
-    /// two binaries never evict each other; partitions past the bound and the
-    /// retired flat layout go.
+    /// A REBUILT BINARY REPLACES ONLY ITS OWN PARTITION (CLOUD-2979): a new
+    /// partition filed at the same executable path drops the old one's rows,
+    /// and a partition filed at another path keeps its rows.
     ///
-    /// The marks are aged in the REVERSE of the order the partitions are made
-    /// (CLOUD-2361), so ranking by directory and ranking by mark would evict
-    /// different partitions: the one that goes is the oldest MARK, the last made.
-    /// The directories' times are SET in creation order too: made microseconds
-    /// apart they would tie on a coarse clock, and a tie leaves ranking by
-    /// directory to `read_dir`'s order, which could evict the same partition as
-    /// ranking by mark.
+    /// Fails by: a claim that drops nothing, or one that drops every other
+    /// binary's rows.
     #[test]
-    fn a_new_partition_keeps_its_neighbours_up_to_the_bound() {
-        let dir = scratch("partitions");
-        let root = dir.join("cache");
-        let others = partition_names(KEPT_PARTITIONS);
-        // Made first to last; marked newest to oldest.
-        for (made, name) in (1..).zip(&others) {
-            let partition = root.join(name);
-            marked(&partition, others.len() as u64 + 1 - made);
-            touch(&partition, stepped(made)).expect("age the directory");
-        }
-        std::fs::create_dir_all(root.join("policy")).expect("flat layout");
-        std::fs::write(root.join("epoch"), "flat").expect("flat layout");
-
-        let own = root_under(&dir).expect("root");
-
-        assert!(own.is_dir());
-        assert!(!root.join("policy").exists(), "the flat layout is retired");
-        assert!(!root.join("epoch").exists(), "the flat layout is retired");
-        let kept = others
-            .iter()
-            .filter(|name| root.join(name).is_dir())
-            .count();
-        assert_eq!(kept, KEPT_PARTITIONS - 1, "own partition plus the bound");
+    fn a_rebuilt_binary_replaces_only_its_own_facts_partition() {
+        let dir = scratch("claim");
+        let units = crate::unit_store::open(&dir.join(STORE)).expect("store");
+        let put = |key: &str| {
+            units
+                .put(crate::unit_store::FACTS, key.as_bytes(), b"v", "-")
+                .expect("row");
+        };
+        claim_path(&units, "/t/debug/batten", "aaaaaaaaaaaaaaaa");
+        claim_path(&units, "/usr/bin/batten", "cccccccccccccccc");
+        put("aaaaaaaaaaaaaaaa/policy");
+        put("cccccccccccccccc/policy");
+        claim_path(&units, "/t/debug/batten", "bbbbbbbbbbbbbbbb");
+        let held = |key: &str| {
+            units
+                .get(crate::unit_store::FACTS, key.as_bytes())
+                .expect("read")
+                .is_some()
+        };
         assert!(
-            !root.join(&others[KEPT_PARTITIONS - 1]).exists(),
-            "the least recently used partition past the bound goes"
+            !held("aaaaaaaaaaaaaaaa/policy"),
+            "the predecessor's row goes"
         );
-        assert!(root.join("CACHEDIR.TAG").exists());
+        assert!(held("cccccccccccccccc/policy"), "another path's row stays");
     }
 }

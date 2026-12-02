@@ -8353,7 +8353,10 @@ mod tests {
         // that silently never writes would pass every equality below.
         assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
         let (entry, _) = roots_entry(&open_fresh(&dir).unwrap()).expect("a cache entry path");
-        assert!(entry.exists(), "the roots cache was never written");
+        assert!(
+            batten_facts::cache::held(&entry),
+            "the roots cache was never written"
+        );
         let repo = gix::open(&dir).expect("open");
         let tree = repo.empty_tree().id;
         let tip = gix::ObjectId::from_hex(third.as_bytes()).unwrap();
