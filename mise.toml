@@ -5289,6 +5289,9 @@ run = [
 # TIERS 1 AND 2, as the lap fan's first node (CLOUD-2904).
 [tasks."verify:tiers"]
 description = "The step graph's first two tiers — invoked through `verify`'s one fan"
+# THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
+# and the others, and this env reaches every process the graph starts.
+env = { BASE_SHA = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}", TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}" }
 run = "{{vars.batten}} step graph run verify-1 verify-2=2"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).

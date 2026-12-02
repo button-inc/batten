@@ -19289,6 +19289,7 @@ repair = ["batten", "engine", "install"]
 # timed and still never take a receipt, for the reasons above.
 [[step]]
 id = "lint:clippy"
+group = "verify-2"
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates",
@@ -19313,6 +19314,7 @@ tools = [["cargo", "clippy", "--version"], ["rustc", "--version"]]
 # edit confined to `batten` is a hit here.
 [[step]]
 id = "lint:clippy:facts"
+group = "verify-2"
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-facts", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-facts",
@@ -19422,6 +19424,7 @@ tools = [
 # rules fixtures under `batten`'s tests, which `--all-targets` compiles.
 [[step]]
 id = "lint:clippy:base"
+group = "verify-2"
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-base", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-base",
@@ -19698,6 +19701,8 @@ tools = [
 # writes the store under `.git`, which no tree input declares; the line keys it.
 [[step]]
 id = "evaluator-io-record"
+group = "verify-1"
+depends_on = ["gate:record-verdicts"]
 run = ["batten", "record", "probe", "evaluator-io-probe", "--input", "test=no_evaluator_feature_admits_io", "--", "cargo", "test", "--quiet", "-p", "batten", "--features", "probe-evaluator-io", "--test", "policy_modules", "no_evaluator_feature_admits_io", "--", "--include-ignored"]
 # TRACED (CLOUD-2784, strace of the command: the row is untraced to the lint):
 # `crates/`, `Cargo.toml`, `Cargo.lock`; `batten.toml` is the config line's.
@@ -19837,6 +19842,8 @@ tools = [
 # it reads; the commit range rides the command's own argv.
 [[step]]
 id = "policy-test"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["batten", "policy", "test"]
 # KEEPS `.` (CLOUD-2784), and the trace is why: lap 12's traced miss read 494
 # paths outside the six entries this row used to declare, across 45 of the 63
@@ -19898,6 +19905,8 @@ tools = [
 # key (`step.rs` `material`), so the step runs.
 [[step]]
 id = "commit-check"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["batten", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
 # `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
@@ -19920,6 +19929,8 @@ tools = [
 
 [[step]]
 id = "commit-attribution"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["batten", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
 # `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
@@ -19933,6 +19944,7 @@ tools = [
 
 [[step]]
 id = "cross-check"
+group = "verify-2"
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 # `.cargo` and `fuzz/properties.rs` for `lint:clippy`'s reason (CLOUD-2835):
 # with cargo's traces read whole, the lint refused both as undeclared reads.
@@ -19955,6 +19967,7 @@ tools = [
 # is: the other targets' type-check of `batten-facts` alone.
 [[step]]
 id = "cross-check:facts"
+group = "verify-2"
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-facts", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-facts",
@@ -20056,6 +20069,7 @@ tools = [
 # in `batten`.
 [[step]]
 id = "lint:clippy:core"
+group = "verify-2"
 run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-core",
@@ -20160,6 +20174,7 @@ tools = [
 
 [[step]]
 id = "cross-check:core"
+group = "verify-2"
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-core",
@@ -20260,6 +20275,7 @@ tools = [
 # `lint:clippy:base` is.
 [[step]]
 id = "cross-check:base"
+group = "verify-2"
 run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-base", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-base",
@@ -20405,6 +20421,8 @@ tools = [
 
 [[step]]
 id = "deny"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["cargo", "deny", "check"]
 # THE MANIFESTS, NOT THE SOURCES (CLOUD-2789): cargo-deny judges licenses,
 # advisories and sources from the dependency graph, which the member manifests
@@ -20529,6 +20547,8 @@ tools = [
 # `zizmor` job runs the task bare: it installs only zizmor and builds no engine.
 [[step]]
 id = "zizmor"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "zizmor", "--offline", "--min-severity", "high", ".github/", "action.yml"]
 inputs = [
   ".github",
@@ -20551,6 +20571,7 @@ tools = [["zizmor", "--version"]]
 # rather than hitting.
 [[step]]
 id = "semver"
+group = "verify-2"
 run = ["batten", "semver", "check"]
 # TRACED (CLOUD-2784): the bytes read are `crates/` and the workspace's
 # manifests, locks and ignore files; the rest of the 481 reads the old `.` was
@@ -20590,6 +20611,7 @@ tools = [
 # Measured 14 s on every lap of an unchanged head (CLOUD-2253's breakdown).
 [[step]]
 id = "test-replay"
+group = "verify-2"
 run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed
 # from the checkout, reading what they read; it narrows when plan step 6 keys
@@ -20635,6 +20657,8 @@ tools = [
 # merge base's.
 [[step]]
 id = "test-replay-structural"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["batten", "test", "replay", "--structural", "--base", "${TEST_REPLAY_BASE}"]
 inputs = ["crates", "fuzz", ".batten/asked.jsonl", "batten.toml"]
 tools = [
@@ -20661,6 +20685,8 @@ tools = [
 # `batten.toml` the engine loads (the trace's one read past those).
 [[step]]
 id = "modules-ratchet"
+group = "verify-1"
+depends_on = ["gate:config-validator"]
 run = ["batten", "modules", "ratchet", "--record", "modules.lock", "--check"]
 inputs = ["crates", "modules.lock", "batten.toml"]
 tools = [["batten", "step", "config"], ["rustc", "--version"]]
@@ -20887,28 +20913,16 @@ run = ["mise", "run", "record-verdicts"]
 depends_on = ["gate:tree-clean"]
 
 [[step]]
-id = "gate:evaluator-io-record"
-group = "verify-1"
-run = ["mise", "run", "evaluator-io-record"]
-depends_on = ["gate:record-verdicts"]
-
-[[step]]
 id = "gate:signing-posture-record"
 group = "verify-1"
 run = ["mise", "run", "signing-posture-record"]
-depends_on = ["gate:evaluator-io-record"]
+depends_on = ["evaluator-io-record"]
 
 [[step]]
 id = "gate:config-validator"
 group = "verify-1"
 run = ["mise", "run", "batten", "record", "validate", "config-validator"]
 depends_on = ["gate:signing-posture-record"]
-
-[[step]]
-id = "gate:commit-lint"
-group = "verify-1"
-run = ["mise", "run", "verify:commit-lint"]
-depends_on = ["gate:config-validator"]
 
 [[step]]
 id = "gate:config-lint"
@@ -20926,12 +20940,6 @@ run = ["mise", "run", "ci:quick"]
 depends_on = ["gate:config-validator"]
 
 [[step]]
-id = "gate:test-replay-structural"
-group = "verify-1"
-run = ["mise", "run", "verify:test-replay-structural"]
-depends_on = ["gate:config-validator"]
-
-[[step]]
 id = "gate:prose-only-check"
 group = "verify-1"
 run = ["mise", "run", "prose-only-check"]
@@ -20944,21 +20952,9 @@ run = ["mise", "run", "engine-pin-check"]
 depends_on = ["gate:config-validator"]
 
 [[step]]
-id = "gate:zizmor"
-group = "verify-1"
-run = ["mise", "run", "zizmor"]
-depends_on = ["gate:config-validator"]
-
-[[step]]
 id = "gate:test-cover-never"
 group = "verify-1"
 run = ["mise", "run", "batten", "check", "--rule", "test cover never"]
-depends_on = ["gate:config-validator"]
-
-[[step]]
-id = "gate:deny"
-group = "verify-1"
-run = ["mise", "run", "deny"]
 depends_on = ["gate:config-validator"]
 
 [[step]]
@@ -20968,34 +20964,10 @@ run = ["mise", "run", "policy-budget"]
 depends_on = ["gate:config-validator"]
 
 [[step]]
-id = "gate:policy-test"
-group = "verify-1"
-run = ["mise", "run", "policy-test"]
-depends_on = ["gate:config-validator"]
-
-[[step]]
 id = "gate:batten-check"
 group = "verify-1"
 run = ["mise", "run", "batten-check"]
 depends_on = ["gate:config-validator"]
-
-[[step]]
-id = "gate:modules-ratchet"
-group = "verify-1"
-run = ["mise", "run", "modules-ratchet:check"]
-depends_on = ["gate:config-validator"]
-
-# verify-2: the five builds, independent of one another, bounded by the
-# call's `--jobs`.
-[[step]]
-id = "gate:semver"
-group = "verify-2"
-run = ["mise", "run", "semver"]
-
-[[step]]
-id = "gate:test-replay"
-group = "verify-2"
-run = ["mise", "run", "verify:test-replay"]
 
 # hk's minutes-long checks before the third tier's suite (CLOUD-2789); see
 # `[tasks."ci:checks"]`.
@@ -21003,16 +20975,6 @@ run = ["mise", "run", "verify:test-replay"]
 id = "gate:hk-checks"
 group = "verify-2"
 run = ["mise", "run", "ci:checks"]
-
-[[step]]
-id = "gate:cross-check"
-group = "verify-2"
-run = ["mise", "run", "cross-check"]
-
-[[step]]
-id = "gate:clippy"
-group = "verify-2"
-run = ["mise", "run", "lint:clippy"]
 
 # EVERY FILESYSTEM READ GOES THROUGH `crate::fsio` (CLOUD-2692, CLOUD-2384). The
 # fsio codemod moved 374 direct `std::fs` reads in `crates/batten/src` onto the
