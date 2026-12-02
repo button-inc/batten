@@ -2459,8 +2459,10 @@ fn cover_gaps<'a>(
 }
 
 /// `step cover` (CLOUD-2788): exit 0 iff every check [`ROSTER_VAR`] names is
-/// covered by the step [`PROOF_VAR`] maps it to having passed at `HEAD`'s
-/// tree, or by an [`EXEMPT_VAR`] entry; 2 naming each uncovered check and each
+/// covered by what [`PROOF_VAR`] maps it to having passed at `HEAD`'s tree, or
+/// by an [`EXEMPT_VAR`] entry. A target that names a group of the committed
+/// step table needs a pass at that tree for every row of the group; any other
+/// target is one step (CLOUD-2974). Exit 2 naming each uncovered check and each
 /// mapped check the roster does not hold; 1 for a malformed mapping; 3 when
 /// the roster is unset or `HEAD` names no tree.
 ///
@@ -2507,7 +2509,26 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
         writeln!(err, "step cover: HEAD names no tree")?;
         return Ok(ExitCode::Internal);
     };
-    let passed = |step: &str| crate::record::keyed_read(&git_dir, PASSES, step);
+    let one = |step: &str| crate::record::keyed_read(&git_dir, PASSES, step);
+    // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
+    // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
+    // loads it. A target that names no group is one row, as before.
+    let steps = crate::resolve::committed(root, &Overrides::default())
+        .map(|config| config.steps)
+        .unwrap_or_default();
+    let passed = |target: &str| {
+        let members: Vec<&Step> = steps
+            .iter()
+            .filter(|row| row.group.as_deref() == Some(target))
+            .collect();
+        if members.is_empty() {
+            return one(target);
+        }
+        members
+            .iter()
+            .all(|row| one(&row.id).is_some_and(|at| at.trim() == tree))
+            .then(|| tree.clone())
+    };
     let (uncovered, stale) = cover_gaps(&roster, &pairs, &exempt, &tree, &passed);
     let stale: Vec<String> = stale
         .iter()
