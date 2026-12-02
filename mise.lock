@@ -40,75 +40,68 @@ url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/carg
 url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/471599057"
 
 [[tools."aqua:anchore/syft"]]
-version = "1.51.1"
+version = "1.57.2"
 backend = "aqua:anchore/syft"
 
 [tools."aqua:anchore/syft"."platforms.linux-arm64"]
-checksum = "sha256:a7fd2b784e6664acd44719270574f6cd8c6864fc2b1700bf9099bd1cccda7d7f"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610134"
+checksum = "sha256:8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_arm64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.linux-arm64-musl"]
-checksum = "sha256:a7fd2b784e6664acd44719270574f6cd8c6864fc2b1700bf9099bd1cccda7d7f"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610134"
+checksum = "sha256:8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_arm64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.linux-x64"]
-checksum = "sha256:8fcb33017a0dc1058298c923c436d19dfa68ae93968e0b423248542e3afb9fc3"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610151"
+checksum = "sha256:ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.linux-x64-musl"]
-checksum = "sha256:8fcb33017a0dc1058298c923c436d19dfa68ae93968e0b423248542e3afb9fc3"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610151"
+checksum = "sha256:ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.macos-arm64"]
-checksum = "sha256:ac063af3b9874769deb7ea1e6d76841e68f9e3bb50cd654226fc977de65532c1"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610139"
+checksum = "sha256:38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_darwin_arm64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.macos-x64"]
-checksum = "sha256:0e186ce1d4351ec276126851ca3ff258ed070e93e73574ed64858d4fc2339867"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_darwin_amd64.tar.gz"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610142"
+checksum = "sha256:73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_darwin_amd64.tar.gz"
 
 [tools."aqua:anchore/syft"."platforms.windows-x64"]
-checksum = "sha256:5e4bc3e6b6344b4625de0f7aa5351aaa72856d11d78462972de0a101ee2c1c8f"
-url = "https://github.com/anchore/syft/releases/download/v1.51.1/syft_1.51.1_windows_amd64.zip"
-url_api = "https://api.github.com/repos/anchore/syft/releases/assets/532610136"
+checksum = "sha256:0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a"
+url = "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_windows_amd64.zip"
 
 [[tools."aqua:axodotdev/cargo-dist"]]
-version = "0.33.0"
+version = "0.34.0"
 backend = "aqua:axodotdev/cargo-dist"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.linux-arm64"]
-checksum = "sha256:4761cff5fc547ad66d1449abbf321380b0e6bd8093b1fe6593852a3314fd0c19"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-aarch64-unknown-linux-musl.tar.xz"
+checksum = "sha256:aac7d48901f5283b53e136dd0498782c88a3350dfa4a5e88f4c3e0ba7e486eea"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-aarch64-unknown-linux-musl.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.linux-arm64-musl"]
-checksum = "sha256:4761cff5fc547ad66d1449abbf321380b0e6bd8093b1fe6593852a3314fd0c19"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-aarch64-unknown-linux-musl.tar.xz"
+checksum = "sha256:aac7d48901f5283b53e136dd0498782c88a3350dfa4a5e88f4c3e0ba7e486eea"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-aarch64-unknown-linux-musl.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.linux-x64"]
-checksum = "sha256:b8e95bc76c63375958173ef5ae2dbd8e9211cc1ed03cdee0899702766b4c2a2e"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-x86_64-unknown-linux-musl.tar.xz"
+checksum = "sha256:f274b9889e93333a52cdcab86b93ab04b875b8ef4eebc7f8589514e0aff827e6"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-unknown-linux-musl.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.linux-x64-musl"]
-checksum = "sha256:b8e95bc76c63375958173ef5ae2dbd8e9211cc1ed03cdee0899702766b4c2a2e"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-x86_64-unknown-linux-musl.tar.xz"
+checksum = "sha256:f274b9889e93333a52cdcab86b93ab04b875b8ef4eebc7f8589514e0aff827e6"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-unknown-linux-musl.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.macos-arm64"]
-checksum = "sha256:7b3cbe25511de01d74c0f5fcb7909edabd379bea9cfa284d93af5a3cdfa3247c"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-aarch64-apple-darwin.tar.xz"
+checksum = "sha256:d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-aarch64-apple-darwin.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.macos-x64"]
-checksum = "sha256:6a49bfb61bd86770d79c27f3d2b40c6b2e71cde940d3d31a6ccaaffc124d7a29"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-x86_64-apple-darwin.tar.xz"
+checksum = "sha256:6aa89bb1e7c18f51ae8b148ce2fc6ab00ac46ed8173d4f2ed9afa12101218773"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-apple-darwin.tar.xz"
 
 [tools."aqua:axodotdev/cargo-dist"."platforms.windows-x64"]
-checksum = "sha256:9a36d70795e14326a5ec4bf17aee085df00ab85a322739291ea5d4b1b5f693cd"
-url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.33.0/cargo-dist-x86_64-pc-windows-msvc.zip"
+checksum = "sha256:7bb53fbc998321f77a3bbb044084a52747c8ed041cf6d6a604802aa57b9c80c6"
+url = "https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-x86_64-pc-windows-msvc.zip"
 
 [[tools."aqua:cli/cli"]]
 version = "2.106.0"
@@ -157,36 +150,36 @@ url_api = "https://api.github.com/repos/cli/cli/releases/assets/793445150"
 provenance = "github-attestations"
 
 [[tools."aqua:goreleaser/nfpm"]]
-version = "2.48.0"
+version = "2.49.0"
 backend = "aqua:goreleaser/nfpm"
 
 [tools."aqua:goreleaser/nfpm"."platforms.linux-arm64"]
-checksum = "sha256:a9a75213763783b7669719e505474c748c5ad7dc66591a195619deb50f85c2f4"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_arm64.tar.gz"
+checksum = "sha256:d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_arm64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.linux-arm64-musl"]
-checksum = "sha256:a9a75213763783b7669719e505474c748c5ad7dc66591a195619deb50f85c2f4"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_arm64.tar.gz"
+checksum = "sha256:d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_arm64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.linux-x64"]
-checksum = "sha256:6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_x86_64.tar.gz"
+checksum = "sha256:2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.linux-x64-musl"]
-checksum = "sha256:6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_x86_64.tar.gz"
+checksum = "sha256:2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.macos-arm64"]
-checksum = "sha256:ae23377895437b18d4727b362e7ec4c2d38295eb9adf96008e0cbc813038df81"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Darwin_arm64.tar.gz"
+checksum = "sha256:27728af45782962ab59a8ff13ae041c7d955fe51dd94ab7883d9c5966a233f5d"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Darwin_arm64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.macos-x64"]
-checksum = "sha256:be3bdff94bae08638da0f7a3cc4b4ea3f381fa3f10560fcf81ec2e8fea625b49"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Darwin_x86_64.tar.gz"
+checksum = "sha256:182ba6c5ded85c87bf276dd80c0ecfd8a2f8b25f7db6ac5fb999557c5b4258ce"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Darwin_x86_64.tar.gz"
 
 [tools."aqua:goreleaser/nfpm"."platforms.windows-x64"]
-checksum = "sha256:8ce12620212f5db557e370e35e2279ac7b106ea51e6a546a2be37a1a5d5bd8de"
-url = "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Windows_x86_64.zip"
+checksum = "sha256:e410472f50b580c05087acc9a8e62bbe617a9e17226aff274f207c3b1bd31c5f"
+url = "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Windows_x86_64.zip"
 
 [[tools."aqua:jqlang/jq"]]
 version = "1.8.2"
@@ -370,98 +363,85 @@ checksum = "sha256:7239b548b0298fd4538b2555cce9b09a359e4d77e12d31e4210b94f154c75
 url = "https://github.com/open-policy-agent/regal/releases/download/v0.43.0/regal_Windows_x86_64.exe"
 
 [[tools."aqua:ossf/scorecard"]]
-version = "5.5.0"
+version = "5.7.0"
 backend = "aqua:ossf/scorecard"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-arm64"]
-checksum = "sha256:3ce59d20c1d53e540c4a14e0da1e0d96b3b294e8ddc96a3c5a7b8a637b32991e"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812978"
+checksum = "sha256:4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_arm64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-arm64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-arm64-musl"]
-checksum = "sha256:3ce59d20c1d53e540c4a14e0da1e0d96b3b294e8ddc96a3c5a7b8a637b32991e"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812978"
+checksum = "sha256:4e1e472e629689aff5877ddf160e3df0d0bc9a94694342d91b17a5f3f83581e2"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_arm64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-arm64-musl".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-x64"]
-checksum = "sha256:83b90a05c1540ef1390db1cd5711e5fd04be9c1d8537fb84d39d02092d6a8dff"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812999"
+checksum = "sha256:3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_amd64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-x64-musl"]
-checksum = "sha256:83b90a05c1540ef1390db1cd5711e5fd04be9c1d8537fb84d39d02092d6a8dff"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812999"
+checksum = "sha256:3b08ec0a8681806c3e744ec9210742a502c7d66f06f25523b70f7128738235d3"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_linux_amd64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.linux-x64-musl".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.macos-arm64"]
-checksum = "sha256:bac6371a4f810d6bdd0b65d63c3311906bdfe3ba0d76a5ea743ce24ced170fcf"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812997"
+checksum = "sha256:5b9d68508787a16edadabc9559743d0ef8388b730dbccaaf3052788947050202"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_darwin_arm64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.macos-arm64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.macos-x64"]
-checksum = "sha256:979487ca20e726f6a4d2bd63a0a4c544184f589724b3d12d2ba8d0ea80889063"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_darwin_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812977"
+checksum = "sha256:d996794804b497d8bb267b8e7c6d5d91416437218cfbae97ecf85c7030c103dc"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_darwin_amd64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.macos-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [tools."aqua:ossf/scorecard"."platforms.windows-x64"]
-checksum = "sha256:21ca42b37260785e670c58f602b483510099e7b1988e3c6eb5005f143dc2a2ab"
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/scorecard_5.5.0_windows_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ossf/scorecard/releases/assets/403812975"
+checksum = "sha256:f050ec52248c434764e4f2228cba150151568b8bcc1c2b095d027afe0c32bea2"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/scorecard_5.7.0_windows_amd64.tar.gz"
 
 [tools."aqua:ossf/scorecard"."platforms.windows-x64".provenance.slsa]
-url = "https://github.com/ossf/scorecard/releases/download/v5.5.0/multiple.intoto.jsonl"
+url = "https://github.com/ossf/scorecard/releases/download/v5.7.0/multiple.intoto.jsonl"
 
 [[tools."aqua:release-plz/release-plz"]]
-version = "0.3.160"
+version = "0.4.3"
 backend = "aqua:release-plz/release-plz"
 
 [tools."aqua:release-plz/release-plz"."platforms.linux-arm64"]
-checksum = "sha256:38a64d9fd84083f352e29b628de7506eb0f3b6ca99b8a2305bd1e0fe747be754"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476457611"
+checksum = "sha256:2cde0ccd8355abb8f710f0173d37fcd2eb216d6d91d81cf340ca6c047a9119c9"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-aarch64-unknown-linux-gnu.tar.gz"
 
 [tools."aqua:release-plz/release-plz"."platforms.linux-arm64-musl"]
-checksum = "sha256:43022dc9192f6da8d7f1e9157fc492a8339502b29623432b172f5353b0a4283a"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476456802"
+checksum = "sha256:f9968983da816f30ad8423b5ce7ac93e1e305f913bab6c164b88fbeab434d7cb"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-aarch64-unknown-linux-musl.tar.gz"
 
 [tools."aqua:release-plz/release-plz"."platforms.linux-x64"]
-checksum = "sha256:2263c4f95eac1513da96a114a77fde20ea038742a8c8050f7514b8f93b828646"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476455741"
+checksum = "sha256:f4b0cc404cd9a58cd1b33f49e439bba65186773f63e323ea47f3ea57e557a3d3"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-x86_64-unknown-linux-gnu.tar.gz"
 
 [tools."aqua:release-plz/release-plz"."platforms.linux-x64-musl"]
-checksum = "sha256:47a7ced8ce2870b767f47232adbfd5c561784af7cd0dbe1a83456977fe786d4a"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476456450"
+checksum = "sha256:4a4cfa92ea2abaee02b40daa596a95ca2725816a6a32cb03a8f48ddead287681"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-x86_64-unknown-linux-musl.tar.gz"
 
 [tools."aqua:release-plz/release-plz"."platforms.macos-arm64"]
-checksum = "sha256:4ed9c58e2deac929154236580b7228c9ce00c7af4c6a9010f81cec3a3d012f4d"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476455697"
+checksum = "sha256:b2c6e636199c7fa9dae8838fbebb49cb99933908eb7dd67f25ec831bb38e1c52"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-aarch64-apple-darwin.tar.gz"
 
 [tools."aqua:release-plz/release-plz"."platforms.windows-x64"]
-checksum = "sha256:febcc0361cdfa557b30def8edf5d49aecc628b101727bbae29140950c4adb92b"
-url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.3.160/release-plz-x86_64-pc-windows-msvc.tar.gz"
-url_api = "https://api.github.com/repos/release-plz/release-plz/releases/assets/476459873"
+checksum = "sha256:a8597928a5d9e326b3ebfc4b85ed2016ae9765347bc77f12a07ffd267de13eeb"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v0.4.3/release-plz-x86_64-pc-windows-msvc.tar.gz"
 
 [[tools."aqua:rhysd/actionlint"]]
 version = "1.7.12"
@@ -660,121 +640,100 @@ checksum = "sha256:cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed
 url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-pc-windows-msvc.zip"
 
 [[tools."github:obi1kenobi/cargo-semver-checks"]]
-version = "0.50.0"
+version = "0.51.0"
 backend = "github:obi1kenobi/cargo-semver-checks"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-arm64"]
-checksum = "sha256:e35f435ea322659381f52e7034bb4f0470108f5b267d29f13cf08152fa4af29b"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498086634"
+checksum = "sha256:58531fa492d237c71b97d113a6d2a36209d96105956569cd0406aa66226ac928"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-aarch64-unknown-linux-gnu.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-arm64-musl"]
-checksum = "sha256:3c44160c3fdd93f72d2f5c84774c370a63e09d0d17ae0cdcc3dde346f30a1348"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498086895"
+checksum = "sha256:a7355f6d36edab9f76ea3fe565b9f5727394ca64f6ad751b8be24ac65a902136"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-aarch64-unknown-linux-musl.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-x64"]
-checksum = "sha256:52a65dc88dc53fa8b57d6087954eb52cda149ca03bcfca78ce3fdecd23f893c4"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498085744"
+checksum = "sha256:cacadafaa5cd27ae6d05a74a103266917ebab4c5e43c898360e177d4fbf06a65"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-x64-musl"]
-checksum = "sha256:5763f6f62310f76428ba19d42cac060c56e07a1b8e3be0394c8c686398978f48"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498087038"
+checksum = "sha256:396c8508d973c83de52660943a057e971b586f7511c3ba695762373452b43d5b"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-x86_64-unknown-linux-musl.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.macos-arm64"]
-checksum = "sha256:f99f928d67501c29e8410026f27a54cf799fb13611c3b4a6a58f2772cf7e3799"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498087281"
+checksum = "sha256:3cec5da41eee9a3336d75ad43d1f30a5c9680818f4ba209024786f452cabab5b"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-aarch64-apple-darwin.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.macos-x64"]
-checksum = "sha256:e320f7368a3d37a96d6509c0d5dd1d69bde4e8ef5fcb76d60b5a5a0ae4b755be"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-x86_64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498086502"
+checksum = "sha256:542f9518fd5360f46c1027a6ac2c9e9ee7431518c42495346df84922a050ce5b"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-x86_64-apple-darwin.tar.gz"
 
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.windows-x64"]
-checksum = "sha256:58854aaeaf84fee3266d1b4d9c45df585fe0478c7cabb4db4fac8f060a636864"
-url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.50.0/cargo-semver-checks-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/498090877"
+checksum = "sha256:7663ba2c938b59f0476d375ee1b5d8bece36a81819612d1541bc6ccf6316c4b7"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.51.0/cargo-semver-checks-x86_64-pc-windows-msvc.zip"
 
 [[tools."github:rust-cross/cargo-zigbuild"]]
-version = "0.23.2"
+version = "0.24.1"
 backend = "github:rust-cross/cargo-zigbuild"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.linux-arm64"]
-checksum = "sha256:aa87b7bfd938a27978d20808df907b192c79b221bad98b1a95e4e3abc1761a4c"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-aarch64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552920"
+checksum = "sha256:70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-aarch64-unknown-linux-gnu.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.linux-arm64-musl"]
-checksum = "sha256:aa87b7bfd938a27978d20808df907b192c79b221bad98b1a95e4e3abc1761a4c"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-aarch64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552920"
+checksum = "sha256:70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-aarch64-unknown-linux-gnu.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.linux-x64"]
-checksum = "sha256:68f56ad657054afc04fa6f6b75a5752cec60378a046ad4e9441b9a06bd51211e"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552948"
+checksum = "sha256:32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.linux-x64-musl"]
-checksum = "sha256:505f028a380f16dab50213307d5deb809845633a8a8d4ca2a0df6dd70554c47d"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552954"
+checksum = "sha256:f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.macos-arm64"]
-checksum = "sha256:40b8a7706e463fcd2df206b5de75d6952a7088c4f8f015f443d4ca2c3446b943"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-aarch64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552916"
+checksum = "sha256:e38d2a30aa8f4c27bf9e3ced266aae1f47e4dbd6be939852ec07d8662eec408e"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-aarch64-apple-darwin.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.macos-x64"]
-checksum = "sha256:44eb9ca250104d11b5e09c388a38c4255b455a71518151f5a37d963bd376c8d4"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-x86_64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552938"
+checksum = "sha256:9f047b1a0f97efbfef64919d7c25e33304a4448b832cde12f6588c4f11489877"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-apple-darwin.tar.xz"
 
 [tools."github:rust-cross/cargo-zigbuild"."platforms.windows-x64"]
-checksum = "sha256:fd78b74953eff30b67ad91947aea8b4c449fb1761b6658dd672706e894e1cb5c"
-url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.2/cargo-zigbuild-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/rust-cross/cargo-zigbuild/releases/assets/527552946"
+checksum = "sha256:7f660482f8dada6dfcd495bfc52a4c4f0cf6b2e01ac9740811855a1de7c4f60a"
+url = "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-pc-windows-msvc.zip"
 
 [[tools."github:rust-secure-code/cargo-auditable"]]
-version = "0.7.5"
+version = "0.7.8"
 backend = "github:rust-secure-code/cargo-auditable"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.linux-arm64"]
-checksum = "sha256:6d364879b516fa914f98504e551faddedf35b71543b4331a6d26e4e217778cfa"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-aarch64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566627"
+checksum = "sha256:a5c316bafde3585b85c55c568dbb9153f144f7dbbaa6c663c2a9037e3df66fe9"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-aarch64-unknown-linux-gnu.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.linux-arm64-musl"]
-checksum = "sha256:35d90cee9648037eaa4c1a2649fdca9d1b9a9997b972d37be7f8629139ba1294"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-aarch64-unknown-linux-musl.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566654"
+checksum = "sha256:3a84e9242f1309e519e7eeb941e08c7857ca62ce663913c222a73481120461a5"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-aarch64-unknown-linux-musl.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.linux-x64"]
-checksum = "sha256:322eda09f24e5dba97371c6c2c6949569c411ddf893852e88135cc5b51d5a719"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-x86_64-unknown-linux-gnu.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566663"
+checksum = "sha256:b45933cd4e6ad7be0b70bf62de81efd7ff33c6d254bfba059137aa0a6a9b6783"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-unknown-linux-gnu.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.linux-x64-musl"]
-checksum = "sha256:3374daaf153e6f82028add5e4bf7cc2deab46537dee24f20be80df831193aeb4"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-x86_64-unknown-linux-musl.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566668"
+checksum = "sha256:6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-unknown-linux-musl.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.macos-arm64"]
-checksum = "sha256:92720fff2be27492ca7b216510a27e88a835b526e9e94e46bc36b502ba17d8f0"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-aarch64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566625"
+checksum = "sha256:1bbebe331e6e3f97e9dbfdf9394b2604c725b80aafa66c5c991b89478f92f3c7"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-aarch64-apple-darwin.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.macos-x64"]
-checksum = "sha256:24e98dfcf1f52e05e7ac4dca4b874bf5ac0e66be3000b3929b467983792f32b2"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-x86_64-apple-darwin.tar.xz"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566659"
+checksum = "sha256:51d3ff6d196438347c7e74a08290cf5113eac788146183a80a24918f29cfc468"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-apple-darwin.tar.xz"
 
 [tools."github:rust-secure-code/cargo-auditable"."platforms.windows-x64"]
-checksum = "sha256:83a7d5955c7ac96ede5d896ac9ede5f7ecce9ece0e95d9e47acd766b09e2ef1b"
-url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.5/cargo-auditable-x86_64-pc-windows-msvc.zip"
-url_api = "https://api.github.com/repos/rust-secure-code/cargo-auditable/releases/assets/426566657"
+checksum = "sha256:c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f"
+url = "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-pc-windows-msvc.zip"
 
 [[tools.hk]]
 version = "1.56.1"
