@@ -977,6 +977,8 @@ pub enum LandCommand {
     /// resolved rather than typed. A number on argv would let a lap ask one pull
     /// request to land while every other step is looking at another.
     FastForward,
+    /// Whether `$HEAD_SHA` is the commit `$COMMENT_BODY`'s directive names.
+    HeadIs,
     /// Drive the whole lap — replay, verify, push, wait, fast-forward — and lap
     /// again on every refusal that a rebase would clear.
     ///
@@ -3204,6 +3206,7 @@ fn land_of(matches: &ArgMatches) -> Option<LandCommand> {
         ("verify", _) => Some(LandCommand::Verify),
         ("placed", _) => Some(LandCommand::Placed),
         ("fast-forward", _) => Some(LandCommand::FastForward),
+        ("head-is", _) => Some(LandCommand::HeadIs),
         ("lap", matches) => Some(LandCommand::Lap {
             reference: reference_of(matches),
             hold: matches.get_flag("hold"),
