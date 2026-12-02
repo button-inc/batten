@@ -6166,9 +6166,10 @@ fn carried_unless_ci(
     (inputs, ci): (&str, bool),
     identity: &Identity<'_>,
     carry: (&Recompute<'_>, Option<Over<'_>>),
+    index: Option<&Index<'_>>,
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     if !ci {
-        return carry_counted(base, inputs, identity, carry, true);
+        return carry_indexed(base, inputs, identity, carry, (true, index));
     }
     // EVERY RECORD CI WOULD HAVE TRUSTED IS A WITNESS (CLOUD-2904): it is about
     // to be recorded again over the same inputs anyway, so the second recording
@@ -6787,8 +6788,149 @@ fn carry_counted(
     base: &std::path::Path,
     inputs: &str,
     identity: &Identity<'_>,
-    (recompute, over): (&Recompute<'_>, Option<Over<'_>>),
+    with: (&Recompute<'_>, Option<Over<'_>>),
     carry: bool,
+) -> anyhow::Result<(usize, usize, Reasons)> {
+    carry_indexed(base, inputs, identity, with, (carry, None))
+}
+
+/// The file naming, for each record the last carry kept, every input its
+/// digest reads ([`Index::names`]): `<name>\t<case>\t<binary>\t<digest>`.
+const NAMES: &str = "NAMES";
+
+/// The file holding the value of every name in [`NAMES`] over the tree it was
+/// written on: `<name>\t<value>`.
+const TABLE: &str = "TABLE";
+
+/// What a case's digest reads, by name, and each name's value over a tree
+/// (CLOUD-2959 part 6): a record none of whose names changed holds the digest
+/// it was sealed with, so the carry need not hand it to `recompute`.
+///
+/// SOUND AS THE NAMES ARE WIDE: every input `recompute` could read for a case
+/// must be under one of its names, or a change to it carries a stale digest.
+pub struct Index<'r> {
+    /// Each name's value over this tree.
+    pub values: &'r dyn Fn(&BTreeSet<String>) -> std::collections::BTreeMap<String, String>,
+    /// The names a case reads, given the function digests it ran and the
+    /// paths it read (`None` untraced).
+    pub names: &'r dyn Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String>,
+}
+
+impl std::fmt::Debug for Index<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Index").finish_non_exhaustive()
+    }
+}
+
+/// The cases whose records may skip `recompute` under `index`: named in the
+/// store's [`NAMES`] with the digest they hold, and none of whose names has a
+/// value over this tree other than the one [`TABLE`] holds. A store with no
+/// index (sealed before it) skips none.
+fn unopened(
+    base: &std::path::Path,
+    index: &Index<'_>,
+    candidates: &[(std::path::PathBuf, Case, Carried, bool)],
+) -> BTreeSet<Case> {
+    let (Ok(names), Ok(table)) = (
+        crate::fsio::read_to_string(base.join(NAMES)),
+        crate::fsio::read_to_string(base.join(TABLE)),
+    ) else {
+        return BTreeSet::new();
+    };
+    let mut named: std::collections::BTreeMap<(Case, &str), BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    for line in names.lines() {
+        let mut parts = line.split('\t');
+        if let (Some(name), Some(case), Some(binary), Some(digest), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            named
+                .entry(((case.to_owned(), binary.to_owned()), digest))
+                .or_default()
+                .insert(name);
+        }
+    }
+    let sealed: std::collections::BTreeMap<&str, &str> = table
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    let held: Vec<(&Case, &BTreeSet<&str>)> = candidates
+        .iter()
+        .filter_map(|(_, case, record, _)| {
+            named
+                .get(&(case.clone(), record.digest.as_str()))
+                .map(|names| (case, names))
+        })
+        .collect();
+    let wanted: BTreeSet<String> = held
+        .iter()
+        .flat_map(|(_, names)| names.iter().map(|name| (*name).to_owned()))
+        .collect();
+    let now = (index.values)(&wanted);
+    held.into_iter()
+        .filter(|(_, names)| {
+            // A NAME NO SIDE CAN VALUE IS A CHANGE, never a match of two absences.
+            names.iter().all(|name| {
+                sealed
+                    .get(name)
+                    .is_some_and(|was| now.get(*name).is_some_and(|is| is == was))
+            })
+        })
+        .map(|(case, _)| case.clone())
+        .collect()
+}
+
+/// Write [`NAMES`] for `kept`, whose digests are `digests`, and [`TABLE`]
+/// over this tree.
+///
+/// # Errors
+///
+/// Either file cannot be written.
+fn write_index(
+    base: &std::path::Path,
+    index: &Index<'_>,
+    kept: &[(std::path::PathBuf, Case, Ran)],
+    digests: &std::collections::BTreeMap<Case, String>,
+) -> anyhow::Result<()> {
+    let mut names = String::new();
+    let mut every = BTreeSet::new();
+    for (_, case, (functions, read)) in kept {
+        let Some(digest) = digests.get(case) else {
+            continue;
+        };
+        for name in (index.names)(case, functions, read.as_ref()) {
+            if name.contains(['\t', '\n']) {
+                continue;
+            }
+            names.push_str(&format!("{name}\t{}\t{}\t{digest}\n", case.0, case.1));
+            every.insert(name);
+        }
+    }
+    let table: String = (index.values)(&every)
+        .into_iter()
+        .map(|(name, value)| format!("{name}\t{value}\n"))
+        .collect();
+    crate::durable::replace(base.join(NAMES), names)?;
+    crate::durable::replace(base.join(TABLE), table)?;
+    Ok(())
+}
+
+/// [`carry_counted`], handing `recompute` only the records `index` cannot
+/// show unchanged ([`unopened`]), and writing the index for the next carry.
+///
+/// # Errors
+///
+/// As [`carry_forward`].
+fn carry_indexed(
+    base: &std::path::Path,
+    inputs: &str,
+    identity: &Identity<'_>,
+    (recompute, over): (&Recompute<'_>, Option<Over<'_>>),
+    (carry, index): (bool, Option<&Index<'_>>),
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     let mut reasons = Reasons::new();
     std::fs::create_dir_all(base)?;
@@ -6837,20 +6979,31 @@ fn carry_counted(
             }
         }
     }
+    // ONLY WHAT A CHANGE NAMES IS OPENED (CLOUD-2959 part 6): a record whose
+    // every input holds the value it was sealed over keeps its digest unasked.
+    let skip = index.map_or_else(BTreeSet::new, |index| unopened(base, index, &candidates));
     let mut executed = std::collections::BTreeMap::new();
     let mut read = std::collections::BTreeMap::new();
     for (dir, case, record, _) in &candidates {
+        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
+            read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
+        }
+        if skip.contains(case) {
+            continue;
+        }
         let ids: BTreeSet<usize> = record
             .functions
             .iter()
             .flat_map(|f| functions.get(f).into_iter().flatten().copied())
             .collect();
         executed.insert(case.clone(), ids);
-        if let Ok(listing) = crate::fsio::read_to_string(dir.join(READ)) {
-            read.insert(case.clone(), listing.lines().map(str::to_owned).collect());
+    }
+    let mut now = recompute(&executed, &read);
+    for (_, case, record, _) in &candidates {
+        if skip.contains(case) {
+            now.insert(case.clone(), record.digest.clone());
         }
     }
-    let now = recompute(&executed, &read);
     let mut kept: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
     for (dir, case, record, carried) in candidates {
         // NO LISTING, NO PROOF IT NEVER READ THE FILE: an untraced record
@@ -6892,6 +7045,9 @@ fn carry_counted(
             .cloned()
             .collect();
         let _ = retest_carried(base, &green, over);
+    }
+    if let Some(index) = index {
+        write_index(base, index, &kept, &now)?;
     }
     crate::durable::replace(base.join(TREE), inputs)?;
     Ok((kept.len(), resumed, reasons))
@@ -7548,7 +7704,12 @@ pub fn record_reach(
     target: &std::path::Path,
     state: &std::path::Path,
     packages: &BTreeSet<&str>,
-    (identity, recompute, over): (&Identity<'_>, &Recompute<'_>, Option<Over<'_>>),
+    (identity, recompute, over, index): (
+        &Identity<'_>,
+        &Recompute<'_>,
+        Option<Over<'_>>,
+        Option<&Index<'_>>,
+    ),
     (root, rendered): (&std::path::Path, &BTreeSet<String>),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<(Reach, bool, bool)> {
@@ -7585,6 +7746,7 @@ pub fn record_reach(
         (&inputs, crate::step::under_ci()),
         identity,
         (&counting, over),
+        index,
     )?;
     write_listed(&base, identity)?;
     crate::mutate::progress!(out, "{}", carry_line(carried, resumed, &reasons))?;
@@ -13464,6 +13626,112 @@ fn build_line(
 /// Each case digest of `digests` taken under `build` ([`sweep_build`]) and
 /// its package's unprobed fold ([`super::resume::unprobed_folds`]): a case of
 /// a package no fold names takes every unprobed package.
+/// The two halves of a sweep's [`Index`]: each name's value over this tree,
+/// and the names a case's digest reads. They mirror what a case's key and its
+/// held entry read ([`CaseKeys::key`], [`CaseKeys::holds`], [`under_build`]),
+/// each as wide or wider:
+///
+/// - `sweep`: the sweep-wide part of every key;
+/// - `build` and `fold:<package>`: what [`under_build`] folds in;
+/// - `probe:<digest>`: the key part of every probe sharing that digest;
+/// - `file:<path>`: a case source file's content id, or a read path's;
+/// - `crate:<binary>`: the test crate whole, its text and include values;
+/// - `untraced`: the fold a case with no read listing is keyed by.
+#[allow(clippy::type_complexity)]
+fn reach_index<'i>(
+    root: &'i std::path::Path,
+    dirs: &'i std::collections::BTreeMap<String, String>,
+    schema: &'i Schema,
+    (resources, untraced): (&'i std::collections::BTreeMap<String, String>, &'i str),
+    (build, folds): (&'i str, &'i std::collections::BTreeMap<String, String>),
+    derived: &'i Derived,
+) -> (
+    impl Fn(&BTreeSet<String>) -> std::collections::BTreeMap<String, String> + 'i,
+    impl Fn(&Case, &BTreeSet<String>, Option<&BTreeSet<String>>) -> BTreeSet<String> + 'i,
+) {
+    let values = move |wanted: &BTreeSet<String>| {
+        let none = std::collections::BTreeMap::new();
+        let depends = Depends {
+            probes: &schema.probes,
+            names: &schema.names,
+            items: &schema.items,
+            mentions: &schema.mentions,
+            read: &none,
+            resources,
+            untraced,
+            compiled: &schema.compiled,
+            derived: Some(derived),
+        };
+        let everything = everything_digest(resources);
+        let mut keys = CaseKeys::new((root, dirs), &depends, &everything);
+        let mut shared = std::collections::HashMap::new();
+        let twins = ids_by_value(schema.probes.iter().enumerate());
+        let mut out = std::collections::BTreeMap::new();
+        for name in wanted {
+            let (kind, of) = name.split_once(':').unwrap_or((name.as_str(), ""));
+            let value = match kind {
+                "sweep" => Some(keys.sweep.to_hex().to_string()),
+                "build" => Some(build.to_owned()),
+                "untraced" => Some(untraced.to_owned()),
+                "fold" => Some(
+                    folds
+                        .get(of)
+                        .or_else(|| folds.get(super::resume::EVERY_UNPROBED))
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                "file" => Some(resource_id(resources, of)),
+                "probe" => twins.get(of).map(|ids| {
+                    let mut hasher = blake3::Hasher::new();
+                    for id in ids {
+                        hasher.update(&keys.probe_part(*id, &depends));
+                    }
+                    hasher.finalize().to_hex().to_string()
+                }),
+                "crate" => Some(keys.index(of, &depends, &mut shared).map_or_else(
+                    || String::from("-"),
+                    |index| blake3::hash(index.whole.as_bytes()).to_hex().to_string(),
+                )),
+                _ => None,
+            };
+            if let Some(value) = value {
+                out.insert(name.clone(), value);
+            }
+        }
+        out
+    };
+    let names =
+        move |case: &Case, functions: &BTreeSet<String>, read: Option<&BTreeSet<String>>| {
+            let (name, binary) = case;
+            let package = binary
+                .split_once("::")
+                .map_or(binary.as_str(), |(package, _)| package);
+            let mut names: BTreeSet<String> = [
+                String::from("sweep"),
+                String::from("build"),
+                format!("fold:{package}"),
+                format!("crate:{binary}"),
+            ]
+            .into_iter()
+            .collect();
+            names.extend(functions.iter().map(|digest| format!("probe:{digest}")));
+            names.extend(
+                case_sources(dirs, name, binary)
+                    .into_iter()
+                    .chain(crate_sources(root, dirs, binary, Some(derived)).unwrap_or_default())
+                    .map(|file| format!("file:{file}")),
+            );
+            match read {
+                Some(paths) => names.extend(paths.iter().map(|path| format!("file:{path}"))),
+                None => {
+                    names.insert(String::from("untraced"));
+                }
+            }
+            names
+        };
+    (values, names)
+}
+
 fn under_build(
     digests: std::collections::BTreeMap<Case, String>,
     (build, folds): (&str, &std::collections::BTreeMap<String, String>),
@@ -13735,6 +14003,7 @@ fn reached(
                 )
             })
         };
+    let (values, names) = reach_index(root, &dirs, schema, ids, (&build, &unprobed), &derived);
     let base = state.join("reach");
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
@@ -13749,6 +14018,10 @@ fn reached(
             identity,
             &recompute,
             Some((root, ids.0, format, Some(&derived))),
+            Some(&Index {
+                values: &values,
+                names: &names,
+            }),
         ),
         (root, &rendered_files(work, mutants, schema)),
         out,
@@ -16130,7 +16403,8 @@ mod tests {
                         .collect()
                 };
             let (carried, resumed, _) =
-                carried_unless_ci(&base, ("tree-2", ci), &identity, (&recompute, None)).unwrap();
+                carried_unless_ci(&base, ("tree-2", ci), &identity, (&recompute, None), None)
+                    .unwrap();
             ((carried, resumed), base.join("kept").exists())
         };
         assert_eq!(
@@ -16357,6 +16631,131 @@ mod tests {
             .collect()
     }
 
+    /// One carry of `base` under a fake [`Index`]: every case names the
+    /// digests it ran (`probe:`) and its own test crate item (`item:<case>`),
+    /// valued from `table`. Returns what it carried and how many records it
+    /// handed `recompute`.
+    fn indexed_carry(
+        base: &std::path::Path,
+        probes: &[String],
+        table: &std::collections::BTreeMap<String, String>,
+    ) -> (usize, usize) {
+        let opened = std::cell::Cell::new(0);
+        let counting =
+            |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
+             read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
+                opened.set(opened.get() + executed.len());
+                unmoved(executed, read)
+            };
+        let values = |wanted: &BTreeSet<String>| {
+            wanted
+                .iter()
+                .filter_map(|name| table.get(name).map(|value| (name.clone(), value.clone())))
+                .collect()
+        };
+        let names = |case: &Case, functions: &BTreeSet<String>, _: Option<&BTreeSet<String>>| {
+            functions
+                .iter()
+                .map(|digest| format!("probe:{digest}"))
+                .chain([format!("item:{}", case.0)])
+                .collect()
+        };
+        let index = Index {
+            values: &values,
+            names: &names,
+        };
+        let (carried, _, _) = carry_indexed(
+            base,
+            "tree-1",
+            &no_identity_over(probes),
+            (&counting, None),
+            (true, Some(&index)),
+        )
+        .unwrap();
+        (carried, opened.get())
+    }
+
+    /// The value table a [`indexed_carry`] store of `a`, `b`, `c` reads.
+    fn index_table(changed: &[&str]) -> std::collections::BTreeMap<String, String> {
+        ["probe:fa", "probe:fb", "item:a", "item:b", "item:c"]
+            .into_iter()
+            .map(|name| {
+                let value = if changed.contains(&name) { "2" } else { "1" };
+                (name.to_owned(), value.to_owned())
+            })
+            .collect()
+    }
+
+    /// Fails by: a carry opening every record when one function changed, so
+    /// its cost is what exists and not what changed (CLOUD-2959 part 6).
+    #[test]
+    fn a_carry_opens_only_the_records_a_change_names() {
+        let base = crate::scratch::scratch("schema-index-one-change");
+        sealed_store(
+            &base,
+            &[("a", "fa"), ("b", "fb"), ("c", "fa")],
+            FIXTURE_FROM,
+        );
+        let probes = [String::from("fa"), String::from("fb")];
+        assert_eq!(indexed_carry(&base, &probes, &index_table(&[])), (3, 3));
+        assert_eq!(
+            indexed_carry(&base, &probes, &index_table(&["probe:fa"])),
+            (3, 2),
+            "only a and c ran fa"
+        );
+    }
+
+    /// Fails by: an unchanged tree opening any indexed record.
+    #[test]
+    fn an_unchanged_tree_opens_no_record() {
+        let base = crate::scratch::scratch("schema-index-unchanged");
+        sealed_store(
+            &base,
+            &[("a", "fa"), ("b", "fb"), ("c", "fa")],
+            FIXTURE_FROM,
+        );
+        let probes = [String::from("fa"), String::from("fb")];
+        indexed_carry(&base, &probes, &index_table(&[]));
+        assert_eq!(indexed_carry(&base, &probes, &index_table(&[])), (3, 0));
+    }
+
+    /// Fails by: a record skipped when an item `holds` reads changed and no
+    /// function digest did, carrying a digest its crate no longer gives.
+    #[test]
+    fn a_changed_test_crate_item_opens_the_records_that_hold_it() {
+        let base = crate::scratch::scratch("schema-index-item");
+        sealed_store(
+            &base,
+            &[("a", "fa"), ("b", "fb"), ("c", "fa")],
+            FIXTURE_FROM,
+        );
+        let probes = [String::from("fa"), String::from("fb")];
+        indexed_carry(&base, &probes, &index_table(&[]));
+        assert_eq!(
+            indexed_carry(&base, &probes, &index_table(&["item:b"])),
+            (3, 1)
+        );
+    }
+
+    /// Fails by: a store sealed before the index skipping any record, or a
+    /// name no side can value read as unchanged.
+    #[test]
+    fn a_store_with_no_names_file_opens_every_record() {
+        let base = crate::scratch::scratch("schema-index-none");
+        sealed_store(
+            &base,
+            &[("a", "fa"), ("b", "fb"), ("c", "fa")],
+            FIXTURE_FROM,
+        );
+        let probes = [String::from("fa"), String::from("fb")];
+        indexed_carry(&base, &probes, &index_table(&[]));
+        std::fs::remove_file(base.join(NAMES)).unwrap();
+        assert_eq!(indexed_carry(&base, &probes, &index_table(&[])), (3, 3));
+        indexed_carry(&base, &probes, &index_table(&[]));
+        let empty = std::collections::BTreeMap::new();
+        assert_eq!(indexed_carry(&base, &probes, &empty).1, 3, "unvalued");
+    }
+
     /// Fails by: an unchanged tree sending any sealed record back, or doing so
     /// with no reason counted (CLOUD-2959).
     #[test]
@@ -16570,7 +16969,7 @@ mod tests {
             &state.join("target"),
             &state,
             &BTreeSet::new(),
-            (&identity, &unmoved, None),
+            (&identity, &unmoved, None, None),
             (&work, &BTreeSet::new()),
             &mut said,
         )
