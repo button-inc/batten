@@ -508,6 +508,13 @@
         "maxLength": 1536
       }
     },
+    "stage": {
+      "description": "The lap's stage list (CLOUD-2998): `[[stage]]` rows replace the\n`landing-loop` preset's composition whole, and pass the same validator\nbefore any stage spends. Empty means the shipped composition.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StepRow"
+      }
+    },
     "startup": {
       "description": "What this repository's container must be, and how it is repaired\n(CLOUD-1324). Each `[[startup]]` row names a `check` deciding whether\nthe environment is right and, optionally, the `repair` that makes it so.\n\nA REPO-COMMITTED RULE RATHER THAN AN ENGINE CONSTANT, which is the whole\nreason the table exists: which preconditions a container needs is a\nproperty of the project being gated, never of Batten (non-negotiable\nrule 1), and the alternative it replaced was a boolean per repair inside\na table about hook events. Absent or empty means this repository states\nno preconditions.\n\nHarness-agnostic by construction: a row names a command and an exit code\nand knows nothing about which agent harness is running.\n\nDELIBERATELY NOT `[[provision]]`, which is CLOUD-90's binary manifest —\na pinned version, a URL and a checksum for one fetched tool. That table\nanswers *is this artifact the one we pinned*; this one answers *is this\ncontainer the one we declared*, and folding them together would give one\nnoun two subjects. The two are siblings rather than rivals: both are\nhouse-style §9's check/fix duality, which `provision status`/`provision\napply` established here first and this table follows.\n\nThe type, its validator and the spawn are [`crate::startup`].",
       "type": "array",
@@ -3941,6 +3948,31 @@
         "hook"
       ]
     },
+    "Precheck": {
+      "description": "A question a row asks before its primitive runs.",
+      "oneOf": [
+        {
+          "description": "Has the base moved while the previous step ran?\n\n**The last free moment**, which is the whole reason this is a precheck\nrather than a step: everything after `verify` is metered, so a base that\nmoved while the gate ran makes the push a matrix spent to learn what one\nref read already knows. Fails open.",
+          "type": "string",
+          "const": "base-moved"
+        },
+        {
+          "description": "Is an outstanding speculation still worth carrying?\n\n**AT THE TOP OF THE LAP, BEFORE ANYTHING CAN PUSH**, which is the property\n`mise-tasks/land.sh` states in as many words: *\"there is no path from a\nlosing bet to a push, which is what makes speculating safe rather than\nmerely fast.\"* A lost bet leaves this branch carrying another branch's\ncommits, and the lap's own replay runs immediately after — so the unwind\nhas nothing to re-linearize by hand.\n\nA precheck rather than a `Step` because it spends nothing and cannot land:\nit reads refs and the lease, and either keeps the tree or rewinds it.",
+          "type": "string",
+          "const": "bet-settled"
+        },
+        {
+          "description": "Do we still hold the lease we are about to move `main` under?\n\n**THE LEASE IS ACQUIRED ONCE AND THE TRUNK IS MOVED MINUTES LATER.** It is\nheld from `Step::Lease` through the commit point, but the only thing that\nre-reads the ref in between is the heartbeat inside `Step::Wait`'s poll —\nso the step that actually advances `main` has never checked, and a holder\nwhose lease was stolen or reaped mid-wait would fast-forward anyway. That\nis the failure a stall steal makes REACHABLE rather than one it causes:\nbefore CLOUD-1703 no holder could be stolen from at all, so nothing else\nhad to hold.\n\n**Fails CLOSED, alone among the prechecks.** [`Self::BaseMoved`] fails open\nbecause a probe that cannot answer costs only a wasted matrix; this one is\nabout two landers writing one trunk, so a lease it cannot read is a lease\nit will not move `main` under.\n\n# IT NARROWS THE WINDOW AND DOES NOT CLOSE IT, WHICH IS STATED RATHER THAN\nIMPLIED\n\nThe commit point does not itself advance the trunk — it REQUESTS the\nadvance, and whatever executes that request runs outside this process. A\nconsumer's executor re-reads whatever its own configuration tells it to,\nand the lease is not part of that contract, so a rival acquiring the lease\nbetween this precheck and that push is refused by nothing here. What this\nremoves is the whole width of `Step::Wait`, during which nothing re-read\nthe ref at all; what remains is the gap between the request and the merge.\n\nClosing the rest needs a fencing token the executor revalidates, which is\na change to that request protocol rather than to this row (CLOUD-1705).\nNamed here because a precheck that reads as a guarantee is worse than one\nthat reads as a narrowing: the next reader should find the gap written\ndown rather than infer its absence.",
+          "type": "string",
+          "const": "lease-held"
+        },
+        {
+          "description": "Is a speculation still outstanding on the head we are about to publish?\n\n**THE INVARIANT THIS FILE ALREADY QUOTES AND DID NOT HOLD** (CLOUD-1681).\n`mise-tasks/land.sh`, verbatim above: *\"there is no path from a losing bet\nto a push, which is what makes speculating safe rather than merely fast.\"*\n[`Settle::Lost`] has no such path — [`Self::BetSettled`] unwinds it at the\ntop of the lap. [`Settle::Pending`] does, because that precheck\ndeliberately KEEPS a pending bet, and this row carried no precheck at all.\n\n# A PENDING BET IS EXACTLY AS UNPUBLISHABLE AS A LOST ONE\n\nA bet names the holder's SHAS, and the holder lands by rebase — which\nmints new ones for the same patches. So a published pending head does not\nmerely risk going stale: the moment the holder lands it is DIVERGENT, and\nthe fast-forward is impossible by construction rather than by race. The\nbet is unwinnable at the instant it is placed, so publishing it guarantees\na wasted matrix rather than risking one.\n\nMeasured twice — four commits of another branch published under this one\non 2026-09-08, eight on 2026-09-10, the second costing a full matrix on a\nhead that could not merge when it was graded.\n\n**It answers `Lap`, never `Stop`, and that is the design.** `Stop` strands\nthe waiter behind CLOUD-1306's poisoned base indefinitely, trading a\nwasted matrix for an unbounded stall. `Lap` drops the borrowed range and\nre-enters: replay onto real trunk, verify the UNSPECULATED tree, publish\nthis branch's own commits alone — one extra local verify and zero CI.\n\n**Speculation keeps its whole value.** A holder that lands during `verify`\nsettles [`Settle::Landed`], the bet is forgotten, nothing unwinds, and the\nlap publishes the pre-linearized head exactly as before. This fires only\nwhere the bet failed to pay off — precisely where carrying the borrowed\nrange is worthless AND harmful.\n\n**AND THE SECOND REASON A HEAD IS NOT FIT TO PUBLISH** (CLOUD-2436): a\npush that buys a run on a ready pull request owes the review receipts\nits ready would — [`crate::land_push_owes`] says which pushes buy one.\nOne row, one slot, one question with two reasons; moving this variant\noff the Push row drops both.\n\n[`Settle::Lost`]: crate::speculation::Settle::Lost\n[`Settle::Pending`]: crate::speculation::Settle::Pending\n[`Settle::Landed`]: crate::speculation::Settle::Landed",
+          "type": "string",
+          "const": "bet-live"
+        }
+      ]
+    },
     "Probe": {
       "description": "One `[[forge.probe]]` row: a claim the credential must carry, and the\nendpoint that proves it (CLOUD-843).\n\n**Read-only by construction.** A row whose `probe` is `false` is DECLARED and\nreported as never probed — a write cannot be tested without performing it,\nand an endpoint that needs an existing object may answer 404 for want of one.",
       "type": "object",
@@ -6496,6 +6528,17 @@
             "maxLength": 1536
           }
         },
+        "exclude": {
+          "description": "Pathspecs (no `:` magic) taken back out of `inputs` (CLOUD-2974): an\nindex entry matching one is neither key material nor a `${FILES}` path.\nApplied after the index query, because `inputs` carry no exclude magic.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
+        },
         "group": {
           "description": "The graph this row is a node of, as `step graph run <group>` names it.",
           "type": [
@@ -6532,7 +6575,7 @@
           ]
         },
         "run": {
-          "description": "The argv `batten step graph run` starts this row with. Never key\nmaterial: the command a receipt covers is the one after `step run --`.",
+          "description": "The row's own command (CLOUD-2974): what `batten step run <id>` and\n`batten step graph run` start, after `${NAME}` and `${FILES}` expansion.\nOn a keyed row it is key material, as the argv it expands to.",
           "type": [
             "array",
             "null"
@@ -6571,6 +6614,103 @@
       "additionalProperties": false,
       "required": [
         "id"
+      ]
+    },
+    "Step2": {
+      "description": "One step of the lap, named so the table below reads as a table.\n\nSpelled in a `[[stage]]` row as [`Step::as_str`] spells it (CLOUD-2998).",
+      "oneOf": [
+        {
+          "description": "Advance the base and replay this branch onto it.",
+          "type": "string",
+          "const": "replay"
+        },
+        {
+          "description": "Run the consumer's gate over this head.",
+          "type": "string",
+          "const": "verify"
+        },
+        {
+          "description": "Take the landing lease, so one branch at a time spends a matrix.\n\n**NOTHING TOOK IT, AND THE WHOLE COMPENSATION CLUSTER ASSUMED SOMETHING\nDID** (review of #848). `Compensation::ReleaseLease` was declared on\n`Push`, `unwind_lap` computed `mine` from `lease::observe`, and\n`closes_the_tap` refused to re-draft unless `singleton_held` — but the\nonly callers of `run_lease_acquire` were the `batten lease` CLI and the\nhand-back. So `mine` was always false, the tap never closed, and after a\nred wait the pull request stayed READY: every later push bought another\nmatrix on a failure nobody had fixed, which is the exact leak\n`closes_the_tap`'s own header says it exists to plug.\n\n**BEFORE `Ready`, which is the predecessor's placement.** `land.sh` ran\n`land-lock acquire` before readying, for the reason `Ready`'s own doc\ngives: readying is the site that buys the matrix, so the serialisation\nhas to be upstream of it or it serialises nothing that costs money.",
+          "type": "string",
+          "const": "lease"
+        },
+        {
+          "description": "Ask the gates that read the pull request's BODY, then commit to review.\n\n**A step of its own rather than a clause inside the push**, because it is\nwhere a lap stops being free: readying is what starts CI, so it is the one\nsite that buys a matrix and the last place a refusal costs nothing. The\nbash ran these three gates BEFORE its own conditional ready block, for\nthe same reason stated the other way round: a lap that happened not to\nre-ready must not be a way through.",
+          "type": "string",
+          "const": "ready"
+        },
+        {
+          "description": "Push under receive-pack's compare-and-swap.",
+          "type": "string",
+          "const": "push"
+        },
+        {
+          "description": "Race green against stale and act on whichever answers.",
+          "type": "string",
+          "const": "wait"
+        },
+        {
+          "description": "Ask the bot to land this head, and read the keyed answer.",
+          "type": "string",
+          "const": "fast-forward"
+        },
+        {
+          "description": "**STOP-ONLY** (CLOUD-2996): cancel the forge's CI runs on the head the\nlap is leaving. Skipped on a `Red` or `Unread` verdict\n([`abandons_the_runs`]). Appears only in a row's `on_stop`.",
+          "type": "string",
+          "const": "cancel-runs"
+        },
+        {
+          "description": "**STOP-ONLY**: put the pull request back to draft, where\n[`closes_the_tap`] answers yes — CI skips drafts, so the next push buys\nno runner while the failure is fixed locally.",
+          "type": "string",
+          "const": "redraft"
+        },
+        {
+          "description": "**STOP-ONLY**: hand the landing lease back, so the next branch does not\nwait out a TTL. Last in every stop that names it.",
+          "type": "string",
+          "const": "hand-back-lease"
+        }
+      ]
+    },
+    "StepRow": {
+      "description": "One step of a declared pipeline: a `[[stage]]` row (CLOUD-2998).",
+      "type": "object",
+      "properties": {
+        "effectful": {
+          "description": "Whether reaching this step leaves something behind on the forge that a\nlater stop must act on.\n\n**Not derivable from the step's name**, which is why it is declared: the\nsame primitive is effectful for a consumer whose gate posts a comment and\nfree for one whose gate only reads.",
+          "type": "boolean"
+        },
+        "on_stop": {
+          "description": "The steps a lap runs, in order and each once, when it stops without\nlanding and this is the last row it entered.\n\nStop-only steps ([`Step::is_stop_only`]) and nothing else, ending in\n[`Step::HandBackLease`] on any row at or after `Lease` — see\n[`Pipeline::validate`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step2"
+          }
+        },
+        "owed_on_attempt": {
+          "description": "Whether this row is entered as soon as it is ATTEMPTED, rather than once\nit has succeeded.\n\n# A step's SUCCESS is not always what creates the effect\n\nA refused ready bought no matrix, so re-drafting over it would draft a\npull request the lap never made ready — `Ready` is entered on success. A\nwait comes back `Success` only when it is GREEN; red, stale and\nunanswered are the outcomes where runs are still billing against a head\nnothing will land (PR #848's review). So `Wait` is entered on the attempt.",
+          "type": "boolean",
+          "default": false
+        },
+        "precheck": {
+          "description": "Whether this row asks a question of its own before dispatching.\n\nThis is where the driver's `step == Verify` exception goes: a per-step\nslot rather than an `if` in the loop.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Precheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "step": {
+          "description": "Which primitive this row dispatches.",
+          "$ref": "#/$defs/Step2"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "effectful"
       ]
     },
     "Strictness": {
