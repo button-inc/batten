@@ -1099,3 +1099,62 @@ fn a_long_step_prints_progress_before_it_ends() {
         "{line}"
     );
 }
+
+/// A case that waits for `counted` to have run, says so through the FIFO at
+/// `$FIXTURE_LOG/started`, and then hangs until `release` exists.
+const BLOCKER: &str = "#[cfg(test)]\nmod block {\n\
+    #[test]\n    fn blocker() {\n\
+        use std::io::Write as _;\n\
+        let dir = std::path::PathBuf::from(std::env::var(\"FIXTURE_LOG\").unwrap());\n\
+        if dir.join(\"release\").exists() { return; }\n\
+        while !dir.join(\"counted\").exists() { std::thread::yield_now(); }\n\
+        let mut fifo = std::fs::OpenOptions::new().write(true).open(dir.join(\"started\")).unwrap();\n\
+        writeln!(fifo, \"go\").unwrap();\n\
+        drop(fifo);\n\
+        std::thread::sleep(std::time::Duration::from_secs(600));\n\
+    }\n}\n";
+
+/// **A NEXTEST STEP KILLED MID-SUITE RE-RUNS ONLY ITS UNFINISHED CASES**
+/// (CLOUD-2970 part 1). `counted` passes, then `blocker` hangs, and the
+/// `step run` is killed with `SIGKILL` while it does; the next run, with the
+/// blocker released, runs `blocker` and never `counted` again.
+///
+/// Fails by: a killed run's passes lost with it (written only at a clean
+/// end), so the next run starts every case over.
+#[test]
+fn a_nextest_step_killed_mid_suite_reruns_only_unfinished_cases() {
+    let repo = journal_fixture("step-journal-killed");
+    common::write(&repo, "src/lib.rs", &format!("{LIB}{BLOCKER}"));
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-qm", "a blocker"]);
+    let log = common::scratch("step-journal-killed-log");
+    common::fifo(&log.join("started"));
+    let mut first = common::batten()
+        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
+        .current_dir(&repo)
+        .env("FIXTURE_LOG", &log)
+        .env_remove("CI")
+        .env("BATTEN_STEP_RECEIPT_BYPASS", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the suite");
+    // THE KILL IS AN EVENT: this read blocks until the blocker is running.
+    let said = std::fs::read_to_string(log.join("started")).expect("the blocker started");
+    assert_eq!(said.trim(), "go");
+    first.kill().expect("SIGKILL the step run");
+    let _ = first.wait();
+    assert_eq!(
+        runs(&log, "counted"),
+        1,
+        "THE PREMISE: counted passed before the kill"
+    );
+    std::fs::write(log.join("release"), "").unwrap();
+    let (passed, err) = journal_step(&repo, &log, ("BATTEN_STEP_RECEIPT_BYPASS", "1"));
+    assert!(passed, "{err}");
+    assert_eq!(
+        runs(&log, "counted"),
+        1,
+        "a case that passed before the kill is kept\n{err}"
+    );
+}
