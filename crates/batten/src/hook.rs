@@ -6406,6 +6406,10 @@ pub struct Facts<'a> {
     /// installing, or `None` where no setup task is recorded or no module on
     /// the call reads it (CLOUD-2840): [`crate::facts::Fact::InstallPending`].
     pub install_pending: &'a Option<Value>,
+    /// Whether this session's own parent record names a parent, or `None`
+    /// with no record or no session id (CLOUD-3000):
+    /// [`crate::facts::Fact::SessionParent`].
+    pub session_parent: &'a Option<Value>,
     /// Whether this session can read the state repository it is configured to
     /// share through, or `None` where it can, the variable is unset, the
     /// config lets it proceed without, or no module on the call reads it
@@ -6553,6 +6557,7 @@ impl<'a> Facts<'a> {
             singleton: &None,
             land_live: &None,
             install_pending: &None,
+            session_parent: &None,
             state_repo: &None,
             lap_held: &None,
             commit_stamp: &None,
@@ -9684,6 +9689,12 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             crate::facts::Fact::InstallPending => Some(
                 facts
                     .install_pending
+                    .clone()
+                    .unwrap_or(serde_json::Value::Null),
+            ),
+            crate::facts::Fact::SessionParent => Some(
+                facts
+                    .session_parent
                     .clone()
                     .unwrap_or(serde_json::Value::Null),
             ),
@@ -15222,6 +15233,7 @@ mod tests {
                 singleton: &None,
                 land_live: &None,
                 install_pending: &None,
+                session_parent: &None,
                 state_repo: &None,
                 lap_held: &None,
                 commit_stamp: &None,
