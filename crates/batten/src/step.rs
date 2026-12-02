@@ -3173,6 +3173,11 @@ fn step_lock_ending(
                 });
                 Some((cancel, ender))
             });
+            // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
+            crate::land::record_wait_entry(
+                root.unwrap_or(Path::new(".")),
+                &format!("step-lock {step}"),
+            );
             let taken =
                 batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref());
             if let Some((cancel, ender)) = cancel {
