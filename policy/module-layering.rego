@@ -90,6 +90,10 @@ declared_modules := {
 	# reaches `git`, `gitwrite`, `state`, `durable` and `fsio`; `exec`, `land`
 	# and `lib` read it.
 	"lap_tree",
+	# `lap_counts` (CLOUD-2982): a lap's ran, hit and red counts under its task
+	# pid. It reaches `record`, `step` and `git`; `land`, `lib`, `step` and
+	# `mutate` read it.
+	"lap_counts",
 	# `version` (CLOUD-2906, batten-base): the one semver reader every version
 	# string is parsed through; a leaf.
 	"version",
