@@ -935,6 +935,11 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
         &grammar.strip_mentions(&payload.description),
     ));
 
+    // EVERY ROW WITH A BODY IS JUDGED (CLOUD-2969), in either dialect and with
+    // no cutover: a waived gate is a dead gate. Before the block check, so an
+    // unrefined row's dead pointers are found too.
+    check_pointers(payload, root, &mut report);
+
     let Some(ready_start) = first_line(&grammar.opener, &lines) else {
         report.findings.push(Finding {
             line: 0,
@@ -1485,6 +1490,159 @@ fn check_claimed_prior_art(claims: &serde_json::Value, line: usize, report: &mut
 fn owed_from(from: Option<&str>, payload: &Payload) -> bool {
     from.zip(payload.created_at.as_deref())
         .is_some_and(|(from, created)| created >= from)
+}
+
+/// A tree pointer (CLOUD-2969): a path with at least one `/` and a known
+/// extension, optionally `:N` or `:N-M`. A ref such as `origin/main`, a command
+/// or a URL never matches, and a bare basename is deliberately out of scope.
+const POINTER: &str = r"^[\w.-]+(/[\w.-]+)+\.(rs|rego|toml|yml|yaml|pkl|md|json|sh)(:\d+(-\d+)?)?$";
+
+/// The single-backtick code spans of one line, outside fences. A run of two or
+/// more backticks opens a span only its own length closes, and that span is
+/// skipped: `` `a` `` holds a quoted pointer, not a pointer.
+fn single_spans(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'`' {
+            at += 1;
+            continue;
+        }
+        let run = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+        let open = at + run;
+        let mut close = None;
+        let mut scan = open;
+        while scan < bytes.len() {
+            if bytes[scan] == b'`' {
+                let other = bytes[scan..].iter().take_while(|&&b| b == b'`').count();
+                if other == run {
+                    close = Some(scan);
+                    break;
+                }
+                scan += other;
+            } else {
+                scan += 1;
+            }
+        }
+        let Some(end) = close else {
+            break;
+        };
+        if run == 1 {
+            spans.push(&line[open..end]);
+        }
+        at = end + run;
+    }
+    spans
+}
+
+/// The `file` strings of `claims[key][]`, or the strings of `claims[key][]`.
+fn claimed_paths(
+    claims: Option<&serde_json::Value>,
+    key: &str,
+    field: Option<&str>,
+) -> Vec<String> {
+    claims
+        .and_then(|claims| claims.get(key))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match field {
+            Some(field) => entry.get(field).and_then(serde_json::Value::as_str),
+            None => entry.as_str(),
+        })
+        .map(|path| path.trim().to_owned())
+        .collect()
+}
+
+/// `pointer-unresolved` and `pointer-line-past-end` (CLOUD-2969).
+///
+/// Resolved at the claims object's `ref` when it declares one — a commit never
+/// moves, so a pinned row cannot drift — and otherwise at `origin/main`, falling
+/// back to `HEAD`. A declared ref that does not resolve is could-not-look, never
+/// a pass; so is any read that errors. The path never reaches the finding.
+fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
+    let claims = compiled(CLAIMS_FENCE)
+        .captures(&payload.description)
+        .and_then(|found| found.get(1))
+        .and_then(|source| serde_json::from_str::<serde_json::Value>(source.as_str()).ok());
+    let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
+    exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
+    let declared = claims
+        .as_ref()
+        .and_then(|claims| claims.get("ref"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|declared| !declared.is_empty())
+        .map(str::to_owned);
+
+    let pointer = compiled(POINTER);
+    let mut found = Vec::new();
+    let mut fenced = false;
+    for (index, line) in payload.description.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for span in single_spans(line) {
+            if pointer.is_match(span) {
+                found.push((index + 1, span.to_owned()));
+            }
+        }
+    }
+    found.retain(|(_, span)| {
+        let path = span.split(':').next().unwrap_or_default();
+        !exempt.iter().any(|exempt| exempt == path)
+    });
+    let Some(&(first_line, _)) = found.first() else {
+        return;
+    };
+
+    let unjudgeable = |line: usize, report: &mut Report| {
+        report.unjudgeable += 1;
+        if report.unjudged_line == 0 {
+            report.unjudged_line = line;
+        }
+    };
+    let reference = match declared {
+        Some(declared) => declared,
+        None => match crate::git::resolve_ref(root, "origin/main") {
+            Ok(Some(_)) => "origin/main".to_owned(),
+            Ok(None) => "HEAD".to_owned(),
+            Err(_) => return unjudgeable(first_line, report),
+        },
+    };
+
+    for (line, span) in found {
+        let mut parts = span.splitn(2, ':');
+        let path = parts.next().unwrap_or_default();
+        let last = parts
+            .next()
+            .and_then(|range| range.rsplit('-').next())
+            .and_then(|n| n.parse::<usize>().ok());
+        match crate::git::read_at(root, &reference, path) {
+            Ok(crate::git::BaseBlob::Found { text, .. }) => {
+                if last.is_some_and(|last| last > text.lines().count()) {
+                    report.findings.push(Finding {
+                        line,
+                        rule: "pointer-line-past-end".to_owned(),
+                    });
+                }
+            }
+            Ok(crate::git::BaseBlob::AbsentAtRef { .. }) => report.findings.push(Finding {
+                line,
+                rule: "pointer-unresolved".to_owned(),
+            }),
+            // The ref itself is unreadable: one gap for the row, not one per span.
+            Ok(crate::git::BaseBlob::RefUnreachable { .. }) => {
+                return unjudgeable(line, report);
+            }
+            Err(_) => unjudgeable(line, report),
+        }
+    }
 }
 
 /// Whether `entry[key]` is a string with something in it — the one reading of
