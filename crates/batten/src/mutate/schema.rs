@@ -11673,10 +11673,11 @@ fn judge_all(
         }
     });
     let _ = crate::mutate::progress!(out, "{}", tally.hang_line());
-    let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
     // THE MUTANTS THIS SWEEP RAN, handed less reused, to a supervising lap
-    // (CLOUD-2982). The step and shard come from the stage's environment.
+    // (CLOUD-2982). The step and shard come from the stage's environment. Read
+    // before `line`, which takes the tally.
     let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
     crate::lap_counts::to_supervisor(
         None,
         crate::lap_counts::Field::Mutants,
