@@ -2223,6 +2223,29 @@ pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<O
     Ok(Some(verified))
 }
 
+/// WHAT HOLDS THIS PROCESS'S LAP, as [`crate::exec::enter_lap_cgroup`] armed it
+/// once at the process's start (CLOUD-2991). An answer threaded down to the
+/// gate, never a probe re-asked at it: a second arming cannot answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Boundary {
+    /// The cgroup v2 leaf this process entered; `cgroup.kill` ends every
+    /// descendant, whatever group or session it moved to.
+    Cgroup(std::path::PathBuf),
+    /// The process-group kill alone: no writable cgroup2 here.
+    Group,
+}
+
+impl Boundary {
+    /// The one word the stderr line names it by.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cgroup(_) => "cgroup",
+            Self::Group => "group",
+        }
+    }
+}
+
 /// Run the consumer's gate over this head and record what it said.
 ///
 /// `command` is argv the CALLER resolved, for the reason [`Verified`] states.
@@ -2247,6 +2270,7 @@ pub fn verify(
     command: &[String],
     published: &[(String, String)],
     environment: &[crate::config_model::OutputPattern],
+    boundary: &Boundary,
 ) -> Result<Verified> {
     if command.is_empty() {
         return Err(crate::error::UsageError::raise(String::from(
@@ -2271,7 +2295,9 @@ pub fn verify(
     // the program read as the program having run and failed. `LAND_VERIFY=true`
     // and `LAND_VERIFY=false` were byte-identical.
     let started = crate::git::repo_root(root).context("land: resolve this clone's root")?;
-    crate::exec::enter_lap_cgroup(&started);
+    // THE BOUNDARY IS GIVEN, NEVER ARMED HERE (CLOUD-2991): the process armed
+    // it once at its start, and the driver's stderr line names which.
+    let _ = boundary;
     // A REFUSAL TRAVELS AS AN ERROR THROUGH THIS BOUNDARY, because `exec` exists
     // to pass a child's status through to the caller. Here it is an ANSWER, so
     // the two are told apart rather than collapsed: a code that came back at all
@@ -2538,6 +2564,7 @@ pub fn verify_raced(
     environment: &[crate::config_model::OutputPattern],
     trunk: Option<(&crate::main_watch::Config, &str)>,
     stall: Option<&Stall>,
+    boundary: &Boundary,
 ) -> Result<Verified> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk.map(|(trunk, reference)| {
@@ -2559,7 +2586,7 @@ pub fn verify_raced(
     if watched.is_none() && stall.is_none() {
         // No trunk to read, so a gate's "main moved" cannot be confirmed — and
         // an unconfirmed `2` is a refusal of the tree (see [`confirmed`]).
-        return verify(root, branch, command, published, environment)
+        return verify(root, branch, command, published, environment, boundary)
             .map(|verified| confirmed(verified, None));
     }
     // The race below MOVES `watched` into the watcher arm; the gate's own answer
@@ -2581,7 +2608,7 @@ pub fn verify_raced(
     let raced = std::thread::scope(|scope| {
         let gate = tx.clone();
         drop(scope.spawn(move || {
-            let answer = verify(root, branch, command, published, environment);
+            let answer = verify(root, branch, command, published, environment, boundary);
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
             // as an arm fired answers only if it got there first. Set before the
             // send, so the arms' next flag read ends them.
@@ -6018,6 +6045,7 @@ mod tests {
             &[],
             &[],
             &[],
+            &Boundary::Group,
         ) else {
             panic!("an empty command must refuse rather than run something");
         };

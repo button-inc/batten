@@ -565,19 +565,25 @@ fn alive(pid: &str) -> bool {
 /// (CLOUD-2970 part 1). The gate starts a child in a session of its own
 /// (`setsid`), as nextest does for every test, so no signal to the lap's
 /// process group reaches it; the verify is then SIGKILLed with no chance to
-/// clean up, and one new start must leave that child dead.
+/// clean up, and the next start answers by the boundary it armed (CLOUD-2991).
 ///
-/// Fails by: the lap's children reachable only through its process group, so
-/// the escaped child outlives both the killed lap and the next start.
+/// ON `cgroup` the escaped child is dead once that start returns. ON `group`
+/// (no writable cgroup2, as on non-root CI) it is still alive: the arm's known
+/// gap, pinned rather than hidden, and the case ends the child itself. Every
+/// wait is an event — the FIFO's write, the pidfd's readiness — never a clock.
+///
+/// Fails by: the lap's children reachable only through its process group on
+/// a host that can make a leaf, so the escaped child outlives the next start;
+/// or a start that does not name its arm.
 #[test]
 fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
-    if !std::path::Path::new("/sys/fs/cgroup/unified/cgroup.procs").exists()
-        && !std::path::Path::new("/sys/fs/cgroup/cgroup.procs").exists()
-    {
+    if !cfg!(target_os = "linux") {
         return;
     }
     let repo = repo("land-killed-verify");
-    let leak = repo.join("leak.pid");
+    let leak = scratch("land-killed-verify-fifo").join("leak");
+    let _ = std::fs::remove_file(&leak);
+    common::fifo(&leak);
     let wedged = script(
         &repo,
         "wedged.sh",
@@ -596,18 +602,15 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = first.spawn().expect("spawn batten land verify");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let pid = loop {
-        if let Ok(pid) = std::fs::read_to_string(&leak)
-            && !pid.trim().is_empty()
-        {
-            break pid.trim().to_owned();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the gate never started"
-        );
-    };
+    // THE START IS AN EVENT: this read blocks until the escaped child writes.
+    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    let pid = pid.trim().to_owned();
+    let raw: i32 = pid.parse().expect("a pid");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(raw).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the escaped child");
     child.kill().expect("SIGKILL the verify");
     child.wait().expect("reap the verify");
     assert!(
@@ -616,9 +619,22 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
     );
     let (code, _, said) = land_verify(&repo, &gate(&repo, "ok.sh", 0));
     assert_eq!(code, 0, "{said}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while alive(&pid) && std::time::Instant::now() < deadline {}
-    assert!(!alive(&pid), "the killed verify's child still runs: {pid}");
+    if said.contains("land: boundary cgroup") {
+        common::await_gone_fd(&pidfd);
+        assert!(!alive(&pid), "the killed verify's child still runs: {pid}");
+    } else {
+        assert!(
+            said.contains("land: boundary group"),
+            "the start names no boundary: {said}"
+        );
+        assert!(
+            alive(&pid),
+            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches the escaped child"
+        );
+        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
+            .expect("end the escaped child");
+        common::await_gone_fd(&pidfd);
+    }
 }
 
 /// `batten land verify` under a registered task, with the self-stall bound

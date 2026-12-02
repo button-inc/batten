@@ -716,7 +716,8 @@ fn a_commit_made_while_the_gate_ran_voids_it() {
             dir.with_extension("err").display()
         ),
     ];
-    let verified = land::verify(&dir, "work", &command, &[], &[]).expect("run the gate");
+    let verified = land::verify(&dir, "work", &command, &[], &[], &land::Boundary::Group)
+        .expect("run the gate");
     let moved = common::git_in(&dir, &["rev-parse", "HEAD"])
         .trim()
         .to_owned();
@@ -766,7 +767,8 @@ fn an_edit_left_while_the_gate_ran_voids_it() {
         String::from("-c"),
         format!("printf 'edited\\n' > {}", dir.join("tracked.txt").display()),
     ];
-    let verified = land::verify(&dir, "work", &command, &[], &[]).expect("run the gate");
+    let verified = land::verify(&dir, "work", &command, &[], &[], &land::Boundary::Group)
+        .expect("run the gate");
 
     assert!(
         matches!(

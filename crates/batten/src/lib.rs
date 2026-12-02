@@ -12721,7 +12721,12 @@ fn run_land(
             // the gate this tree carries no borrowed range while it does.
             let mut standing = speculation::Bet::default();
             let _ = speculation::recover(root, &mut standing);
-            run_land_verify(root, &standing, &branch, None, out, err)
+            // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
+            // root: never the dispatch's `.`.
+            let resolved =
+                anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
+            let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+            run_land_verify(root, &standing, &branch, None, &boundary, out, err)
         }
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
         cli::LandCommand::Placed => run_land_placed(root, err),
@@ -13643,6 +13648,11 @@ fn run_land_lap(
         // filter every declared count here takes.
         .filter(|laps| *laps > 0)
         .unwrap_or(LAPS);
+    // ARMED ONCE, BEFORE THE ENGINE IS BUILT (CLOUD-2991), so the build runs
+    // inside the leaf; on the resolved root, never the dispatch's `.`.
+    let resolved =
+        anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
+    let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
     if let Ok(mut cell) = LAP_ENGINE.lock() {
         *cell = lap_engine_at_start(root);
     }
@@ -13741,6 +13751,7 @@ fn run_land_lap(
         pipeline,
         guard: &guard,
         hold,
+        boundary,
     };
     // ONE DISK WATCHER FOR THE WHOLE LANDING (CLOUD-2197): replay, verify, push
     // and the CI wait, every lap. It ends with the landing, on its stop flag.
@@ -13832,6 +13843,8 @@ struct Laps<'run> {
     guard: &'run LandSingleton,
     /// `land lap --hold` and the held lap's clock (CLOUD-2783).
     hold: land::Hold,
+    /// What holds this lap, armed once in `run_land_lap` (CLOUD-2991).
+    boundary: land::Boundary,
 }
 
 /// Cancel `sha`'s runs, sparing the fan-in, and say how many in one line;
@@ -14042,6 +14055,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         pipeline,
         guard,
         mut hold,
+        boundary,
     } = run;
     // ONE POLL FOR THE WHOLE LANDING, held outside the lap loop so lap 2 onward
     // send the validator lap 1 was given. Rebuilt per lap it was a fresh
@@ -14153,7 +14167,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             // exactly when it stopped being true.
             guard.phase(step.as_str(), lap);
             let (code, verdict, asked, stalled) = hold.time(step, || {
-                run_the_step(step, this_lap, &bet, &mut ledger, out, err)
+                run_the_step(step, this_lap, &bet, &boundary, &mut ledger, out, err)
             })?;
             // The wait is the only step with readings to carry, and both are
             // latched rather than acted on here — see `honour_the_notice`.
@@ -14700,6 +14714,7 @@ fn run_the_step(
     step: land::Step,
     asked: Asked<'_>,
     bet: &speculation::Bet,
+    boundary: &land::Boundary,
     ledger: &mut land::Ledger,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -14735,8 +14750,16 @@ fn run_the_step(
             // THE LAP'S OWN REGISTRATION: `run_land_singleton` registered this
             // process, so the gate announces into the record this landing owns.
             let registered = Some(std::process::id());
-            let (code, stalled) =
-                run_land_verify_seen(root, bet, branch, Some(reference), registered, out, err)?;
+            let (code, stalled) = run_land_verify_seen(
+                root,
+                bet,
+                branch,
+                Some(reference),
+                registered,
+                boundary,
+                out,
+                err,
+            )?;
             return Ok((code, None, None, stalled));
         }
         land::Step::Lease => run_land_lease(root, branch, out, err)?,
@@ -16131,12 +16154,14 @@ fn run_land_verify(
     bet: &speculation::Bet,
     branch: &str,
     reference: Option<&str>,
+    boundary: &land::Boundary,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
     // supervising task's own `$BATTEN_TASK_PID`.
-    run_land_verify_seen(root, bet, branch, reference, None, out, err).map(|(code, _)| code)
+    run_land_verify_seen(root, bet, branch, reference, None, boundary, out, err)
+        .map(|(code, _)| code)
 }
 
 /// `land placed` (CLOUD-2707): ADVICE, never a refusal. Verifying without
@@ -16256,6 +16281,7 @@ fn run_land_verify_seen(
     branch: &str,
     reference: Option<&str>,
     registered: Option<u32>,
+    boundary: &land::Boundary,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(ExitCode, bool)> {
@@ -16322,6 +16348,8 @@ fn run_land_verify_seen(
     let raced = reference
         .and_then(|reference| repo_slug(root).map(|slug| trunk_watch(reference, "", &slug, 1)));
     let trunk = raced.as_ref().zip(reference);
+    // THE ARM THIS GATE RUNS UNDER, one line (CLOUD-2991).
+    writeln!(err, "land: boundary {}", boundary.as_str())?;
     let verified = land::verify_raced(
         root,
         branch,
@@ -16330,6 +16358,7 @@ fn run_land_verify_seen(
         &environment,
         trunk,
         stall.as_ref(),
+        boundary,
     )?;
     // THE GATE'S LOG AS A POINTER (CLOUD-2223): its bytes are stored, never
     // streamed, and this is the one line that names where.
@@ -36864,9 +36893,10 @@ mod tests {
     fn a_tables_reader_takes_the_load_the_call_already_made() {
         let _scope = HookLoads::open(None);
         let overrides = Overrides::default();
-        let Ok(_) = load_hook_config(&overrides, crate::config_model::Harness::ClaudeCode) else {
-            return; // no authority here to load; nothing to share
-        };
+        // THE REPOSITORY CARRIES ITS AUTHORITY, so a load that fails is a
+        // failure, never a skip (CLOUD-2991).
+        load_hook_config(&overrides, crate::config_model::Harness::ClaudeCode)
+            .expect("the repository's authority loads");
         let tables = load_policy_tables(&overrides).expect("the tables load");
         assert_eq!(
             tables.harness(),
@@ -36882,9 +36912,7 @@ mod tests {
     fn a_tables_reader_first_in_a_call_loads_for_the_calls_harness() {
         let _scope = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
         let overrides = Overrides::default();
-        let Ok(tables) = load_policy_tables(&overrides) else {
-            return; // no authority here to load
-        };
+        let tables = load_policy_tables(&overrides).expect("the repository's authority loads");
         assert_eq!(tables.harness(), crate::config_model::Harness::ClaudeCode);
         assert!(
             HookLoads::recall(
