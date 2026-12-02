@@ -206,7 +206,7 @@ pub fn is_lap_tree(root: &Path) -> bool {
 }
 
 /// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap
-/// worktree, `CARGO_TARGET_DIR` under the owner's `target/lap`, so a removal
+/// worktree, `CARGO_TARGET_DIR` at [`lap_target`], so a removal
 /// never deletes the build and the fixed path keeps cargo's fingerprints, and
 /// `BATTEN_LAP_BRANCH`, because the worktree is detached and a claim is keyed
 /// by branch. Empty anywhere else.
@@ -221,17 +221,28 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
     vec![
         (
             String::from("CARGO_TARGET_DIR"),
-            marker
-                .owner
-                .join("target")
-                .join("lap")
-                .display()
-                .to_string(),
+            lap_target(&marker.owner).display().to_string(),
         ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
         (String::from(TREE_VAR), root.display().to_string()),
         (String::from(MISE_TRUSTED), trusted_paths(root)),
     ]
+}
+
+/// The lap's cargo target directory for the checkout `owner` (CLOUD-2971):
+/// `lap-target` in the owner's state directory, beside the lap tree.
+///
+/// NEVER INSIDE A CHECKOUT: cases make their scratch under the target, and a
+/// fixture under the owner's `target/lap` discovered the owner's `.git`, so 99
+/// cases failed in the lap and passed in the checkout. The state directory is
+/// no repository. Only an owner with no state directory falls back to
+/// `target/lap`.
+#[must_use]
+pub fn lap_target(owner: &Path) -> PathBuf {
+    crate::state::repo_state_dir(owner).map_or_else(
+        |_| owner.join("target").join("lap"),
+        |state| state.join("lap-target"),
+    )
 }
 
 /// The variable mise reads trusted config paths from, besides its own store.
