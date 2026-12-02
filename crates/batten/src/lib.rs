@@ -13595,6 +13595,8 @@ fn run_land_singleton(
 
     // THE LOCK. `recheck` is the pause a reclaim needs between two sightings;
     // production takes the default, as `singleton_acquire`'s own doc states.
+    // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
+    land::record_wait_entry(root, "singleton");
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(root, &git_dir);
@@ -15220,6 +15222,13 @@ fn run_the_step(
         branch,
         ..
     } = asked;
+    // A PHASE IS RECORDED AS IT IS ENTERED (CLOUD-2970 part 1), so a kill
+    // anywhere inside it leaves the record naming the one phase to redo. A
+    // record that cannot be written costs the marker, never the lap.
+    if let Some(phase) = land::phase_name(step) {
+        let head = git::head_commit(root).unwrap_or_default();
+        let _ = land::record_line(root, branch, &format!("phase {phase} {head}"));
+    }
     let code = match step {
         // NO RESOLUTIONS ON THE LAP, ever. A lap runs unattended, so a resolution
         // it could apply would be one nobody looked at — `gitwrite`'s
@@ -16133,6 +16142,9 @@ fn run_land_fast_forward(
         )?;
         return Ok(ExitCode::Internal);
     };
+    // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
+    // lap killed anywhere in the poll resumes from this line.
+    land::record_wait_entry(root, &format!("fast-forward {sha}"));
     let ask = fast_forward::Ask {
         repo,
         pr,
@@ -18200,6 +18212,7 @@ fn run_land_wait(
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
+    land::record_wait_entry(root, &format!("ci {sha}"));
     let roster = land_roster();
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever

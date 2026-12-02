@@ -2249,6 +2249,8 @@ pub(crate) fn hold_decide(
             ));
         }
     };
+    // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
+    crate::land::record_wait_entry(Path::new("."), "decide-lock");
     let taken = batten_facts::lock_wait::acquire_announced(
         open()?,
         &path,
