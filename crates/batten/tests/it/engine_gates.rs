@@ -111,6 +111,27 @@ fn a_source_pin_is_refused_on_the_landing_path() {
     );
 }
 
+/// THE LANDING REFUSAL SAYS WHAT TO DO (CLOUD-3000): over a dev pin, `engine
+/// gate --landing` exits 2 and names the comment-out and the follow-up that
+/// uncomments, so a reader is not left to re-pin and meet the next refusal.
+#[test]
+fn a_dev_pin_at_landing_says_to_comment_out_and_uncomment_after() {
+    let dir = repo(
+        "engine-gate-dev-instruction",
+        "version = 1\nengine = { release = \"v0.0.222-dev.pr1276.20261128054722+52134973caec\" }\n",
+    );
+    let output = run(&dir, &["engine", "gate", "--landing"]);
+    let line = text(&output);
+    assert_eq!(output.status.code(), Some(2), "{line}");
+    for phrase in [
+        "revert nothing",
+        "comment out",
+        "uncomment them in a follow-up",
+    ] {
+        assert!(line.contains(phrase), "{phrase}: {line}");
+    }
+}
+
 /// A fixture forge whose tag read answers 404 and whose release list carries
 /// `tag` as a draft.
 fn draft_forge(dir: &Path, tag: &str) -> PathBuf {
