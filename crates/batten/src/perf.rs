@@ -2711,7 +2711,9 @@ const REGRESSION_RATIO: f64 = 1.30;
 /// The measured null maximum of the INSTRUCTION ratio (CLOUD-2975): 40
 /// alternating identical-binary pairs over 8 paths, plus the same-arm spread
 /// runs, on `bcd545c83`, 2 Dec 2026. The worst was 1.000890 (`wired`, the same
-/// binary twice with ASLR off), rounded up to the next 0.001. It replaces the
+/// binary twice with ASLR off), rounded up to the next 0.001. Re-derived
+/// through this module's own `perf pair --null` and `count`, five runs and 40
+/// pairs, all counted: worst 1.0006204 (`wired`), under the same 1.001. It replaces the
 /// wall-time n=30 null that spread 0.966 to 1.102. **Reported, never compared
 /// against** — it is in the refusal so a reader can see the threshold is clear
 /// of the noise. Re-measure with `perf pair --null`.
