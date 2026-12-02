@@ -1534,7 +1534,8 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // pass everywhere else. The predecessor shell task checked in the same wrong
     // order and got away with it because nothing exercised the skip on a host
     // without the tool.
-    for tool in ["hyperfine"] {
+    {
+        let tool = "hyperfine";
         if which(tool).is_none() {
             bail!(
                 "perf-pair: {tool} is not installed — run `mise install`; it is pinned in the manifest."

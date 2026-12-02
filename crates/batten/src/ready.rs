@@ -1599,7 +1599,7 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             .and_then(|n| n.parse::<usize>().ok());
         let note = match crate::git::read_at(root, "HEAD", path) {
             Ok(crate::git::BaseBlob::Found { text, .. }) => {
-                if !last.is_some_and(|last| last > text.lines().count()) {
+                if last.is_none_or(|last| last <= text.lines().count()) {
                     continue;
                 }
                 "pointer-line-past-end"
