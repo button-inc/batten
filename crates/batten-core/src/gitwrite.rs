@@ -957,6 +957,44 @@ pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
     Ok(id)
 }
 
+/// Leave the checkout `dir` at `to` on `branch` after a lap moved, or is about
+/// to move, the branch to `to` (CLOUD-3013): the ref is set and the files and
+/// index move from `was`, the commit the checkout's tree holds, so a lap that
+/// moves the branch never leaves the checkout's index at the old commit.
+///
+/// `Ok(false)`, moving nothing, unless `dir` has `branch` checked out, its ref
+/// reads `was` or `to`, and `to` carries `was`: a fast-forward only.
+///
+/// # Errors
+///
+/// A repository that will not open, a rev that will not resolve, or a write
+/// that fails.
+pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bool> {
+    if crate::git::current_branch(dir).ok().flatten().as_deref() != Some(branch) {
+        return Ok(false);
+    }
+    let reference = format!("refs/heads/{branch}");
+    let Some(now) = crate::git::resolve_ref(dir, &reference)? else {
+        return Ok(false);
+    };
+    if (now != was && now != to) || !carries(dir, was, to) {
+        return Ok(false);
+    }
+    let repo = crate::git::open_for_write(dir)?;
+    let resolve = |rev: &str| {
+        repo.rev_parse_single(rev)
+            .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
+            .map(gix::Id::detach)
+    };
+    let (from, into) = (resolve(was)?, resolve(to)?);
+    if from == into {
+        return Ok(false);
+    }
+    set_ref(dir, &reference, &into.to_hex().to_string())?;
+    update_worktree(&repo, from, into)?;
+    Ok(true)
+}
+
 /// What replaying ONE commit produced.
 enum Step {
     /// The rewritten commit's id.
@@ -3273,6 +3311,45 @@ mod tests {
     }
 
     /// A seeded repository with one file, one executable and one symlink.
+    /// Fails by: a lap that moved the branch leaving the checkout's index and
+    /// files at the old commit, which `git pull --rebase` refuses (CLOUD-3013).
+    #[test]
+    fn a_moved_branch_leaves_the_checkout_at_its_ref() {
+        let (top, first) = seeded("follow-branch");
+        let common = top.join(".git");
+        let lap = top.with_extension("lap");
+        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&lap).unwrap_or_else(|err| panic!("{err}"));
+        assert_ne!(first, second);
+        // The branch moved under the checkout, as a lap's publish moves it.
+        set_ref(&top, "refs/heads/main", &second).unwrap_or_else(|err| panic!("{err}"));
+        assert_ne!(crate::git::uncommitted(&top).ok(), Some(0));
+        assert!(follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}")));
+        assert_eq!(crate::git::uncommitted(&top).ok(), Some(0));
+        assert_eq!(
+            std::fs::read_to_string(top.join("plain")).unwrap_or_else(|err| panic!("{err}")),
+            "two\n"
+        );
+    }
+
+    /// Fails by: a checkout moved to a commit that is not a fast-forward.
+    #[test]
+    fn a_checkout_follows_only_a_fast_forward() {
+        let (top, first) = seeded("follow-branch-back");
+        std::fs::write(top.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_paths(&top, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            !follow_branch(&top, "main", &second, &first).unwrap_or_else(|err| panic!("{err}"))
+        );
+        assert!(
+            !follow_branch(&top, "other", &first, &second).unwrap_or_else(|err| panic!("{err}"))
+        );
+        assert_eq!(crate::git::head_commit(&top).ok(), Some(second));
+    }
+
     fn seeded(name: &str) -> (std::path::PathBuf, String) {
         let top = crate::scratch::scratch(name);
         init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
