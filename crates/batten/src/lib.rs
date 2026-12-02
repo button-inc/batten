@@ -7460,6 +7460,53 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
     Ok(Carried::Moved(moved))
 }
 
+/// The in-flight hand-off a production sweep makes (CLOUD-2994): from
+/// [`mutate::schema::REACH_PUBLISH_FLOOR`] finished records, each seal's
+/// records published to this branch's mutate ref as `carry` publishes.
+fn in_flight_publish() -> mutate::schema::InFlight<'static> {
+    mutate::schema::InFlight {
+        floor: mutate::schema::REACH_PUBLISH_FLOOR,
+        handed: &publish_in_flight,
+    }
+}
+
+/// Publish the sealed records of the reach directory `reach`, sealed at `k`
+/// finished records, to this branch's mutate ref. A publish that fails or is
+/// cut off is not an error of the stage and loses nothing local: the next
+/// count publishes again, so every failure is dropped here.
+fn publish_in_flight(reach: &Path, k: usize) {
+    let _ = (|| -> Result<()> {
+        let here = Path::new(".");
+        let value = std::env::var(session::STATE_REPO_ENV).ok();
+        let origin = git::remotes(here)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|(name, url)| (name == "origin").then_some(url));
+        let land::receipts::Remote::At(remote) =
+            land::receipts::state_remote(value.as_deref(), origin.as_deref())
+        else {
+            return Ok(());
+        };
+        let git_dir = git::git_dir(here)?;
+        let Some(branch) = git::current_branch(here)? else {
+            return Ok(());
+        };
+        let name = land::receipts::mutate_reference(&branch)?;
+        let producer = attribution::producer(here, &attribution_policy(&Overrides::default())?)?
+            .unwrap_or_default();
+        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let records = mutate::schema::in_flight_records(reach);
+        land::receipts::publish_reach_in_flight(
+            (&remote, &git_dir, &name),
+            reach,
+            (k, &records),
+            &producer,
+            seconds,
+        )?;
+        Ok(())
+    })();
+}
+
 /// A carry a lifecycle step makes on its own account (CLOUD-1544): the land
 /// lap's pull before it gates and publish after, and `step run`'s publish when
 /// a step ends. It never changes the step's verdict — a carry that fails costs
@@ -19739,7 +19786,15 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         workers: 1,
         threads: None,
     };
-    let swept = mutate::schema::sweep(root, &listed, &listed_over, (one, scope), None, out)?;
+    let swept = mutate::schema::sweep(
+        root,
+        &listed,
+        &listed_over,
+        (one, scope),
+        None,
+        Some(&in_flight_publish()),
+        out,
+    )?;
     if swept.code == 0 {
         let keyed = mutate::resume::seed_passes(root)?;
         writeln!(
@@ -19956,6 +20011,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         &listed_over,
         (judges, scope),
         Some(&handback),
+        Some(&in_flight_publish()),
         out,
     )?;
     key_the_laps_passes(root, out)?;

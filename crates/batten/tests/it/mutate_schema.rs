@@ -1612,6 +1612,49 @@ fn reach_record_prints_a_line_per_phase() {
     assert!(said.contains("stage reach recorded took"), "{said}");
 }
 
+/// A reach suite seals its finished records while it runs and hands each
+/// seal off (CLOUD-2994): with a floor of 2 over three cases, one seal and one
+/// hand-off; with the default floor, neither.
+///
+/// Fails by: the watcher never started or never fed, `next_seal` never true,
+/// the hand-off's floor ignored, `handed` not called after a seal, the stop
+/// flag never set (the join hangs), or the default floor read as 0 or 1.
+#[test]
+fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let run = |name: &str, floor: Option<&str>| {
+        let repo = seeded(name);
+        let file = listing(&format!("{name}-listing"));
+        let mut args = vec!["__mutate-schema", file.as_str(), "2"];
+        args.extend(floor);
+        let output = common::batten()
+            .args(&args)
+            .current_dir(&repo)
+            .env_remove("CI")
+            .env_remove("MUTANT_REACH_TWICE")
+            .streamed_output()
+            .expect("run batten");
+        (common::stdout(&output), common::stderr(&output))
+    };
+    let (said, err) = run("mutate-schema-in-flight", Some("2"));
+    let sealed: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("reach sealed in flight at "))
+        .collect();
+    assert_eq!(sealed.len(), 1, "{said}\n{err}");
+    assert!(
+        sealed[0].contains(" at 2 ") || sealed[0].contains(" at 3 "),
+        "{said}"
+    );
+    assert!(
+        said.contains("reach handed 1 in-flight seal(s)"),
+        "{said}\n{err}"
+    );
+    let (said, err) = run("mutate-schema-in-flight-default", None);
+    assert!(!said.contains("reach sealed in flight"), "{said}\n{err}");
+    assert!(!said.contains("in-flight seal(s)"), "{said}\n{err}");
+}
+
 /// A carried pass's selection digest is taken through the run's store: the
 /// second carry over helpers no case runs derives no case digest at all.
 ///
