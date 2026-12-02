@@ -865,9 +865,10 @@ pub fn compiler_version(root: &Path) -> Option<Vec<u8>> {
 }
 
 /// The variables a journaled case is keyed on where no step declares its own
-/// ([`journal_env`]): Batten's own, Rust's and cargo's, CI, home and path —
-/// the fixed list the journal read before a step could declare one.
-pub const DEFAULT_ENV: [&str; 6] = ["BATTEN_*", "RUST*", "CARGO_*", "CI", "HOME", "PATH"];
+/// ([`journal_env`]): Batten's own, Rust's and cargo's, CI and home. NEVER
+/// `PATH` (CLOUD-2973): its first entry differs per container while every tool
+/// on it is the same, and the tools a run finds are keyed by its tool lines.
+pub const DEFAULT_ENV: [&str; 5] = ["BATTEN_*", "RUST*", "CARGO_*", "CI", "HOME"];
 
 /// The tool line a step declares its keyed environment with (CLOUD-2786):
 /// `batten step env [--exclude NAME]... -- PATTERN...`, an entry of the row's
@@ -2426,15 +2427,15 @@ mod tests {
             digest(&[("DATABASE_URL", "a"), ("PATH", "/bin")]),
             "PATH is undeclared here"
         );
-        // TODAY'S LIST, BYTE FOR BYTE, where nothing is declared: a journal's
-        // passes keyed before declarations existed stay keyed the same.
+        // THE FALLBACK LIST, BYTE FOR BYTE, where nothing is declared; `PATH`
+        // is not on it (CLOUD-2973).
         let fallback = DeclaredEnv::fallback();
         let today = env_digest(
             vars(&[("PATH", "/bin"), ("BATTEN_X", "1"), ("TERM", "a")]),
             &fallback,
         );
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"BATTEN_X=1\x1ePATH=/bin\x1e");
+        hasher.update(b"BATTEN_X=1\x1e");
         assert_eq!(today, hasher.finalize().to_hex().to_string());
         for refused in ["lower", "A-B", "1X", "*"] {
             assert_eq!(env_ask(&owned(&["--", refused])), None, "{refused}");
@@ -2501,6 +2502,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(journal_env(&root).env, [String::from("JOURNAL_Y")]);
+    }
+
+    /// Fails by: the fallback a root with no journaled row reads keying
+    /// `PATH`, whose first entry differs per container (CLOUD-2973), so every
+    /// new container misses every journaled pass.
+    #[test]
+    fn a_journal_with_no_declaring_row_does_not_key_path() {
+        let root = crate::scratch::scratch("test-run-journal-env-fallback");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(
+            root.join(crate::config_model::CONFIG_FILE),
+            "version = 1\n\n[[step]]\nid = \"plain\"\ninputs = [\".\"]\n",
+        )
+        .unwrap();
+        let declared = journal_env(&root);
+        assert_eq!(declared, DeclaredEnv::fallback());
+        assert!(!declared.keys("PATH"));
+        assert!(declared.keys("CARGO_HOME"));
     }
 
     /// Fails by: a set `$CARGO_TARGET_DIR` ignored, or an empty one taken as
