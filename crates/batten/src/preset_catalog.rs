@@ -2743,9 +2743,11 @@ confirm with `batten lint brief`",
     // over the description last read (CLOUD-2965). Its own preset, not a second
     // `claude-code-dispatch` module: a preset is enabled by a row named for its
     // one class, and a row id spelled as a class must be its sole raiser.
+    // VERSION 0.0.2, a patch: a compound-command case for
+    // `module-tested-bare-only`; no verdict changes.
     Manifest {
         name: "claude-code-dispatch-ready",
-        version: semver::Version::new(0, 0, 1),
+        version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
         install: None,
