@@ -12,14 +12,41 @@ use crate::common;
 const AT: u64 = 1_764_000_000;
 const ANSWER: &str = "Yes, override";
 
-/// The committed config, with one ledger entry at [`AT`] answering [`ANSWER`].
+const MODULE: &str = include_str!("../../../../policy/owner-quote.rego");
+
+/// This rule alone, so no other deny on the same call (a brief lint, a
+/// dispatch tier, a read receipt) can mask its verdict.
+const CONFIG: &str = r#"
+version = 1
+
+[[rule]]
+id = "call answer unknown"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/owner-quote.rego"
+severity = "deny"
+
+[[verdict]]
+id = "call answer unknown"
+gloss = "a quoted owner answer the asked ledger does not hold"
+class = "A quoted owner answer must cite an asked-ledger entry."
+
+[[verdict.route]]
+id = "module read first"
+kind = "document"
+target = "policy/owner-quote.rego"
+"#;
+
+/// This rule's config, with one ledger entry at [`AT`] answering [`ANSWER`].
 fn root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        let root = common::committed_fixture_with_substitution(&format!(
-            "owner-quote-{}",
-            std::process::id()
-        ));
+        let root = common::Fixture::new("owner-quote")
+            .config(CONFIG)
+            .file("policy/owner-quote.rego", MODULE)
+            .git()
+            .build();
         let line = serde_json::json!({
             "question": "Override?",
             "options": [{ "label": ANSWER, "description": "" }],
