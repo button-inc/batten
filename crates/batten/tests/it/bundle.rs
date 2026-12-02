@@ -18,10 +18,6 @@ use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `exec --jobs` is a bundle of real children, so this suite's subject is a process tree and its fixtures are processes"
-)]
 use std::process::{Command, Output, Stdio};
 
 use common::{StateHome as _, scratch};

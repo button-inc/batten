@@ -3527,69 +3527,6 @@ pub enum Progress {
     Landed,
 }
 
-/// What a lap does with `code` from `step`.
-///
-/// # This is the whole design, as one table
-///
-/// The split is **whether a rebase would clear the refusal**, and nothing else:
-///
-/// * A **conflict** and a **refused gate** stop. Both are decisions a human
-///   owns, and lapping re-runs them against the same commits to reach the same
-///   answer — paying a full gate each time. Lapping OFTEN is what keeps the
-///   conflict small; lapping over one is what makes it pointless.
-/// * A **raced push**, a **stale base**, an **unanswered wait**, and a
-///   **refused or unreadable fast-forward** all lap. Every one means the base
-///   moved or nobody has answered yet, and the next lap's replay is the remedy.
-///
-/// # Why a refused fast-forward laps rather than stopping
-///
-/// It looks like a verdict and is not. The bot refuses when the head stopped
-/// being a direct descendant — which is a fact about the BASE having moved, so
-/// it is staleness wearing a refusal's clothes. Reading it as a stop would halt
-/// a branch whose only problem is that trunk advanced.
-///
-/// The mirror mistake is the one CLOUD-413 measured: every non-success
-/// conclusion was narrated as "main moved" across 24 laps of one landing, and
-/// that diagnosis was wrong twice over — 7 of 8 laps in one run reached green CI,
-/// and several refusals were the rate limit rather than trunk. So the two
-/// READINGS stay apart (only the staleness arm may assert trunk moved) while
-/// their REMEDY is the same lap.
-///
-/// # A step's own usage or internal code is never the lap's
-///
-/// An unconfigured gate is a usage error about this clone, and a forge that
-/// cannot be read is a could-not-look. Neither is a verdict about the branch, so
-/// both stop carrying their own code rather than being laundered into a lap that
-/// would ask the same unanswerable question again.
-/// # Usage always stops, and could-not-look depends on the step
-///
-/// `Usage` is a misconfiguration of this clone — an unnamed gate, an unnamed
-/// workflow — so every step stops on it. Lapping would ask the same
-/// unanswerable question again, which is the CLOUD-235 hang with a tidier
-/// cause.
-///
-/// `Internal` is could-not-look, and it means two different things depending on
-/// who said it. From `replay`, `verify` or `push` it is a clone or a remote this
-/// lap cannot read, and there is nothing to lap toward. From `wait` and
-/// `fast-forward` it is the loop's ORDINARY state — nobody has answered yet —
-/// so it laps, which is the whole reason exit `3` is a first-class outcome on
-/// those two rather than an error.
-/// The table, given the reading the exit code cannot carry.
-///
-/// # WHY THIS TAKES A SECOND ARGUMENT AND [`progress`] DOES NOT
-///
-/// The wait has two refusals and they are both a policy verdict, so both are
-/// exit `2` — non-negotiable rule 5 is one table with no per-verb exception, and
-/// inventing a code for one of them is exactly the exception it forbids. But a
-/// base that moved LAPS (the next replay is the remedy) and a red required check
-/// STOPS (no rebase clears a failing test). The code cannot tell them apart; the
-/// reading can, and [`run wait`](wait) already took it.
-///
-/// So the discrimination lives here, in the one table, beside the row it
-/// qualifies — rather than as an `if` in the driver, which is where the last
-/// thing needing per-step room ended up and what the declared pipeline exists to
-/// stop happening again.
-
 /// What an unconfirmed landing owes the next stop, carried in the branch's lap
 /// record (CLOUD-2996).
 ///
@@ -3880,6 +3817,68 @@ pub const fn lap_progress(
     }
 }
 
+/// What a lap does with `code` from `step`.
+///
+/// # This is the whole design, as one table
+///
+/// The split is **whether a rebase would clear the refusal**, and nothing else:
+///
+/// * A **conflict** and a **refused gate** stop. Both are decisions a human
+///   owns, and lapping re-runs them against the same commits to reach the same
+///   answer — paying a full gate each time. Lapping OFTEN is what keeps the
+///   conflict small; lapping over one is what makes it pointless.
+/// * A **raced push**, a **stale base**, an **unanswered wait**, and a
+///   **refused or unreadable fast-forward** all lap. Every one means the base
+///   moved or nobody has answered yet, and the next lap's replay is the remedy.
+///
+/// # Why a refused fast-forward laps rather than stopping
+///
+/// It looks like a verdict and is not. The bot refuses when the head stopped
+/// being a direct descendant — which is a fact about the BASE having moved, so
+/// it is staleness wearing a refusal's clothes. Reading it as a stop would halt
+/// a branch whose only problem is that trunk advanced.
+///
+/// The mirror mistake is the one CLOUD-413 measured: every non-success
+/// conclusion was narrated as "main moved" across 24 laps of one landing, and
+/// that diagnosis was wrong twice over — 7 of 8 laps in one run reached green CI,
+/// and several refusals were the rate limit rather than trunk. So the two
+/// READINGS stay apart (only the staleness arm may assert trunk moved) while
+/// their REMEDY is the same lap.
+///
+/// # A step's own usage or internal code is never the lap's
+///
+/// An unconfigured gate is a usage error about this clone, and a forge that
+/// cannot be read is a could-not-look. Neither is a verdict about the branch, so
+/// both stop carrying their own code rather than being laundered into a lap that
+/// would ask the same unanswerable question again.
+/// # Usage always stops, and could-not-look depends on the step
+///
+/// `Usage` is a misconfiguration of this clone — an unnamed gate, an unnamed
+/// workflow — so every step stops on it. Lapping would ask the same
+/// unanswerable question again, which is the CLOUD-235 hang with a tidier
+/// cause.
+///
+/// `Internal` is could-not-look, and it means two different things depending on
+/// who said it. From `replay`, `verify` or `push` it is a clone or a remote this
+/// lap cannot read, and there is nothing to lap toward. From `wait` and
+/// `fast-forward` it is the loop's ORDINARY state — nobody has answered yet —
+/// so it laps, which is the whole reason exit `3` is a first-class outcome on
+/// those two rather than an error.
+/// The table, given the reading the exit code cannot carry.
+///
+/// # WHY THIS TAKES A SECOND ARGUMENT AND [`progress`] DOES NOT
+///
+/// The wait has two refusals and they are both a policy verdict, so both are
+/// exit `2` — non-negotiable rule 5 is one table with no per-verb exception, and
+/// inventing a code for one of them is exactly the exception it forbids. But a
+/// base that moved LAPS (the next replay is the remedy) and a red required check
+/// STOPS (no rebase clears a failing test). The code cannot tell them apart; the
+/// reading can, and [`run wait`](wait) already took it.
+///
+/// So the discrimination lives here, in the one table, beside the row it
+/// qualifies — rather than as an `if` in the driver, which is where the last
+/// thing needing per-step room ended up and what the declared pipeline exists to
+/// stop happening again.
 #[must_use]
 pub const fn progress_of(
     step: Step,
@@ -6542,7 +6541,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &Boundary::Group,
+            &crate::exec::Boundary::Group,
             None,
         ) else {
             panic!("an empty command must refuse rather than run something");

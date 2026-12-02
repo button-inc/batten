@@ -2237,19 +2237,7 @@ fn a_clause_free_block_still_hits_the_floor_and_prose_is_still_not_a_label() {
 
 /// Run `git` in a fixture, failing the case on a non-zero exit.
 fn git_in(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-        ])
-        .args(args)
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?}");
+    common::git_in(dir, args);
 }
 
 /// A fixture holding `crates/demo/src/lib.rs` (three lines). With `origin`, an
