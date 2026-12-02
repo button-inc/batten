@@ -965,7 +965,7 @@ declared_modules := {
 	# propagation cost over a dependency graph) reach nothing in the crate, so
 	# both are LEAVES. `units` reaches `facts` and `source` and sits above them:
 	# it is the Rust producer of the `Units` fact the model declares.
-	"digest", "coupling", "units",
+	"digest", "coupling", "units", "unit_store",
 	# `batten-base`: `clock` and `low_water` say they are leaves in their own
 	# headers and reach nothing. `crate_cut` reaches `exit`, `fsio`,
 	# `module_graph`, `durable` and `source`, so it is a producer above the
