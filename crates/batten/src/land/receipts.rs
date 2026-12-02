@@ -331,7 +331,10 @@ fn step_row(name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let (step, key) = name.split_once('.')?;
     let step = unhex(step)?;
     let key = unhex(key)?;
-    (!step.is_empty() && !key.is_empty() && !step.contains(&0)).then_some((step, key))
+    // A CONTENT KEY IS HEX: a per-checkout slot (a pass, a pending key) rides
+    // the same table under a key naming its checkout, and never travels.
+    let content = !key.is_empty() && key.iter().all(u8::is_ascii_hexdigit);
+    (!step.is_empty() && content && !step.contains(&0)).then_some((step, key))
 }
 
 /// `text` decoded from lowercase hex, or `None` for an odd length or any
@@ -2054,6 +2057,11 @@ mod tests {
 
     #[test]
     fn a_step_receipt_travels_and_batten_checks_never_does() {
+        assert!(!carried_step(&format!(
+            "{}.{}",
+            hex(b"lint"),
+            hex(b"step-passes@/r/.git")
+        )));
         let key = hex(b"0123abcd");
         assert!(carried_step(&format!("{}.{key}", hex(b"lint"))));
         assert!(!carried_step(&format!("{}.{key}", hex(b"batten-check"))));
