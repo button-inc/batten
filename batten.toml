@@ -20381,6 +20381,10 @@ inputs = [
   ".cargo",
   "deny.exceptions.toml",
   ".deny.exceptions.toml",
+  # cargo-deny 0.22 probes `.config/` for the exceptions file too (CLOUD-2980):
+  # the trace refused it as undeclared, and `deny` exited 2 with every check
+  # otherwise clean.
+  ".config/deny.exceptions.toml",
 ]
 tools = [
   ["cargo", "deny", "--version"],
