@@ -278,18 +278,19 @@ impl Repo {
         assert_eq!(self.record(&["mystep"]), Some(0));
     }
 
-    /// Every receipt file, across the step groups of the grouped family
-    /// (CLOUD-2784): `step-receipts/<digest(step)>/<digest(key)>`.
-    fn receipts(&self) -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(self.dir.join(STORE).join("step-receipts"))
-            .map_or_default(|groups| {
-                groups
-                    .flat_map(|group| std::fs::read_dir(group.unwrap().path()).unwrap())
-                    .map(|entry| entry.unwrap().path())
-                    .collect()
-            });
-        found.sort();
-        found
+    /// Every receipt body, from the unit store's `step` table (CLOUD-2979),
+    /// in key order.
+    fn receipts(&self) -> Vec<String> {
+        let Ok(units) = batten_facts::unit_store::open(&self.dir.join(STORE).join("units.redb"))
+        else {
+            return Vec::new();
+        };
+        units
+            .scan(batten_facts::unit_store::STEP)
+            .unwrap()
+            .into_iter()
+            .map(|row| String::from_utf8(row.value).unwrap())
+            .collect()
     }
 
     fn stage(&self, contents: &str) {
@@ -571,11 +572,7 @@ fn under_ci_the_cache_neither_hits_nor_records() {
     let repo = Repo::new("ci");
     repo.pass_once();
     assert_eq!(repo.check_with(&["mystep"], &[("CI", "true")]), "miss");
-    let before = repo
-        .receipts()
-        .iter()
-        .map(|path| read(path))
-        .collect::<Vec<_>>();
+    let before = repo.receipts().iter().cloned().collect::<Vec<_>>();
     repo.stage("two\n");
     assert_eq!(
         repo.record_with(&["mystep"], &[("CI", "true")])
@@ -583,11 +580,7 @@ fn under_ci_the_cache_neither_hits_nor_records() {
             .code(),
         Some(0)
     );
-    let after = repo
-        .receipts()
-        .iter()
-        .map(|path| read(path))
-        .collect::<Vec<_>>();
+    let after = repo.receipts().iter().cloned().collect::<Vec<_>>();
     assert_eq!(before, after, "a record under CI writes nothing");
 }
 
@@ -642,7 +635,7 @@ fn the_receipt_is_pointer_only() {
     repo.pass_once();
     let receipts = repo.receipts();
     assert_eq!(receipts.len(), 1);
-    let body = read(&receipts[0]);
+    let body = receipts[0].clone();
     assert!(!body.contains("one"), "{body}");
     assert!(!body.contains("input.txt"), "{body}");
     assert!(!body.contains("tool-1.0"), "{body}");
@@ -720,7 +713,7 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
         "one failure receipt per key: {receipts:?}"
     );
     for receipt in &receipts {
-        assert!(read(receipt).contains(" exit "), "{}", read(receipt));
+        assert!(receipt.contains(" exit "), "{receipt}");
     }
     assert_eq!(repo.check(&["mystep"]), "miss");
 }
@@ -1098,7 +1091,7 @@ fn a_step_record_carries_its_wall_time() {
     let (out, held) = held_step(&repo);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert!(held > 0, "the gate held the step for a measurable span");
-    let body = read(&repo.receipts()[0]);
+    let body = repo.receipts()[0].clone();
     let millis: u64 = body
         .split_whitespace()
         .find_map(|field| field.strip_suffix("ms")?.parse().ok())
@@ -1786,7 +1779,7 @@ fn a_failure_receipt_never_reads_as_a_pass_to_the_key_reader() {
     assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
     let receipts = repo.receipts();
     assert_eq!(receipts.len(), 1, "{receipts:?}");
-    let body = read(&receipts[0]);
+    let body = receipts[0].clone();
     let first = body.lines().next().unwrap_or_default();
     let key = first.split_whitespace().nth(2).unwrap_or_default();
     assert_eq!(key.len(), 64, "the key rides the first line: {body}");
