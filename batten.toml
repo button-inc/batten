@@ -1447,6 +1447,26 @@ requires = ["id", "updatedAt"]
 mode = "replace"
 body = "{id} {updatedAt} {now} {digest:description} {slug:status} {authority:ready}"
 
+# `groom.<KEY>`: the `groom` skill dispatched over a row (CLOUD-2294,
+# CLOUD-2965). A skill call's result is the bare `Launching skill: <name>`, so
+# the groom has no description of its own to hash: `{field:issue-read:4}`
+# copies the `blob_hash` of the description as last read when the skill ran.
+# `dispatch row unready` admits a dispatch only while that equals the read's
+# field 4 — no age, so promoting a row after grooming it does not stale it.
+# It attests the skill was DISPATCHED over that body, not that its cold read
+# ran or what it found (rule 3), the bound `code-review` states below.
+[[mint]]
+name = "groom"
+tool = "Skill"
+selects_at = "skill"
+selects = "groom"
+key = "named"
+key_from_input = "args"
+key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
+requires = []
+mode = "replace"
+body = "{now} {field:issue-read:4}"
+
 # `issue-search.<branch>`, appending: a search receipt accumulates what the author
 # has seen, which is what `issue-search-check.sh` writes and why its mode differs
 # from the row above.
@@ -6685,6 +6705,18 @@ no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused be
 kind = "policy"
 scope = "mediated_call"
 preset = "claude-code-dispatch"
+severity = "deny"
+
+# CLOUD-2965. A dispatch whose message names its row on a `row: <KEY>` line is
+# refused unless that row's last read was Ready and the `groom` skill ran over
+# the description that read recorded. A dispatch with no `row:` line is not
+# judged. Travels with the pin, as the row above does.
+[[rule]]
+id = "dispatch row unready"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs"
+kind = "policy"
+scope = "mediated_call"
+preset = "claude-code-dispatch-ready"
 severity = "deny"
 
 # CLOUD-1028, and consumer #1 eating the same food again. The practice is that a
@@ -11949,6 +11981,7 @@ gates = [
   "claude-code-cloud",
   "claude-code-plan",
   "claude-code-dispatch",
+  "claude-code-dispatch-ready",
   "claude-code-state",
   "awk-regex",
   "cap-drift",

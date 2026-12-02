@@ -353,23 +353,10 @@ fn a_uuid_id_fails_open_rather_than_denying() {
 // A ROW IS GROOMED BEFORE IT IS PROMOTED (CLOUD-2294).
 // ---------------------------------------------------------------------------
 
-/// The `groom` mint and its promotion row, as they will be committed once a
-/// release carries `key_from_input` and `key_shape`: the pinned engine refuses a
-/// config column it predates, so the committed authority cannot hold them yet.
-/// Appended to the committed rows, so every other promotion gate still applies.
+/// The promotion row, appended to the committed rows so every other promotion
+/// gate still applies. The `groom` mint it reads is committed (CLOUD-2965),
+/// so only the rule is appended: a second mint row would declare it twice.
 const GROOM_ROWS: &str = r#"
-[[mint]]
-name = "groom"
-tool = "Skill"
-selects_at = "skill"
-selects = "groom"
-key = "named"
-key_from_input = "args"
-key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
-requires = []
-mode = "replace"
-body = "{now}"
-
 [[rule]]
 id = "plan grade missing"
 kind = "receipt"
