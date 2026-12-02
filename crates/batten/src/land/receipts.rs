@@ -1680,12 +1680,11 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(&staging)?;
-    let empty = std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none());
-    if newest.partial.is_none() && empty && !dir.join(SEALED).exists() {
-        let _ = std::fs::remove_dir(&dir);
-        std::fs::rename(&staging, &dir)?;
-        return Ok(1);
-    }
+    // EVERY PULL IS MERGED RECORD BY RECORD (CLOUD-2970 part 7), an empty
+    // local store included: renamed in whole, a pulled archive kept its own
+    // `sealed` and every record it carried, proven or not, and was resumed
+    // with no per-record check.
+    std::fs::create_dir_all(&dir)?;
     let merged = merge_reach(&dir, &staging)?;
     let _ = std::fs::remove_dir_all(&staging);
     Ok(merged)
@@ -1785,6 +1784,40 @@ mod tests {
             ""
         };
         std::fs::write(dir.join("depends"), format!("D{marker}\nFf\n{from}")).unwrap();
+    }
+
+    /// **A PULLED ARCHIVE WITHOUT PROVENANCE IS RE-RUN AND COUNTED**
+    /// (CLOUD-2970 part 7): into an empty store, a pulled record is merged on
+    /// its own proof, and the pulled `sealed` never arrives.
+    ///
+    /// Fails by: the archive renamed in whole (the unproven record kept and
+    /// the pulled `sealed` trusted), or the proven record dropped.
+    #[test]
+    fn a_pulled_archive_without_provenance_is_rerun_and_counted() {
+        let root = crate::scratch::scratch("receipts-pull-empty");
+        let mutate = root.join("mutate");
+        let source = root.join("source");
+        reach_record(&source, "proven", true, "theirs");
+        reach_record(&source, "anon", false, "theirs");
+        std::fs::write(source.join(SEALED), "tree").unwrap();
+        let mut packed = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        packed.append_dir_all(".", &source).unwrap();
+        let archive = packed.into_inner().unwrap().finish().unwrap();
+        let id = crate::tools::digest(&archive);
+        let sealed = "a".repeat(64);
+        let set: BTreeMap<String, Vec<u8>> = [
+            (format!("reach/{sealed}.{id}.1-of-1"), archive),
+            (format!("reach/{sealed}.{id}.at"), b"1".to_vec()),
+        ]
+        .into();
+        assert_eq!(unpack_reach(&set, &mutate).unwrap(), 1, "the proven record");
+        let dir = mutate.join(REACH_DIR);
+        assert!(dir.join("proven").is_dir());
+        assert!(!dir.join("anon").exists(), "an unproven record is re-run");
+        assert!(!dir.join(SEALED).exists(), "the pulled seal is never kept");
     }
 
     /// Fails by: a pulled store left out because the local one is sealed
