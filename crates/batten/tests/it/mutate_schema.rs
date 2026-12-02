@@ -1102,15 +1102,8 @@ fn at_kill(repo: &std::path::Path) -> AtKill {
         .parent()
         .and_then(std::path::Path::parent)
         .expect("the mirror state");
-    let finished = std::fs::read_dir(state.join("reach"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            std::fs::read_to_string(entry.path().join("done")).is_ok_and(|code| code == "0")
-        })
-        .count();
-    let journal = std::fs::read_to_string(state.join("verdicts")).unwrap_or_default();
+    let finished = batten::mutate::schema::passed_count(&state.join("reach"));
+    let journal = batten::mutate::schema::journal_text(&state.join("verdicts"));
     let field = |line: &str| line.split('\t').nth(1).unwrap_or_default().to_owned();
     let controls = journal
         .lines()
