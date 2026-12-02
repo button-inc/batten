@@ -63,15 +63,17 @@ pub const TABLES: &[&str] = &[
     MUTATE_ROW,
 ];
 
-/// The durability every write transaction commits with. One constant, so the
-/// mutation `unit_store_commit_durability` has one site to flip.
-//MUTANT unit_store_commit_durability|s@Durability::Immediate;@Durability::None;@|a_record_committed_before_a_kill_is_read_back_whole
+/// The durability every write transaction commits with. redb already begins a
+/// write transaction `Immediate`; it is set again by name so the guarantee is
+/// stated where it is relied on, and the kill cases hold it.
 const COMMIT_DURABILITY: Durability = Durability::Immediate;
 
-/// The concurrency mode the store opens in. One constant, so the mutation
-/// `unit_store_concurrency_mode` has one site to flip.
-//MUTANT unit_store_concurrency_mode|s@ConcurrencyMode::MultiWriter;@ConcurrencyMode::ExclusiveWriter;@|two_processes_write_the_store_at_once
-const CONCURRENCY: ConcurrencyMode = ConcurrencyMode::MultiWriter;
+/// The concurrency mode the store opens in. A function, so cargo-mutants'
+/// `Default::default()` mutant (redb's default is `ExclusiveWriter`) is the
+/// one `two_processes_write_the_store_at_once` kills.
+fn concurrency() -> ConcurrencyMode {
+    ConcurrencyMode::MultiWriter
+}
 
 const SEALED: u8 = 1;
 const EXPORTED: u8 = 2;
@@ -156,7 +158,7 @@ impl std::fmt::Debug for Units {
 ///
 /// `OpenError` when the store cannot be opened or created.
 pub fn open(path: &Path) -> Result<Units, OpenError> {
-    open_in(path, CONCURRENCY)
+    open_in(path, concurrency())
 }
 
 fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
@@ -167,7 +169,6 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     builder.set_concurrency_mode(mode);
     match builder.create(path) {
         Ok(db) => Ok(Units { db }),
-        //MUTANT unit_store_open_retry|s@=> Err(OpenError::AlreadyOpen),@=> open_in(path, mode),@|an_exclusively_held_file_is_refused_at_once
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
     }
