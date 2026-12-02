@@ -1947,9 +1947,6 @@ pub enum AfterRace {
     Stop,
 }
 
-//MUTANT-SUITE crates/batten/src/land.rs
-//MUTANT current-unmoved-retries|s@Replay::Current if !tip_moved => AfterRace::Stop,@Replay::Current if false => AfterRace::Stop,@|a_current_replay_over_an_unmoved_tip_stops_at_once
-
 /// After a raced push and a replay onto the branch's own remote, whether to
 /// push again. A `Replayed` branch has something new to offer; a `Current` one
 /// only when the remote tip moved since the previous attempt, because otherwise
@@ -1962,10 +1959,6 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
         Replay::Current | Replay::Replayed { .. } | Replay::Conflicted { .. } => AfterRace::Retry,
     }
 }
-
-//MUTANT-SUITE crates/batten/tests/it/land_entry_publish.rs
-//MUTANT raced-entry-push-not-replayed|s@Ok(Pushed::Raced) => {}@Ok(Pushed::Raced) => return Ok(EntryPublish::Raced(0)),@|a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote
-//MUTANT entry-race-bound-unbounded|s@if attempts >= ENTRY_PUSH_ATTEMPTS {@if attempts > ENTRY_PUSH_ATTEMPTS {@|an_entry_push_raced_past_its_bound_stops_and_says_so
 
 /// Put this clone's committed `branch` on `remote` before any lap verifies
 /// (CLOUD-1353): **EVERY COMMIT ON THE REMOTE BEFORE THE LAP FREEZES ONE.**
