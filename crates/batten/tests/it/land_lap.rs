@@ -1810,3 +1810,148 @@ fn a_head_moved_after_green_is_not_fast_forwarded() {
         "an unread head"
     );
 }
+
+/// The lap record under `clone`'s git dir: the one file holding a line that
+/// starts `wait singleton`, which a lap writes before its first phase.
+fn lap_record_file(clone: &std::path::Path) -> Option<std::path::PathBuf> {
+    fn walk(path: &std::path::Path) -> Option<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            let text = std::fs::read_to_string(path).ok()?;
+            return text
+                .lines()
+                .any(|line| line.starts_with("wait singleton"))
+                .then(|| path.to_path_buf());
+        };
+        entries.flatten().find_map(|entry| walk(&entry.path()))
+    }
+    walk(&clone.join(".git"))
+}
+
+/// How many lines of the lap record start `phase <phase> `.
+fn phase_lines(record: &std::path::Path, phase: &str) -> usize {
+    let prefix = format!("phase {phase} ");
+    std::fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with(&prefix))
+        .count()
+}
+
+/// `batten land lap` over `clone`'s `file://` origin, one lap, the gate
+/// passing and the forge answering from `forge`, its output piped.
+///
+/// THE GATE RUNS ONE STEP, as every real gate does: a lap that counted
+/// nothing reads as unread against a re-lap's ceiling (`Counts::sum`), and
+/// stops there for a reason no kill caused.
+fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten {
+    let gate = clone.join(".git").join("gate.sh");
+    std::fs::write(
+        &gate,
+        format!(
+            "#!/bin/sh\nexec {} step run probe -- true\n",
+            env!("CARGO_BIN_EXE_batten")
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut lap = common::batten();
+    lap.args(["land", "lap", "refs/heads/main"])
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", &gate)
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env("GH_REPO", "acme/widgets")
+        .env("BATTEN_REST_FIXTURE", forge)
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(clone);
+    lap
+}
+
+/// **A LAP KILLED AT EACH PHASE RESUMES, REDOING THAT PHASE** (CLOUD-2970
+/// part 1). Over a `file://` origin and a fixture forge with no pull request,
+/// a lap reaches `lease`, `push` and `ready`. For each, the lap is killed with
+/// `SIGKILL` the moment its `phase <name>` line lands, and the next lap enters
+/// that phase again: nothing the killed lap held stops it short.
+///
+/// `wait` and `fast-forward` are reached only over an open pull request, which
+/// this fixture does not serve; their kill cases are the CI-wait and
+/// fast-forward-poll cases in `land_forge_reads.rs`.
+///
+/// Fails by: a lease the killed lap held refusing the next lap before its
+/// push, or a phase entered with no line naming it.
+#[test]
+fn a_lap_killed_at_each_phase_resumes_redoing_only_that_phase() {
+    use std::io::BufRead as _;
+    for phase in ["lease", "push", "ready"] {
+        let dir = common::scratch(&format!("land-lap-killed-{phase}"));
+        let origin = common::feature_origin(&dir);
+        let clone = common::feature_clone(&dir, &origin, "clone", false);
+        // AN AUTHORITY THAT LOADS: a re-lap's ceiling with none reads unread
+        // (`lap_ceiling`), and stops for a reason no kill caused.
+        common::write(&clone, "batten.toml", "version = 1\n");
+        common::git_in(&clone, &["add", "batten.toml"]);
+        common::git_in(&clone, &["commit", "-qm", "an authority"]);
+        let forge = dir.join("forge");
+        std::fs::create_dir_all(&forge).unwrap();
+        std::fs::write(
+            forge.join("resp.last"),
+            "HTTP/2 200\ncontent-type: application/json\n\n[]\n",
+        )
+        .unwrap();
+        let mut child = file_lap(&clone, &forge)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the lap");
+        let mut said = std::io::BufReader::new(child.stdout.take().expect("stdout")).lines();
+        assert!(
+            said.by_ref()
+                .map_while(Result::ok)
+                .any(|line| line.starts_with("land: lap 1")),
+            "{phase}: the lap never opened"
+        );
+        let record = lap_record_file(&clone).expect("the lap record");
+        await_line(&record, &format!("phase {phase} "), &mut child);
+        child.kill().expect("SIGKILL the lap");
+        let _ = child.wait();
+        drop(said);
+        assert_eq!(phase_lines(&record, phase), 1, "{phase}: killed in it");
+        let again = file_lap(&clone, &forge)
+            .streamed_output()
+            .expect("run the next lap");
+        assert_eq!(
+            phase_lines(&record, phase),
+            2,
+            "{phase}: the next lap enters it again\n{}\n{}",
+            common::stdout(&again),
+            common::stderr(&again)
+        );
+    }
+}
+
+/// Wait, on inotify and never a clock, until `record` holds a line starting
+/// `prefix`; a `child` that exits first fails the case.
+fn await_line(record: &std::path::Path, prefix: &str, child: &mut std::process::Child) {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
+    inotify::add_watch(&watch, record, inotify::WatchFlags::MODIFY).expect("watch the record");
+    let mut events = [0_u8; 4096];
+    loop {
+        let text = std::fs::read_to_string(record).unwrap_or_default();
+        if text.lines().any(|line| line.starts_with(prefix)) {
+            return;
+        }
+        assert!(
+            child.try_wait().ok().flatten().is_none(),
+            "the lap ended before `{prefix}`: {text}"
+        );
+        let mut fds = [rustix::event::PollFd::new(
+            &watch,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, None);
+        let _ = rustix::io::read(&watch, &mut events);
+    }
+}
