@@ -2293,7 +2293,12 @@ fn exception_repo(id: &str, before: &str) -> (PathBuf, String, String) {
     let config = format!(
         "version = 1\n\n[[rule]]\nid = {id_quoted}\n{measure}severity = \"deny\"\nscope = \"tree\"\n"
     );
-    let slug: String = id.chars().map(|c| if c == ' ' { '-' } else { c }).collect();
+    let mut slug: String = id.chars().map(|c| if c == ' ' { '-' } else { c }).collect();
+    // A base that already holds an occurrence is a second fixture of the same
+    // row, and two cases of one row run in parallel (CLOUD-2974).
+    if !before.is_empty() {
+        slug.push_str("-held");
+    }
     let dir = Fixture::new(&format!("exception-{slug}"))
         .config(&config)
         .file("src/lib.rs", BASE_SRC)
@@ -2313,11 +2318,30 @@ fn plant(dir: &Path, path: &str, text: &str) {
     common::write(dir, path, &format!("{existing}{text}"));
 }
 
+/// The text a row's needle matches: a ratchet's `pattern` is literal, and a
+/// `forbid` row's `regex` spells its literal through one-character classes
+/// (`[S]`) and escapes (`\.`) so the row never matches itself (CLOUD-2974).
+fn literal_of(needle: &str) -> String {
+    let mut out = String::new();
+    let mut chars = needle.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            '[' => {
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                out.push_str(&inner);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Drives one added occurrence through the committed row and asserts the refusal.
 fn assert_added_occurrence_refused(id: &str) {
     let (dir, path, pattern) = exception_repo(id, "");
     assert_eq!(check(&dir).status.code(), Some(0), "the base is green");
-    plant(&dir, &path, &format!("\n# {pattern}\n"));
+    plant(&dir, &path, &format!("\n# {}\n", literal_of(&pattern)));
     let output = check(&dir);
     assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
     assert!(stdout(&output).contains(id), "{}", stdout(&output));
@@ -2363,6 +2387,59 @@ fn an_added_slow_tier_choice_in_workflows_is_refused() {
 #[test]
 fn an_added_slow_tier_choice_in_mise_is_refused() {
     assert_added_occurrence_refused("tier select loose");
+}
+
+/// A FORBID ROW REFUSES AN OCCURRENCE THE BASE ALREADY HOLDS (CLOUD-2974): the
+/// base carries one and the head adds none. Green under `forbid`, red under the
+/// ratchet it replaced, whose `non_increasing` admits an unchanged count.
+fn assert_held_occurrence_refused(id: &str) {
+    let (needle, _, _) = committed_row(id);
+    let (dir, _, _) = exception_repo(id, &format!("\n# {}\n", literal_of(&needle)));
+    let output = check(&dir);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).contains(id), "{}", stdout(&output));
+}
+
+/// Fails by: `hook skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_mise_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("hook skip loose");
+}
+
+/// Fails by: `workflow skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_workflows_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("workflow skip loose");
+}
+
+/// Fails by: `config skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_config_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("config skip loose");
+}
+
+/// Fails by: `step wire partial` still a ratchet.
+#[test]
+fn an_added_env_gated_step_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("step wire partial");
+}
+
+/// Fails by: `job select loose` still a ratchet.
+#[test]
+fn an_added_slow_tier_choice_in_workflows_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("job select loose");
+}
+
+/// Fails by: `tier select loose` still a ratchet.
+#[test]
+fn an_added_slow_tier_choice_in_mise_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("tier select loose");
+}
+
+/// Fails by: `step table other` still a ratchet.
+#[test]
+fn an_added_command_outside_the_table_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("step table other");
 }
 
 /// Fails by: an added compiled-in stage list admitted.
