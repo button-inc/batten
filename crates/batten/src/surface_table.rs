@@ -5850,6 +5850,9 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Unclassified,
         flags: &[],
     },
+    // unreached: "review submit" CLOUD-3003 the only caller is a reviewer
+    // subagent on a Shim host (Cursor, Gemini CLI), told to pipe its JSON here by
+    // the Stop rung's request text; no file in the tree runs it.
     CommandDecl {
         path: "review submit",
         id: "review.submit",
