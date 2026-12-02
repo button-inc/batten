@@ -166,7 +166,8 @@ row here, so a new module lands with its line.
 - `pinned.rs` — the programs the project's pin puts on `PATH` (CLOUD-1028), and the record that lets a mediated call read them.
 - `signer_posture.rs` (crate `batten-core`) — whether a git signing configuration names a key anyone can verify (CLOUD-669, CLOUD-1717).
 - `durable.rs` (crate `batten-facts`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` makes a zero-byte mark, and `open_handle` opens a file or directory for its lock or its times on every platform (CLOUD-2361).
-- `cache.rs` (crate `batten-facts`) — the ONE cross-process cache mechanism (CLOUD-2315): content keys through `identity::cache_key`, the running binary named by its linker build ID, self-validating entries written unsynced, and a `cache/` directory tagged `CACHEDIR.TAG` and partitioned per binary so two binaries never evict each other. The policy bytecode, the config parse, the transcript tally and the epoch all store through it.
+- `unit_store.rs` (crate `batten-facts`) — the one embedded store for unit results (CLOUD-2979): redb, `MultiWriter`, one table per kind.
+- `cache.rs` (crate `batten-facts`) — the ONE cross-process cache mechanism (CLOUD-2315): content keys through `identity::cache_key`, the binary named by its build ID, self-validating entries, a `CACHEDIR.TAG` directory partitioned per binary.
 - `cargo_graph.rs` (crate `batten-base`) — the ACTIVATED dependency graph, read from a `cargo metadata` document (CLOUD-1717).
 - `probe_verdict.rs` (crate `batten-base`) — which of three things a probe build did, from its exit status and its log (CLOUD-418, CLOUD-1717).
 - `prune.rs` — the `[prune]` table (root, keep, the `min_free_mb`/`max_free_mb` band), the superseded pass, the build-lock claim and the free-space sampler (CLOUD-766/1030); the floor model retired under CLOUD-2198.
