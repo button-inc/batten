@@ -103,6 +103,7 @@ row here, so a new module lands with its line.
 - `uses.rs` (crate `batten-facts`) — the `use` graph (CLOUD-762).
 - `hook.rs` — the `hook` adjudicator (CLOUD-202): the normalized envelope, the wrapper-lookthrough command parser, the matcher, and the per-host shims (CLOUD-44).
 - `recorder.rs` — a post-tool record whose SHAPE is the consumer's and whose columns may carry a value another gate decided (CLOUD-1051).
+- `subagent_report.rs` — a subagent's validated report for a declared report kind, or the refusal to give it (CLOUD-3003): the filed-row reviewer's typed JSON, its two claim-partitioned receipts, `batten review submit`, and the Stop rung's per-row verdicts.
 - `redirect.rs` — the per-path-class redirect table (CLOUD-280): what to run instead, keyed by what is protected rather than by the verb reaching for it.
 - `ripcord.rs` (crate `batten-base`) — the break-glass a locked-out container can reach (CLOUD-1847).
 - `review.rs` — the vendored-prompt dispatch tier (CLOUD-472): the SECOND occupant of `Cost::Effect` and the third adopter of `secrets.rs`' delegated-analyser shape, after `symbols.rs`.
