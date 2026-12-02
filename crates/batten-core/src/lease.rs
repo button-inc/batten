@@ -259,7 +259,7 @@ fn local_remote(remote: &str) -> Option<&std::path::Path> {
 
 /// The two writes the `file://` arm needs, supplied by the caller so this module
 /// names nothing in `gitwrite`, which already depends on it (CLOUD-2993).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct LocalWrites {
     /// Write the objects into the repository at the path, returning how many.
     pub write_objects: fn(&std::path::Path, &[Object]) -> Result<usize>,
