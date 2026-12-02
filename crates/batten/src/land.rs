@@ -2666,7 +2666,7 @@ pub fn verify(
     let mut log = Vec::new();
     // THE GATE'S OWN WINDOW: the low-water mark it is judged by is read from here.
     crate::low_water::reset();
-    // A LAP WORKTREE'S STAGES BUILD INTO THE OWNER'S `target/lap` AND KNOW THEIR
+    // A LAP WORKTREE'S STAGES BUILD INTO `lap_tree::lap_target` AND KNOW THEIR
     // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
     let mut published = published.to_vec();
     published.extend(crate::lap_tree::stage_env(root, branch));

@@ -1570,7 +1570,11 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let owner = dir.canonicalize().expect("canonical");
     assert_eq!(
         std::path::Path::new(lines[2]),
-        owner.join("target").join("lap")
+        batten::lap_tree::lap_target(&owner)
+    );
+    assert!(
+        !std::path::Path::new(lines[2]).starts_with(&owner),
+        "a lap target inside the checkout lets its cases' fixtures discover the checkout"
     );
     assert_eq!(lines[3], "work");
 }
