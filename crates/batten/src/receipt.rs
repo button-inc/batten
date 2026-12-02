@@ -569,26 +569,29 @@ fn receipt_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
     )
 }
 
-/// How many (head, base) slots a check keeps beside its canonical receipt, the
-/// bound step receipts keep (CLOUD-2784). Past it, the oldest go first.
-const KEPT_SLOTS: usize = 32;
-
-/// The directory a check's (head, base) slots live in (CLOUD-2253 A3).
-///
-/// A SIBLING STORE, never inside `receipts/`: that store is one file per check,
-/// updated in place, and its readers list it as exactly that.
-fn slot_dir(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+/// One (head, base) slot's row key in the `check_slot` table (CLOUD-2979):
+/// the check's fingerprint, then `<head>.<base>`. A sibling of the canonical
+/// receipt store, never inside it: that store is one file per check.
+fn slot_key(check: &str, head: &str, base: &str) -> Vec<u8> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(Path::new(repo_root)))?
-            .join("receipt-slots")
-            .join(fingerprint.to_hex()),
-    )
+    let mut key = fingerprint.to_hex().as_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(format!("{head}.{base}").as_bytes());
+    key
 }
 
-/// The slot one (head, base) pair is filed under.
-fn slot_path(repo_root: &str, check: &str, head: &str, base: &str) -> Result<std::path::PathBuf> {
-    Ok(slot_dir(repo_root, check)?.join(format!("{head}.{base}.json")))
+/// The statement filed under one (head, base) slot of `check`, or `None`.
+fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Statement> {
+    let units = crate::record::open_units(Path::new(repo_root))?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::CHECK_SLOT,
+            &slot_key(check, head, base),
+        )
+        .ok()??;
+    let statement: Statement = serde_json::from_slice(&bytes).ok()?;
+    (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
+        .then_some(statement)
 }
 
 /// The base the gate this receipt records actually judged (CLOUD-2253 A3):
@@ -662,9 +665,7 @@ fn local_head_validity(facts: &RepoFacts, check: &str) -> Validity {
     if verdict == Validity::Valid {
         return verdict;
     }
-    let slot = slot_path(&facts.repo_root, check, &facts.head, &facts.main)
-        .ok()
-        .and_then(|path| load_statement(&path));
+    let slot = load_slot(&facts.repo_root, check, &facts.head, &facts.main);
     match validity(
         slot.as_ref(),
         check,
@@ -700,46 +701,24 @@ fn head_validity(facts: &RepoFacts, check: &str) -> Result<Validity> {
     ))
 }
 
-/// File `statement` under its (head, base) slot, and keep the newest
-/// [`KEPT_SLOTS`].
+/// File `statement` under its (head, base) slot: one row, filed at the head it
+/// judged, so the landed prune retires it and no count ever evicts one.
 fn file_slot(repo_root: &str, check: &str, statement: &Statement) -> Result<()> {
     let head = statement
         .subject
         .first()
         .map_or_default(|subject| subject.digest.git_commit.as_str());
-    let path = slot_path(repo_root, check, head, &statement.predicate.recorded_main)?;
-    let dir = slot_dir(repo_root, check)?;
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("create the receipt slots {}", dir.display()))?;
+    let units = crate::record::open_units(Path::new(repo_root))
+        .ok_or_else(|| anyhow::anyhow!("receipt slot: the unit store will not open"))?;
     let json = serde_json::to_string_pretty(statement)?;
-    crate::durable::replace(&path, format!("{json}\n"))
-        .with_context(|| format!("write the receipt slot {}", path.display()))?;
-    evict_slots(&dir, &path);
-    Ok(())
-}
-
-/// Drop all but the newest [`KEPT_SLOTS`] slots in `dir`, never `kept`. Best
-/// effort: an eviction that fails costs disk, never a verdict.
-fn evict_slots(dir: &Path, kept: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut slots: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path != kept)
-        .map(|path| {
-            let at = std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            (at, path)
-        })
-        .collect();
-    slots.sort();
-    let over = (slots.len() + 1).saturating_sub(KEPT_SLOTS);
-    for (_, path) in slots.into_iter().take(over) {
-        let _ = std::fs::remove_file(path);
-    }
+    units
+        .put(
+            batten_facts::unit_store::CHECK_SLOT,
+            &slot_key(check, head, &statement.predicate.recorded_main),
+            format!("{json}\n").as_bytes(),
+            head,
+        )
+        .map_err(|error| anyhow::anyhow!("receipt slot: {error}"))
 }
 
 /// Resolve the verdict for each named check, for a caller that must not do I/O.
@@ -3748,46 +3727,6 @@ mod tests {
             "the mint's own identity"
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Eviction keeps the newest [`KEPT_SLOTS`] slots counting `kept`, drops the
-    /// oldest, and never drops `kept` however old it is (CLOUD-2789).
-    ///
-    /// Fails by: an eviction that removes nothing, or one that skips every slot
-    /// but `kept` and so finds nothing to evict.
-    #[test]
-    fn eviction_keeps_the_newest_slots_and_the_kept_one() {
-        let dir = crate::scratch::scratch("evict-slots");
-        let at = |n: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
-        let slot = |name: &str, n: u64| {
-            let path = dir.join(name);
-            std::fs::write(&path, "{}\n").unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(at(n))
-                .unwrap();
-            path
-        };
-        let kept = slot("kept", 0);
-        let others: Vec<_> = (1..=KEPT_SLOTS as u64 + 2)
-            .map(|n| slot(&format!("slot-{n:03}"), n))
-            .collect();
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            KEPT_SLOTS + 3,
-            "the premise: three slots over the bound"
-        );
-        evict_slots(&dir, &kept);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), KEPT_SLOTS);
-        assert!(kept.exists(), "the kept slot survives though it is oldest");
-        assert!(
-            others[..3].iter().all(|path| !path.exists()),
-            "the three oldest others are dropped"
-        );
-        assert!(others[3..].iter().all(|path| path.exists()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
