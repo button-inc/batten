@@ -19289,6 +19289,7 @@ repair = ["batten", "engine", "install"]
 # timed and still never take a receipt, for the reasons above.
 [[step]]
 id = "lint:clippy"
+run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates",
   "Cargo.toml",
@@ -19312,6 +19313,7 @@ tools = [["cargo", "clippy", "--version"], ["rustc", "--version"]]
 # edit confined to `batten` is a hit here.
 [[step]]
 id = "lint:clippy:facts"
+run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-facts", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
@@ -19420,6 +19422,7 @@ tools = [
 # rules fixtures under `batten`'s tests, which `--all-targets` compiles.
 [[step]]
 id = "lint:clippy:base"
+run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-base", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-base",
   "crates/batten-facts",
@@ -19524,6 +19527,7 @@ tools = [
 
 [[step]]
 id = "test:cargo"
+run = ["cargo", "nextest", "run", "--workspace"]
 # KEEPS `.` (CLOUD-2784): its cases read across the tree (fixtures, policy,
 # rules, tasks), more than half the top-level entries; it narrows when plan
 # steps 5-6 key it by case.
@@ -19588,6 +19592,7 @@ journal = "nextest"
 # `strace` and nextest they run under. Two rows, one per argv of `test:traced`.
 [[step]]
 id = "test:traced"
+run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "ci_tools::", "land::", "mutate::", "mutate_schema::", "prune_watch::", "receipt_publish::", "step_cover::", "step_graph::", "step_journal::", "step_receipt::"]
 # KEEPS `.` (CLOUD-2784): its traced run is red here (3 of 375 cases), so the
 # lint cannot judge a narrower set, and `this_repositorys_own_census_is_closed`
 # reads the checkout itself.
@@ -19638,6 +19643,7 @@ tools = [
 
 [[step]]
 id = "test:traced:lib"
+run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--lib", "mutate::trace::tests::"]
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
   ["batten", "step", "config"],
@@ -19692,6 +19698,7 @@ tools = [
 # writes the store under `.git`, which no tree input declares; the line keys it.
 [[step]]
 id = "evaluator-io-record"
+run = ["batten", "record", "probe", "evaluator-io-probe", "--input", "test=no_evaluator_feature_admits_io", "--", "cargo", "test", "--quiet", "-p", "batten", "--features", "probe-evaluator-io", "--test", "policy_modules", "no_evaluator_feature_admits_io", "--", "--include-ignored"]
 # TRACED (CLOUD-2784, strace of the command: the row is untraced to the lint):
 # `crates/`, `Cargo.toml`, `Cargo.lock`; `batten.toml` is the config line's.
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
@@ -19750,6 +19757,7 @@ tools = [
 # cargo-dist build writes and reads outside the tree; the lines key what it reads.
 [[step]]
 id = "dist:lap"
+run = ["mise", "run", "dist", "${DIST_HOST}", "--build-tool", "cargo-dist"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
@@ -19807,6 +19815,7 @@ tools = [
 # every lap. Every live row runs in `enforce --half live`, unreceipted.
 [[step]]
 id = "enforce-tree"
+run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 # KEEPS `.` (CLOUD-2784): every tree rule globs the whole tracked tree.
 inputs = ["."]
 tools = [
@@ -19828,6 +19837,7 @@ tools = [
 # it reads; the commit range rides the command's own argv.
 [[step]]
 id = "policy-test"
+run = ["batten", "policy", "test"]
 # KEEPS `.` (CLOUD-2784), and the trace is why: lap 12's traced miss read 494
 # paths outside the six entries this row used to declare, across 45 of the 63
 # top-level entries (the bundles' documents and line sources span the tree).
@@ -19837,6 +19847,7 @@ tools = [["batten", "step", "config"], ["rustc", "--version"], ["cargo", "--vers
 
 [[step]]
 id = "perf-gate"
+run = ["batten", "perf", "gate"]
 # `.`, as `policy-test` keeps it (CLOUD-2784), and the trace is why: a traced
 # miss on CLOUD-2840's branch read 940 paths outside the seven entries this row
 # declared, across most top-level entries (the ignore-file walk of the whole
@@ -19887,6 +19898,7 @@ tools = [
 # key (`step.rs` `material`), so the step runs.
 [[step]]
 id = "commit-check"
+run = ["batten", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
 # `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
 # The schema: the receipt's policy digest renders the config through it
@@ -19908,6 +19920,7 @@ tools = [
 
 [[step]]
 id = "commit-attribution"
+run = ["batten", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
 # `.cargo` for `cross-check`'s reason (CLOUD-2835): cargo probes
 # `.cargo/config{,.toml}` on every run, and the whole-trace read refused both.
 inputs = ["batten.toml", "crates", "Cargo.toml", "Cargo.lock", ".cargo"]
@@ -19920,6 +19933,7 @@ tools = [
 
 [[step]]
 id = "cross-check"
+run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "--workspace", "--exclude", "batten-facts", "--exclude", "batten-base", "--exclude", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 # `.cargo` and `fuzz/properties.rs` for `lint:clippy`'s reason (CLOUD-2835):
 # with cargo's traces read whole, the lint refused both as undeclared reads.
 inputs = [
@@ -19941,6 +19955,7 @@ tools = [
 # is: the other targets' type-check of `batten-facts` alone.
 [[step]]
 id = "cross-check:facts"
+run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-facts", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
@@ -20041,6 +20056,7 @@ tools = [
 # in `batten`.
 [[step]]
 id = "lint:clippy:core"
+run = ["env", "CARGO_TARGET_DIR=target/clippy", "cargo", "clippy", "-p", "batten-core", "--all-targets", "--all-features", "--", "-D", "warnings"]
 inputs = [
   "crates/batten-core",
   "crates/batten-base",
@@ -20144,6 +20160,7 @@ tools = [
 
 [[step]]
 id = "cross-check:core"
+run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-core", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-core",
   "crates/batten-base",
@@ -20243,6 +20260,7 @@ tools = [
 # `lint:clippy:base` is.
 [[step]]
 id = "cross-check:base"
+run = ["env", "RUSTFLAGS=-D warnings", "cargo", "check", "-p", "batten-base", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--target", "x86_64-unknown-linux-musl", "--message-format=short"]
 inputs = [
   "crates/batten-base",
   "crates/batten-facts",
@@ -20358,6 +20376,7 @@ tools = [
 
 [[step]]
 id = "deny"
+run = ["cargo", "deny", "check"]
 # THE MANIFESTS, NOT THE SOURCES (CLOUD-2789): cargo-deny judges licenses,
 # advisories and sources from the dependency graph, which the member manifests
 # and the lockfile fix. `crates` whole made every source edit a miss. Cargo's
@@ -20481,6 +20500,7 @@ tools = [
 # `zizmor` job runs the task bare: it installs only zizmor and builds no engine.
 [[step]]
 id = "zizmor"
+run = ["env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "zizmor", "--offline", "--min-severity", "high", ".github/", "action.yml"]
 inputs = [
   ".github",
   "action.yml",
@@ -20502,6 +20522,7 @@ tools = [["zizmor", "--version"]]
 # rather than hitting.
 [[step]]
 id = "semver"
+run = ["batten", "semver", "check"]
 # TRACED (CLOUD-2784): the bytes read are `crates/` and the workspace's
 # manifests, locks and ignore files; the rest of the 481 reads the old `.` was
 # kept for are the baseline copy's walk probing every directory for ignore
@@ -20540,6 +20561,7 @@ tools = [
 # Measured 14 s on every lap of an unchanged head (CLOUD-2253's breakdown).
 [[step]]
 id = "test-replay"
+run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed
 # from the checkout, reading what they read; it narrows when plan step 6 keys
 # it by case.
@@ -20584,6 +20606,7 @@ tools = [
 # merge base's.
 [[step]]
 id = "test-replay-structural"
+run = ["batten", "test", "replay", "--structural", "--base", "${TEST_REPLAY_BASE}"]
 inputs = ["crates", "fuzz", ".batten/asked.jsonl", "batten.toml"]
 tools = [
   ["batten", "step", "config"],
@@ -20609,6 +20632,7 @@ tools = [
 # `batten.toml` the engine loads (the trace's one read past those).
 [[step]]
 id = "modules-ratchet"
+run = ["batten", "modules", "ratchet", "--record", "modules.lock", "--check"]
 inputs = ["crates", "modules.lock", "batten.toml"]
 tools = [["batten", "step", "config"], ["rustc", "--version"]]
 
@@ -20620,6 +20644,7 @@ tools = [["batten", "step", "config"], ["rustc", "--version"]]
 # the step rather than minting a false hit.
 [[step]]
 id = "test:reference-coverage"
+run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "reference_coverage::"]
 # `.cargo`: cargo probes `.cargo/config{,.toml}` on every run (CLOUD-2835).
 # `policy`, `fuzz/properties.rs` and `bench/rust-suites/RESULTS.md`: the `it`
 # binary compiles them in with `include_str!`, so every `--test it` build reads
@@ -20647,6 +20672,7 @@ tools = [
 
 [[step]]
 id = "test:skill-contract"
+run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "skill_contract::"]
 inputs = [
   "crates",
   "Cargo.toml",
@@ -20679,6 +20705,7 @@ tools = [
 
 [[step]]
 id = "test:config-schema"
+run = ["cargo", "nextest", "run", "-p", "batten", "--no-tests=fail", "--test", "it", "config_schema::"]
 inputs = [
   "crates",
   "Cargo.toml",
@@ -20713,6 +20740,7 @@ tools = [
 # instead of minting a false hit. hk's own version is the tool.
 [[step]]
 id = "hk-drift"
+run = ["batten", "hk", "drift"]
 # KEEPS `.` (CLOUD-2835): the projection walks the whole tree, as `enforce-tree`
 # does. Once cargo's traces read whole, a held lap's lint counted 753 reads
 # outside the six entries this row used to declare.
@@ -20737,6 +20765,7 @@ tools = [
 # another.
 [[step]]
 id = "ci-suite"
+run = ["mise", "run", "ci"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
@@ -20762,6 +20791,7 @@ tools = [
 # built from the tree the first input already keys.
 [[step]]
 id = "mutant-changed"
+run = ["mise", "run", "mutant:changed"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config"],
