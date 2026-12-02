@@ -80,9 +80,11 @@ const RED: &str =
 /// so the record after it cannot recompute the key.
 const BREAK: &str = "#!/bin/sh\necho ran >>bin/ran.log\nprintf 'version = [\\n' >batten.toml\n";
 
-/// A `cargo` standing in for nextest: it logs the argv it was handed, so a
-/// case can see whether the journal's `--config-file` was added to it.
-const CARGO: &str = "#!/bin/sh\necho \"$@\" >>bin/cargo.log\n";
+/// A `cargo` standing in for nextest: it logs the `run` argv it was handed, so
+/// a case can see whether the journal's `--config-file` was added to it. The
+/// suite's archive build and its `binaries-only` list (CLOUD-2995) answer an
+/// empty suite and are not logged.
+const CARGO: &str = "#!/bin/sh\ncase \"$1 $2\" in\n'nextest archive') exit 0 ;;\n'nextest list') echo '{\"rust-binaries\":{}}'; exit 0 ;;\nesac\necho \"$@\" >>bin/cargo.log\n";
 
 /// A tool that leaves a mark each time it is SPAWNED, so a key computed is
 /// observable apart from a command run (CLOUD-2972).
@@ -792,10 +794,10 @@ fn an_undeclared_nextest_argv_is_not_journaled() {
     let repo = Repo::new("journal-undeclared");
     let out = repo.run_step(&["mystep"], &["cargo", "nextest", "run"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
-    assert_eq!(
-        read(&repo.path("bin/cargo.log")),
-        "nextest run\n",
-        "a row with no `journal` runs its command exactly as declared"
+    let argv = read(&repo.path("bin/cargo.log"));
+    assert!(
+        argv.starts_with("nextest run") && !argv.contains("--config-file"),
+        "a row with no `journal` runs its command without the journal's config: {argv:?}"
     );
 }
 
