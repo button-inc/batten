@@ -500,7 +500,7 @@ SCCACHE_CACHE_SIZE = "2G"
 # times out or is skipped — so waiting on it strands a landing on a non-verdict.
 # `ci-local-parity` accepts its absence only because it compares names up to the
 # first `(`, and `mutants (n)` stands for every `mutants (…)`.
-CI_REQUIRED_CHECKS = "ci,batten-check,mutants (0),mutants (1),mutants (2),mutants (3),mutants (4),mutants (5),mutants (6),mutants (7),mutants (8),mutants (9),mutants (10),mutants (11),mutants (12),mutants (13),mutants (14),mutants (15),cross,musl,commit-lint,zizmor,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,perf,windows,macos,final,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
+CI_REQUIRED_CHECKS = "ci,dist-check,batten-check,mutants (0),mutants (1),mutants (2),mutants (3),mutants (4),mutants (5),mutants (6),mutants (7),mutants (8),mutants (9),mutants (10),mutants (11),mutants (12),mutants (13),mutants (14),mutants (15),cross,musl,commit-lint,zizmor,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,perf,windows,macos,final,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
 # Read by `batten step cover`, the last line of `verify` (CLOUD-2788): a check is
 # covered when the step it maps to passed at the lap's tree (`step run` and
 # `step graph run` record each pass). Beside the roster rather than in
@@ -521,17 +521,17 @@ CI_REQUIRED_CHECKS = "ci,batten-check,mutants (0),mutants (1),mutants (2),mutant
 # soundly here because the gate set's `run` array stops at the first failing
 # tier, so `step cover` reads an id only once every step of its tier passed.
 # Step 14 restores the `gate:*` mapping with the rows.
-CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-changed,mutants (2)=mutant-changed,mutants (3)=mutant-changed,mutants (4)=mutant-changed,mutants (5)=mutant-changed,mutants (6)=mutant-changed,mutants (7)=mutant-changed,mutants (8)=mutant-changed,mutants (9)=mutant-changed,mutants (10)=mutant-changed,mutants (11)=mutant-changed,mutants (12)=mutant-changed,mutants (13)=mutant-changed,mutants (14)=mutant-changed,mutants (15)=mutant-changed,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
+CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-changed,mutants (2)=mutant-changed,mutants (3)=mutant-changed,mutants (4)=mutant-changed,mutants (5)=mutant-changed,mutants (6)=mutant-changed,mutants (7)=mutant-changed,mutants (8)=mutant-changed,mutants (9)=mutant-changed,mutants (10)=mutant-changed,mutants (11)=mutant-changed,mutants (12)=mutant-changed,mutants (13)=mutant-changed,mutants (14)=mutant-changed,mutants (15)=mutant-changed,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,dist-check=dist:lap,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
 # Each exemption's reason; a `*` entry covers every check it prefixes. `musl`:
 # a link target CI builds, with no local toolchain declared. `windows`, `macos`:
 # the suite on another OS's runtime. `final`: the fan-in of the others, covered
 # through them. `action*`: the composite action, exercised on hosted runners.
-# `dist / dist (*`: release artifact builds per target.
+# `dist / dist`: the release job, every leg, by its exact name and no pattern a
+# new job could hide under; its check is `dist-check`, which runs the `dist` group.
 # THE GROUPS THE LAP RUNS AND NO CI JOB DOES (CLOUD-2974), read by
-# `ci-parity`'s unseen-group verdict. `dist` until part 4 item 3 moves the dist
-# legs off `CI_EXEMPT_CHECKS` and onto the group.
-LAP_ONLY_GROUPS = "dist"
-CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist (*"
+# `ci-parity`'s unseen-group verdict. None: `dist-check` runs `dist`.
+LAP_ONLY_GROUPS = ""
+CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist"
 
 # JOBS LEAVING THE ROSTER, and only while they still run (CLOUD-2301). The
 # fast-forward bot judges a head against TRUNK's roster, so a job is retired in
@@ -678,7 +678,7 @@ LEASE_BEAT_NOTE = "batten record census note h"
 # that one success as the whole roster, and `land` posted /fast-forward into a
 # branch protection still listing the other six as expected. The bot was
 # rejected. A stall is recoverable; a false green is not (CLOUD-337).
-CI_ABSENT_OK_CHECKS = "zizmor,cross,musl,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,windows,macos,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
+CI_ABSENT_OK_CHECKS = "zizmor,dist-check,cross,musl,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,windows,macos,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
 # The conclusions that CONSTITUTE AN ANSWER about a required check, written once
 # and read by `checks-green` and by `land`'s `graded_runs` — for exactly the
 # reason CI_REQUIRED_CHECKS is written once (CLOUD-327), and against exactly the
