@@ -84,7 +84,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List(".claude/settings.json", "policy/mcp-timeout-budget.rego")
-    check = "\(batten) check --rule 'bound guard missing'"
+    check = "batten step run mcp-timeout-budget"
   }
   ["no-docs-tree"] {
     // `slow` tier since CLOUD-1991: the task is `batten check` over a module
@@ -115,7 +115,7 @@ local gate = new Mapping<String, Step> {
     profiles = List("slow")
     glob = List("hk.pkl", ".claude/hooks/git-hook.sh")
     // The rule acquires hk's two plans itself (CLOUD-843); nothing is recorded.
-    check = "\(batten) check --rule 'hook declare other'"
+    check = "batten step run hook-profile-check"
   }
   // The adopted runner's own surface contract (CLOUD-947). BOTH ENDS ARE IN THE
   // GLOB, the same shape the surface-derivation gates carry: the projection is a
@@ -274,7 +274,7 @@ local gate = new Mapping<String, Step> {
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
     glob = List("renovate.json5")
-    check = "\(batten) record validate renovate-config"
+    check = "batten step run renovate-config-validator"
   }
   // The SBOM is published too, and its failure mode is worse than the schema's: a
   // wrong inventory is a false claim about what shipped, read by whoever is doing
@@ -299,7 +299,7 @@ local gate = new Mapping<String, Step> {
     // `slow` tier: two whole-tree `syft scan dir:.` passes.
     profiles = List("slow")
     glob = List("Cargo.lock", ".github/workflows/*")
-    check = "\(batten) sbom --record"
+    check = "batten step run sbom-check"
   }
   // The install path resolves a release asset BY NAME from a machine that has
   // never seen this repository, so a rename in `dist` that forgets one of its
@@ -425,13 +425,18 @@ local gate = new Mapping<String, Step> {
   local generated = List("completions/*")
   ["shfmt"] = (Builtins.shfmt) {
     exclude = generated
+    check = "batten step run shfmt -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   ["shellcheck"] = (Builtins.shellcheck) {
     depends = List("shfmt")
     // Upstream runs shellcheck at its default severity; this repo treats
     // style-level findings as failures, the same posture as clippy's
     // -D warnings.
-    check = "shellcheck --severity=style --external-sources {{files}}"
+    check = "batten step run shellcheck -- {{files}}"
+    check_diff = null
+    check_list_files = null
     exclude = generated
   }
 
@@ -453,10 +458,16 @@ local gate = new Mapping<String, Step> {
   // second tier, so it still runs before anything lands.
   ["taplo"] = (Builtins.taplo) {
     exclude = schema_bound_toml
+    check = "batten step run taplo -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   ["taplo-schema"] = (Builtins.taplo) {
     profiles = List("slow")
     glob = schema_bound_toml
+    check = "batten step run taplo-schema -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   // THE FORMATTER SPLITS ALONG THE SAME LINE (CLOUD-2852). `taplo format --check`
   // over `batten.toml` and the unbound TOML measured 101 ms p50 / 129 ms p95 in
@@ -466,11 +477,17 @@ local gate = new Mapping<String, Step> {
   ["taplo-format"] = (Builtins.taplo_format) {
     depends = List("taplo")
     exclude = schema_bound_toml
+    check = "batten step run taplo-format -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   ["taplo-format-schema"] = (Builtins.taplo_format) {
     profiles = List("slow")
     depends = List("taplo-schema")
     glob = schema_bound_toml
+    check = "batten step run taplo-format-schema -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   // `pkl eval` is the only thing that proves this file is valid. Without it a
   // malformed hk.pkl surfaces when a hook tries to run — the worst possible
@@ -499,6 +516,9 @@ local gate = new Mapping<String, Step> {
   }
   ["pkl-format"] = (Builtins.pkl_format) {
     depends = List("pkl")
+    check = "batten step run pkl-format -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   // Markdown, plus the one hand-written YAML no other tool owns. Pointing it at
   // `.github/workflows/` would churn files that actionlint and zizmor already
@@ -520,6 +540,9 @@ local gate = new Mapping<String, Step> {
   // by-product rather than the point.
   ["prettier"] = (Builtins.prettier) {
     glob = List("**/*.md", "action.yml")
+    check = "batten step run prettier -- {{files}}"
+    check_diff = null
+    check_list_files = null
   }
   // JSON/JSONC and the non-workflow YAML, which had NO syntax gate at all until
   // CLOUD-104: a malformed `.claude/settings.json` silently disables a hook
@@ -604,7 +627,11 @@ local gate = new Mapping<String, Step> {
   // actionlint catches workflow *mistakes* (bad `on:` keys, undefined matrix
   // refs, shellcheck over `run:` blocks); zizmor, run separately in `verify`
   // and CI, catches workflow *security* problems. They do not overlap.
-  ["actionlint"] = Builtins.actionlint
+  ["actionlint"] = (Builtins.actionlint) {
+    check = "batten step run actionlint -- {{files}}"
+    check_diff = null
+    check_list_files = null
+  }
 
   // --- rust ------------------------------------------------------------------
 
@@ -626,8 +653,9 @@ local gate = new Mapping<String, Step> {
     // and both read the one `rustfmt.toml`; `hk_contract.rs` holds the edition
     // here equal to the workspace's, so the two cannot disagree on a file.
     workspace_indicator = null
-    check = "rustfmt --check --edition 2024 --config skip_children=true {{files}}"
-    check_list_files = "rustfmt --check --edition 2024 --config skip_children=true -l {{files}}"
+    check = "batten step run cargo-fmt -- {{files}}"
+    check_diff = null
+    check_list_files = null
     fix = "rustfmt --edition 2024 --config skip_children=true {{files}}"
   }
   ["cargo-clippy"] = (Builtins.cargo_clippy) {
@@ -1065,7 +1093,7 @@ hooks {
         glob = List("**/*.rs")
         // `--staged`: the module reads the staged `.rs` files' lines, never the
         // whole tree's (CLOUD-2789: 4.4 s p50 over every tracked file).
-        check = "batten check --staged --rule 'test cover missing'"
+        check = "batten step run cfg-gated-test-pinned"
       }
       // THE STRUCTURAL CENSUSES, AT THE COMMIT THAT MOVES THEM (CLOUD-2803).
       // Measured on #1276: the module cycle went 54 -> 76 over five commits
@@ -1211,7 +1239,7 @@ hooks {
       // definition (plan item 4c; the row keeps `--assume-in-merge`).
       ["merge-conflict-markers"] {
         glob = List("**")
-        check = "batten enforce --rule 'source carry broken'"
+        check = "batten step run merge-conflict-markers"
       }
     }
   }
