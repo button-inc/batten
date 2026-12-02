@@ -626,6 +626,28 @@
             "null"
           ]
         },
+        "owner-quote": {
+          "additionalProperties": false,
+          "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
+          "properties": {
+            "markers": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unfound": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "markers",
+            "unfound"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "pathspec-status": {
           "additionalProperties": false,
           "description": "Fact::PathspecStatus (CLOUD-2684) -- one entry per pathspec of every `git checkout`/`git restore` program in the call, or null when the call has none or one cannot be placed. `path` is repo-relative; `literal` is false for `.`, pathspec magic, a glob or a directory; `tracked` that the index holds a path under it; `clean` that HEAD, the index and the worktree agree there. Paths only, never content.",
