@@ -332,6 +332,7 @@ mod one_pr;
 mod outcome_advice;
 mod override_owner;
 mod owner_quote;
+mod owner_ruling;
 mod ratchet_at_call;
 mod tools_outdated;
 mod turn_report;

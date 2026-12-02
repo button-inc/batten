@@ -1,0 +1,306 @@
+//! A row edit that removes or alters a recorded owner ruling is denied, and only
+//! the owner admits it (CLOUD-2966).
+//!
+//! The `issue-read` mint records one digest per `> owner (asked <at>): ` marker
+//! in the body it read (field 7); `row-rulings` compares those with the next
+//! `save_issue`'s `description`, and `issue edit dropped` refuses a call that
+//! keeps fewer, or that sends a `patch`. Every case drives the compiled hook
+//! twice, as `todo_promotion.rs` does: the post-tool `get_issue` that mints, then
+//! the pre-tool `save_issue` that decides. No receipt is written by hand.
+//!
+//! This is the module's `#MUTANT-SUITE`: `ruling-drop-unchecked` survives
+//! everything but [`an_edit_that_drops_a_marker_is_denied`] and
+//! [`an_edit_that_changes_a_byte_inside_one_is_denied`], and
+//! `ruling-patch-unchecked` everything but
+//! [`a_patch_to_a_row_with_a_marker_is_denied`].
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::common;
+
+use std::path::{Path, PathBuf};
+
+use common::{Fixture, run, run_with_stdin, stderr, stdout};
+
+const RULE: &str = "issue edit dropped";
+
+/// The committed authority and every committed module, as `todo_promotion.rs`
+/// stages them: a hand-written copy would pass over a config that differs.
+fn repo(name: &str) -> PathBuf {
+    // The committed authority's `[epoch] tracked` surface, which `override
+    // request` digests, so the fixture carries a stub of each path.
+    let staged = Fixture::new(name)
+        .config(&common::committed_config())
+        .file("AGENTS.md", "# fixture\n")
+        .file("hk.pkl", "// fixture\n")
+        .file("mise.lock", "")
+        .file(".mcp.json", "{}\n")
+        .file(".claude/settings.json", "{}\n");
+    let modules = staged.path().join("policy");
+    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("policy");
+    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
+    {
+        let path = entry.expect("a policy directory entry").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "rego")
+        {
+            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
+                .expect("copy a policy module");
+        }
+    }
+    let built = staged.git().base_commit().build();
+    // The owner's answers the bodies quote, as the host's question hook records
+    // them, so `call answer unknown` (CLOUD-2968) holds every quote and only
+    // this row decides.
+    recorded(&built, ANSWER);
+    recorded(&built, &ANSWER.replace("nothing else", "nothing else."));
+    built
+}
+
+/// The ruling's answer, two lines, as `asked::markers` reads it.
+const ANSWER: &str = "a key covers what the unit reads\nand nothing else";
+
+/// The ledger second the ruling cites.
+const AT: u64 = 1_700_000_000;
+
+/// Append the owner's `answer` at [`AT`] to `dir`'s asked ledger.
+fn recorded(dir: &Path, answer: &str) {
+    use std::io::Write as _;
+    let entry = serde_json::json!({
+        "question": "Does a key cover what the unit reads?",
+        "options": [{"label": "Yes", "description": "It does."}],
+        "answer": answer,
+        "at": AT,
+    });
+    let ledger = dir.join(".batten/asked.jsonl");
+    std::fs::create_dir_all(ledger.parent().expect("a parent")).expect("the ledger dir");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ledger)
+        .expect("the ledger opens");
+    writeln!(file, "{entry}").expect("the ledger line");
+}
+
+/// A body holding one owner ruling, two lines long, amid other prose.
+const RULED: &str = "## Why\n\nsome prose\n\n> owner (asked 1700000000): a key covers what the unit reads\n> and nothing else\n\n## Mechanism\n\nmore prose\n";
+
+/// A body with no marker at all.
+const UNRULED: &str = "## Why\n\nsome prose\n";
+
+/// Mint `issue-read.CLOUD-1` from a `get_issue` result carrying `description`.
+fn read_the_row(repo: &Path, description: &str) {
+    let envelope = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "tool_name": "mcp__Linear__get_issue",
+        "tool_input": {"id": "CLOUD-1"},
+        "tool_response": {
+            "id": "CLOUD-1",
+            "updatedAt": "2026-12-02T00:00:00.000Z",
+            "description": description,
+            "status": "In Progress",
+        },
+    });
+    // A post-tool event carries no verdict, so its status is not asserted.
+    let _ = run_with_stdin(
+        repo,
+        &["adjudicate", "--harness", "exit-code"],
+        &envelope.to_string(),
+    );
+}
+
+/// Decide one `save_issue` with `arguments`: the exit code and all it said.
+fn edit(repo: &Path, arguments: &serde_json::Value) -> (Option<i32>, String) {
+    let envelope = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__Linear__save_issue",
+        "tool_input": arguments,
+        // The asked ledger is found from the call's working directory.
+        "cwd": repo,
+    });
+    let output = run_with_stdin(
+        repo,
+        &["adjudicate", "--harness", "exit-code"],
+        &envelope.to_string(),
+    );
+    (
+        output.status.code(),
+        format!("{}{}", stdout(&output), stderr(&output)),
+    )
+}
+
+fn with_description(description: &str) -> serde_json::Value {
+    serde_json::json!({ "id": "CLOUD-1", "description": description })
+}
+
+/// Fails by: the drop conjunct removed (`ruling-drop-unchecked`), or a fact that
+/// counts the call's markers rather than intersecting them with the receipt's.
+#[test]
+fn an_edit_that_drops_a_marker_is_denied() {
+    let repo = repo("owner-ruling-drop");
+    read_the_row(&repo, RULED);
+    let (code, said) = edit(&repo, &with_description(UNRULED));
+    assert_eq!(code, Some(2), "dropping the ruling is refused: {said}");
+    assert!(said.contains(RULE), "by this row: {said}");
+    assert!(
+        said.contains("CLOUD-1:1"),
+        "naming the row and one dropped: {said}"
+    );
+    assert!(
+        !said.contains("a key covers"),
+        "and carrying no byte of the body: {said}"
+    );
+}
+
+/// Fails by: a digest over the `at` alone, or over the first line alone, either
+/// of which reads a changed continuation line as the same ruling.
+#[test]
+fn an_edit_that_changes_a_byte_inside_one_is_denied() {
+    let repo = repo("owner-ruling-byte");
+    read_the_row(&repo, RULED);
+    let altered = RULED.replace("and nothing else", "and nothing else.");
+    let (code, said) = edit(&repo, &with_description(&altered));
+    assert_eq!(
+        code,
+        Some(2),
+        "one changed byte is a changed ruling: {said}"
+    );
+    assert!(said.contains("CLOUD-1:1"), "{said}");
+}
+
+/// Fails by: the patch conjunct removed (`ruling-patch-unchecked`).
+#[test]
+fn a_patch_to_a_row_with_a_marker_is_denied() {
+    let repo = repo("owner-ruling-patch");
+    read_the_row(&repo, RULED);
+    let (code, said) = edit(
+        &repo,
+        &serde_json::json!({
+            "id": "CLOUD-1",
+            "patch": [{"old_string": "more prose", "new_string": "other prose"}],
+        }),
+    );
+    assert_eq!(
+        code,
+        Some(2),
+        "a partial edit cannot be judged, so it is refused: {said}"
+    );
+    assert!(said.contains("CLOUD-1:patch"), "{said}");
+}
+
+/// Fails by: `issue edit dropped` missing from `admission::OWNER_ONLY`, so the
+/// agent's own articulation spends the admission.
+#[test]
+fn the_denial_is_admitted_only_by_the_owners_answer() {
+    let repo = repo("owner-ruling-admission");
+    read_the_row(&repo, RULED);
+    let dropped = with_description(UNRULED);
+    assert_eq!(edit(&repo, &dropped).0, Some(2), "the premise");
+
+    let subject = "CLOUD-1:1";
+    let answers = "precondition=the owner reversed this ruling in conversation\n\
+                   lost=the row keeps a ruling its owner withdrew\n\
+                   rejected-route=keeping the marker keeps the withdrawn ruling\n";
+    let issued = run_with_stdin(
+        &repo,
+        &[
+            "override",
+            "request",
+            "--rule",
+            RULE,
+            "--verdict",
+            RULE,
+            "--subject",
+            subject,
+        ],
+        answers,
+    );
+    assert!(issued.status.success(), "{}", stderr(&issued));
+    let admission = stdout(&issued)
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .to_owned();
+    let spend = |repo: &Path| {
+        run(
+            repo,
+            &[
+                "override",
+                "spend",
+                "--admission",
+                &admission,
+                "--rule",
+                RULE,
+                "--verdict",
+                RULE,
+                "--subject",
+                subject,
+            ],
+        )
+        .status
+        .success()
+    };
+
+    assert!(!spend(&repo), "the agent's own answers never spend it");
+    assert_eq!(
+        edit(&repo, &dropped).0,
+        Some(2),
+        "so the edit is still refused"
+    );
+
+    common::owner_admits(&repo, RULE, RULE, subject);
+    assert!(spend(&repo), "the owner's recorded yes spends it");
+    let (code, said) = edit(&repo, &dropped);
+    assert_eq!(code, Some(0), "and the edit is admitted: {said}");
+}
+
+/// Fails by: a gate that refuses any edit to a row holding a ruling. Passes
+/// before and after this row.
+#[test]
+fn an_edit_outside_every_marker_passes() {
+    let repo = repo("owner-ruling-outside");
+    read_the_row(&repo, RULED);
+    let elsewhere = RULED.replace("more prose", "rewritten prose");
+    let (code, said) = edit(&repo, &with_description(&elsewhere));
+    assert_eq!(
+        code,
+        Some(0),
+        "prose outside the marker is the author's: {said}"
+    );
+}
+
+/// Fails by: a call with no `description` read as dropping every ruling.
+/// Passes before and after this row.
+#[test]
+fn a_state_change_with_no_description_passes() {
+    let repo = repo("owner-ruling-state");
+    read_the_row(&repo, RULED);
+    let (code, said) = edit(
+        &repo,
+        // A field no other row gates: a status move would meet the board's own.
+        &serde_json::json!({ "id": "CLOUD-1", "title": "A clearer title" }),
+    );
+    assert_eq!(
+        code,
+        Some(0),
+        "an edit with no description replaces no body: {said}"
+    );
+}
+
+/// Fails by: a fact raised over a `none` receipt. Passes before and after.
+#[test]
+fn a_row_with_no_marker_is_untouched() {
+    let repo = repo("owner-ruling-none");
+    read_the_row(&repo, UNRULED);
+    let (code, said) = edit(&repo, &with_description("## Why\n\nrewritten\n"));
+    assert_eq!(
+        code,
+        Some(0),
+        "a row with no ruling is not this gate's: {said}"
+    );
+    assert!(!said.contains(RULE), "{said}");
+}
