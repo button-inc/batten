@@ -1995,11 +1995,9 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         let leaf = mount.join(format!("{prefix}{}", std::process::id()));
         // ARMED ONLY ONCE THIS PROCESS IS A MEMBER: a leaf it made but could
         // not join holds nothing, so that is still the group kill alone.
-        if std::fs::create_dir(&leaf).is_ok()
-            // stream: a cgroupfs control write, committed by the kernel on the write.
-            && std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()).is_ok()
-        // stream: kernel control
-        {
+        // stream: a cgroupfs control write, committed by the kernel on the write.
+        let join = || std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()); // stream: kernel control
+        if std::fs::create_dir(&leaf).is_ok() && join().is_ok() {
             return Boundary::Cgroup(leaf);
         }
         Boundary::Group
