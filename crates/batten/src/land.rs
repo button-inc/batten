@@ -2818,6 +2818,18 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The gate one lap runs: its argv, the variables published to it, and the
+/// output patterns its environment declares.
+#[derive(Debug, Clone, Copy)]
+pub struct Gate<'g> {
+    /// The gate's argv.
+    pub command: &'g [String],
+    /// Variables published into the gate's environment.
+    pub published: &'g [(String, String)],
+    /// The declared output patterns.
+    pub environment: &'g [crate::config_model::OutputPattern],
+}
+
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
 ///
 /// # What this reclaims, and why it is not [`stale`]
@@ -2876,14 +2888,17 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
 pub fn verify_raced(
     root: &Path,
     branch: &str,
-    command: &[String],
-    published: &[(String, String)],
-    environment: &[crate::config_model::OutputPattern],
+    gate: Gate<'_>,
     trunk: Option<(&crate::main_watch::Config, &str)>,
     stall: Option<&Stall>,
     boundary: &crate::exec::Boundary,
     ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
+    let Gate {
+        command,
+        published,
+        environment,
+    } = gate;
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk.map(|(trunk, reference)| {
         let replayed_onto = crate::git::resolve_ref(root, &tracking_ref(reference))
