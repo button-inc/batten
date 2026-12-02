@@ -75,7 +75,6 @@ use crate::config_model::PerfExempt;
 use crate::config_model::PerfLatency;
 use crate::config_model::SCHEMA_PATH;
 use crate::config_model::SUPPORTED_VERSION;
-pub use crate::config_model::Shared;
 use crate::config_model::Strictness;
 use crate::config_model::Unit;
 use crate::config_model::Unresolvable;
