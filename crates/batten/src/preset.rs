@@ -122,6 +122,14 @@ pub fn library_overlay() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Whether this build reads preset and library text through a sweep's overlay
+/// (the `preset-overlay` feature). A shipped module's bytes are the binary's
+/// own in every other build, which is what lets a cache key leave them out.
+#[must_use]
+pub const fn overlay_built() -> bool {
+    cfg!(feature = "preset-overlay")
+}
+
 /// The text of the library module at `path` (CLOUD-2253): `embedded`, or under
 /// the `preset-overlay` feature the mutated copy at `<overlay>/<path>` where one
 /// is there ([`read_overlay`]), so a sweep judges a library row on binaries

@@ -3314,11 +3314,11 @@ fn cache_key_over(
         // A SHIPPED module's bytes are the binary's own, which the key already
         // names by its build ID, so hashing them again on every call keys
         // nothing the binary does not (2026-11-16). A tree module's are hashed.
-        // UNDER `preset-overlay` THE BYTES ARE NOT THE BINARY'S: a sweep's one
+        // IN A SWEEP'S OVERLAY BUILD THE BYTES ARE NOT THE BINARY'S: its one
         // binary reads each mutated preset copy (`preset::read_overlay`), and
         // an entry keyed without them would answer every mutant with the
         // unmutated program, so that build hashes them like a tree module's.
-        if origin == Origin::Tree || cfg!(feature = "preset-overlay") {
+        if origin == Origin::Tree || crate::preset::overlay_built() {
             fields.push(source.as_bytes());
         }
     }
@@ -8600,8 +8600,8 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
 
     /// A shipped module is keyed by its path and the binary, never its bytes,
     /// which the binary fixes; a tree module's bytes are its key, and the two
-    /// kinds never share one. Under `preset-overlay` a shipped module's bytes
-    /// are a sweep's mutated copy, not the binary's, so that build keys them.
+    /// kinds never share one. In a sweep's overlay build a shipped module's
+    /// bytes are a mutated copy, not the binary's, so that build keys them.
     #[test]
     fn a_shipped_modules_key_is_its_path_and_a_tree_modules_its_bytes() {
         let digest = [0_u8; 32];
@@ -8609,7 +8609,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let key = |text, origin| cache_key("row", &module(text), &digest, origin);
         assert_eq!(
             key("a", Origin::Shipped) == key("b", Origin::Shipped),
-            !cfg!(feature = "preset-overlay")
+            !crate::preset::overlay_built()
         );
         assert_ne!(key("a", Origin::Tree), key("b", Origin::Tree));
         assert_ne!(key("a", Origin::Shipped), key("a", Origin::Tree));
