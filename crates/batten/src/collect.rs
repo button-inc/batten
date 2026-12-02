@@ -1779,11 +1779,23 @@ pub fn collect_if_pressed(
 /// a sibling worktree's `target/` filled the volume, and nothing the main
 /// checkout collected could see it. The mirror is the same case, measured on
 /// #1276 (`mutate::schema::mirror_target`).
+///
+/// A RUNNING LAP'S OWN TARGET COMES FIRST (CLOUD-3018). The lap builds into
+/// `lap_tree::lap_target`, outside every checkout, which no tree here named, so
+/// the build filling the disk was the one thing no pass could see; and the
+/// first tree's `debug` is the build a pass never takes below the minimum,
+/// which held the checkout's while nothing built there. Measured: a lap's
+/// target grew 15 GB beside a held 19 GB checkout target, every pass freed
+/// nothing, and the lap died on a full disk.
 #[must_use]
 pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
     distinct(
-        worktree_trees(repo, &prune.root)
+        crate::lap_tree::live_target(repo)
             .into_iter()
+            .chain(worktree_trees(
+                &crate::lap_tree::owner_of(repo),
+                &prune.root,
+            ))
             .chain(crate::mutate::schema::mirror_target(repo).ok())
             .chain(crate::mutate::schema::handback_mirror_target(repo).ok())
             .filter(|tree| tree.is_dir()),
