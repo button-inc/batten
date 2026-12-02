@@ -5415,9 +5415,32 @@ fn embedded_paths(
             .map(|rest| rest.to_string_lossy().into_owned())
             .filter(|rest| !rest.is_empty())
     };
-    let deps = target.join("debug").join("deps");
-    for entry in fs::read_dir(&deps).into_iter().flatten().flatten() {
-        let path = entry.path();
+    // BOTH OF CARGO'S LAYOUTS (CLOUD-3018): cargo 1.100 writes a fresh
+    // profile's dep-info as `build/<package>/<hash>/out/<name>-<hash>.d`, with
+    // no `deps/`, so a build read only there named no input it compiled.
+    let debug = target.join("debug");
+    let mut infos: Vec<PathBuf> = fs::read_dir(debug.join("deps"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    for package in fs::read_dir(debug.join("build"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for unit in fs::read_dir(package.path()).into_iter().flatten().flatten() {
+            infos.extend(
+                fs::read_dir(unit.path().join("out"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path()),
+            );
+        }
+    }
+    for path in infos {
         if path.extension().is_none_or(|ext| ext != "d") {
             continue;
         }
