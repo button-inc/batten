@@ -1114,9 +1114,9 @@ pub fn pull(
 // THE JOURNAL TRAVELS AS CHUNKS, each named by the digest of its bytes and
 // holding the lines the ref did not yet hold when it was minted. Two sessions
 // each add a chunk; a lost swap re-reads and re-chunks; the union of chunks is
-// the union of lines, so concurrent publishers lose nothing. Past
-// [`KEPT_CHUNKS`] the union is compacted into one chunk, which is safe for the
-// same reason: a chunk a rival adds between the fetch and the swap loses this
+// the union of lines, so concurrent publishers lose nothing. Every publish
+// compacts the union into one chunk (CLOUD-2979: no count bounds it), which
+// is safe for the same reason: a chunk a rival adds between the fetch and the swap loses this
 // swap, and the retry compacts it too.
 //
 // THE REACH RECORD TRAVELS SEALED OR NOT AT ALL: one gzipped tar of the
@@ -1124,7 +1124,8 @@ pub fn pull(
 // blob over 100 MB), named `<sealed-digest>.<archive-digest>.<i>-of-<n>`, with
 // `<sealed-digest>.<archive-digest>.at` holding the second it was sealed. Two
 // producers sealing one tree mint two archives under two names, so their parts
-// never mix. The newest [`KEPT_REACH`] archives stay.
+// never mix. Only the newest whole archive stays: a pull unpacks the newest
+// and nothing else ([`unpack_reach`]), so an older one is never read.
 //
 // AN IN-FLIGHT PARTIAL CARRIES ONLY SEALED RECORDS (CLOUD-2994): a stage still
 // running publishes the records it has sealed as
@@ -1145,10 +1146,6 @@ const REACH_DIR: &str = "reach";
 const SEALED: &str = "sealed";
 /// The largest part a reach archive is cut into.
 const PART_BYTES: usize = 48 << 20;
-/// How many reach archives a ref keeps, newest first.
-const KEPT_REACH: usize = 2;
-/// How many journal chunks a ref holds before a publish compacts them.
-const KEPT_CHUNKS: usize = 32;
 
 /// The ref a branch's mutate state lives at.
 ///
@@ -1552,8 +1549,9 @@ fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<Archive> {
     found
 }
 
-/// Bound the mutate ref: compact the journal chunks past [`KEPT_CHUNKS`], and
-/// keep the newest [`KEPT_REACH`] reach archives. The compacted chunk is this
+/// Bound the mutate ref by what a pull reads, never by a count (CLOUD-2979):
+/// the journal chunks compacted into one, and only the newest whole reach
+/// archive, the one [`unpack_reach`] unpacks. The compacted chunk is this
 /// publisher's, so `producer` is its producer.
 pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
     let chunks: Vec<String> = union
@@ -1561,7 +1559,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
         .filter(|path| path.starts_with("verdicts/"))
         .cloned()
         .collect();
-    if chunks.len() > KEPT_CHUNKS {
+    if chunks.len() > 1 {
         let mut seen = std::collections::BTreeSet::new();
         let mut text = String::new();
         for path in &chunks {
@@ -1590,7 +1588,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
     let dropped: Vec<(String, String)> = archives
         .iter()
         .filter(|archive| archive.partial.is_none())
-        .skip(KEPT_REACH)
+        .skip(1)
         .map(|archive| (archive.sealed.clone(), archive.id.clone()))
         .collect();
     let mut newest = std::collections::BTreeSet::new();
@@ -2101,7 +2099,7 @@ mod tests {
     #[test]
     fn pruning_compacts_every_line_and_keeps_the_newest_reach() {
         let mut union = BTreeMap::new();
-        for n in 0..=KEPT_CHUNKS {
+        for n in 0..=32 {
             let (path, bytes) = chunk(format!("k{n}\tcaught\tm{n}\n"));
             let produced = produced_by(&BTreeMap::from([(path, bytes)]), PRODUCER);
             assert!(produced.is_ok(), "a chunk under the producer is admitted");
@@ -2121,12 +2119,16 @@ mod tests {
             .filter(|path| path.starts_with("verdicts/"))
             .collect();
         assert_eq!(chunks.len(), 1, "compacted");
-        assert_eq!(held_lines(&union).len(), KEPT_CHUNKS + 1, "no line lost");
+        assert_eq!(held_lines(&union).len(), 33, "no line lost");
         let kept: Vec<_> = reach_archives(&union)
             .into_iter()
             .map(|archive| archive.at)
             .collect();
-        assert_eq!(kept, vec![3, 2], "the newest {KEPT_REACH}");
+        assert_eq!(
+            kept,
+            vec![3],
+            "only the newest whole archive, the one a pull reads"
+        );
     }
 
     /// A reach directory under `mutate` holding `names` as proven records,
@@ -2216,8 +2218,8 @@ mod tests {
             "no partial producer entry either"
         );
         assert!(
-            union.contains_key(&format!("reach/{}.{}.1-of-1", other.0, other.1)),
-            "another tree's whole archive is kept under KEPT_REACH"
+            !union.contains_key(&format!("reach/{}.{}.1-of-1", other.0, other.1)),
+            "an older whole archive of another tree goes: a pull reads only the newest"
         );
         let id = "b".repeat(32);
         assert!(admissible_mutate(
