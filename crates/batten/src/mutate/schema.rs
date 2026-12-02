@@ -16903,6 +16903,47 @@ mod tests {
         );
     }
 
+    /// Fails by: a name kind the index cannot value, which opens every record
+    /// it names on every carry.
+    #[test]
+    fn the_reach_index_values_every_name_kind_it_names() {
+        let root = crate::scratch::scratch("schema-index-kinds");
+        let schema = Schema {
+            probes: vec![String::from("fa")],
+            names: vec![BTreeSet::from([String::from("f")])],
+            ..Schema::default()
+        };
+        let derived = Derived::at(&root, "b");
+        let (dirs, resources) = (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        let folds = std::collections::BTreeMap::from([(String::from("p"), String::from("fold-p"))]);
+        let (values, _) = reach_index(
+            &root,
+            &dirs,
+            &schema,
+            (&resources, "u"),
+            ("build-b", &folds),
+            &derived,
+        );
+        let wanted: BTreeSet<String> = [
+            "sweep",
+            "build",
+            "fold:p",
+            "probe:fa",
+            "crate:p::t",
+            "untraced",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let got = values(&wanted);
+        assert_eq!(got.keys().cloned().collect::<BTreeSet<_>>(), wanted);
+        assert_eq!(got["build"], "build-b");
+        assert_eq!(got["fold:p"], "fold-p");
+    }
+
     /// Fails by: a store sealed before the index skipping any record, or a
     /// name no side can value read as unchanged.
     #[test]
