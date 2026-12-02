@@ -2638,6 +2638,20 @@ writer = "mise run done-pr-check"
 record = "duplicate-close"
 writer = "mise run duplicate-close-check"
 
+# CLOUD-3003's two receipts, claim-partitioned under `.git/batten-receipts/`.
+# The engine writes both, compiled into the hook boundary and the Stop ladder
+# (`crate::subagent_report`), and `batten review submit` writes the second on a
+# host whose subagent event cannot carry the report. Declared so
+# `policy/filed-here.rego` reads them from `input.tree.records`: a fresh,
+# counting `independent` label takes its row out of the land gate.
+[[record]]
+record = "filed-row-asked"
+writer = "batten adjudicate"
+
+[[record]]
+record = "filed-row-review"
+writer = "batten review submit"
+
 [[record]]
 record = "deferral"
 writer = "mise run deferral-check"
