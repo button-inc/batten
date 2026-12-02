@@ -22886,7 +22886,7 @@ fn dispatch_envelope(
     // grant that call already had, and nothing below runs again (owner ruling,
     // 2026-11-23). No rule kind selects them; without this each went unanswered.
     if hook::is_permission_event(envelope.event) {
-        return answer_permission_event(&policy, &envelope, &advice, out, err);
+        return answer_permission_event(policy, &envelope, &advice, out, err);
     }
     // The receipt facts, resolved HERE because `adjudicate` is contractually
     // pure — no I/O, no environment, no clock — and a receipt predicate reads a
@@ -22904,7 +22904,7 @@ fn dispatch_envelope(
     // the same "nothing to answer" absence a failed lookup produces. The
     // `check-ignore` behind it runs only when a write-triggered row actually
     // selected, so a repository declaring none pays nothing for it.
-    let (receipts, agent_sourced) = receipt_evidence(&policy, &envelope, instant);
+    let (receipts, agent_sourced) = receipt_evidence(policy, &envelope, instant);
     // The key evidence (CLOUD-446), resolved on the same terms and for the same
     // reason: two git queries a pure `adjudicate` cannot make, spent only when a
     // `requires_key` row has already selected this command. A repository
@@ -22927,7 +22927,7 @@ fn dispatch_envelope(
     // can fail — a clock before the epoch — and that propagates rather than
     // defaulting, because a date nobody could read must not silently become a
     // table where every waiver is live.
-    let waived = live_waivers(&waivers)?;
+    let waived = live_waivers(waivers)?;
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
     // there is no value here to branch on even by mistake.
@@ -22964,9 +22964,9 @@ fn dispatch_envelope(
     // `manifest_for` asks the row table first, so a repository declaring no
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
-    let manifest = manifest_for(&policy, &envelope);
-    let ((tasks, task_bodies), extracted) = session_facts(&policy, &envelope);
-    let call = call_facts(&policy, &envelope, harness);
+    let manifest = manifest_for(policy, &envelope);
+    let ((tasks, task_bodies), extracted) = session_facts(policy, &envelope);
+    let call = call_facts(policy, &envelope, harness);
     let facts = hook::Facts {
         singleton: &call.singleton,
         land_live: &call.land_live,
@@ -23026,7 +23026,7 @@ fn dispatch_envelope(
     // buffer.
     let mut found = Vec::new();
     let block = fill_turn_advice(
-        &policy,
+        policy,
         &envelope,
         &facts,
         overrides,
@@ -23059,7 +23059,7 @@ fn dispatch_envelope(
     // in that same commit: before it, `encode_advice` answered `None` here and
     // the advice went to the operator's stream. The other three delivering
     // events carry no verdict, so none of them can collide.
-    let decision = admitted(handled, &policy, &envelope, &facts, out, err)?;
+    let decision = admitted(handled, policy, &envelope, &facts, out, err)?;
     // A REFUSAL OUTRANKS ADVICE ABOUT THE SAME CALL, which is this function's own
     // rule rather than a new one: the nudge block above keeps a module's line out
     // of a buffer a handler already filled because that turn "has been told
@@ -23094,7 +23094,7 @@ fn dispatch_envelope(
     // a `retry` becomes a different refusal and a `silent` becomes an allow, and
     // advice about the original call would then be advice about a call that no
     // longer happened.
-    let decision = settle_repair(&policy, &envelope, decision)
+    let decision = settle_repair(policy, &envelope, decision)
         .map_refusal(|refusal| refusal.read_through(&policy.redirects));
     // THE NONBLOCKING FINDINGS ARE RECORDED ONLY FOR A CALL THAT RUNS (CLOUD-2707):
     // a refused or escalated call happens to nothing, so a finding about it would
@@ -23105,7 +23105,7 @@ fn dispatch_envelope(
     answer_decision(
         (harness, &envelope, raw),
         decision,
-        (&policy, &facts),
+        (policy, &facts),
         advice,
         mode,
         out,
@@ -36142,7 +36142,7 @@ pub fn land_ready_owes(
         max_ages: &policy.max_age_for(&envelope),
         now,
     };
-    let receipts = receipt_facts(&policy, &envelope, &[], None, &receipted, &recency, true);
+    let receipts = receipt_facts(policy, &envelope, &[], None, &receipted, &recency, true);
     let waived = waiver::live(&resolved.waivers, waiver::today()?);
     let stop = stop::StopFacts::default();
     // RECEIPTS AND WAIVERS ARE ALL A RECEIPT ROW READS, so every other fact is
@@ -36151,7 +36151,7 @@ pub fn land_ready_owes(
         receipts: &receipts,
         ..hook::Facts::none(&stop, &waived)
     };
-    match hook::adjudicate(&policy, &envelope, &facts) {
+    match hook::adjudicate(policy, &envelope, &facts) {
         // AN ASK IS A DENY HERE: a lap runs unattended, so nobody is there to be
         // asked, and readying on it would answer on that person's behalf.
         hook::Decision::Deny(refused) | hook::Decision::Ask(refused) => Ok(Some(refused)),

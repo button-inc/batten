@@ -375,10 +375,10 @@ fn shape_path(value: &Value) -> Option<String> {
         if !fields.get("key").is_some_and(Value::is_string) {
             return Some(format!("$.rows[{at}].key"));
         }
-        if !fields
+        if fields
             .get("label")
             .and_then(Value::as_str)
-            .is_some_and(|label| Label::parse(label).is_some())
+            .is_none_or(|label| Label::parse(label).is_none())
         {
             return Some(format!("$.rows[{at}].label"));
         }
@@ -627,7 +627,7 @@ pub fn board_rows(board: &str, keys: &[String], changed: &BTreeSet<String>) -> V
                 .filter(|columns| {
                     columns.first() == Some(&"issue") && columns.get(1) == Some(&key.as_str())
                 })
-                .last()?;
+                .next_back()?;
             let updated = (*columns.get(2)?).to_owned();
             let obligation = columns
                 .get(7)
@@ -659,7 +659,7 @@ pub fn pr_closed_keys(pr_closes: &str) -> BTreeSet<String> {
         .filter(|columns| {
             columns.first() == Some(&"closes") && columns.get(1).is_some_and(|value| *value != "-")
         })
-        .last()
+        .next_back()
         .and_then(|columns| {
             columns
                 .get(1)
