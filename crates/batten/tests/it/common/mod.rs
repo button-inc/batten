@@ -4132,3 +4132,40 @@ pub(crate) fn committed_config_file(name: &str) -> PathBuf {
     std::fs::write(&path, committed_config()).expect("the committed config view is writable");
     path
 }
+
+/// A fifo at `path` (moved from `mutate`, CLOUD-2991).
+#[cfg(unix)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
+)]
+pub(crate) fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo {}", path.display());
+}
+
+/// Block until `pid`, no child of this case, has exited: its pidfd reads ready
+/// then, a zombie included. One already reaped has no pidfd and is gone.
+#[cfg(target_os = "linux")]
+pub(crate) fn await_gone(pid: u32) {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
+    let Ok(pidfd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else {
+        return;
+    };
+    await_gone_fd(&pidfd);
+}
+
+/// Block until the process `pidfd` names has exited (CLOUD-2991): the pidfd
+/// reads ready then, a zombie included. Held from before the wait, so a reused
+/// pid is never mistaken for it.
+#[cfg(target_os = "linux")]
+pub(crate) fn await_gone_fd(pidfd: &std::os::fd::OwnedFd) {
+    let mut fds = [rustix::event::PollFd::new(
+        pidfd,
+        rustix::event::PollFlags::IN,
+    )];
+    while let Err(rustix::io::Errno::INTR) = rustix::event::poll(&mut fds, None) {}
+}
