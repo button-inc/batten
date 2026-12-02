@@ -146,7 +146,7 @@ pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "-".to_owned());
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
     write(&git_dir, &pid, &step, &shard, field, n);

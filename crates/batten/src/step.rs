@@ -284,7 +284,7 @@ fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
     let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
     crate::task::push(&git_dir, &pid, signal, value, crate::clock::now_unix());
@@ -490,7 +490,7 @@ fn record_said(root: &Path, families: &[String]) -> Option<String> {
 /// [`record_said`], each family's state read from the git directory where
 /// `found`, and rendered `absent` where not.
 fn record_said_as(root: &Path, families: &[String], found: bool) -> Option<String> {
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = crate::git::record_key(root).ok()?;
     let lines: Vec<String> = families
         .iter()
@@ -1227,7 +1227,7 @@ fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
         return Answer::Off;
     }
     let row = declared(step);
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let key = row
         .as_ref()
         .and_then(|row| material(Path::new("."), row, args, command))
@@ -1338,7 +1338,7 @@ fn record_as(
     if bypassed() {
         return Ok(ExitCode::Success);
     }
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let Some(expected) = read_key(git_dir.as_deref(), PENDING, step) else {
         writeln!(
             err,
@@ -1662,7 +1662,7 @@ pub fn run_step(
 /// milliseconds: a resumed lap must not look faster than the work was. The
 /// matched record is the one for this key (CLOUD-2784).
 fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
-    let recorded = crate::store_root::store_git_dir(Path::new("."))
+    let recorded = crate::git::store_git_dir(Path::new("."))
         .ok()
         .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
         .and_then(|body| recorded_millis(&body));
@@ -1917,7 +1917,7 @@ fn run_sharded(
     err: &mut dyn Write,
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     let mut shard_traces = Vec::new();
-    let archive = crate::state::repo_state_dir(&crate::store_root::state_checkout(root))
+    let archive = crate::state::repo_state_dir(&crate::git::state_checkout(root))
         .ok()
         .map(|dir| dir.join("test-run").join("suite.tar.zst"));
     let Some((archive, archiving)) =
@@ -2154,7 +2154,7 @@ pub fn answer_no_files(step: &str, err: &mut dyn Write) -> ExitCode {
 fn record_pass(step: &str) {
     let root = Path::new(".");
     let (Ok(git_dir), Ok(Some(tree))) = (
-        crate::store_root::store_git_dir(root),
+        crate::git::store_git_dir(root),
         crate::git::resolve_ref(root, "HEAD^{tree}"),
     ) else {
         return;
@@ -2167,7 +2167,7 @@ fn record_pass(step: &str) {
 /// supervising lap, which stops at once. The code is the recorded run's.
 fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> Result<ExitCode> {
     say_failure(step, failure, err);
-    let recorded = crate::store_root::store_git_dir(Path::new("."))
+    let recorded = crate::git::store_git_dir(Path::new("."))
         .ok()
         .and_then(|git_dir| crate::record::keyed_group_read(&git_dir, RECEIPTS, step, key))
         .and_then(|body| recorded_millis(&body));
@@ -2313,7 +2313,7 @@ fn red_to_supervisor(step: &str) {
     let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
     let _ = crate::record::keyed_write(&git_dir, RED, pid.trim(), &format!("{step}\n"));
@@ -2504,7 +2504,7 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let exempt = listed(&exempt);
     let root = Path::new(".");
     let (Ok(git_dir), Ok(Some(tree))) = (
-        crate::store_root::store_git_dir(root),
+        crate::git::store_git_dir(root),
         crate::git::resolve_ref(root, "HEAD^{tree}"),
     ) else {
         writeln!(err, "step cover: HEAD names no tree")?;
@@ -2599,7 +2599,7 @@ fn flaky_listing(trace: Option<std::path::PathBuf>, failed: usize) -> Option<std
 /// linted. `None` where the git dir cannot be found, which runs the step
 /// untraced.
 fn trace_file(step: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok()?;
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     Some(git_dir.join(format!(
         "{TRACES}-{}.trace",
         crate::tools::digest(step.as_bytes())
@@ -2640,7 +2640,7 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// wait goes on until every holder has let go. A wait on a live holder is also
 /// woken by that holder's death, for the same check.
 fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok()?;
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     let root = crate::git::repo_root(Path::new(".")).ok();
     step_lock_ending(&git_dir, root.as_deref(), step)
 }

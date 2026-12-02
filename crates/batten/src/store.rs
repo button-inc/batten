@@ -526,7 +526,7 @@ fn scan_stores() -> Result<Vec<(PathBuf, StoreRecord)>> {
 /// the OS state directory cannot be resolved.
 pub fn resolve(repo_root: &Path) -> Result<Opened> {
     let mut observed = observe_cheap(repo_root)?;
-    let expected = state::repo_state_dir(&crate::store_root::state_checkout(repo_root))?;
+    let expected = state::repo_state_dir(&crate::git::state_checkout(repo_root))?;
 
     // 1. The repository's own marker is the most direct answer there is.
     //

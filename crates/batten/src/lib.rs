@@ -232,8 +232,6 @@ pub mod step;
 /// The `[[step]]` row and its load-time validator: a leaf the loader reaches
 /// without reaching the cache (CLOUD-843).
 pub use batten_core::step_table;
-/// Where a lap worktree's stores resolve: its owner checkout (CLOUD-2971).
-pub use batten_core::store_root;
 pub mod stop;
 pub mod store;
 /// The per-suite cost corpus, derived from the report the runner already wrote.
@@ -1206,7 +1204,7 @@ fn run_forge_poll(
     let Some(seconds) = every else {
         return forge_round(&root, mode, overrides, out, err);
     };
-    let git_dir = crate::store_root::store_git_dir(&root)?;
+    let git_dir = crate::git::store_git_dir(&root)?;
     let pid = std::process::id().to_string();
     let now = boundary_epoch();
     task::register(&git_dir, "forge-poll", &pid, "polling", now);
@@ -1424,7 +1422,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
     }
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
-            let cache = state::repo_state_dir(&crate::store_root::state_checkout(&root))?;
+            let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
             // `releases_repository()`, NOT THE BAKED LITERAL (CLOUD-2376). Every
             // other release fetch in this binary reads that seam; this one spelled
             // the repository itself, so no fixture could point it anywhere and the
@@ -1689,7 +1687,7 @@ fn engine_update(out: &mut dyn Write) -> Result<ExitCode> {
     let moving = target != current;
     // ONE FETCH OF THE MANIFEST, AND ONLY WHEN A COPY NEEDS A DIGEST: the copy
     // cached beside the release, which `engine gate` judges by too.
-    let cache = state::repo_state_dir(&crate::store_root::state_checkout(&root))?;
+    let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
     let sums = || engine::pinned_sums(&cache, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
@@ -1980,12 +1978,10 @@ fn notice_due(stamp: &Path, now: u64, tag: &str) -> bool {
 /// `land`'s red-head records use, shared on purpose so the encoding has one
 /// spelling.
 fn notice_stamp(root: &Path, branch: Option<&str>) -> Result<std::path::PathBuf> {
-    Ok(
-        state::repo_state_dir(&crate::store_root::state_checkout(root))?
-            .join("engine")
-            .join("update-notice.d")
-            .join(land::red_head_slug(branch.unwrap_or("HEAD"))),
-    )
+    Ok(state::repo_state_dir(&crate::git::state_checkout(root))?
+        .join("engine")
+        .join("update-notice.d")
+        .join(land::red_head_slug(branch.unwrap_or("HEAD"))))
 }
 
 /// Write the `engine-fresh` line into the record's family: stale when the pin
@@ -2940,7 +2936,7 @@ fn engine_gate(
     // built, so this gate waited out the build. The release path closes that
     // window: `land` moves `main` only after it published and verified vX, so a
     // pin naming a draft is a defect the fetch below reports, never a wait.
-    let cache = state::repo_state_dir(&crate::store_root::state_checkout(root))?;
+    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
     let repository = releases_repository();
     // EVERY ARTIFACT IS THE PINNED RELEASE'S OWN (CLOUD-2418): a batten
     // provision row can name the pin and still fetch another release's url or
@@ -3647,7 +3643,7 @@ fn run_design_audit(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
 /// id the harness gives its tool shells names the home its hook recorded.
 fn session_setup_home() -> Option<PathBuf> {
     let dot = Path::new(".");
-    (session_setup::git_dir_of(dot).is_none() && crate::store_root::store_git_dir(dot).is_err())
+    (session_setup::git_dir_of(dot).is_none() && crate::git::store_git_dir(dot).is_err())
         .then(|| {
             config_model::Harness::ALL
                 .iter()
@@ -3667,7 +3663,7 @@ fn session_setup_owed() -> bool {
     let recorded = session_setup_home();
     let here = recorded.as_deref().unwrap_or_else(|| Path::new("."));
     session_setup::git_dir_of(here)
-        .or_else(|| crate::store_root::store_git_dir(here).ok())
+        .or_else(|| crate::git::store_git_dir(here).ok())
         .is_some_and(|git_dir| session_setup::owes_task(&git_dir))
 }
 
@@ -3685,7 +3681,7 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
     // directory: the hook started this task where `git_dir_of` answered.
     let git_dir = match session_setup::git_dir_of(here) {
         Some(found) => found,
-        None => crate::store_root::store_git_dir(here)?,
+        None => crate::git::store_git_dir(here)?,
     };
     let (handlers, actions) = resolved
         .hook
@@ -4017,7 +4013,7 @@ fn run_hk(
     // whose whole once-per rule is not to, and a session that already observed
     // this digest would pay for a plan nobody reads.
     if let HkCommand::Observe { session } = command {
-        let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+        let Ok(git_dir) = crate::git::store_git_dir(root) else {
             writeln!(
                 err,
                 "::error:: hk: not a git repository, so there is no store to record an observation in"
@@ -4673,7 +4669,7 @@ fn run_state_record(
     // for. A drain nobody awaits exits clean — the work is already being done by
     // whoever holds the lock. The VERB waits, because a human ran it and a
     // record it did not write must not be reported as one.
-    let git_dir = crate::store_root::store_git_dir(&repo)?;
+    let git_dir = crate::git::store_git_dir(&repo)?;
     // ONE DRAIN SCANNING AT A TIME (CLOUD-2536). The write lock below is taken
     // after the scan, so it never stopped two drains scanning at once — and a
     // scan resolves the `Cost::Effect` facts, which is a whole-workspace
@@ -5910,7 +5906,7 @@ fn run_target(
     // retires its old state cache: nothing reads it any more. The cwd's own
     // `.git`, never an ancestor's, for `./batten.toml`'s reason.
     if here.join(".git").exists()
-        && let Ok(git_dir) = crate::store_root::store_git_dir(here)
+        && let Ok(git_dir) = crate::git::store_git_dir(here)
     {
         let _ = std::fs::remove_file(git_dir.join("batten-prune").join("laps.json"));
     }
@@ -6628,7 +6624,7 @@ fn remote_branches(root: &Path) -> std::result::Result<std::collections::BTreeSe
     let Some(slug) = repo_slug(root) else {
         return Err("no remote this can derive a repository from".to_owned());
     };
-    let git_dir = crate::store_root::store_git_dir(root).map_err(|failure| failure.to_string())?;
+    let git_dir = crate::git::store_git_dir(root).map_err(|failure| failure.to_string())?;
     let rows = match forge::window(
         &git_dir,
         &format!("repos/{slug}/branches"),
@@ -7438,7 +7434,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         land::receipts::Remote::At(remote) => remote,
     };
     let repo_root = git::repo_root(here)?;
-    let git_dir = crate::store_root::store_git_dir(here)?;
+    let git_dir = crate::git::store_git_dir(here)?;
     let Some(branch) = git::current_branch(here)? else {
         return Err(UsageError::raise(
             "receipt: HEAD is detached, so there is no branch to key the receipt set on",
@@ -7447,7 +7443,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
     let name = land::receipts::reference(&branch)?;
     let mutate_name = land::receipts::mutate_reference(&branch)?;
     let stores = receipt_stores(
-        &state::repo_state_dir(&crate::store_root::state_checkout(&repo_root))?,
+        &state::repo_state_dir(&crate::git::state_checkout(&repo_root))?,
         &git_dir,
     );
     let moved = if publish {
@@ -7559,7 +7555,7 @@ fn carry_quietly(publish: bool, err: &mut dyn Write) {
 fn run_task(command: TaskCommand, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // Could-not-look, and never "nothing runs": those are different answers and
     // conflating them is the defect CLOUD-425 exists to fix.
-    let Ok(git_dir) = crate::store_root::store_git_dir(std::path::Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(std::path::Path::new(".")) else {
         writeln!(
             err,
             "::error:: task: not a git repository, so there is no registry"
@@ -7682,7 +7678,7 @@ fn run_singleton(
     // Could-not-look, and never "nothing holds it": reading an unresolvable git
     // dir as free is how a second `land` starts, which is the defect CLOUD-428
     // exists to stop.
-    let Ok(git_dir) = crate::store_root::store_git_dir(std::path::Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(std::path::Path::new(".")) else {
         writeln!(
             err,
             "::error:: singleton: not a git repository, so there is nowhere to hold a lock"
@@ -7812,7 +7808,7 @@ fn run_pr_unsubscribed(
         arguments: request.arguments.clone(),
         family: crate::config_check::record::safe_component("family", &request.family)?,
     };
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(Path::new(".")).map_err(|_| {
         UsageError::raise("pr unsubscribed: not a git repository, so there is no receipt store")
     })?;
     match verb {
@@ -8528,7 +8524,7 @@ fn merged_pr_lines(
                 .to_owned(),
         ));
     };
-    let git_dir = crate::store_root::store_git_dir(repo)?;
+    let git_dir = crate::git::store_git_dir(repo)?;
     // ONE PAGE OF 100 PER LAP, so the budget is stated in pull requests rather
     // than in pages — the same unit `MERGED_PR_KEYS_LIMIT` was written in.
     let per_page = 100_usize;
@@ -8651,7 +8647,7 @@ fn run_claim_bot(
         login: pull.login,
         pr: number,
     };
-    let receipts = crate::store_root::store_git_dir(repo)?.join("batten-receipts");
+    let receipts = crate::git::store_git_dir(repo)?.join("batten-receipts");
     let base = claim_base(repo, repo, "claim bot", overrides)?;
     bot::mint(
         &receipts,
@@ -9626,7 +9622,7 @@ fn record_decided_mechanisms(
     mode: Mode,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let Ok(git_dir) = crate::store_root::store_git_dir(repo) else {
+    let Ok(git_dir) = crate::git::store_git_dir(repo) else {
         return Ok(());
     };
     let rows: Vec<(&str, &str)> = issues
@@ -9668,7 +9664,7 @@ fn run_claim_check(
         overrides,
         authority,
     } = *ask;
-    let receipts = crate::store_root::store_git_dir(repo)
+    let receipts = crate::git::store_git_dir(repo)
         .ok()
         .map(|dir| dir.join(RECEIPT_DIR));
     if adopt {
@@ -9855,7 +9851,7 @@ fn run_claim_carry(
 
     match carry::judge(&before, &after, &other) {
         Ok(carried) => {
-            let receipts = crate::store_root::store_git_dir(repo)?.join("batten-receipts");
+            let receipts = crate::git::store_git_dir(repo)?.join("batten-receipts");
             let at = crate::clock::rfc3339_utc(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -13488,7 +13484,7 @@ fn run_land_singleton(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Option<LandSingleton>> {
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         writeln!(
             err,
             "::error:: land: not a git repository, so there is no lock to take"
@@ -13706,7 +13702,7 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
 /// existing copy whose stamp names `digest` is reused, and every other copy in
 /// the directory is removed, so the store holds one engine.
 fn gate_copy(root: &Path, exe: &Path, digest: &str) -> Option<PathBuf> {
-    let dir = crate::store_root::store_git_dir(root)
+    let dir = crate::git::store_git_dir(root)
         .ok()?
         .join("batten-lap-engine");
     let copy = dir.join(format!("batten-{digest}"));
@@ -16628,7 +16624,7 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
         .or_else(|| lease::env_secs("LAND_LOCK_HEARTBEAT"))
         .filter(|secs| *secs > 0)
         .unwrap_or_else(|| lease::Terms::default().beat);
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     // A red answer filed under this task by an earlier gate is not this
     // gate's (CLOUD-2253): the stall is built once per gate, just before it.
     step::clear_red(&git_dir, pid);
@@ -16765,7 +16761,7 @@ fn run_land_verify_gate(
         .as_ref()
         .map_or_else(std::process::id, |stall| stall.pid);
     published.push((step::TASK_PID.to_owned(), pid.to_string()));
-    let git_dir = crate::store_root::store_git_dir(root).ok();
+    let git_dir = crate::git::store_git_dir(root).ok();
     if let Some(git_dir) = &git_dir {
         lap_counts::clear(git_dir, pid);
         *counted = Some((git_dir.clone(), pid));
@@ -18352,7 +18348,7 @@ impl<'clone> Heartbeat<'clone> {
         Self {
             root,
             terms: lease::terms(root).ok(),
-            git_dir: crate::store_root::store_git_dir(root).ok(),
+            git_dir: crate::git::store_git_dir(root).ok(),
             pid: std::process::id(),
             last: std::sync::atomic::AtomicI64::new(0),
             stood_down: std::sync::Mutex::new(None),
@@ -19289,7 +19285,7 @@ fn run_lease_hold(
             return Ok(ExitCode::Internal);
         }
     };
-    let git_dir = crate::store_root::store_git_dir(root).unwrap_or_else(|_| root.join(".git"));
+    let git_dir = crate::git::store_git_dir(root).unwrap_or_else(|_| root.join(".git"));
     // The land this heartbeat serves, when the caller named one. Unset is "no
     // holder declared", which keeps the behaviour of every caller that is not a
     // landing loop.
@@ -19723,7 +19719,7 @@ fn lease_receipt_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
     if branch.is_empty() {
         return None;
     }
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     Some(
         git_dir
             .join("batten-receipts")
@@ -20021,7 +20017,7 @@ impl Drop for SeedHold {
 /// ONE AT A TIME AND NEVER BESIDE A LAP: it holds its own singleton, and a lap
 /// holding the land singleton leaves it owed until that lap ends.
 fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let git_dir = crate::store_root::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(root)?;
     let pid = std::process::id().to_string();
     match task::singleton_acquire(&git_dir, mutate::resume::SEED_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken | task::Claim::Reclaimed(_) => {}
@@ -20227,7 +20223,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         .unwrap_or(prune::DEFAULT_FREE_BAND)
         .0;
     let machine = mutate::Machine::probe(floor)?;
-    let diff = state::repo_state_dir(&crate::store_root::state_checkout(root))?
+    let diff = state::repo_state_dir(&crate::git::state_checkout(root))?
         .join("mutate")
         .join("change.diff");
     // THE TREE THE LISTING READS, fixed before the change is written: the
@@ -20519,7 +20515,7 @@ const fn waited_and_gained(freed_bytes: u64, free_after_mb: u64, before_mb: u64)
 /// name: the background build a below-floor step may wait for. This process's
 /// own lock (`land`'s, taken under its pid) is never one.
 fn foreign_singleton(root: &Path) -> Option<String> {
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let own = std::process::id().to_string();
     std::fs::read_dir(git_dir.join(task::SINGLETON_DIR))
         .ok()?
@@ -21336,7 +21332,7 @@ impl ReceiptLedger {
     ) -> Result<Self> {
         let root = Path::new(".");
         let policy = receipt_policy_digest(overrides)?;
-        let git_dir = crate::store_root::store_git_dir(root).ok();
+        let git_dir = crate::git::store_git_dir(root).ok();
         let mut keys = Vec::new();
         let mut held = std::collections::BTreeSet::new();
         for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
@@ -22084,7 +22080,7 @@ fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<Str
     dirs.iter().find_map(|dir| {
         // A target not yet written: the nearest directory that exists.
         let dir = dir.ancestors().find(|ancestor| ancestor.is_dir())?;
-        let git_dir = crate::store_root::store_git_dir(dir).ok()?;
+        let git_dir = crate::git::store_git_dir(dir).ok()?;
         live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours.as_deref())?;
         git::worktree_root(dir)
             .ok()
@@ -22569,8 +22565,7 @@ fn unread_history(envelope: &hook::Envelope) -> facts::Look<Vec<String>> {
         return facts::Look::CouldNotLook;
     }
     let root = hook_session_home();
-    let (Some(context), Ok(git_dir)) = (envelope.context(), crate::store_root::store_git_dir(root))
-    else {
+    let (Some(context), Ok(git_dir)) = (envelope.context(), crate::git::store_git_dir(root)) else {
         return facts::Look::CouldNotLook;
     };
     let (Ok(head), Ok(current)) = (
@@ -22623,7 +22618,7 @@ fn destructive_call_facts(
     // EVERY task the call starts, not the first (step 14): `mise run a ::: land`
     // collides with a running `land` exactly as `mise run land` does.
     let singleton = hook::tasks_started(envelope).into_iter().find_map(|task| {
-        crate::store_root::store_git_dir(hook_authority_root())
+        crate::git::store_git_dir(hook_authority_root())
             .ok()
             .and_then(|git_dir| task::singleton_holder(&git_dir, &task))
             .map(|holder| (task, holder))
@@ -24646,7 +24641,7 @@ fn admitted(
 /// Where the stat-to-digest map the last pre-call snapshot read lives, beside
 /// the snapshots. No call id reaches it: every snapshot is `<id>.json`.
 fn protected_digest_cache(root: &Path) -> Option<PathBuf> {
-    crate::store_root::store_git_dir(root).ok().map(|dir| {
+    crate::git::store_git_dir(root).ok().map(|dir| {
         dir.join("batten-facts")
             .join("protected-watch")
             .join("digests")
@@ -24665,7 +24660,7 @@ fn protected_snapshot_path(root: &Path, call: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    crate::store_root::store_git_dir(root).ok().map(|dir| {
+    crate::git::store_git_dir(root).ok().map(|dir| {
         dir.join("batten-facts")
             .join("protected-watch")
             .join(format!("{safe}.json"))
@@ -25395,7 +25390,7 @@ fn stamp_session(envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
-    let Ok(git_dir) = crate::store_root::store_git_dir(hook_session_home()) else {
+    let Ok(git_dir) = crate::git::store_git_dir(hook_session_home()) else {
         return;
     };
     // `RECEIPT_DIR` under the PER-WORKTREE directory, which is where
@@ -25468,7 +25463,7 @@ fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>
     if !adoptable(&tag) {
         return Ok(None);
     }
-    let cache = state::repo_state_dir(&crate::store_root::state_checkout(root))?;
+    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
     let repository = releases_repository();
     if engine::pinned_sums(&cache, &repository, &tag).is_err() {
         return Ok(None);
@@ -25547,7 +25542,7 @@ fn expire_history_reads(envelope: &hook::Envelope) {
     }
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
-        crate::store_root::store_git_dir(hook_session_home()),
+        crate::git::store_git_dir(hook_session_home()),
     ) else {
         return;
     };
@@ -26711,7 +26706,7 @@ fn report_contract_drift(
     let Ok(repo) = git::repo_root(here) else {
         return;
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(&repo) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&repo) else {
         return;
     };
     // Fail open, per the contract above: an authority this reporter cannot read
@@ -27535,10 +27530,9 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
     else {
         return facts::Look::IsNot;
     };
-    let state = crate::store_root::store_git_dir(hook_authority_root())
-        .map_or("unread", |git_dir| {
-            dispatch_row_state(&git_dir.join("batten-receipts"), key)
-        });
+    let state = crate::git::store_git_dir(hook_authority_root()).map_or("unread", |git_dir| {
+        dispatch_row_state(&git_dir.join("batten-receipts"), key)
+    });
     facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
 }
 
@@ -27679,8 +27673,7 @@ fn record_history_reads(envelope: &hook::Envelope) {
         return;
     }
     let root = hook_session_home();
-    let (Some(context), Ok(git_dir)) = (envelope.context(), crate::store_root::store_git_dir(root))
-    else {
+    let (Some(context), Ok(git_dir)) = (envelope.context(), crate::git::store_git_dir(root)) else {
         return;
     };
     // The ONE committed authority, at its one location (house style §8): no
@@ -27964,7 +27957,7 @@ fn filed_rows_rung(
     };
     let (Some(store), Ok(git_dir)) = (
         subagent_report::Store::for_checkout(root),
-        crate::store_root::store_git_dir(root),
+        crate::git::store_git_dir(root),
     ) else {
         return;
     };
@@ -28361,7 +28354,7 @@ fn unlanded_pointer() -> Option<refusal::Refusal> {
     //
     // The marker is also `turn mint ahead`'s `while_marker`, which reads it as
     // "this claim was told".
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let seen = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, "unlanded-nudged", &branch, None));
@@ -28423,7 +28416,7 @@ fn rearm_unlanded(envelope: &hook::Envelope) {
     let Some(branch) = git::current_branch(Path::new(".")).ok().flatten() else {
         return;
     };
-    if let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) {
+    if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
         let marker = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
         let _ = std::fs::remove_file(marker);
         // The Stop refusal's bound re-arms with it (CLOUD-2441): one forced
@@ -28465,7 +28458,7 @@ fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope
     };
     let (Some(branch), Ok(git_dir)) = (
         git::current_branch(Path::new(".")).ok().flatten(),
-        crate::store_root::store_git_dir(Path::new(".")),
+        crate::git::store_git_dir(Path::new(".")),
     ) else {
         return;
     };
@@ -28492,7 +28485,7 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
     }
     let (Some(branch), Ok(git_dir)) = (
         git::current_branch(Path::new(".")).ok().flatten(),
-        crate::store_root::store_git_dir(Path::new(".")),
+        crate::git::store_git_dir(Path::new(".")),
     ) else {
         return;
     };
@@ -28613,7 +28606,7 @@ fn unanswered_operator_block(
         .as_ref()
         .and_then(|transcript| transcript.path.clone())
         .unwrap_or_else(|| source.to_owned());
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, ANSWER_REFUSED, session, None);
     let key = format!("{session} {line}");
@@ -28736,7 +28729,7 @@ fn note_land_dispatch(envelope: &hook::Envelope) {
     let Some(branch) = git::current_branch(Path::new(".")).ok().flatten() else {
         return;
     };
-    if let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) {
+    if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
         // A land already holding the lock is past its unlocked window: one that
         // locked before this hook ran would otherwise leave a receipt the lock
         // already cleared, which the Stop watchdog reads as a relaunch under way
@@ -28821,7 +28814,7 @@ fn unlanded_claim() -> Option<UnlandedClaim> {
 /// Called only from [`stop_nudges`], past every guard it applies: the event,
 /// `stop_active`, both bypasses and plan mode.
 fn unlanded_stop_block() -> Option<refusal::Refusal> {
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok()?;
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     let branch = git::current_branch(Path::new(".")).ok().flatten()?;
     // The dispatch excuse is cleared whenever it is no longer about a land
     // waiting for its lock: no claim to excuse, or the land already holding it.
@@ -28891,7 +28884,7 @@ struct LandMotion {
 /// Read [`LandMotion`] without consuming anything, so it is asked BEFORE the
 /// unlanded refusal spends the dispatch receipt to excuse its own Stop.
 fn land_under_way() -> LandMotion {
-    let Ok(git_dir) = crate::store_root::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return LandMotion::default();
     };
     let dispatched_at = git::current_branch(Path::new("."))
@@ -28946,7 +28939,7 @@ fn watchdog_stop(
     else {
         return (None, None);
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return (None, None);
     };
     let receipt = git_dir.join(RECEIPT_DIR).join(WATCHDOG_SPOKEN);
@@ -29150,7 +29143,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
-    let git_dir = crate::store_root::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
     // partition the writer used (CLOUD-1300): a previous attempt's rows on a
@@ -29308,7 +29301,7 @@ fn settle_envelope(overrides: &Overrides, envelope: &mut hook::Envelope) {
 /// second. One `read_dir` of a directory that is nearly always absent is the
 /// whole cost when nothing is pending.
 fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
-    let Ok(git_dir) = crate::store_root::store_git_dir(hook_authority_root()) else {
+    let Ok(git_dir) = crate::git::store_git_dir(hook_authority_root()) else {
         return;
     };
     let transcript = envelope.transcript.as_deref().map(Path::new);
@@ -29379,7 +29372,7 @@ fn write_records_for(
     // is registered once and then mediates calls from wherever the agent happens
     // to be standing.
     let root = hook_authority_root();
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let Ok(Some(branch)) = git::current_branch(root) else {
@@ -29481,7 +29474,7 @@ fn defer_backgrounded(
     id: &str,
 ) {
     let root = hook_authority_root();
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let patterns = policy.compiled_patterns();
@@ -29700,7 +29693,7 @@ fn mint_receipts(
     root: &Path,
     grammar: Option<&ready::Grammar>,
 ) {
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let now = std::time::SystemTime::now()
@@ -29987,7 +29980,7 @@ fn defer_mints(policy: &hook::Policy, raw_tool: &str, input: &serde_json::Value,
         return;
     }
     let root = hook_authority_root();
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let _ = background::defer(&git_dir, task, &pending_for(root, raw_tool, input));
@@ -32397,7 +32390,7 @@ fn record_unlanded_step(
     let Some(branch) = git::current_branch(repo).ok().flatten() else {
         return;
     };
-    let Ok(git_dir) = crate::store_root::store_git_dir(repo) else {
+    let Ok(git_dir) = crate::git::store_git_dir(repo) else {
         return;
     };
     let path = recorder::record_path(&git_dir, UNLANDED_STEP, &branch, None);
@@ -32492,7 +32485,7 @@ fn step_refusal(step: Step, count: u64) -> refusal::Refusal {
 /// nothing was proven at risk.
 fn unlanded_unknown_pointer() -> Option<refusal::Refusal> {
     let branch = git::current_branch(Path::new(".")).ok().flatten()?;
-    let git_dir = crate::store_root::store_git_dir(Path::new(".")).ok()?;
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     let step = unlanded_step(&git_dir, &branch);
     let Some((key, Step::Shallow)) = step else {
         return None;
@@ -33628,7 +33621,7 @@ fn perform_requested_sinks(surface: Surface, root: &Path, scan: &rules::Scan) {
     if surface != Surface::Spawning || scan.requested.is_empty() {
         return;
     }
-    let Ok(git_dir) = crate::store_root::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     // Only when a request needs it, for the reason `rules::run`'s acquisition
@@ -35003,7 +34996,7 @@ fn claimed_fork_point(here: &Path, overrides: &Overrides) -> Option<String> {
     if here.canonicalize().ok()? != root {
         return None;
     }
-    let receipts = crate::store_root::store_git_dir(here)
+    let receipts = crate::git::store_git_dir(here)
         .ok()?
         .join("batten-receipts");
     let branch = git::current_branch(here).ok()??;
