@@ -2,21 +2,18 @@
 .el .ds Aq '
 .TH batten-step-base 1  batten 
 .SH NAME
-batten\-step\-base \- Print one `base <path> <id>` line per path, read at the merge base of HEAD and a ref
+batten\-step\-base \- Print one `base <path> <id>` line per path, or the commit log, at the lap\*(Aqs base (BATTEN_LAP_BASE)
 .SH SYNOPSIS
-\fBbatten step base\fR [\fB\-\-ref\-env\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-ref\fR> <\fIpaths\fR> 
+\fBbatten step base\fR [\fB\-\-log\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIpaths\fR] 
 .SH DESCRIPTION
-Print one `base <path> <id>` line per path, read at the merge base of HEAD and a ref
+Print one `base <path> <id>` line per path, or the commit log, at the lap\*(Aqs base (BATTEN_LAP_BASE)
 .SH OPTIONS
 .TP
-\fB\-\-ref\fR \fI<ref>\fR
-The ref whose merge base with HEAD the lines are read at
-.TP
-\fB\-\-ref\-env\fR \fI<ref_env>\fR
-A variable whose value, when set and non\-empty, replaces \-\-ref
+\fB\-\-log\fR
+Print each commit\*(Aqs author, committer and message over BATTEN_LAP_BASE..HEAD, in place of paths
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIpaths\fR>
-The paths, after `\-\-`: one `base <path> <id>` line each, `absent` where missing
+[\fIpaths\fR]
+The paths, after `\-\-`: one `base <path> <id>` line each at BATTEN_LAP_BASE, `absent` where missing

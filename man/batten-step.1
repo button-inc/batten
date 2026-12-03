@@ -29,7 +29,10 @@ batten\-step\-cover(1)
 Say whether every required CI check passed at HEAD or is exempt, naming each that did not
 .TP
 batten\-step\-base(1)
-Print one `base <path> <id>` line per path, read at the merge base of HEAD and a ref
+Print one `base <path> <id>` line per path, or the commit log, at the lap\*(Aqs base (BATTEN_LAP_BASE)
+.TP
+batten\-step\-lap\-base(1)
+Print the lap\*(Aqs base: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk\*(Aqs tracking ref
 .TP
 batten\-step\-env(1)
 Print the sorted `env` lines a declared environment keys, the step cache\*(Aqs answer to the tool line
