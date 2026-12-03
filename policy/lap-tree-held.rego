@@ -6,10 +6,13 @@
 # lap records judges a tree no stage saw whole. Measured on #1276: this row's own
 # first step was being written in the checkout while lap 3's later stages ran.
 #
-# Two mechanisms, one each side of the gate. `land::verify` VOIDS a gate whose
-# HEAD or dirty count moved by its return (`land::tree_moved`); that is the sound
-# backstop and catches any write, by any route. This module is the prevention:
-# it refuses, before it runs, each write the call model exposes:
+# SINCE CLOUD-2971 A LAP RUNS IN ITS OWN WORKTREE (`lap_tree`), so its stages
+# never read the owner's checkout, and a write there cannot reach them. What a
+# lap still reads that no worktree isolates is the board and the pull request
+# body (the `held` rules near the end). The write rules below fire only on a
+# checkout whose own `land` singleton is held by a live pid, which a lap in its
+# worktree does not hold on the owner's checkout. They refuse, before it runs,
+# each write the call model exposes into such a checkout:
 #
 #   * a write tool aimed inside the checkout. `call.writes` is repo-relative
 #     wherever the target is inside the repository and absolute outside it
@@ -32,7 +35,8 @@
 
 # METADATA
 # description: |
-#   Refuse a write into the checkout while a `land` lap holds it. Bound to the
+#   Refuse a write a live `land` lap reads: a new row, a PR body, or a write
+#   into a checkout whose own `land` singleton is held. Bound to the
 #   MEDIATED-CALL surface: `input.facts["land-live"]` and `input.call` are that
 #   surface's. THIS BLOCK IS YAML AND MUST STAY THE LAST COMMENT BLOCK BEFORE
 #   `package`.
