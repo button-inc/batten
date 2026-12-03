@@ -1260,12 +1260,36 @@ fn held_lines(set: &BTreeMap<String, Vec<u8>>) -> std::collections::BTreeSet<Str
 }
 
 /// The chunk entry for `text`, as `(path, bytes)`.
-fn chunk(text: String) -> (String, Vec<u8>) {
-    let bytes = text.into_bytes();
-    (
-        format!("{VERDICTS}/{}.tsv", crate::tools::digest(&bytes)),
-        bytes,
-    )
+fn chunk(text: String) -> Vec<(String, Vec<u8>)> {
+    chunk_within(&text, PART_BYTES)
+}
+
+/// `text`'s lines as verdict files of at most `limit` bytes each, a line never
+/// split: a forge refuses one file over its own limit, and a journal one file
+/// held reached 100.41 MB against GitHub's 100 MB (CLOUD-2959). A line longer
+/// than `limit` is a file of its own.
+fn chunk_within(text: &str, limit: usize) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut part = String::new();
+    for line in text.split_inclusive('\n') {
+        if !part.is_empty() && part.len() + line.len() > limit {
+            files.push(std::mem::take(&mut part));
+        }
+        part.push_str(line);
+    }
+    if !part.is_empty() {
+        files.push(part);
+    }
+    files
+        .into_iter()
+        .map(|part| {
+            let bytes = part.into_bytes();
+            (
+                format!("{VERDICTS}/{}.tsv", crate::tools::digest(&bytes)),
+                bytes,
+            )
+        })
+        .collect()
 }
 
 /// The sealed reach record under `mutate`, as `(sealed digest, archive bytes)`,
@@ -1463,8 +1487,7 @@ pub fn mutate_additions(
         .filter(|line| !held.contains(*line) && seen.insert(*line))
         .collect();
     if !fresh.is_empty() {
-        let (path, bytes) = chunk(fresh);
-        added.insert(path, bytes);
+        added.extend(chunk(fresh));
     }
     let sealed = std::fs::read_to_string(mutate.join(REACH_DIR).join(SEALED)).unwrap_or_default();
     let sealed = sealed.trim();
@@ -1571,8 +1594,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
                 }
             }
         }
-        let (path, bytes) = chunk(text);
-        if let Ok(produced) = produced_by(&BTreeMap::from([(path, bytes)]), producer) {
+        if let Ok(produced) = produced_by(&chunk(text).into_iter().collect(), producer) {
             union.extend(produced);
         }
     }
@@ -2091,17 +2113,39 @@ mod tests {
 
     #[test]
     fn a_verdict_chunk_is_named_by_its_bytes() {
-        let (path, bytes) = chunk("k\tcaught\tm\n".to_owned());
-        assert!(admissible_mutate(&path, &bytes));
-        assert!(!admissible_mutate(&path, b"k\tmissed\tm\n"));
+        let [(path, bytes)] = &chunk("k\tcaught\tm\n".to_owned())[..] else {
+            panic!("one line is one file");
+        };
+        assert!(admissible_mutate(path, bytes));
+        assert!(!admissible_mutate(path, b"k\tmissed\tm\n"));
+    }
+
+    /// Fails by: a journal published as one file past a forge's file limit,
+    /// so every publish is refused (GH001 at 100.41 MB, CLOUD-2959).
+    #[test]
+    fn a_journal_past_the_limit_is_published_as_files_within_it() {
+        let text = "k1\tcaught\tm1\nk2\tcaught\tm2\nk3\tcaught\tm3\n";
+        let files = chunk_within(text, 26);
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|(_, bytes)| bytes.len() <= 26));
+        assert!(
+            files
+                .iter()
+                .all(|(path, bytes)| admissible_mutate(path, bytes))
+        );
+        let joined: Vec<u8> = files.into_iter().flat_map(|(_, bytes)| bytes).collect();
+        assert_eq!(joined, text.as_bytes());
+        assert_eq!(chunk_within(text, 1).len(), 3);
     }
 
     #[test]
     fn pruning_compacts_every_line_and_keeps_the_newest_reach() {
         let mut union = BTreeMap::new();
         for n in 0..=32 {
-            let (path, bytes) = chunk(format!("k{n}\tcaught\tm{n}\n"));
-            let produced = produced_by(&BTreeMap::from([(path, bytes)]), PRODUCER);
+            let produced = produced_by(
+                &chunk(format!("k{n}\tcaught\tm{n}\n")).into_iter().collect(),
+                PRODUCER,
+            );
             assert!(produced.is_ok(), "a chunk under the producer is admitted");
             union.extend(produced.unwrap_or_default());
         }
