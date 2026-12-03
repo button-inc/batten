@@ -2541,6 +2541,17 @@ fn no_rule_row_contains_its_own_literal() {
         if committed_rule(id).1 != "batten.toml" {
             continue;
         }
-        assert!(!own.contains(&pattern), "{id}: {own}");
+        // THE ROW'S OWN MATCHER DECIDES: a `pattern` is a literal, so its line
+        // counts itself by containing it; a `regex` line always spells its
+        // regex, and counts itself only where the regex matches that line
+        // (`HK_SKIP_STEP[S]` matches `HK_SKIP_STEPS`, never its own spelling).
+        let counts_itself = if own.starts_with("regex = ") {
+            regex::Regex::new(&pattern)
+                .expect("the committed regex compiles")
+                .is_match(own)
+        } else {
+            own.contains(&pattern)
+        };
+        assert!(!counts_itself, "{id}: {own}");
     }
 }
