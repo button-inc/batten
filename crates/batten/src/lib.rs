@@ -20603,7 +20603,13 @@ fn run_test_replay(
         .next()
         .unwrap_or_else(|| base.to_owned());
     let head = crate::git::head_commit(root)?;
-    let chosen = if since::is_commit(&resolved) {
+    // ONLY THE LAP'S BASELINE NARROWS: an explicit `--base` that is not
+    // `$BATTEN_LAP_BASE` is the range the caller asked for, and it wins.
+    let lap = std::env::var(step::LAP_BASE)
+        .ok()
+        .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
+        .and_then(|ids| ids.into_iter().flatten().next());
+    let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {
         since::chosen(root, &store, step, (&resolved, &head), since::under_ci())?
     } else {
         base.to_owned()
@@ -20616,7 +20622,14 @@ fn run_test_replay(
         chosen
     };
     let code = replay::run(root, &chosen, json, structural, out)?;
-    if matches!(code, ExitCode::Success) {
+    // A RUN THAT JUDGED NOTHING RECORDS NOTHING: replay materialises its own
+    // `replay` state only when something was modified, and a replay with
+    // nothing to do writes nothing at all (`no_modified_test_builds_nothing`).
+    let judged = store
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|state| state.join("replay").exists());
+    if matches!(code, ExitCode::Success) && judged {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         since::record(&store, step, &head, seconds)?;
     }
