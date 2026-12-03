@@ -1348,8 +1348,8 @@ fn held_lines(set: &BTreeMap<String, Vec<u8>>) -> std::collections::BTreeSet<Str
 }
 
 /// The chunk entry for `text`, as `(path, bytes)`.
-fn chunk(text: String) -> Vec<(String, Vec<u8>)> {
-    chunk_within(&text, PART_BYTES)
+fn chunk(text: &str) -> Vec<(String, Vec<u8>)> {
+    chunk_within(text, PART_BYTES)
 }
 
 /// `text`'s lines as verdict files of at most `limit` bytes each, a line never
@@ -1575,7 +1575,7 @@ pub fn mutate_additions(
         .filter(|line| !held.contains(*line) && seen.insert(*line))
         .collect();
     if !fresh.is_empty() {
-        added.extend(chunk(fresh));
+        added.extend(chunk(&fresh));
     }
     let sealed = std::fs::read_to_string(mutate.join(REACH_DIR).join(SEALED)).unwrap_or_default();
     let sealed = sealed.trim();
@@ -1683,7 +1683,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
                 }
             }
         }
-        if let Ok(produced) = produced_by(&chunk(text).into_iter().collect(), producer) {
+        if let Ok(produced) = produced_by(&chunk(&text).into_iter().collect(), producer) {
             union.extend(produced);
         }
     }
@@ -2203,7 +2203,7 @@ mod tests {
 
     #[test]
     fn a_verdict_chunk_is_named_by_its_bytes() {
-        let [(path, bytes)] = &chunk("k\tcaught\tm\n".to_owned())[..] else {
+        let [(path, bytes)] = &chunk("k\tcaught\tm\n")[..] else {
             panic!("one line is one file");
         };
         assert!(admissible_mutate(path, bytes));
@@ -2233,7 +2233,9 @@ mod tests {
         let mut union = BTreeMap::new();
         for n in 0..=32 {
             let produced = produced_by(
-                &chunk(format!("k{n}\tcaught\tm{n}\n")).into_iter().collect(),
+                &chunk(&format!("k{n}\tcaught\tm{n}\n"))
+                    .into_iter()
+                    .collect(),
                 PRODUCER,
             );
             assert!(produced.is_ok(), "a chunk under the producer is admitted");
