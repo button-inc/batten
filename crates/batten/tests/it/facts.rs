@@ -190,9 +190,10 @@ fn every_fact_returns_its_stated_const() {
     // ANTI-VACUITY, in the same function: a census over an empty `ALL` asserts
     // nothing, and the count is pinned so a DROPPED variant fails here too
     // rather than quietly shrinking the census.
+    // 58 with dispatch-revision (CLOUD-2949).
     assert_eq!(
         Fact::ALL.len(),
-        57,
+        58,
         "the census covers every fact; update this count deliberately when the \
          model gains or loses one"
     );

@@ -42,7 +42,10 @@ target = "policy/owner-quote.rego"
 fn root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        let root = common::Fixture::new("owner-quote")
+        // ONE NAME PER PROCESS: nextest runs each case in its own process, so
+        // the `OnceLock` shares nothing between them, and a fixed name had
+        // every case building one directory at once ("already a repository").
+        let root = common::Fixture::new(&format!("owner-quote-{}", std::process::id()))
             .config(CONFIG)
             .file("policy/owner-quote.rego", MODULE)
             .git()

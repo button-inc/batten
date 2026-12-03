@@ -1454,10 +1454,18 @@ fn a_read_result_mints_the_receipt_with_no_second_call() {
     // — `claim-check` at field 4, `finding-sink-check` at field 5 — pointed at
     // the same field it was pointed at before, and keeps the five the hand-run
     // `mise run issue-read-check` writes a receipt every consumer can read.
+    // A SEVENTH, APPENDED THE SAME WAY (CLOUD-2966): the owner rulings the
+    // body carries, `none` where it carries none, so every field above keeps
+    // its position.
     assert_eq!(
         fields.len(),
-        6,
-        "the task's five fields in its order, plus the compiled Ready verdict: {minted}"
+        7,
+        "the task's five fields in its order, plus the compiled Ready verdict and \
+         the rulings: {minted}"
+    );
+    assert_eq!(
+        fields[6], "none",
+        "this body carries no owner ruling: {minted}"
     );
     assert_eq!(fields[0], "CLOUD-1");
     assert_eq!(fields[1], "2026-08-25T04:42:01.650Z");
