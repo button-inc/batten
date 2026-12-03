@@ -90,6 +90,10 @@ declared_modules := {
 	# reaches `git`, `gitwrite`, `state`, `durable` and `fsio`; `exec`, `land`
 	# and `lib` read it.
 	"lap_tree",
+	# `since` (CLOUD-2973): a range-judging step's incremental base, the commit
+	# of its last passing whole-range run in the shared mutate store. It reaches
+	# `git`; `land` and `lib` read it.
+	"since",
 	# `lap_counts` (CLOUD-2982): a lap's ran, hit and red counts under its task
 	# pid. It reaches `record`, `step` and `git`; `land`, `lib`, `step` and
 	# `mutate` read it.
