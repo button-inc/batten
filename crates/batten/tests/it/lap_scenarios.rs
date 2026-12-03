@@ -413,6 +413,52 @@ fn alive(pid: &str) -> bool {
     })
 }
 
+/// The k case's escaped child, held by a pidfd from before the kill so a
+/// reused pid is never mistaken for it. Linux only: the case returns before
+/// opening one anywhere else, and the helper carries the platform gate rather
+/// than the case, so the case compiles on every target.
+#[cfg(target_os = "linux")]
+struct Escaped(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl Escaped {
+    fn open(raw: i32) -> Self {
+        Self(
+            rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(raw).expect("a pid"),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .expect("open a pidfd on the escaped child"),
+        )
+    }
+
+    /// Block until the child has exited.
+    fn await_gone(&self) {
+        common::await_gone_fd(&self.0);
+    }
+
+    /// End the child, then wait for it.
+    fn end(&self) {
+        let _ = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+        common::await_gone_fd(&self.0);
+    }
+}
+
+/// Off Linux the k case returns before it opens an [`Escaped`].
+#[cfg(not(target_os = "linux"))]
+struct Escaped;
+
+#[cfg(not(target_os = "linux"))]
+impl Escaped {
+    fn open(_: i32) -> Self {
+        unreachable!("the k case returns before this off Linux")
+    }
+
+    fn await_gone(&self) {}
+
+    fn end(&self) {}
+}
+
 /// Fails by: a killed lap's escaped child outliving the next start on a host
 /// that can make a cgroup leaf, a start that names no boundary, or a re-run
 /// over its stage's ceiling (Q4). Every wait is an event, never a clock.
@@ -448,26 +494,21 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
         let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
         let pid = pid.trim().to_owned();
         let raw: i32 = pid.parse().expect("a pid");
-        let pidfd = rustix::process::pidfd_open(
-            rustix::process::Pid::from_raw(raw).expect("a pid"),
-            rustix::process::PidfdFlags::empty(),
-        )
-        .expect("open a pidfd on the escaped child");
+        let escaped = Escaped::open(raw);
         child.kill().expect("SIGKILL the lap");
         child.wait().expect("reap the lap");
         let again = lap(&dir);
         green(&again);
         let said = stderr(&again);
         if said.contains("land: boundary cgroup") {
-            common::await_gone_fd(&pidfd);
+            escaped.await_gone();
             assert!(!alive(&pid), "{stage}: the killed lap's child still runs");
         } else {
             // THE GROUP ARM'S KNOWN GAP: only a cgroup is sure to reach the
             // escaped child, so the case ends any that is left.
             assert!(said.contains("land: boundary group"), "{stage}: {said}");
             if alive(&pid) {
-                let _ = rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL);
-                common::await_gone_fd(&pidfd);
+                escaped.end();
             }
         }
         let (steps, cases, mutants, _, red) = counts(&again);
