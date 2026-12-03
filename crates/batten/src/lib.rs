@@ -7582,7 +7582,7 @@ fn publish_in_flight(reach: &Path, k: usize) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(reach);
         land::receipts::publish_reach_in_flight(
-            (&remote, &git_dir, &name),
+            (&remote, &git_dir, name),
             reach,
             (k, &records),
             &producer,
@@ -20481,25 +20481,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     let store = mutate_store(root)?;
     let head = crate::git::head_commit(root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree();
-    let base = match base {
-        Some(baseline) if whole_range => {
-            let chosen = since::chosen(
-                root,
-                &store,
-                MUTANT_CHANGED,
-                (&baseline, &head),
-                since::under_ci(),
-            )?;
-            if chosen != baseline {
-                writeln!(
-                    out,
-                    "mutate cargo: incremental range from {chosen}, the last passing run, not the baseline {baseline}"
-                )?;
-            }
-            Some(chosen)
-        }
-        base => base,
-    };
+    let base = mutate_incremental(root, (&store, &head), base, whole_range, out)?;
     let (sources, listing) = match &base {
         Some(base) => {
             let Some(sources) = mutate::write_change(root, &registry, base, &diff)? else {
@@ -20599,6 +20581,38 @@ fn run_test_replay(
         since::record(&store, step, &head, seconds)?;
     }
     Ok(code)
+}
+
+/// The base `mutate cargo` lists from: under a whole-range run, head against
+/// its last passing run where one is in `base..head` (CLOUD-2973), said on
+/// `out` where it is not the baseline; `base` unchanged otherwise.
+fn mutate_incremental(
+    root: &Path,
+    (store, head): (&Path, &str),
+    base: Option<String>,
+    whole_range: bool,
+    out: &mut dyn Write,
+) -> Result<Option<String>> {
+    let Some(baseline) = base else {
+        return Ok(None);
+    };
+    if !whole_range {
+        return Ok(Some(baseline));
+    }
+    let chosen = since::chosen(
+        root,
+        store,
+        MUTANT_CHANGED,
+        (&baseline, head),
+        since::under_ci(),
+    )?;
+    if chosen != baseline {
+        writeln!(
+            out,
+            "mutate cargo: incremental range from {chosen}, the last passing run, not the baseline {baseline}"
+        )?;
+    }
+    Ok(Some(chosen))
 }
 
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).

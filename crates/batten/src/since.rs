@@ -141,7 +141,12 @@ mod tests {
         (dir.join("repo"), dir.join("store"))
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "a test fixture's own git history, built in a temp directory"
+    )]
     fn git(dir: &Path, args: &[&str]) -> String {
+        use crate::capture::Streamed as _;
         let out = std::process::Command::new("git")
             .args([
                 "-c",
@@ -153,7 +158,7 @@ mod tests {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .streamed_output()
             .unwrap();
         assert!(out.status.success(), "{args:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
