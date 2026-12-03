@@ -304,3 +304,50 @@ fn a_row_with_no_marker_is_untouched() {
     );
     assert!(!said.contains(RULE), "{said}");
 }
+
+/// Fails by: the `is_number` guard dropped (`ruling-kept-unguarded`). A `kept`
+/// that is not a number reaches `recorded - kept`, a builtin type error the
+/// interpreter answers could-not-look and the bytecode reads as nothing, so
+/// the two evaluators split on one input (CLOUD-2789).
+#[test]
+fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
+    common::scratch_state_root();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let resolved = batten::resolve::resolve(&repo, &batten::resolve::Overrides::default())
+        .expect("this repository's config resolves");
+    let vocabulary = batten::policy::Vocabulary {
+        patterns: &resolved.patterns,
+        verdicts: &resolved.verdicts,
+        words: (!resolved.vocabulary.is_empty()).then_some(&resolved.vocabulary),
+        recorders: &resolved.recorders,
+        registers: &resolved.registers,
+        traversals: &resolved.traversals,
+        records: &resolved.records,
+    };
+    let bundles = batten::policy::load(
+        &repo,
+        &resolved.rules,
+        vocabulary,
+        batten::policy::ModuleChecks::Run,
+        None,
+    )
+    .expect("this repository's policy loads");
+    let bundle = bundles
+        .iter()
+        .find(|bundle| bundle.id() == RULE)
+        .expect("the row loads");
+    let input = r#"{"call":{"arguments":{"id":"CLOUD-1"},"event":"pre-tool","tool":"mcp__x__save_issue"},"facts":{"row-rulings":{"kept":null,"patch":false,"recorded":1}}}"#;
+    let interpreted = bundle
+        .as_interpreted()
+        .expect("a checked load keeps its interpreter");
+    assert_eq!(
+        format!("{:?}", batten::policy::deny(&interpreted, input)),
+        "Is([])",
+        "an uncounted kept is no reading, on the interpreter"
+    );
+    assert_eq!(
+        format!("{:?}", batten::policy::deny(bundle, input)),
+        "Is([])",
+        "and on the bytecode"
+    );
+}
