@@ -10685,6 +10685,17 @@ mod tests {
                     .iter()
                     .any(|range| range.contains_range(token.text_range()))
             })
+            // A STRING IS CODE ONLY AS A SPAWN'S ARGUMENT (CLOUD-2789): a
+            // literal inside a call's argument list, bare or in the array or
+            // slice an argv is written as. A table naming a verb to classify a
+            // command (`hook::COMMIT_VERBS`) spawns nothing; an identifier
+            // always counts.
+            .filter(|token| {
+                token.kind() != ra_ap_syntax::SyntaxKind::STRING
+                    || token
+                        .parent_ancestors()
+                        .any(|node| node.kind() == ra_ap_syntax::SyntaxKind::ARG_LIST)
+            })
             .map(|token| token.text().to_owned())
             .collect::<Vec<_>>()
             .join(" ")
@@ -10712,6 +10723,18 @@ mod tests {
         assert!(
             production_code(&primitive).contains(&word),
             "an identifier is code"
+        );
+        // A classification table names the verb and spawns nothing.
+        let table = format!("pub const VERBS: [&str; 2] = [\"commit\", \"{word}\"];\n");
+        assert!(
+            !production_code(&table).contains(&word),
+            "a table that spawns nothing is not a primitive"
+        );
+        // A method call's argument list is a spawn's as surely as a function's.
+        let method = format!("fn f() {{ cmd.args([\"{word}\", \"push\"]); }}\n");
+        assert!(
+            production_code(&method).contains(&word),
+            "a method call's argument is code"
         );
     }
 
