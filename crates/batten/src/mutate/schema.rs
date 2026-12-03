@@ -13999,7 +13999,7 @@ fn sweep_build(
     // THE UNPROBED PACKAGES ARE EACH CASE'S OWN ([`under_build`]), never
     // here, where every case would carry every one of them.
     let _ = &format.probed;
-    hasher.update(super::resume::build_digest_with(root, resources, compiler).as_bytes());
+    hasher.update(super::resume::toolchain_digest(root, resources, compiler).as_bytes());
     hasher.update(b"\x1f");
     for (name, value) in &format.flags {
         hasher.update(format!("\x1e{name}\x1f{value}").as_bytes());
@@ -14041,7 +14041,7 @@ fn build_line(
 ) -> String {
     let short = |text: &str| text.get(..12).unwrap_or(text).to_owned();
     let compiler = super::resume::compiler_version(root).unwrap_or_default();
-    let manifests = super::resume::build_digest_with(root, resources, b"");
+    let manifests = super::resume::toolchain_digest(root, resources, b"");
     format!(
         "mutate schema: reach keyed under build {} (manifests {}, compiler {}, format {})",
         short(build),

@@ -766,10 +766,24 @@ pub fn unprobed_folds(
         .iter()
         .map(|(name, _, table)| (name.as_str(), workspace_dependencies(table, &dirs)))
         .collect();
+    let lock = Lock::read(root);
+    let workspace = root_manifest(root);
+    let manifest_digests: std::collections::BTreeMap<&str, String> = manifests
+        .iter()
+        .map(|(name, dir, table)| {
+            (
+                name.as_str(),
+                package_manifest_digest(root, resources, (dir, table), &workspace, &lock),
+            )
+        })
+        .collect();
     let mut folds = std::collections::BTreeMap::new();
     let mut every = blake3::Hasher::new();
     for (dir, digest) in &digests {
         every.update(format!("{dir}\x1f{digest}\x1e").as_bytes());
+    }
+    for (name, manifest) in &manifest_digests {
+        every.update(format!("\x1d{name}\x1f{manifest}").as_bytes());
     }
     folds.insert(
         String::from(EVERY_UNPROBED),
@@ -789,6 +803,9 @@ pub fn unprobed_folds(
                 && let Some(digest) = digests.get(dir)
             {
                 hasher.update(format!("{dir}\x1f{digest}\x1e").as_bytes());
+            }
+            if let Some(manifest) = manifest_digests.get(package) {
+                hasher.update(format!("\x1d{package}\x1f{manifest}").as_bytes());
             }
         }
         folds.insert(name.clone(), hasher.finalize().to_hex().to_string());
@@ -903,9 +920,13 @@ pub fn unprobed_packages_digest(
         } else {
             &path[dir.len() + 1..]
         };
-        if ["tests/", "benches/", "examples/"]
-            .iter()
-            .any(|own| inner.starts_with(own))
+        // THE MANIFEST IS ITS FOLD'S, NORMALIZED (CLOUD-2959): its bytes move
+        // on every release's version bump, which builds nothing different;
+        // [`package_manifest_digest`] carries what it says the build reads.
+        if inner == "Cargo.toml"
+            || ["tests/", "benches/", "examples/"]
+                .iter()
+                .any(|own| inner.starts_with(own))
         {
             continue;
         }
@@ -1014,6 +1035,237 @@ pub fn build_digest_with(
     }
     hasher.update(compiler);
     hasher.finalize().to_hex().to_string()
+}
+
+/// The workspace-wide half of a sweep's build key (CLOUD-2959): the toolchain
+/// pin, cargo's and nextest's configuration, the root manifest's profiles and
+/// patches, and the compiler. What one package's build reads alone — its
+/// manifest, build script and resolved dependencies — is that package's
+/// ([`package_manifest_digest`]), folded per case, so a version bump or an
+/// unrelated crate's lock entry leaves every other package's records whole.
+///
+/// The resume keys keep [`build_digest_with`]: they fold no package.
+#[must_use]
+pub fn toolchain_digest(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    compiler: &[u8],
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for (path, id) in resources {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if matches!(file, "rust-toolchain" | "rust-toolchain.toml")
+            || path.starts_with(".cargo/config")
+            || path == ".config/nextest.toml"
+        {
+            hasher.update(format!("{path}\x1f{id}\x1e").as_bytes());
+        }
+    }
+    let mut workspace = root_manifest(root);
+    for key in [
+        "package",
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "target",
+    ] {
+        workspace.remove(key);
+    }
+    if let Some(table) = workspace
+        .get_mut("workspace")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for key in [
+            "members",
+            "exclude",
+            "default-members",
+            "dependencies",
+            "metadata",
+        ] {
+            table.remove(key);
+        }
+        if let Some(package) = table.get_mut("package").and_then(toml::Value::as_table_mut) {
+            package.remove("version");
+        }
+    }
+    hasher.update(b"\x1c");
+    hasher.update(workspace.to_string().as_bytes());
+    hasher.update(b"\x1c");
+    hasher.update(compiler);
+    hasher.finalize().to_hex().to_string()
+}
+
+/// The root `Cargo.toml` as a table, empty where there is none.
+fn root_manifest(root: &Path) -> toml::Table {
+    crate::fsio::read_to_string(root.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .unwrap_or_default()
+}
+
+/// What one package's build reads beyond its sources: its manifest with its
+/// own version removed, the `[workspace.dependencies]` entries it inherits,
+/// its build script and what that script includes, and every `Cargo.lock`
+/// entry it reaches, a workspace package's by name alone. A version field is
+/// the release's, never the build's: release-plz moves every one on a bump.
+fn package_manifest_digest(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    (dir, table): (&str, &toml::Table),
+    workspace: &toml::Table,
+    lock: &Lock,
+) -> String {
+    let mut table = table.clone();
+    let name = table
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(package) = table.get_mut("package").and_then(toml::Value::as_table_mut) {
+        package.remove("version");
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(table.to_string().as_bytes());
+    let inherited = workspace
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table);
+    for dependency in dependency_names(&table) {
+        if let Some(spec) = inherited.and_then(|deps| deps.get(&dependency)) {
+            hasher.update(format!("\x1e{dependency}\x1f{spec}").as_bytes());
+        }
+    }
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let script = format!("{prefix}build.rs");
+    if let Some(id) = resources.get(&script) {
+        hasher.update(format!("\x1d{script}\x1f{id}").as_bytes());
+        let text = crate::fsio::read_to_string(root.join(&script)).unwrap_or_default();
+        for line in text.lines() {
+            if let Some(rest) = line.trim().strip_prefix("#[path = \"")
+                && let Some((included, _)) = rest.split_once('"')
+            {
+                let path = format!("{prefix}{included}");
+                let id = resources.get(&path).map_or("-", String::as_str);
+                hasher.update(format!("\x1d{path}\x1f{id}").as_bytes());
+            }
+        }
+    }
+    hasher.update(b"\x1c");
+    hasher.update(lock.closure(&name).as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Every dependency key a manifest names, in any table, under a target or not.
+fn dependency_names(manifest: &toml::Table) -> Vec<String> {
+    let mut tables: Vec<&toml::Table> = Vec::new();
+    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        tables.extend(manifest.get(key).and_then(toml::Value::as_table));
+        for target in manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(toml::Table::values)
+        {
+            tables.extend(target.get(key).and_then(toml::Value::as_table));
+        }
+    }
+    tables
+        .into_iter()
+        .flat_map(|table| table.keys().cloned())
+        .collect()
+}
+
+/// `Cargo.lock`'s resolved graph: each entry by name, as `(version, source,
+/// checksum, dependencies)`.
+#[derive(Debug, Default)]
+struct Lock {
+    entries: std::collections::BTreeMap<String, Vec<LockEntry>>,
+}
+
+/// One `[[package]]` of a `Cargo.lock`.
+#[derive(Debug)]
+struct LockEntry {
+    version: String,
+    source: Option<String>,
+    checksum: String,
+    dependencies: Vec<String>,
+}
+
+impl Lock {
+    /// The lock at `root`, empty where there is none or it does not parse.
+    fn read(root: &Path) -> Self {
+        let mut lock = Self::default();
+        let Some(table) = crate::fsio::read_to_string(root.join("Cargo.lock"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        else {
+            return lock;
+        };
+        for package in table
+            .get("package")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let field = |key: &str| package.get(key).and_then(toml::Value::as_str);
+            let Some(name) = field("name") else { continue };
+            lock.entries
+                .entry(name.to_owned())
+                .or_default()
+                .push(LockEntry {
+                    version: field("version").unwrap_or_default().to_owned(),
+                    source: field("source").map(str::to_owned),
+                    checksum: field("checksum").unwrap_or_default().to_owned(),
+                    dependencies: package
+                        .get("dependencies")
+                        .and_then(toml::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                });
+        }
+        lock
+    }
+
+    /// The entry a dependency string names: `name`, `name version` or
+    /// `name version (source)`, as cargo writes them.
+    fn entry(&self, spec: &str) -> Option<&LockEntry> {
+        let mut words = spec.split(' ');
+        let candidates = self.entries.get(words.next()?)?;
+        match words.next() {
+            None => candidates.first(),
+            Some(version) => candidates.iter().find(|entry| entry.version == version),
+        }
+    }
+
+    /// Every entry `package` reaches, its own included, one line each in a
+    /// fixed order: a workspace package (no `source`) by name alone, any other
+    /// by name, version, source and checksum.
+    fn closure(&self, package: &str) -> String {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut frontier = vec![package.to_owned()];
+        while let Some(spec) = frontier.pop() {
+            let Some(entry) = self.entry(&spec) else {
+                continue;
+            };
+            let name = spec.split(' ').next().unwrap_or_default();
+            let line = match &entry.source {
+                None => format!("{name}\n"),
+                Some(source) => format!("{name} {} {source} {}\n", entry.version, entry.checksum),
+            };
+            if seen.insert(line) {
+                frontier.extend(entry.dependencies.iter().cloned());
+            }
+        }
+        seen.into_iter().collect()
+    }
 }
 
 /// `rustc -vV` as the toolchain ladder resolves the compiler, through the
@@ -2678,6 +2930,100 @@ mod tests {
             unprobed_packages_digest(&root, &data, &format),
             "a non-Rust file an unprobed package includes"
         );
+    }
+
+    /// The key a sweep takes package `a`'s cases under, over `files` written
+    /// fresh: its workspace-wide half and `a`'s fold.
+    fn package_a_key(files: &[(&str, String)]) -> (String, String) {
+        let root = crate::scratch::scratch("resume-manifest-key");
+        let mut ids = std::collections::BTreeMap::new();
+        for (path, text) in files {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+            ids.insert((*path).to_owned(), crate::tools::digest(text.as_bytes()));
+        }
+        let format = schema::Format::default();
+        (
+            toolchain_digest(&root, &ids, b"rustc 1"),
+            unprobed_folds(&root, &ids, &format)
+                .remove("a")
+                .unwrap_or_default(),
+        )
+    }
+
+    /// A workspace of `a` (using `x`) and `b` (using `y`) at `version`, with
+    /// `x` and `y` locked at the versions given.
+    fn workspace_at(version: &str, x: &str, y: &str) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "Cargo.toml",
+                format!(
+                    "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n\
+                     [workspace.package]\nversion = \"{version}\"\nedition = \"2024\"\n\
+                     [workspace.dependencies]\nx = \"1\"\ny = \"1\"\n"
+                ),
+            ),
+            (
+                "crates/a/Cargo.toml",
+                format!(
+                    "[package]\nname = \"a\"\nversion = \"{version}\"\n\
+                     [dependencies]\nx = {{ workspace = true }}\n"
+                ),
+            ),
+            (
+                "crates/b/Cargo.toml",
+                format!(
+                    "[package]\nname = \"b\"\nversion = \"{version}\"\n\
+                     [dependencies]\ny = {{ workspace = true }}\n"
+                ),
+            ),
+            (
+                "Cargo.lock",
+                format!(
+                    "version = 4\n\n\
+                     [[package]]\nname = \"a\"\nversion = \"{version}\"\ndependencies = [\"x\"]\n\n\
+                     [[package]]\nname = \"b\"\nversion = \"{version}\"\ndependencies = [\"y\"]\n\n\
+                     [[package]]\nname = \"x\"\nversion = \"{x}\"\n\
+                     source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\
+                     checksum = \"x{x}\"\n\n\
+                     [[package]]\nname = \"y\"\nversion = \"{y}\"\n\
+                     source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\
+                     checksum = \"y{y}\"\n"
+                ),
+            ),
+            ("crates/a/src/lib.rs", String::from("pub fn a() {}\n")),
+            ("crates/b/src/lib.rs", String::from("pub fn b() {}\n")),
+        ]
+    }
+
+    /// Fails by: a release's version bump, or a lock entry no crate of the
+    /// case's reaches, moving the key a record is carried under, so every
+    /// record re-runs on a moving branch (CLOUD-2959: 5,419 dependency-changed).
+    #[test]
+    fn a_version_bump_or_an_unrelated_lock_entry_keeps_a_package_key() {
+        let held = package_a_key(&workspace_at("0.1.0", "1.0.0", "1.0.0"));
+        assert_eq!(
+            held,
+            package_a_key(&workspace_at("0.2.0", "1.0.0", "1.0.0"))
+        );
+        assert_eq!(
+            held,
+            package_a_key(&workspace_at("0.1.0", "1.0.0", "1.1.0"))
+        );
+    }
+
+    /// Fails by: a dependency the case's crate builds against moving with the
+    /// key unmoved, so a record is carried across a build it never saw.
+    #[test]
+    fn a_dependency_the_package_uses_moves_its_key() {
+        let held = package_a_key(&workspace_at("0.1.0", "1.0.0", "1.0.0"));
+        assert_ne!(
+            held.1,
+            package_a_key(&workspace_at("0.1.0", "1.1.0", "1.0.0")).1
+        );
+        let mut edition = workspace_at("0.1.0", "1.0.0", "1.0.0");
+        edition[0].1 = edition[0].1.replace("2024", "2021");
+        assert_ne!(held.0, package_a_key(&edition).0, "a workspace edition");
     }
 
     /// The key read over the sweep's own snapshot ([`super::cover::pristine`])
