@@ -19,6 +19,10 @@ const MODULE: &str = include_str!("../../../../policy/dispatch-tier.rego");
 const CONFIG: &str = r#"
 version = 1
 
+[[pattern]]
+id = "git-object-id"
+regex = '^[0-9a-f]{40}$'
+
 [[rule]]
 id = "call open wrong"
 no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
@@ -124,6 +128,41 @@ fn a_dispatch_at_another_effort_or_none_is_refused() {
         ),
         Some(0),
         "opus at low effort is admitted"
+    );
+}
+
+/// Fails by: `revision-unread`, which stops reading the revision and admits a
+/// short id, a branch name and a source with none.
+#[test]
+fn a_dispatch_at_a_short_or_named_revision_is_refused() {
+    let repo = repo("dispatch-tier-revision");
+    for revision in ["b87667883", "main"] {
+        let input = format!(
+            r#"{{"prompt":"p","model":"opus","effort":"low","source_url":"https://example.test/r","source_revision":"{revision}"}}"#
+        );
+        assert_eq!(
+            verdict(&repo, CREATE, &input),
+            Some(2),
+            "a revision that is not a full commit id is refused"
+        );
+    }
+    assert_eq!(
+        verdict(
+            &repo,
+            CREATE,
+            r#"{"prompt":"p","model":"opus","effort":"low","source_url":"https://example.test/r"}"#
+        ),
+        Some(2),
+        "a source with no revision is the default branch and is refused"
+    );
+    assert_eq!(
+        verdict(
+            &repo,
+            CREATE,
+            r#"{"prompt":"p","model":"opus","effort":"low","source_url":"https://example.test/r","source_revision":"b8766788336386e605f68eb7c0b2e0f82e6b06da"}"#
+        ),
+        Some(0),
+        "a full commit id is admitted"
     );
 }
 
