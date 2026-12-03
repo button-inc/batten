@@ -1,6 +1,7 @@
 #MUTANT-SUITE crates/batten/tests/it/owner_ruling.rs
 #MUTANT ruling-drop-unchecked|s@^\tinput.facts\["row-rulings"\].kept < input.facts\["row-rulings"\].recorded$@\tfalse@|an_edit_that_drops_a_marker_is_denied
 #MUTANT ruling-patch-unchecked|s@^\tinput.facts\["row-rulings"\].patch == true$@\tfalse@|a_patch_to_a_row_with_a_marker_is_denied
+#MUTANT ruling-kept-unguarded|s@^\tis_number(rulings.kept)$@\ttrue@|an_uncounted_kept_raises_nothing_on_either_evaluator
 # A row edit that removes or alters a recorded owner ruling is denied, and only
 # the owner admits it (CLOUD-2966).
 #
@@ -36,6 +37,10 @@ violation contains {
 } if {
 	input.call.event == "pre-tool"
 	rulings := input.facts["row-rulings"]
+	# A `kept` that is not a number is no reading and raises nothing, as a null
+	# fact does, before the arithmetic below can meet it: the interpreter would
+	# answer could-not-look where the bytecode answers nothing (CLOUD-2789).
+	is_number(rulings.kept)
 	input.facts["row-rulings"].kept < input.facts["row-rulings"].recorded
 }
 
@@ -66,6 +71,14 @@ test_a_patch_to_a_row_with_a_marker_is_denied if {
 
 test_a_kept_marker_passes if {
 	count(violation) == 0 with input as edit(2, 2, false)
+}
+
+test_an_uncounted_kept_raises_nothing if {
+	count(violation) == 0 with input as edit(null, 1, false)
+}
+
+test_a_counted_kept_at_or_above_recorded_raises_nothing if {
+	count(violation) == 0 with input as edit(1, 1, false)
 }
 
 test_a_null_fact_raises_nothing if {
