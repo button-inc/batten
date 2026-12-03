@@ -1071,18 +1071,22 @@ fn names_path_engine(keyed: &[String]) -> bool {
         })
 }
 
-/// `batten --version` for the `batten` PATH resolves, or `None` where none
-/// is found or it does not answer.
+/// The `batten` PATH resolves, named by where it is, its length and when it
+/// was written, or `None` where PATH holds none. Read from the file, never by
+/// running it: a reinstall rewrites all three, so another build misses.
 fn path_engine_version() -> Option<String> {
-    let output = std::process::Command::new("batten")
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let said = String::from_utf8(output.stdout).ok()?;
-    let line = said.lines().next()?.trim();
-    (output.status.success() && !line.is_empty()).then(|| line.to_owned())
+    let path = std::env::var_os("PATH")?;
+    let found = std::env::split_paths(&path)
+        .map(|dir| dir.join("batten"))
+        .find(|candidate| candidate.is_file())?;
+    let meta = std::fs::metadata(&found).ok()?;
+    let written = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{} {} {written}", found.display(), meta.len()))
 }
 
 /// The release pin's tag when `command` launches exactly its cached binary
@@ -3905,9 +3909,7 @@ fn undeclared(
         // inside the trace re-reads the root's config, which the owner's mise
         // read before the trace began. A row that declares one still keys on
         // its bytes; only the refusal is lifted, and only for a read.
-        if runner.iter().any(|name| *name == relative)
-            && *access != crate::mutate::trace::Access::Write
-        {
+        if runner.contains(&relative) && *access != crate::mutate::trace::Access::Write {
             continue;
         }
         let probe = *access == crate::mutate::trace::Access::Probe;
