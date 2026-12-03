@@ -1369,6 +1369,9 @@ _batten() {
             batten__subcmd__help__subcmd__step,graph)
                 cmd="batten__subcmd__help__subcmd__step__subcmd__graph"
                 ;;
+            batten__subcmd__help__subcmd__step,lap-base)
+                cmd="batten__subcmd__help__subcmd__step__subcmd__lap__subcmd__base"
+                ;;
             batten__subcmd__help__subcmd__step,record)
                 cmd="batten__subcmd__help__subcmd__step__subcmd__record"
                 ;;
@@ -2323,6 +2326,9 @@ _batten() {
             batten__subcmd__step,help)
                 cmd="batten__subcmd__step__subcmd__help"
                 ;;
+            batten__subcmd__step,lap-base)
+                cmd="batten__subcmd__step__subcmd__lap__subcmd__base"
+                ;;
             batten__subcmd__step,record)
                 cmd="batten__subcmd__step__subcmd__record"
                 ;;
@@ -2364,6 +2370,9 @@ _batten() {
                 ;;
             batten__subcmd__step__subcmd__help,help)
                 cmd="batten__subcmd__step__subcmd__help__subcmd__help"
+                ;;
+            batten__subcmd__step__subcmd__help,lap-base)
+                cmd="batten__subcmd__step__subcmd__help__subcmd__lap__subcmd__base"
                 ;;
             batten__subcmd__step__subcmd__help,record)
                 cmd="batten__subcmd__step__subcmd__help__subcmd__record"
@@ -9697,7 +9706,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__step)
-            opts="check record run graph cover base env exists config"
+            opts="check record run graph cover base lap-base env exists config"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9811,6 +9820,20 @@ _batten() {
         batten__subcmd__help__subcmd__step__subcmd__graph__subcmd__run)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__step__subcmd__lap__subcmd__base)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -17423,7 +17446,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__step)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help check record run graph cover base env exists config help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help check record run graph cover base lap-base env exists config help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -17453,20 +17476,12 @@ _batten() {
             return 0
             ;;
         batten__subcmd__step__subcmd__base)
-            opts="-q -v -y -h --ref --ref-env --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            opts="-q -v -y -h --log --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
-                --ref)
-                    COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --ref-env)
-                    COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
                 --strictness)
                     COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
                     return 0
@@ -17755,7 +17770,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__step__subcmd__help)
-            opts="check record run graph cover base env exists config help"
+            opts="check record run graph cover base lap-base env exists config help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -17894,6 +17909,20 @@ _batten() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        batten__subcmd__step__subcmd__help__subcmd__lap__subcmd__base)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         batten__subcmd__step__subcmd__help__subcmd__record)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -17915,6 +17944,36 @@ _batten() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__step__subcmd__lap__subcmd__base)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;

@@ -9117,8 +9117,37 @@ trace\:"Add everything"))' \
 ;;
 (base)
 _arguments "${_arguments_options[@]}" : \
-'--ref=[The ref whose merge base with HEAD the lines are read at]:ref:_default' \
-'--ref-env=[A variable whose value, when set and non-empty, replaces --ref]:ref_env:_default' \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--log[Print each commit'\''s author, committer and message over BATTEN_LAP_BASE..HEAD, in place of paths]' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::paths -- The paths, after `--`\: one `base <path> <id>` line each at BATTEN_LAP_BASE, `absent` where missing:_default' \
+&& ret=0
+;;
+(lap-base)
+_arguments "${_arguments_options[@]}" : \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
 standard\:"The default\: a finding is a violation"
 strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
@@ -9144,7 +9173,6 @@ trace\:"Add everything"))' \
 '--yes[Confirm a destructive operation that would otherwise refuse]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'*::paths -- The paths, after `--`\: one `base <path> <id>` line each, `absent` where missing:_default' \
 && ret=0
 ;;
 (env)
@@ -9287,6 +9315,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (base)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(lap-base)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -11901,6 +11933,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(lap-base)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (env)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -14029,7 +14065,7 @@ _batten__subcmd__help__subcmd__modules__subcmd__ratchet_commands() {
 _batten__subcmd__help__subcmd__mutate_commands() {
     local commands; commands=(
 'sweep:Apply every declared mutation to its source and report the ones its declared suite did not catch' \
-'cargo:Run cargo-mutants over the change since \$MUTANT_CHANGED_SINCE on as many jobs as this machine holds' \
+'cargo:Run cargo-mutants over the change since \$BATTEN_LAP_BASE on as many jobs as this machine holds' \
 'census:Report every gate in the tree that is neither mutation-enforced nor carrying a filed exemption' \
     )
     _describe -t commands 'batten help mutate commands' commands "$@"
@@ -14667,7 +14703,8 @@ _batten__subcmd__help__subcmd__step_commands() {
 'run:Run a step'\''s command only when its receipt misses, and record the receipt when it passes' \
 'graph:Schedule the step table'\''s rows as a graph' \
 'cover:Say whether every required CI check passed at HEAD or is exempt, naming each that did not' \
-'base:Print one \`base <path> <id>\` line per path, read at the merge base of HEAD and a ref' \
+'base:Print one \`base <path> <id>\` line per path, or the commit log, at the lap'\''s base (BATTEN_LAP_BASE)' \
+'lap-base:Print the lap'\''s base\: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk'\''s tracking ref' \
 'env:Print the sorted \`env\` lines a declared environment keys, the step cache'\''s answer to the tool line' \
 'exists:Print the presence lines a step'\''s probed pathspecs select, the step cache'\''s answer to the tool line' \
 'config:Print the digests of the config parts a step reads, the step cache'\''s answer to the tool line' \
@@ -14715,6 +14752,11 @@ _batten__subcmd__help__subcmd__step__subcmd__graph_commands() {
 _batten__subcmd__help__subcmd__step__subcmd__graph__subcmd__run_commands() {
     local commands; commands=()
     _describe -t commands 'batten help step graph run commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__step__subcmd__lap-base_commands] )) ||
+_batten__subcmd__help__subcmd__step__subcmd__lap-base_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help step lap-base commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__step__subcmd__record_commands] )) ||
 _batten__subcmd__help__subcmd__step__subcmd__record_commands() {
@@ -15389,7 +15431,7 @@ _batten__subcmd__modules__subcmd__ratchet_commands() {
 _batten__subcmd__mutate_commands() {
     local commands; commands=(
 'sweep:Apply every declared mutation to its source and report the ones its declared suite did not catch' \
-'cargo:Run cargo-mutants over the change since \$MUTANT_CHANGED_SINCE on as many jobs as this machine holds' \
+'cargo:Run cargo-mutants over the change since \$BATTEN_LAP_BASE on as many jobs as this machine holds' \
 'census:Report every gate in the tree that is neither mutation-enforced nor carrying a filed exemption' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -15409,7 +15451,7 @@ _batten__subcmd__mutate__subcmd__census_commands() {
 _batten__subcmd__mutate__subcmd__help_commands() {
     local commands; commands=(
 'sweep:Apply every declared mutation to its source and report the ones its declared suite did not catch' \
-'cargo:Run cargo-mutants over the change since \$MUTANT_CHANGED_SINCE on as many jobs as this machine holds' \
+'cargo:Run cargo-mutants over the change since \$BATTEN_LAP_BASE on as many jobs as this machine holds' \
 'census:Report every gate in the tree that is neither mutation-enforced nor carrying a filed exemption' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -16809,7 +16851,8 @@ _batten__subcmd__step_commands() {
 'run:Run a step'\''s command only when its receipt misses, and record the receipt when it passes' \
 'graph:Schedule the step table'\''s rows as a graph' \
 'cover:Say whether every required CI check passed at HEAD or is exempt, naming each that did not' \
-'base:Print one \`base <path> <id>\` line per path, read at the merge base of HEAD and a ref' \
+'base:Print one \`base <path> <id>\` line per path, or the commit log, at the lap'\''s base (BATTEN_LAP_BASE)' \
+'lap-base:Print the lap'\''s base\: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk'\''s tracking ref' \
 'env:Print the sorted \`env\` lines a declared environment keys, the step cache'\''s answer to the tool line' \
 'exists:Print the presence lines a step'\''s probed pathspecs select, the step cache'\''s answer to the tool line' \
 'config:Print the digests of the config parts a step reads, the step cache'\''s answer to the tool line' \
@@ -16886,7 +16929,8 @@ _batten__subcmd__step__subcmd__help_commands() {
 'run:Run a step'\''s command only when its receipt misses, and record the receipt when it passes' \
 'graph:Schedule the step table'\''s rows as a graph' \
 'cover:Say whether every required CI check passed at HEAD or is exempt, naming each that did not' \
-'base:Print one \`base <path> <id>\` line per path, read at the merge base of HEAD and a ref' \
+'base:Print one \`base <path> <id>\` line per path, or the commit log, at the lap'\''s base (BATTEN_LAP_BASE)' \
+'lap-base:Print the lap'\''s base\: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk'\''s tracking ref' \
 'env:Print the sorted \`env\` lines a declared environment keys, the step cache'\''s answer to the tool line' \
 'exists:Print the presence lines a step'\''s probed pathspecs select, the step cache'\''s answer to the tool line' \
 'config:Print the digests of the config parts a step reads, the step cache'\''s answer to the tool line' \
@@ -16941,6 +16985,11 @@ _batten__subcmd__step__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'batten step help help commands' commands "$@"
 }
+(( $+functions[_batten__subcmd__step__subcmd__help__subcmd__lap-base_commands] )) ||
+_batten__subcmd__step__subcmd__help__subcmd__lap-base_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten step help lap-base commands' commands "$@"
+}
 (( $+functions[_batten__subcmd__step__subcmd__help__subcmd__record_commands] )) ||
 _batten__subcmd__step__subcmd__help__subcmd__record_commands() {
     local commands; commands=()
@@ -16950,6 +16999,11 @@ _batten__subcmd__step__subcmd__help__subcmd__record_commands() {
 _batten__subcmd__step__subcmd__help__subcmd__run_commands() {
     local commands; commands=()
     _describe -t commands 'batten step help run commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__step__subcmd__lap-base_commands] )) ||
+_batten__subcmd__step__subcmd__lap-base_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten step lap-base commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__step__subcmd__record_commands] )) ||
 _batten__subcmd__step__subcmd__record_commands() {
