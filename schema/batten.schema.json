@@ -4478,6 +4478,14 @@
       "description": "The `[receipt]` table: which receipts a head must carry to be called verified.",
       "type": "object",
       "properties": {
+        "runner_config": {
+          "description": "The task runner's root config files, repo-relative, which every stage's\nshim reads before the step's own program runs (CLOUD-2971). A traced\nstep's READ of one is a runner read, as `.git/` is, and not undeclared;\na row that lists one in `inputs` still keys on its bytes. Was a `const`\nof four mise file names in `step.rs`, this consumer's runner compiled\ninto the core (rule 1). Undeclared is empty, which lifts nothing: the\nlint only grows stricter, never blind (CLOUD-2789).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
+        },
         "state_repo_optional": {
           "description": "Let a session with `BATTEN_STATE_REPO` set but no access to that\nrepository proceed unattached (CLOUD-2939). Without it, a set variable\nmeans the session is meant to share the branch's receipts, so a session\nthat cannot read the state repository is held until it is attached; with\nit, the session runs every step from its own receipts and says so. A\ndeveloper without access is never blocked: this is their route.",
           "type": "boolean"

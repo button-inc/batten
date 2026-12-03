@@ -2084,8 +2084,10 @@ pub fn last_verified(root: &Path, branch: &str) -> Option<String> {
 /// doc used to call pushing a draft mid-lap the workflow, which held for the
 /// push and not for the gate: every stage reads the working tree, so the edit
 /// reached the stages still to run and the verdict judged a tree no stage saw
-/// whole. [`verify`] now voids a gate whose tree moved ([`tree_moved`]), and a
-/// live lap refuses writes into its checkout.
+/// whole. Since CLOUD-2971 the gate runs in the lap's own worktree, frozen at
+/// the commit it judges, so an edit in the owner's checkout cannot reach it;
+/// a commit made meanwhile is pushed past the verified head and refused as
+/// [`Pushed::Raced`].
 ///
 /// # Errors
 ///

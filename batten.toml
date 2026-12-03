@@ -12216,6 +12216,12 @@ gates = [
 # head having asked about nothing.
 [receipt]
 verified_by = ["verify", "linear-check"]
+# The task runner's root config, read by every stage's mise shim before the
+# step's own program runs (CLOUD-2971). A traced read of one is a runner read,
+# not undeclared; a row listing one in `inputs` still keys on its bytes. Was a
+# `const` in the engine, this repository's runner compiled into the core
+# (CLOUD-2789, rule 1).
+runner_config = ["mise.toml", "mise.lock", "mise.agent.toml", "mise.agent.lock"]
 [ready]
 prose_dialect_required_from = "2026-09-02T00:00:00.000Z"
 
@@ -15464,7 +15470,7 @@ precondition = "the owner has withdrawn or restated this ruling and records that
 id = "path write held"
 gloss = "a write the live land lap reads, into the checkout or onto the board"
 class = """
-A `land` lap's gate dispatches every stage against the working tree, so a write made while it runs reaches the stages still to come, and the verdict the lap records would judge a tree no stage saw whole (CLOUD-2781, measured on #1276). While the lap holds the checkout's `land` singleton, a write tool aimed inside the checkout, a shell redirect to a relative target, and a `git` command that moves HEAD or the index are refused before they run. The board and the pull request body are read by the gate too, so filing a new row (`save_issue` with no `id`) and editing the PR body are held for the same reason; editing an existing row and commenting are not. Wait for the lap to end (`mise run alive` reports it), or write outside the checkout. A write this misses is still caught at the gate's return, which voids the lap.
+A lap's verdict must judge one state whole (CLOUD-2781, measured on #1276). Since CLOUD-2971 a lap runs its stages in its own worktree, so a write into the owner's checkout cannot reach them and is not held. What the gate still reads live is the board and the pull request body, so while a lap runs, filing a new row (`save_issue` with no `id`) and editing the PR body are refused; editing an existing row and commenting are not. A write tool, a relative redirect or a HEAD-moving `git` command is held only in a checkout whose own `land` singleton a live pid holds. Wait for the lap to end (`mise run alive` reports it).
 """
 
 [[verdict.route]]
