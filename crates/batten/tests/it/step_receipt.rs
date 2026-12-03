@@ -2911,7 +2911,11 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 10] = [
+const WHOLE_TREE: [(&str, &str); 11] = [
+    (
+        "test-replay",
+        "its union builds the workspace: a trace of its run touched 1,741 tracked paths, every tracked file (a bare verb touches 5)",
+    ),
     (
         "perf-gate",
         "its arms run the hook over the tree: a trace of its run touched 1,741 tracked paths, every tracked file",
