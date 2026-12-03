@@ -659,9 +659,16 @@ fn ancestors(stage: &str) -> &'static [&'static str] {
 /// kill inside it answers `hit` for work never done.
 #[test]
 fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
+    killed_in_or_after_each_step();
+}
+
+/// Off Linux there is no pidfd to hold the killed lap by: nothing to run.
+#[cfg(not(target_os = "linux"))]
+fn killed_in_or_after_each_step() {}
+
+/// The body of [`a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record`].
+#[cfg(target_os = "linux")]
+fn killed_in_or_after_each_step() {
     for stage in ["fmt", "pin", "test", "mutants"] {
         for after in [false, true] {
             let point = if after { "after" } else { "in" };
@@ -681,6 +688,7 @@ fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
                 ),
             )
             .unwrap();
+            #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
                 std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
