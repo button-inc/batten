@@ -483,7 +483,6 @@ fn a_pulled_receipt_answers_a_second_container() {
         ORIGIN_PATH, STATE_PATH, https_host, record as mint, state_repo, verb, wired_clone,
         wired_second,
     };
-    use batten::capture::StreamedChild as _;
 
     for published in [true, false] {
         let case = format!("lap-b2-{published}");
@@ -560,7 +559,7 @@ fn hold_rows() -> String {
     ]
     .into_iter()
     .map(|(id, inputs, config, after)| {
-        let deps: String = after.iter().map(|dep| format!(" {dep}")).collect();
+        let deps: String = after.iter().flat_map(|dep| [" ", dep]).collect();
         row(id, inputs, config, after).replace(
             "run = [\"sh\", \"-c\", \"find",
             &format!(
@@ -596,7 +595,7 @@ fn ancestors(stage: &str) -> &'static [&'static str] {
 
 /// **A LAP KILLED WHILE A STEP RUNS RE-RUNS THAT STEP; ONE KILLED JUST AFTER
 /// IT RECORDED ANSWERS IT** (CLOUD-2970, the owner's ruling of 3 Dec). For
-/// each stage the lap is SIGKILLed twice over: while the stage runs, and once
+/// each stage the lap is killed with `SIGKILL` twice over: while the stage runs, and once
 /// it has recorded and before anything after it starts. After each re-run: no
 /// process of the killed lap; killed-while-running runs again; killed-after-
 /// record shows `hit`; every stage it depends on shows `hit`.
