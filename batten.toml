@@ -14919,15 +14919,16 @@ target = "to build a branch without switching this checkout: `git clone` the rep
 # CLOUD-2949: a dispatch outside the owner's model and effort.
 [[verdict]]
 id = "call open wrong"
-gloss = "a dispatch names a model, effort or source revision its owner did not set, or omits one"
+gloss = "a dispatch names a model, effort or source revision its owner did not set, omits one, or names an unpushed commit"
 class = """
 A session this repository opens runs the model family and the effort its owner \
 set, from one full commit id. A `create_session` call that names another model, \
 another effort, or omits either is refused, because an omitted model inherits \
 the dispatcher's. So is one that names a source with a revision that is not a \
 40-character commit id: a short id fails at clone, and a branch name or no \
-revision opens a checkout at a commit the call did not choose. The subject \
-names which argument is wrong. Name each as the module allows and send the call \
+revision opens a checkout at a commit the call did not choose. A full id is \
+refused too when this clone cannot show that a remote reaches the commit: push \
+it, or fetch, first. The subject names which argument is wrong. Name each as the module allows and send the call \
 again.
 """
 
