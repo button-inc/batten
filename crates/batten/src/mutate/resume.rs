@@ -335,6 +335,20 @@ pub fn closing(root: &Path) -> (usize, usize) {
     counts(&state)
 }
 
+/// Clear the held and ran tallies under the run state `state`, so a run that
+/// reuses its state counts only its own cases. An economy: a tally that will
+/// not clear overcounts the closing line, never a case's verdict.
+pub fn clear_tallies(state: &Path) {
+    let _ = std::fs::remove_dir_all(state.join(HIT));
+    let _ = std::fs::remove_dir_all(state.join(SPAWNED));
+}
+
+/// How many cases a run under the state `state` held from a pass and ran.
+#[must_use]
+pub fn tallies(state: &Path) -> (usize, usize) {
+    counts(state)
+}
+
 /// [`closing`] over the run state `state`.
 fn counts(state: &Path) -> (usize, usize) {
     let count = |dir: &str| std::fs::read_dir(state.join(dir)).map_or(0, Iterator::count);

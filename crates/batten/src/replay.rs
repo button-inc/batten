@@ -1616,13 +1616,28 @@ fn run_union(
     .map(|word| (*word).to_owned())
     .collect();
     let argv = match wrapped {
-        Some((state, key)) => crate::mutate::resume::wrap(tree, state, key, &argv).unwrap_or(argv),
+        Some((state, key)) => {
+            crate::mutate::resume::clear_tallies(state);
+            crate::mutate::resume::wrap(tree, state, key, &argv).unwrap_or(argv)
+        }
         None => argv,
     };
     // `piped_argv` because it runs the child IN `tree`: `run_in_env`'s root
     // names only where a capture is stored, and the child inherits this
     // process's directory — the checkout, whose HEAD test passes.
-    crate::exec::piped_argv(tree, &argv, "", crate::exec::Diagnostics::Keep, published)
+    let ran = crate::exec::piped_argv(tree, &argv, "", crate::exec::Diagnostics::Keep, published);
+    // ITS ONE LINE OF UNITS HELD AND RUN (CLOUD-2784 §5), as `test:cargo`'s.
+    if let Some((state, _)) = wrapped {
+        let (held, spawned) = crate::mutate::resume::tallies(state);
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "{}\n",
+                crate::mutate::resume::closing_line("test-replay", held, spawned)
+            ),
+        );
+    }
+    ran
 }
 
 /// The check [`run_union`] runs before it builds: every test target in the
