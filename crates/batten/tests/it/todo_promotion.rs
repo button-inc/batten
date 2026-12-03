@@ -158,10 +158,12 @@ fn promoting_an_unready_row_is_refused_and_a_groomed_one_is_allowed() {
     read_the_row(&repo, UNREADY_BODY);
     let minted = receipt(&repo, "issue-read.CLOUD-1").expect("the read minted its own receipt");
     let fields: Vec<&str> = minted.trim().split(' ').collect();
+    // Plus the owner rulings (CLOUD-2966), appended after the verdict.
     assert_eq!(
         fields.len(),
-        6,
-        "the five fields the hand-run task writes, plus the verdict: {minted}"
+        7,
+        "the five fields the hand-run task writes, plus the verdict and the \
+         rulings: {minted}"
     );
     assert_eq!(
         fields[5], "unready",
