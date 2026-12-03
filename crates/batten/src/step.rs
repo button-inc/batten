@@ -1771,10 +1771,10 @@ pub fn run_step(
         // the verdict read. A WATCHED run still keeps one: the watcher only
         // retires build outputs, which no verdict reads, and every step run
         // is watched, so excluding it kept no set at all.
-        if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none()) {
-            if let Some(at) = observed_at(step, (args, command), artefacts) {
-                keep_observed(&at, observed);
-            }
+        if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
+            && let Some(at) = observed_at(step, (args, command), artefacts)
+        {
+            keep_observed(&at, observed);
         }
     }
     if passed {
