@@ -432,7 +432,8 @@ whose message names its row on a `row:` line — `state` one of `unread`,
 `input.facts["dispatch-revision"]` is `{known, pushed}` for a `create_session`
 call carrying a `source_revision`: whether that commit is in this clone and
 whether a remote-tracking ref reaches it, read with no network call; `null` for
-any other call (CLOUD-2949).
+any other call, and when this clone could not answer, which a module refuses on
+(CLOUD-3021).
 `input.facts["owner-quote"]` is `{markers, unfound}` for a `send_message`,
 `create_session`, `save_comment` or `save_issue` call: the count of quoted owner
 answers in its judged text and of those no asked-ledger entry holds, never a

@@ -837,7 +837,9 @@ pub enum Fact {
     /// never fetched, while a known, unpushed one is local work a remote clone
     /// cannot reach. `pushed` implies `known`. Answered from the object
     /// database and refs, with no network call. `null` on every call that is
-    /// not a `create_session` carrying a `source_revision`.
+    /// not a `create_session` carrying a `source_revision`, and when this clone
+    /// could not answer (no repository, or a walk past its commit budget): a
+    /// module reads that `null` as unproven and refuses.
     DispatchRevision,
     /// The owner-ruling markers a `save_issue` with an `id` keeps from the row
     /// as last read (CLOUD-2966): `{recorded, kept, patch}`, counts only, from
@@ -2792,7 +2794,7 @@ impl Fact {
     fn dispatch_revision_schema_fragment() -> serde_json::Value {
         serde_json::json!({
             "type": ["object", "null"],
-            "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`.",
+            "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`, and when this clone could not answer (no repository, or a walk past its commit budget), which a module reads as unproven.",
             "properties": {
                 "known": { "type": "boolean" },
                 "pushed": { "type": "boolean" }
