@@ -5207,33 +5207,25 @@ expression: stdout_of(&output)
         {
           "path": "step base",
           "id": "step.base",
-          "about": "Print one `base <path> <id>` line per path, read at the merge base of HEAD and a ref",
+          "about": "Print one `base <path> <id>` line per path, or the commit log, at the lap's base (BATTEN_LAP_BASE)",
           "effect": "read",
           "data_channel": false,
           "flags": [
+            {
+              "name": "log",
+              "short": null,
+              "long": "log",
+              "takes_value": false,
+              "positional": false,
+              "help": "Print each commit's author, committer and message over BATTEN_LAP_BASE..HEAD, in place of paths"
+            },
             {
               "name": "paths",
               "short": null,
               "long": null,
               "takes_value": true,
               "positional": true,
-              "help": "The paths, after `--`: one `base <path> <id>` line each, `absent` where missing"
-            },
-            {
-              "name": "ref",
-              "short": null,
-              "long": "ref",
-              "takes_value": true,
-              "positional": false,
-              "help": "The ref whose merge base with HEAD the lines are read at"
-            },
-            {
-              "name": "ref_env",
-              "short": null,
-              "long": "ref-env",
-              "takes_value": true,
-              "positional": false,
-              "help": "A variable whose value, when set and non-empty, replaces --ref"
+              "help": "The paths, after `--`: one `base <path> <id>` line each at BATTEN_LAP_BASE, `absent` where missing"
             }
           ],
           "subcommands": []
@@ -5370,6 +5362,15 @@ expression: stdout_of(&output)
               "subcommands": []
             }
           ]
+        },
+        {
+          "path": "step lap-base",
+          "id": "step.lap_base",
+          "about": "Print the lap's base: the merge base of HEAD with BATTEN_SPEC_BASE, else with the trunk's tracking ref",
+          "effect": "read",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
         },
         {
           "path": "step record",
@@ -6220,6 +6221,10 @@ expression: stdout_of(&output)
     {
       "id": "step.exists",
       "path": "step exists"
+    },
+    {
+      "id": "step.lap_base",
+      "path": "step lap-base"
     },
     {
       "id": "task.alive",
