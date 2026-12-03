@@ -670,7 +670,8 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
     let name = receipts::reference("work").unwrap();
     let line = stdout(&published);
     let head = git_in(&state_git, &["rev-parse", &name]).trim().to_owned();
-    let mutate = receipts::mutate_reference("work").unwrap();
+    // ONE MUTATE REF FOR EVERY BRANCH (CLOUD-2973): never keyed to `work`.
+    let mutate = receipts::MUTATE_SHARED;
     assert_eq!(
         line,
         format!("{name} {head} 2\n{mutate} {} 0\n", "0".repeat(40)),
