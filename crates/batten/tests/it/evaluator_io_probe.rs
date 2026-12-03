@@ -471,17 +471,13 @@ fn the_probe_verb_refuses_a_supplied_status_and_a_command_that_will_not_start() 
 /// The task is the verb: one argv running the real probe build.
 #[test]
 fn the_task_is_the_probe_verb() {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
-    let parsed: toml::Value = toml::from_str(&text).expect("mise.toml parses");
-    let run_line = common::rendered(
-        parsed["tasks"]["evaluator-io-record"]["run"]
-            .as_str()
-            .expect("the task is one argv string"),
-    );
+    // CLOUD-2974: the task retired into the `evaluator-io-record` row, which
+    // runs the verb itself; `task_commands` reads the row it became.
+    let run_line = common::task_commands("evaluator-io-record").join("\n");
     let run_line = run_line.as_str();
     assert!(
         run_line.contains(
-            "-- record probe evaluator-io-probe --input test=no_evaluator_feature_admits_io -- cargo test"
+            "batten record probe evaluator-io-probe --input test=no_evaluator_feature_admits_io -- cargo test"
         ),
         "{run_line}"
     );

@@ -129,12 +129,15 @@ fn lap() -> Vec<String> {
 #[test]
 fn the_lap_is_one_ordered_fan_and_the_receipt_follows_it() {
     let gated = steps("verify:gated");
-    assert_eq!(gated.len(), 2, "{gated:?}");
+    // CLOUD-2983: the pinned engine is resolved first, so the fan's judge rows
+    // and the receipt run the engine the pin names; nothing else precedes the fan.
+    assert_eq!(gated.len(), 3, "{gated:?}");
+    assert!(gated[0].ends_with(" engine path"), "{gated:?}");
     assert!(
-        gated[0].starts_with("mise run --continue-on-error --jobs 1 "),
+        gated[1].starts_with("mise run --continue-on-error --jobs 1 "),
         "{gated:?}"
     );
-    assert!(gated[1].ends_with(" receipt record verify"), "{gated:?}");
+    assert!(gated[2].ends_with(" receipt record verify"), "{gated:?}");
 }
 
 /// The position of the one step that `contains` the needle.
