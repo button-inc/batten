@@ -1763,13 +1763,12 @@ pub fn run_step(
         );
         let _ = err.write_all(&recorded);
         let _ = err.write_all(&refused);
-        // NOT A JOURNALED OR WATCHED RUN: its reads are made in part outside
-        // the trace (the per-case journal, the watcher's collection), so what
-        // the trace saw is not all the verdict read.
-        if let Some(observed) = observed
-            .as_ref()
-            .filter(|_| journaled.is_none() && watched.is_none())
-        {
+        // NOT A JOURNALED RUN: its reads are made in part outside
+        // the trace (the per-case journal), so what the trace saw is not all
+        // the verdict read. A WATCHED run still keeps one: the watcher only
+        // retires build outputs, which no verdict reads, and every step run
+        // is watched, so excluding it kept no set at all.
+        if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none()) {
             keep_observed(step, (args, command), artefacts, observed);
         }
     }
