@@ -465,7 +465,10 @@ impl Update {
     /// the whole answer.
     #[must_use]
     pub fn command(&self) -> String {
-        format!("{} {} {}\0report-status\n", self.old, self.new, self.name)
+        format!(
+            "{} {} {}\0report-status side-band-64k\n",
+            self.old, self.new, self.name
+        )
     }
 }
 
@@ -483,6 +486,42 @@ pub enum Outcome {
     },
 }
 
+/// A side-band report taken apart (CLOUD-2959): band 1 is the report-status
+/// itself, pkt-framed inside, and bands 2 and 3 are what the server's hooks
+/// said. A forge's refusal names its reason only there; the per-ref `ng` line
+/// says no more than "pre-receive hook declined". A report with no band is
+/// returned as it came, with nothing said.
+///
+/// # Errors
+///
+/// Band 1 carrying a truncated pkt-line, as [`pkt_split`].
+fn unbanded(lines: Vec<String>) -> Result<(Vec<String>, String)> {
+    if !lines
+        .iter()
+        .any(|line| line.starts_with(['\u{1}', '\u{2}', '\u{3}']))
+    {
+        return Ok((lines, String::new()));
+    }
+    let mut report = String::new();
+    let mut said = Vec::new();
+    for line in lines {
+        let mut chars = line.chars();
+        match chars.next() {
+            Some('\u{1}') => report.push_str(chars.as_str()),
+            Some('\u{2}' | '\u{3}') => said.extend(
+                chars
+                    .as_str()
+                    .split(['\n', '\r'])
+                    .map(|text| text.trim().trim_start_matches("remote:").trim())
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+            ),
+            _ => {}
+        }
+    }
+    Ok((pktlines(report.as_bytes())?, said.join("; ")))
+}
+
 /// Parse receive-pack's report-status.
 ///
 /// # Errors
@@ -491,20 +530,27 @@ pub enum Outcome {
 /// per-ref line — could-not-look, because a push whose result cannot be read has
 /// not been shown to have applied.
 pub fn parse_report(body: &[u8]) -> Result<Outcome> {
-    let lines = pktlines(body)?;
+    let (lines, said) = unbanded(pktlines(body)?)?;
+    let reason = |text: String| {
+        if said.is_empty() {
+            text
+        } else {
+            format!("{text} (remote: {said})")
+        }
+    };
     let mut unpacked = false;
     for line in &lines {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("unpack ") {
             if rest != "ok" {
                 return Ok(Outcome::Rejected {
-                    reason: format!("unpack {rest}"),
+                    reason: reason(format!("unpack {rest}")),
                 });
             }
             unpacked = true;
         } else if let Some(rest) = line.strip_prefix("ng ") {
             return Ok(Outcome::Rejected {
-                reason: rest.to_owned(),
+                reason: reason(rest.to_owned()),
             });
         }
     }
@@ -4837,7 +4883,7 @@ mod tests {
         };
         assert_eq!(
             update.command(),
-            "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 refs/heads/batten-land-lock\0report-status\n"
+            "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 refs/heads/batten-land-lock\0report-status side-band-64k\n"
         );
     }
 
@@ -4863,6 +4909,39 @@ mod tests {
             Outcome::Rejected {
                 reason: String::from("refs/heads/batten-land-lock fetch first"),
             }
+        );
+    }
+
+    /// Fails by: a forge's hook message dropped, so a refusal reads only
+    /// "pre-receive hook declined" and nobody can say what it refused.
+    #[test]
+    fn a_banded_refusal_carries_what_the_server_said() {
+        let inner = framed(&[
+            "unpack ok\n",
+            "ng refs/heads/batten/mutate/x pre-receive hook declined\n",
+            "",
+        ]);
+        let mut one = String::from("\u{1}");
+        one.push_str(&String::from_utf8(inner).expect("ascii"));
+        let body = framed(&[
+            "\u{2}remote: error: GH001: Large files detected.\n",
+            &one,
+            "",
+        ]);
+        assert_eq!(
+            parse_report(&body).expect("parse"),
+            Outcome::Rejected {
+                reason: String::from(
+                    "refs/heads/batten/mutate/x pre-receive hook declined (remote: error: GH001: Large files detected.)"
+                ),
+            }
+        );
+        let applied = framed(&["unpack ok\n", "ok refs/heads/x\n", ""]);
+        let mut one = String::from("\u{1}");
+        one.push_str(&String::from_utf8(applied).expect("ascii"));
+        assert_eq!(
+            parse_report(&framed(&[&one, ""])).expect("parse"),
+            Outcome::Applied
         );
     }
 
