@@ -7557,10 +7557,17 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
 /// The in-flight hand-off a production sweep makes (CLOUD-2994): from
 /// [`mutate::schema::REACH_PUBLISH_FLOOR`] finished records, each seal's
 /// records published to this branch's mutate ref as `carry` publishes.
-fn in_flight_publish() -> mutate::schema::InFlight<'static> {
+///
+/// `handed` is [`publish_in_flight`] bound to the sweep's own root by its
+/// caller: the watcher thread hands it only the reach directory and the count,
+/// and the checkout to publish from is never the working directory's guess
+/// (CLOUD-2904).
+fn in_flight_publish<'a>(
+    handed: &'a (dyn Fn(&Path, usize) + Sync),
+) -> mutate::schema::InFlight<'a> {
     mutate::schema::InFlight {
         floor: mutate::schema::REACH_PUBLISH_FLOOR,
-        handed: &publish_in_flight,
+        handed,
     }
 }
 
@@ -7568,9 +7575,9 @@ fn in_flight_publish() -> mutate::schema::InFlight<'static> {
 /// finished records, to this branch's mutate ref. A publish that fails or is
 /// cut off is not an error of the stage and loses nothing local: the next
 /// count publishes again, so every failure is dropped here.
-fn publish_in_flight(reach: &Path, k: usize) {
+fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
     let _ = (|| -> Result<()> {
-        let here = Path::new(".");
+        let here = root;
         let value = std::env::var(session::STATE_REPO_ENV).ok();
         let origin = git::remotes(here)
             .unwrap_or_default()
@@ -20350,7 +20357,9 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         &listed_over,
         (one, scope),
         None,
-        Some(&in_flight_publish()),
+        Some(&in_flight_publish(&|reach, k| {
+            publish_in_flight(root, reach, k)
+        })),
         out,
     )?;
     if swept.code == 0 {
@@ -20569,7 +20578,9 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         &listed_over,
         (judges, scope),
         Some(&handback),
-        Some(&in_flight_publish()),
+        Some(&in_flight_publish(&|reach, k| {
+            publish_in_flight(root, reach, k)
+        })),
         out,
     )?;
     key_the_laps_passes(root, out)?;
