@@ -22698,6 +22698,7 @@ struct CallFacts {
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
     dispatch_row: facts::Look<serde_json::Value>,
+    dispatch_revision: facts::Look<serde_json::Value>,
     row_rulings: facts::Look<serde_json::Value>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
     red_head: facts::Look<serde_json::Value>,
@@ -22732,6 +22733,7 @@ fn call_facts(
         dispatch: dispatch_facts(envelope),
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
+        dispatch_revision: dispatch_revision_for(envelope),
         row_rulings: row_rulings_for(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
@@ -23428,6 +23430,7 @@ fn dispatch_envelope(
         dispatch: &call.dispatch,
         owner_quote: &call.owner_quote,
         dispatch_row: &call.dispatch_row,
+        dispatch_revision: &call.dispatch_revision,
         row_rulings: &call.row_rulings,
         red_head: &call.red_head,
         pathspec_status: &call.pathspec_status,
@@ -27801,6 +27804,38 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
         dispatch_row_state(&git_dir.join("batten-receipts"), key)
     });
     facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
+}
+
+/// Whether a session-opening call's `source_revision` names a commit this
+/// clone holds and a remote-tracking ref reaches (CLOUD-2949).
+///
+/// `IsNot` for any call that is not a pre-tool `create_session` carrying a
+/// non-empty `source_revision`. Otherwise `{"known", "pushed"}`, from
+/// [`git::revision_presence`] in this checkout: an id that does not parse as an
+/// object id, or names no commit here, is `{false, false}`. A repository that
+/// cannot be opened is could-not-look, projected `null`, so it refuses nothing
+/// here: the shape gate in the consumer's module still judges the id.
+fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+    if envelope.event != crate::config_model::Event::PreTool
+        || !envelope.raw_tool.starts_with("mcp__")
+        || !envelope.raw_tool.ends_with("__create_session")
+    {
+        return facts::Look::IsNot;
+    }
+    let Some(revision) = envelope
+        .input
+        .get("source_revision")
+        .and_then(serde_json::Value::as_str)
+        .filter(|revision| !revision.is_empty())
+    else {
+        return facts::Look::IsNot;
+    };
+    match git::revision_presence(hook_authority_root(), revision) {
+        Ok((known, pushed)) => {
+            facts::Look::Is(serde_json::json!({ "known": known, "pushed": pushed }))
+        }
+        Err(_) => facts::Look::CouldNotLook,
+    }
 }
 
 /// The owner rulings a row edit keeps (CLOUD-2966).

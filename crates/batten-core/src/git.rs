@@ -5354,6 +5354,49 @@ pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<Optio
     ))
 }
 
+/// Whether `revision` names a commit in this clone, and whether that commit is
+/// reachable from a remote-tracking ref (CLOUD-2949): `(known, pushed)`.
+///
+/// Only a full object id is looked up, never a ref name or a short id, since
+/// the question is about the exact commit a dispatch names; anything else is
+/// `(false, false)`. `pushed` is a tip equal to the commit or a merge-base of
+/// the two that is the commit, so a commit fetched from or pushed to any remote
+/// counts and one only on a local branch does not. No network, no spawn.
+///
+/// # Errors
+///
+/// When the repository cannot be opened.
+pub fn revision_presence(dir: &Path, revision: &str) -> Result<(bool, bool)> {
+    let repo = open(dir)?;
+    let Ok(id) = gix::ObjectId::from_hex(revision.as_bytes()) else {
+        return Ok((false, false));
+    };
+    let known = repo
+        .try_find_header(id)
+        .ok()
+        .flatten()
+        .is_some_and(|header| header.kind() == gix::object::Kind::Commit);
+    if !known {
+        return Ok((false, false));
+    }
+    let Ok(references) = repo.references() else {
+        return Ok((true, false));
+    };
+    let Ok(remotes) = references.remote_branches() else {
+        return Ok((true, false));
+    };
+    let pushed = remotes.flatten().any(|mut reference| {
+        reference.peel_to_id().is_ok_and(|tip| {
+            let tip = tip.detach();
+            tip == id
+                || repo
+                    .merge_base(id, tip)
+                    .is_ok_and(|found| found.is_some_and(|found| found.detach() == id))
+        })
+    });
+    Ok((true, pushed))
+}
+
 /// Whether this clone's local `branch` once pointed at `commit`, read from the
 /// branch's own reflog (CLOUD-2904 R7 (a)): the proof that a head which is no
 /// longer an ancestor was replaced here, by a rebase or replay, rather than
