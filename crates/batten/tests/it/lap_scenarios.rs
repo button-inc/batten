@@ -130,7 +130,7 @@ fn edit(dir: &Path, path: &str, from: &str, to: &str) {
 
 /// Put the binary's directory first on `command`'s `PATH`, so the rows'
 /// `batten` tools resolve to the engine under test.
-fn batten_on_path(command: &mut std::process::Command) {
+fn batten_on_path(command: &mut common::Batten) {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
