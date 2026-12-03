@@ -127,24 +127,27 @@ fn edit(dir: &Path, path: &str, from: &str, to: &str) {
     common::git_in(dir, &["commit", "-qam", "edit"]);
 }
 
-/// The binary's directory first on `PATH`, so the rows' `batten` tools resolve
-/// to the engine under test.
-fn path_with_batten() -> String {
+/// Put the binary's directory first on `command`'s `PATH`, so the rows'
+/// `batten` tools resolve to the engine under test.
+fn batten_on_path(command: &mut std::process::Command) {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
-        .display()
-        .to_string();
-    format!("{bin}:{}", std::env::var("PATH").unwrap_or_default())
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let joined =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+            .expect("join PATH");
+    command.env("PATH", joined);
 }
 
 /// `batten land verify` with `$LAND_VERIFY` set to `gate`, `$LAND_VERIFY_RECEIPT`
 /// unset (N1), and no forge to reach.
 fn verify(dir: &Path, gate: Option<&str>) -> Output {
     let mut command = common::batten();
+    batten_on_path(&mut command);
     command
         .args(["land", "verify"])
-        .env("PATH", path_with_batten())
         .env_remove("LAND_VERIFY_RECEIPT")
         .env_remove("BATTEN_TASK_PID")
         .env_remove("GH_REPO")
@@ -157,9 +160,15 @@ fn verify(dir: &Path, gate: Option<&str>) -> Output {
     command.streamed_output().expect("run batten land verify")
 }
 
+/// The lap gate's command line: the engine under test running the fixture's
+/// `lap` group.
+fn lap_gate() -> String {
+    format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"))
+}
+
 /// One lap's gate: the fixture's own step graph.
 fn lap(dir: &Path) -> Output {
-    let gate = format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"));
+    let gate = lap_gate();
     verify(dir, Some(&gate))
 }
 
@@ -416,11 +425,11 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
         let leak = common::scratch(&format!("lap-scenarios-killed-{stage}-fifo")).join("leak");
         let _ = std::fs::remove_file(&leak);
         common::fifo(&leak);
-        let gate = format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"));
+        let gate = lap_gate();
         let mut first = common::batten();
+        batten_on_path(&mut first);
         first
             .args(["land", "verify"])
-            .env("PATH", path_with_batten())
             .env("LAND_VERIFY", &gate)
             .env("LAP_K_STAGE", stage)
             .env("LAP_K_FIFO", &leak)
@@ -508,11 +517,11 @@ fn a_pulled_receipt_answers_a_second_container() {
         }
         let pulled = verb(&two, &state_two, &host, STATE_PATH, "pull");
         assert_eq!(pulled.status.code(), Some(0), "{pulled:?}");
-        let gate = format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"));
+        let gate = lap_gate();
         let mut command = common::batten();
+        batten_on_path(&mut command);
         command
             .args(["land", "verify"])
-            .env("PATH", path_with_batten())
             .env("LAND_VERIFY", &gate)
             .env("LAND_VERIFY_RECEIPT", "verify")
             .env(batten::session::STATE_REPO_ENV, STATE_PATH)
@@ -633,9 +642,9 @@ fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
                 std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             let mut first = common::batten();
+            batten_on_path(&mut first);
             first
                 .args(["land", "verify"])
-                .env("PATH", path_with_batten())
                 .env("LAND_VERIFY", &gate)
                 .env("LAP_K_FIFO", &fifo)
                 .env("LAP_K_IN", if after { "" } else { stage })
