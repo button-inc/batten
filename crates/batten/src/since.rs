@@ -145,7 +145,7 @@ mod tests {
 
     #[expect(
         clippy::disallowed_types,
-        reason = "a test fixture's own git history, built in a temp directory"
+        reason = "stays: a test fixture's own git history, built in a temp directory (CLOUD-2973)"
     )]
     fn git(dir: &Path, args: &[&str]) -> String {
         use crate::capture::Streamed as _;
