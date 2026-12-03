@@ -7573,9 +7573,9 @@ fn publish_in_flight(reach: &Path, k: usize) {
             return Ok(());
         };
         let git_dir = git::git_dir(here)?;
-        let Some(branch) = git::current_branch(here)? else {
+        if git::current_branch(here)?.is_none() {
             return Ok(());
-        };
+        }
         let name = land::receipts::MUTATE_SHARED;
         let producer = attribution::producer(here, &attribution_policy(&Overrides::default())?)?
             .unwrap_or_default();
