@@ -1162,6 +1162,90 @@ pub fn mutate_reference(branch: &str) -> Result<String> {
     Ok(name)
 }
 
+/// The ONE mutate ref every branch publishes to and pulls from (CLOUD-2973
+/// part 4): verdicts are content keys, reach archives are named by their
+/// tree, and a recorded `since` commit is used only where it is in the
+/// puller's own `base..head`, so nothing in it is a branch's alone.
+pub const MUTATE_SHARED: &str = "refs/heads/batten/mutate-shared";
+
+/// Each step's recorded passing commits, `since/<step>.<commit>`.
+const SINCE: &str = "since";
+
+/// A `since` entry's `(step, commit)`, where its name is one.
+fn since_name(name: &str) -> Option<(&str, &str)> {
+    let (step, commit) = name.rsplit_once('.')?;
+    (crate::since::is_step(step) && crate::since::is_commit(commit)).then_some((step, commit))
+}
+
+/// The `since` entries the mutate store `mutate` holds that `theirs` lacks.
+fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    let mut added = BTreeMap::new();
+    let Ok(steps) = std::fs::read_dir(mutate.join(crate::since::DIR)) else {
+        return added;
+    };
+    for step in steps.filter_map(std::result::Result::ok) {
+        let Ok(step) = step.file_name().into_string() else {
+            continue;
+        };
+        for commit in crate::since::recorded(mutate, &step) {
+            let path = format!("{SINCE}/{step}.{commit}");
+            if !theirs.contains_key(&path) {
+                let at = std::fs::read(mutate.join(crate::since::DIR).join(&step).join(&commit))
+                    .unwrap_or_default();
+                added.insert(path, at);
+            }
+        }
+    }
+    added
+}
+
+/// Write every `since` entry `theirs` holds into the mutate store `mutate`.
+fn since_pull(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> usize {
+    let mut count = 0;
+    for (path, bytes) in theirs {
+        let Some((step, commit)) = path.strip_prefix("since/").and_then(since_name) else {
+            continue;
+        };
+        let seconds = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0);
+        if !crate::since::recorded(mutate, step)
+            .iter()
+            .any(|held| held == commit)
+            && crate::since::record(mutate, step, commit, seconds).is_ok()
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Keep the newest [`crate::since::KEPT`] `since` entries of each step.
+fn since_prune(union: &mut BTreeMap<String, Vec<u8>>) {
+    let mut by_step: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for (path, bytes) in union.iter() {
+        if let Some((step, _)) = path.strip_prefix("since/").and_then(since_name) {
+            let at = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(0);
+            by_step
+                .entry(step.to_owned())
+                .or_default()
+                .push((at, path.clone()));
+        }
+    }
+    for mut held in by_step.into_values() {
+        if held.len() > crate::since::KEPT {
+            held.sort();
+            for (_, path) in &held[..held.len() - crate::since::KEPT] {
+                union.remove(path);
+            }
+        }
+    }
+}
+
 /// Whether a verdict chunk's name is the digest of its bytes.
 fn verdict_chunk(name: &str, bytes: &[u8]) -> bool {
     name.strip_suffix(".tsv")
@@ -1223,6 +1307,10 @@ fn admissible_mutate(path: &str, bytes: &[u8]) -> bool {
     };
     match kind {
         VERDICTS => verdict_chunk(name, bytes),
+        SINCE => {
+            since_name(name).is_some()
+                && std::str::from_utf8(bytes).is_ok_and(|at| at.trim().parse::<i64>().is_ok())
+        }
         REACH => reach_name(name).is_some_and(|(_, _, part, _)| {
             part.is_some()
                 || std::str::from_utf8(bytes).is_ok_and(|at| at.trim().parse::<i64>().is_ok())
@@ -1479,7 +1567,7 @@ pub fn mutate_additions(
     producer: &str,
     seconds: i64,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut added = BTreeMap::new();
+    let mut added = since_additions(mutate, theirs);
     let journal = journal_rows(mutate);
     let held = held_lines(theirs);
     let mut seen = std::collections::BTreeSet::new();
@@ -1577,6 +1665,7 @@ fn reach_archives(set: &BTreeMap<String, Vec<u8>>) -> Vec<Archive> {
 /// archive, the one [`unpack_reach`] unpacks. The compacted chunk is this
 /// publisher's, so `producer` is its producer.
 pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
+    since_prune(union);
     let chunks: Vec<String> = union
         .keys()
         .filter(|path| path.starts_with("verdicts/"))
@@ -1792,6 +1881,7 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
         }
     }
     count += unpack_reach(&theirs.set, mutate)?;
+    count += since_pull(mutate, &theirs.set);
     Ok(Moved {
         reference: name.to_owned(),
         commit: theirs.head,

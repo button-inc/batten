@@ -209,6 +209,7 @@ pub mod semver;
 pub mod session;
 /// A parent session's children, followed to done or dead (CLOUD-2826).
 pub mod session_watch;
+pub mod since;
 pub use batten_core::severity;
 pub use batten_core::shell;
 pub use batten_core::shell_logic;
@@ -7512,7 +7513,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         ));
     };
     let name = land::receipts::reference(&branch)?;
-    let mutate_name = land::receipts::mutate_reference(&branch)?;
+    let mutate_name = land::receipts::MUTATE_SHARED;
     let stores = receipt_stores(
         &state::repo_state_dir(&crate::git::state_checkout(&repo_root))?,
         &git_dir,
@@ -7528,7 +7529,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
             land::receipts::publish_mutate(
                 &remote,
                 &git_dir,
-                &mutate_name,
+                mutate_name,
                 &stores.mutate,
                 &producer,
                 seconds,
@@ -7538,7 +7539,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         let head = git::head_commit(here)?;
         vec![
             land::receipts::pull(&remote, &git_dir, &name, &branch, &stores, &head)?,
-            land::receipts::pull_mutate(&remote, &git_dir, &mutate_name, &stores.mutate)?,
+            land::receipts::pull_mutate(&remote, &git_dir, mutate_name, &stores.mutate)?,
         ]
     };
     Ok(Carried::Moved(moved))
@@ -7575,7 +7576,7 @@ fn publish_in_flight(reach: &Path, k: usize) {
         let Some(branch) = git::current_branch(here)? else {
             return Ok(());
         };
-        let name = land::receipts::mutate_reference(&branch)?;
+        let name = land::receipts::MUTATE_SHARED;
         let producer = attribution::producer(here, &attribution_policy(&Overrides::default())?)?
             .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -20475,6 +20476,31 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     // THE TREE THE LISTING READS, fixed before the change is written: the
     // schema's snapshot and the classic stage are each held to it.
     let listed_over = mutate::cover::source_digest(root)?;
+    // THE INCREMENTAL RANGE (CLOUD-2973): head against this step's last
+    // passing whole-range run, where one is recorded in `base..head`; the
+    // lap's baseline otherwise, always under CI, a shard or the whole tree.
+    let store = mutate_store(root)?;
+    let head = crate::git::head_commit(root)?;
+    let whole_range = shard.is_none() && !mutate::whole_tree();
+    let base = match base {
+        Some(baseline) if whole_range => {
+            let chosen = since::chosen(
+                root,
+                &store,
+                MUTANT_CHANGED,
+                (&baseline, &head),
+                since::under_ci(),
+            )?;
+            if chosen != baseline {
+                writeln!(
+                    out,
+                    "mutate cargo: incremental range from {chosen}, the last passing run, not the baseline {baseline}"
+                )?;
+            }
+            Some(chosen)
+        }
+        base => base,
+    };
     let (sources, listing) = match &base {
         Some(base) => {
             let Some(sources) = mutate::write_change(root, &registry, base, &diff)? else {
@@ -20533,7 +20559,22 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         out,
     )?;
     key_the_laps_passes(root, out)?;
-    Ok(recorded(pass.as_ref(), mutate::schema::exit_of(swept.code)))
+    let code = recorded(pass.as_ref(), mutate::schema::exit_of(swept.code));
+    if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
+        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        since::record(&store, MUTANT_CHANGED, &head, seconds)?;
+    }
+    Ok(code)
+}
+
+/// The step id `mutate cargo` records its passing range under (CLOUD-2973).
+const MUTANT_CHANGED: &str = "mutant-changed";
+
+/// The mutate store the carry publishes for every branch.
+fn mutate_store(root: &Path) -> Result<PathBuf> {
+    Ok(state::repo_state_dir(&crate::git::state_checkout(root))?
+        .join("mutate")
+        .join("schema"))
 }
 
 /// THE LAP'S OWN SWEEP IS THE ONE PRODUCER (CLOUD-2789): it seals a reach
