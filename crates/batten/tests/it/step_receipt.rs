@@ -2911,7 +2911,27 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 3] = [
+const WHOLE_TREE: [(&str, &str); 8] = [
+    (
+        "merge-conflict-markers",
+        "a tree rule: `batten enforce --rule` lists every tracked directory, measured",
+    ),
+    (
+        "no-docs-tree",
+        "a tree rule: `batten check --rule` listed every top-level directory, traced",
+    ),
+    (
+        "no-armed-ripcord",
+        "a tree rule: `batten check --rule` lists every tracked directory, as no-docs-tree",
+    ),
+    (
+        "prose-only-check",
+        "a tree rule: `batten check --rule` lists every tracked directory, as no-docs-tree",
+    ),
+    (
+        "test-cover-never",
+        "a tree rule: `batten check --rule` lists every tracked directory, as no-docs-tree",
+    ),
     (
         "test:traced",
         "untraced by design: its cases attach their own tracer, and one reads the whole checkout",
