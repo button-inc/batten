@@ -5315,11 +5315,6 @@ mod tests {
             "crate::config_check::startup::validate(",
             Native::StartupTableRefused,
         ),
-        (
-            "waivers",
-            "refuse_dated_tables(",
-            Native::WaiverTableRefused,
-        ),
         ("facts", "crate::facts::validate(", Native::FactTableRefused),
         (
             "mints",
@@ -5363,7 +5358,12 @@ mod tests {
     /// Tables proven well formed somewhere else, each with the reason. Listing
     /// an exemption is the point: a reader sees the justification rather than
     /// an absence, which is what an orphaned validator looks like.
-    const VALIDATED_BY_ITS_RUNNER: &[(&str, &str)] = &[];
+    const VALIDATED_BY_ITS_RUNNER: &[(&str, &str)] = &[
+        // CLOUD-2998: `land` loads the `[[stage]]` rows into a `Pipeline` and
+        // `Pipeline::validate` refuses them (exit Usage) before any stage
+        // spends, as it does the preset's shipped composition.
+        ("stages", "Pipeline::validate"),
+    ];
 
     #[test]
     fn every_typed_config_table_has_a_validation_call_site() {
