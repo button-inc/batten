@@ -190,43 +190,6 @@ pub struct Finding {
     pub carried: Vec<String>,
 }
 
-/// The renderer this type went without (CLOUD-371).
-///
-/// Every other emitted type in the engine named its own `line`/`line_text`/
-/// `summary`; the most-emitted one had none, so its pointer shape lived as an
-/// inline `match` on [`Finding::line`] at two separate call sites in
-/// `lib.rs` — `run_policy_hooks` and `run_rules` — which is the asymmetry that
-/// proved the funnel was missing. The bytes below are exactly what both sites
-/// composed, moved rather than rewritten.
-///
-/// **Pointer only, and that is this type above all** (rule 4): the location and
-/// the rule that fired, never the offending line's text. A rule-scoped finding
-/// carries no line and prints its pointer without one rather than inventing a
-/// number it does not have — the `None` arm is a different pointer, not a
-/// degraded one.
-///
-/// One finding in the grammar every Batten finding takes (CLOUD-2145):
-/// `batten <severity> <id> at <path>[:<line>][ <reason>]`. The head names the
-/// source inside a task's interleaved output, where the command a reader ran
-/// (`mise run verify`) does not; a consumer wanting structure reads `-J`.
-impl crate::output::Line for Finding {
-    fn line(&self) -> String {
-        let head = crate::grammar::head(self.severity.finding_severity(), &self.rule);
-        let mut at = match self.line {
-            Some(line) => format!("{head} at {}:{line}", self.path),
-            None => format!("{head} at {}", self.path),
-        };
-        for subject in &self.carried {
-            at.push(' ');
-            at.push_str(subject);
-        }
-        match self.reason {
-            Some(reason) => format!("{at} {reason}"),
-            None => at,
-        }
-    }
-}
-
 /// How a finding settles itself — the predicate whose verdict clears it
 /// (CLOUD-81).
 ///

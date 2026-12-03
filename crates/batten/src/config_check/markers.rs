@@ -32,3 +32,28 @@ pub fn validate(table: &[Marker]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::validate;
+    use crate::config_model::Marker;
+    use crate::error::UsageError;
+
+    fn marker(id: &str, token: &str) -> Marker {
+        Marker {
+            id: id.to_owned(),
+            token: token.to_owned(),
+            glob: None,
+        }
+    }
+
+    /// Fails by: a duplicated id admitted, or a distinct one refused.
+    #[test]
+    fn a_table_refuses_only_a_duplicated_id() {
+        assert!(validate(&[marker("a", "A"), marker("b", "B")]).is_ok());
+        let err = validate(&[marker("a", "A"), marker("a", "B")]).unwrap_err();
+        assert!(err.downcast_ref::<UsageError>().is_some(), "{err:#}");
+    }
+}
