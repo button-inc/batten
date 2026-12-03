@@ -544,3 +544,152 @@ fn a_pulled_receipt_answers_a_second_container() {
         }
     }
 }
+
+/// The Q3 rows, each `run` wrapped so the lap can be held at two points: a
+/// row whose id is `$LAP_K_IN` hangs at its start (killed while running), and
+/// a row that depends on `$LAP_K_AFTER` hangs at its start (its dependency has
+/// recorded, and the row has done nothing). Each hang first writes its pid to
+/// `$LAP_K_FIFO`, so the kill is an event.
+fn hold_rows() -> String {
+    let hang = "echo $$ > \\\"$LAP_K_FIFO\\\"; exec sleep 600";
+    [
+        ("fmt", &["src"][..], "rule", &[][..]),
+        ("pin", &["Cargo.toml"][..], "engine", &[][..]),
+        ("test", &["src", "tests"][..], "step", &["fmt"][..]),
+        ("mutants", &["src", "tests"][..], "step", &["test"][..]),
+    ]
+    .into_iter()
+    .map(|(id, inputs, config, after)| {
+        let deps: String = after.iter().map(|dep| format!(" {dep}")).collect();
+        row(id, inputs, config, after).replace(
+            "run = [\"sh\", \"-c\", \"find",
+            &format!(
+                "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_IN\\\" = {id} ]; then {hang}; fi; \
+                 case '{deps} ' in *\\\" $LAP_K_AFTER \\\"*) {hang};; esac; find"
+            ),
+        )
+    })
+    .collect()
+}
+
+/// Each stage's verdict in a lap's output: `ran` or `hit`, by stage id.
+fn stage_verdicts(out: &Output) -> std::collections::BTreeMap<String, String> {
+    format!("{}{}", stdout(out), stderr(out))
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next()? == "stage").then_some(())?;
+            let (id, verdict) = (words.next()?, words.next()?);
+            matches!(verdict, "ran" | "hit").then(|| (id.to_owned(), verdict.to_owned()))
+        })
+        .collect()
+}
+
+/// The stages `stage` depends on, transitively, in the Q3 graph.
+fn ancestors(stage: &str) -> &'static [&'static str] {
+    match stage {
+        "test" => &["fmt"],
+        "mutants" => &["fmt", "test"],
+        _ => &[],
+    }
+}
+
+/// **A LAP KILLED WHILE A STEP RUNS RE-RUNS THAT STEP; ONE KILLED JUST AFTER
+/// IT RECORDED ANSWERS IT** (CLOUD-2970, the owner's ruling of 3 Dec). For
+/// each stage the lap is SIGKILLed twice over: while the stage runs, and once
+/// it has recorded and before anything after it starts. After each re-run: no
+/// process of the killed lap; killed-while-running runs again; killed-after-
+/// record shows `hit`; every stage it depends on shows `hit`.
+///
+/// `pin` and `mutants` have no stage after them, so their after-record kill
+/// holds the gate itself once the whole graph has recorded.
+///
+/// Fails by: a pass recorded only at the graph's end, so a kill after a step
+/// passed runs it again; or a pass recorded before its step finished, so a
+/// kill inside it answers `hit` for work never done.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
+    for stage in ["fmt", "pin", "test", "mutants"] {
+        for after in [false, true] {
+            let point = if after { "after" } else { "in" };
+            let dir = fixture(&format!("held-{point}-{stage}"), &hold_rows(), "");
+            let fifo =
+                common::scratch(&format!("lap-scenarios-held-{point}-{stage}-fifo")).join("at");
+            let _ = std::fs::remove_file(&fifo);
+            common::fifo(&fifo);
+            let terminal = after && matches!(stage, "pin" | "mutants");
+            let gate = dir.join(".git").join("held-gate.sh");
+            std::fs::write(
+                &gate,
+                format!(
+                    "#!/bin/sh\n{} step graph run lap || exit $?\n\
+                     if [ -n \"$LAP_K_END\" ]; then echo $$ > \"$LAP_K_FIFO\"; exec sleep 600; fi\n",
+                    env!("CARGO_BIN_EXE_batten")
+                ),
+            )
+            .unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let mut first = common::batten();
+            first
+                .args(["land", "verify"])
+                .env("PATH", path_with_batten())
+                .env("LAND_VERIFY", &gate)
+                .env("LAP_K_FIFO", &fifo)
+                .env("LAP_K_IN", if after { "" } else { stage })
+                .env("LAP_K_AFTER", if after && !terminal { stage } else { "-" })
+                .env("LAP_K_END", if terminal { "1" } else { "" })
+                .env_remove("LAND_VERIFY_RECEIPT")
+                .env_remove("BATTEN_TASK_PID")
+                .env_remove("MISE_TASK_PGID_MANAGED")
+                .env_remove("GH_REPO")
+                .env_remove("CI")
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let mut child = first.spawn().expect("spawn the lap");
+            // THE HOLD IS AN EVENT: this read blocks until the held row writes.
+            let pid = std::fs::read_to_string(&fifo).expect("the hold's pid");
+            let pid = pid.trim().to_owned();
+            let pidfd = rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .expect("a pidfd on the held process");
+            child.kill().expect("SIGKILL the lap");
+            child.wait().expect("reap the lap");
+            let again = lap(&dir);
+            green(&again);
+            let said = stderr(&again);
+            if said.contains("land: boundary cgroup") {
+                common::await_gone_fd(&pidfd);
+                assert!(
+                    !alive(&pid),
+                    "{point} {stage}: the killed lap's process still runs"
+                );
+            } else if alive(&pid) {
+                // THE GROUP ARM'S KNOWN GAP, as `a_lap_killed_at_each_stage_…`.
+                let _ = rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL);
+                common::await_gone_fd(&pidfd);
+            }
+            let verdicts = stage_verdicts(&again);
+            let want = if after { "hit" } else { "ran" };
+            assert_eq!(
+                verdicts.get(stage).map(String::as_str),
+                Some(want),
+                "{point} {stage}: {verdicts:?}\n{said}"
+            );
+            for earlier in ancestors(stage) {
+                assert_eq!(
+                    verdicts.get(*earlier).map(String::as_str),
+                    Some("hit"),
+                    "{point} {stage}: {earlier} recorded before the kill\n{verdicts:?}"
+                );
+            }
+        }
+    }
+}
