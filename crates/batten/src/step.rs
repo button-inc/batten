@@ -426,6 +426,16 @@ fn material_with(
         };
         let keyed = keyed_command(command, tools, &engine, &trusted_stamp, &pinned, &var);
         lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
+        // THE `batten` A LITERAL COMMAND RESOLVES ON PATH (CLOUD-2789). A row
+        // keyed literally — a bare `batten`, or one inside `sh -c` — ran
+        // whatever engine PATH held, and the key did not say which: measured
+        // on #1276, a dev build installed over the pin made seven rows fail at
+        // startup, and each failure replayed on every lap after the pin was
+        // restored. Its version line names the build, so another engine misses.
+        if names_path_engine(&keyed) {
+            let version = path_engine_version().unwrap_or_else(|| String::from("unread"));
+            lines.push(format!("path-engine {}", quoted(&version)));
+        }
     }
     // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
     // binary by file name: a rebuilt binary misses, and a byte-identical one
@@ -1045,6 +1055,34 @@ fn keyed_command(
         }
     }
     keyed
+}
+
+/// Whether a keyed command still names `batten` literally: not already keyed by
+/// this tree's engine digest or the pin's tag, and some word runs a `batten`
+/// found on PATH (a bare first word, or a word of a `sh -c` script).
+fn names_path_engine(keyed: &[String]) -> bool {
+    let by_identity = keyed
+        .first()
+        .is_some_and(|first| first.starts_with("engine ") || first.starts_with("engine-pin "));
+    !by_identity
+        && keyed.iter().any(|word| {
+            word.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+                .any(|token| token == "batten")
+        })
+}
+
+/// `batten --version` for the `batten` PATH resolves, or `None` where none
+/// is found or it does not answer.
+fn path_engine_version() -> Option<String> {
+    let output = std::process::Command::new("batten")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let said = String::from_utf8(output.stdout).ok()?;
+    let line = said.lines().next()?.trim();
+    (output.status.success() && !line.is_empty()).then(|| line.to_owned())
 }
 
 /// The release pin's tag when `command` launches exactly its cached binary
@@ -4706,6 +4744,34 @@ mod tests {
             crate::fsio::read_to_string(&listing).unwrap(),
             "sub/runner.toml\n"
         );
+    }
+
+    // Fails by: a literal `batten` row keyed without the PATH engine, so a
+    // failure one engine caused replays under another (CLOUD-2789); or a row
+    // already keyed by digest or pin keyed twice, or a word merely containing
+    // `batten` read as running it.
+    #[test]
+    fn only_a_literal_batten_keys_the_path_engine() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert!(names_path_engine(&words(&["batten", "config", "lint"])));
+        assert!(names_path_engine(&words(&[
+            "sh",
+            "-c",
+            "batten doctor hooks && batten check"
+        ])));
+        assert!(!names_path_engine(&words(&[
+            "engine abc",
+            "config",
+            "lint"
+        ])));
+        assert!(!names_path_engine(&words(&["engine-pin v1", "config"])));
+        assert!(!names_path_engine(&words(&[
+            "cargo",
+            "test",
+            "-p",
+            "batten-core"
+        ])));
+        assert!(!names_path_engine(&words(&["opa", "check", "policy/"])));
     }
 
     // Fails by: the runner exemption read from a constant rather than the
