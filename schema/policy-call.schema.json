@@ -599,6 +599,26 @@
             "null"
           ]
         },
+        "dispatch-revision": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`.",
+          "properties": {
+            "known": {
+              "type": "boolean"
+            },
+            "pushed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "known",
+            "pushed"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "dispatch-row": {
           "additionalProperties": false,
           "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",

@@ -5511,6 +5511,7 @@ fn fact_value(
         | crate::facts::Fact::DispatchBrief
         | crate::facts::Fact::OwnerQuote
         | crate::facts::Fact::DispatchRow
+        | crate::facts::Fact::DispatchRevision
         | crate::facts::Fact::RowRulings
         // CLOUD-2270: hook-surface; its question is about a push.
         | crate::facts::Fact::RedHead

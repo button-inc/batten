@@ -830,6 +830,15 @@ pub enum Fact {
     /// receipts. `null` on every call that is not a session-management method
     /// carrying a `row:` line, which raises nothing.
     DispatchRow,
+    /// Whether the commit a session-opening call's `source_revision` names is in
+    /// this clone and reachable from a remote-tracking ref (CLOUD-2949):
+    /// `{"known", "pushed"}`. Two booleans rather than one token because they
+    /// fail differently: an unknown id may be a typo or a commit this clone
+    /// never fetched, while a known, unpushed one is local work a remote clone
+    /// cannot reach. `pushed` implies `known`. Answered from the object
+    /// database and refs, with no network call. `null` on every call that is
+    /// not a `create_session` carrying a `source_revision`.
+    DispatchRevision,
     /// The owner-ruling markers a `save_issue` with an `id` keeps from the row
     /// as last read (CLOUD-2966): `{recorded, kept, patch}`, counts only, from
     /// the `issue-read` receipt's rulings field and the call's arguments. `null`
@@ -1646,6 +1655,10 @@ pub const OWNER_QUOTE: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::DispatchRow`] — two receipt reads, asked only of a dispatch whose
 /// message names its row (CLOUD-2965). Receipts are hook-surface.
 pub const DISPATCH_ROW: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::DispatchRevision`] — one object lookup and a merge-base per
+/// remote-tracking ref, asked only of a `create_session` naming a revision
+/// (CLOUD-2949). No spawn, no network.
+pub const DISPATCH_REVISION: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::RowRulings`] — one receipt read, asked only of a keyed `save_issue`
 /// (CLOUD-2966).
 pub const ROW_RULINGS: Class = Class::new(Cost::Read, Surface::Hook);
@@ -1732,6 +1745,7 @@ impl Fact {
         Fact::DispatchBrief,
         Fact::OwnerQuote,
         Fact::DispatchRow,
+        Fact::DispatchRevision,
         Fact::RowRulings,
         Fact::LandLive,
         Fact::InstallPending,
@@ -1795,6 +1809,7 @@ impl Fact {
             Fact::DispatchBrief => "dispatch-brief",
             Fact::OwnerQuote => "owner-quote",
             Fact::DispatchRow => "dispatch-row",
+            Fact::DispatchRevision => "dispatch-revision",
             Fact::RowRulings => "row-rulings",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
@@ -1866,6 +1881,7 @@ impl Fact {
             Fact::DispatchBrief => DISPATCH_BRIEF,
             Fact::OwnerQuote => OWNER_QUOTE,
             Fact::DispatchRow => DISPATCH_ROW,
+            Fact::DispatchRevision => DISPATCH_REVISION,
             Fact::RowRulings => ROW_RULINGS,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
@@ -1967,6 +1983,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2151,6 +2168,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             // CLOUD-2781. Hook-only: whether a lap is live is asked of the call
             // it would refuse, and a tree walk has none.
@@ -2234,6 +2252,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2338,6 +2357,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2768,6 +2788,20 @@ impl Fact {
         })
     }
 
+    /// `Fact::DispatchRevision`'s fragment, out of the same match for the same reason.
+    fn dispatch_revision_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`.",
+            "properties": {
+                "known": { "type": "boolean" },
+                "pushed": { "type": "boolean" }
+            },
+            "required": ["known", "pushed"],
+            "additionalProperties": false
+        })
+    }
+
     /// `Fact::DispatchBrief`'s fragment, out of the same match for the same reason.
     fn dispatch_brief_schema_fragment() -> serde_json::Value {
         serde_json::json!({
@@ -2806,6 +2840,7 @@ impl Fact {
             // every record to 1970 and report every lease expired.
             Fact::OwnerQuote => Self::owner_quote_schema_fragment(),
             Fact::DispatchRow => Self::dispatch_row_schema_fragment(),
+            Fact::DispatchRevision => Self::dispatch_revision_schema_fragment(),
             Fact::RowRulings => Self::row_rulings_schema_fragment(),
             Fact::DispatchBrief => Self::dispatch_brief_schema_fragment(),
             Fact::LandLive => serde_json::json!({
@@ -2991,6 +3026,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -3219,6 +3255,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
@@ -3496,6 +3533,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
@@ -3547,6 +3585,7 @@ impl Fact {
             | Fact::DispatchBrief
             | Fact::OwnerQuote
             | Fact::DispatchRow
+            | Fact::DispatchRevision
             | Fact::RowRulings
             | Fact::GitRef
             | Fact::GitRange

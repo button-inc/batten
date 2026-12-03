@@ -170,6 +170,7 @@ fn every_fact_returns_its_stated_const() {
             Fact::DispatchBrief => DISPATCH_BRIEF,
             Fact::OwnerQuote => OWNER_QUOTE,
             Fact::DispatchRow => DISPATCH_ROW,
+            Fact::DispatchRevision => DISPATCH_REVISION,
             Fact::RowRulings => ROW_RULINGS,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,

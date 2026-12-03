@@ -6512,6 +6512,9 @@ pub struct Facts<'a> {
     /// The row a dispatch names on its `row:` line and that row's readiness
     /// (CLOUD-2965), already projected. Anything but `Is` projects `null`.
     pub dispatch_row: &'a crate::facts::Look<serde_json::Value>,
+    /// Whether a `create_session`'s `source_revision` is known here and pushed
+    /// (CLOUD-2949), already projected. Anything but `Is` projects `null`.
+    pub dispatch_revision: &'a crate::facts::Look<serde_json::Value>,
     /// The owner rulings a keyed `save_issue` keeps (CLOUD-2966), already
     /// projected. Anything but `Is` projects `null`.
     pub row_rulings: &'a crate::facts::Look<serde_json::Value>,
@@ -6620,6 +6623,7 @@ impl<'a> Facts<'a> {
             dispatch: &crate::facts::Look::CouldNotLook,
             owner_quote: &crate::facts::Look::CouldNotLook,
             dispatch_row: &crate::facts::Look::CouldNotLook,
+            dispatch_revision: &crate::facts::Look::CouldNotLook,
             row_rulings: &crate::facts::Look::CouldNotLook,
             // Could-not-look, never "no red head": a caller that resolved
             // nothing has not read the branch's record.
@@ -9660,6 +9664,12 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             // COUNTS AND A BOOLEAN, never a byte of the body (CLOUD-2966).
             crate::facts::Fact::RowRulings => Some(match facts.row_rulings {
                 crate::facts::Look::Is(rulings) => rulings.clone(),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                    serde_json::Value::Null
+                }
+            }),
+            crate::facts::Fact::DispatchRevision => Some(match facts.dispatch_revision {
+                crate::facts::Look::Is(revision) => revision.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                     serde_json::Value::Null
                 }
@@ -15264,6 +15274,7 @@ mod tests {
                 dispatch: &crate::facts::Look::CouldNotLook,
                 owner_quote: &crate::facts::Look::CouldNotLook,
                 dispatch_row: &crate::facts::Look::CouldNotLook,
+                dispatch_revision: &crate::facts::Look::CouldNotLook,
                 row_rulings: &crate::facts::Look::CouldNotLook,
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,
