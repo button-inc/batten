@@ -5385,15 +5385,34 @@ pub fn revision_presence(dir: &Path, revision: &str) -> Result<(bool, bool)> {
     let Ok(remotes) = references.remote_branches() else {
         return Ok((true, false));
     };
-    let pushed = remotes.flatten().any(|mut reference| {
-        reference.peel_to_id().is_ok_and(|tip| {
-            let tip = tip.detach();
-            tip == id
-                || repo
-                    .merge_base(id, tip)
-                    .is_ok_and(|found| found.is_some_and(|found| found.detach() == id))
+    let tips: Vec<gix::ObjectId> = remotes
+        .flatten()
+        .filter_map(|mut reference| reference.peel_to_id().ok().map(gix::Id::detach))
+        .collect();
+    if tips.contains(&id) {
+        return Ok((true, true));
+    }
+    // ONE WALK FROM EVERY TIP, CUT OFF AT THE COMMIT'S OWN TIME. A merge-base
+    // per ref cost seconds over a few hundred remote refs; the cutoff bounds the
+    // walk to history younger than the commit, so a recent dispatch is cheap.
+    // A committer clock skewed older than an ancestor can prune a path and
+    // answer `false`: the conservative error, refusing rather than admitting.
+    let Some(seconds) = repo
+        .find_commit(id)
+        .ok()
+        .and_then(|commit| commit.time().ok())
+        .map(|time| time.seconds)
+    else {
+        return Ok((true, false));
+    };
+    let pushed = repo
+        .rev_walk(tips)
+        .sorting(gix::revision::walk::Sorting::ByCommitTimeCutoff {
+            order: gix::revision::walk::CommitTimeOrder::NewestFirst,
+            seconds,
         })
-    });
+        .all()
+        .is_ok_and(|mut walk| walk.any(|info| info.is_ok_and(|info| info.id == id)));
     Ok((true, pushed))
 }
 
