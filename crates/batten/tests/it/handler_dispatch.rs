@@ -54,7 +54,6 @@ matcher = "^Bash$"
 command_matcher = "\\bgit\\b.*\\b(merge|pull|rebase|checkout|switch|reset)\\b"
 timeout_ms = 5000
 owner = "CLOUD-1650"
-expires = "2027-03-31"
 "#;
 
 struct Bench {
@@ -294,7 +293,6 @@ run = ["./copy-stdin.sh"]
 matcher = "^Read$"
 timeout_ms = 5000
 owner = "CLOUD-2224"
-expires = "2027-03-31"
 "#,
     );
     common::init_repo(&repo);
@@ -347,7 +345,6 @@ matcher = "^(Edit|Write|MultiEdit|NotebookEdit)$"
 tree_only = true
 timeout_ms = 5000
 owner = "CLOUD-2390"
-expires = "2027-03-31"
 "#;
 
 /// The host's plan file lies outside the repository, so it reaches the selector
@@ -423,7 +420,6 @@ matcher = "^(Edit|Write|MultiEdit|NotebookEdit)$"
 tree_only = true
 timeout_ms = 5000
 owner = "CLOUD-2390"
-expires = "2027-03-31"
 
 [[rule]]
 id = "gate run twice"
@@ -563,7 +559,6 @@ run = ["batten", "--version"]
 matcher = "^Read$"
 timeout_ms = 5000
 owner = "CLOUD-1326"
-expires = "2027-03-31"
 "#,
     );
     common::init_repo(&repo);
@@ -620,7 +615,6 @@ on = "user-prompt-submit"
 run = ["sh", "-c", "echo blocked by fixture >&2; exit 2"]
 timeout_ms = 5000
 owner = "CLOUD-2695"
-expires = "2027-03-31"
 "#,
     );
     common::init_repo(&repo);
@@ -648,7 +642,6 @@ run = ["./mediator-advise.sh"]
 matcher = "__save_issue$"
 timeout_ms = 5000
 owner = "CLOUD-2789"
-expires = "2027-03-31"
 "#;
 
 /// ONE CALL, EVERY SURFACE (CLOUD-2789): a handler's matcher selects the

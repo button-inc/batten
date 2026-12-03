@@ -107,9 +107,11 @@ pub fn chosen(
     }
     let range = crate::git::commits_reachable(dir, &[head.to_owned()], &[base.to_owned()])?;
     let mut best: Option<(usize, String)> = None;
+    // HEAD ITSELF NARROWS NOTHING: a run already passed at this commit is
+    // answered by its own pass record over the baseline's range.
     for commit in candidates
         .into_iter()
-        .filter(|commit| range.contains(commit))
+        .filter(|commit| commit != head && range.contains(commit))
     {
         let between =
             crate::git::commits_reachable(dir, &[head.to_owned()], std::slice::from_ref(&commit))?

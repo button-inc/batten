@@ -501,7 +501,6 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
             // committed one (CLOUD-2279), rather than through `resolve`.
             "update_notice",
             "version",
-            "waiver",
         ],
         "the override surface changed; every key here must be one `resolve` reads"
     );

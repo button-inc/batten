@@ -423,43 +423,6 @@ fn a_deletion_on_the_base_cannot_mask_one_on_the_branch() {
 }
 
 #[test]
-fn a_waiver_suppresses_a_ratchet_and_a_lapsed_one_does_not() {
-    // The designed hatch for a legitimate reduction — with a reason and an
-    // expiry, never `severity = "allow"`, which switches the rule off forever
-    // and tells nobody.
-    let with_expiry = |expires: &str| {
-        format!(
-            "{}\n[[waiver]]\nrule = \"test count dropped\"\nreason = \"tracked in CLOUD-1; the suite is being consolidated\"\nexpires = \"{expires}\"\n",
-            ratchet_config("#[test]", "non_decreasing", "deny")
-        )
-    };
-
-    let live = ratchet_repo("ratchet-waived", &with_expiry("2999-01-01"));
-    common::write(
-        &live,
-        "src/lib.rs",
-        "#[test]\nfn one() {\n    assert!(true);\n}\n",
-    );
-    assert_eq!(
-        check(&live).status.code(),
-        Some(0),
-        "a live waiver suppresses the finding like any other"
-    );
-
-    let lapsed = ratchet_repo("ratchet-lapsed", &with_expiry("2020-01-01"));
-    common::write(
-        &lapsed,
-        "src/lib.rs",
-        "#[test]\nfn one() {\n    assert!(true);\n}\n",
-    );
-    assert_eq!(
-        check(&lapsed).status.code(),
-        Some(2),
-        "an expired waiver stops suppressing with nobody acting"
-    );
-}
-
-#[test]
 fn an_allow_severity_switches_the_row_off() {
     let dir = ratchet_repo(
         "ratchet-allow",
