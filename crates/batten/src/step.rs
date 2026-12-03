@@ -1344,8 +1344,11 @@ fn slot_key(git_dir: &Path, family: &str, step: &str) -> Vec<u8> {
 }
 
 /// What the `family` slot of `step` holds for the checkout at `git_dir`.
+///
+/// THE STORE OF THE CHECKOUT HANDED, never the working directory's guess
+/// (CLOUD-2904): `git_dir` reaches the common dir the store lives under.
 fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
-    let units = crate::record::open_units(Path::new("."))?;
+    let units = crate::record::open_units(git_dir)?;
     let bytes = units
         .get(
             batten_facts::unit_store::STEP,
@@ -1358,9 +1361,8 @@ fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
 /// Write `value` into the `family` slot of `step` for the checkout at
 /// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
 fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
-    let here = Path::new(".");
-    if let Some(units) = crate::record::open_units(here) {
-        let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+    if let Some(units) = crate::record::open_units(git_dir) {
+        let commit = crate::git::head_commit(git_dir).unwrap_or_else(|_| "-".to_owned());
         let _ = units.put(
             batten_facts::unit_store::STEP,
             &slot_key(git_dir, family, step),
