@@ -20007,6 +20007,27 @@ fn narrow_to_change(root: &Path, names: Vec<String>, err: &mut dyn Write) -> Res
             change: None,
         });
     };
+    // THE INCREMENTAL RANGE (CLOUD-2973): an unsharded sweep judges head
+    // against its last passing run where one is recorded in `base..head`.
+    let base = if mutate::shard_set(std::env::var(mutate::SHARD).ok()).is_none() {
+        let head = crate::git::head_commit(root)?;
+        let resolved = crate::git::rev_ids(root, &[base.as_str()])?
+            .into_iter()
+            .flatten()
+            .next();
+        match resolved {
+            Some(baseline) => since::chosen(
+                root,
+                &mutate_store(root)?,
+                MUTANT_DECLARED,
+                (&baseline, &head),
+                since::under_ci(),
+            )?,
+            None => base,
+        }
+    } else {
+        base
+    };
     let Ok(Some(delta)) = git::base_delta(root, &base, &[String::from("**")], false) else {
         writeln!(
             err,
@@ -20715,6 +20736,7 @@ fn run_mutate_sweep(
         return Ok(ExitCode::Internal);
     }
     let change = narrowed.change.clone();
+    let whole_range = change.is_some() && parsed.is_none();
     // THE SWEEP HOSTS THE DISK WATCHER AROUND ITS BUILDS (CLOUD-2197): its
     // inner cargo processes are not tool calls, so no hook sees them.
     let prune_rules = resolve::resolve(root, &Overrides::default())
@@ -20743,8 +20765,20 @@ fn run_mutate_sweep(
     if let (Ok(ExitCode::Success), Some(pass)) = (&swept, &pass) {
         pass.record();
     }
+    if matches!(swept, Ok(ExitCode::Success)) && whole_range {
+        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        since::record(
+            &mutate_store(root)?,
+            MUTANT_DECLARED,
+            &crate::git::head_commit(root)?,
+            seconds,
+        )?;
+    }
     swept
 }
+
+/// The step id the declared sweep records its passing range under (CLOUD-2973).
+const MUTANT_DECLARED: &str = "mutant-declared";
 
 /// THE DISK ADMISSION a building step takes first (CLOUD-2197): below `[prune]
 /// min_free_mb`, collect toward `max_free_mb`; still below it, refuse the step as
