@@ -539,7 +539,9 @@ pub(crate) fn task_commands(name: &str) -> Vec<String> {
         .and_then(|tasks| tasks.get(name))
         .and_then(|task| task.get("run"))
     else {
-        return Vec::new();
+        // A WRAPPER THAT RETIRED INTO ITS ROW (CLOUD-2974): callers run the
+        // `[[step]]` row of the same id, so the row's argv is what it RUNS.
+        return step_row_command(name).into_iter().collect();
     };
     // RENDERED, as `task_block` is: what a task RUNS is the argv mise hands the
     // shell, and a task spells batten through `{{vars.batten}}` (step 22).
@@ -564,6 +566,25 @@ pub(crate) fn task_commands(name: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The committed `[[step]]` row `id`'s `run`, joined into the one command it
+/// spawns, or `None` where no row of that id carries a `run`.
+fn step_row_command(id: &str) -> Option<String> {
+    let text = fs::read_to_string(at_root("batten.toml")).ok()?;
+    let parsed: toml::Value = toml::from_str(&text).ok()?;
+    let run = parsed
+        .get("step")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))?
+        .get("run")?
+        .as_array()?
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!run.is_empty()).then_some(run)
 }
 
 /// `[tasks.<name>].depends` from the committed `mise.toml`, as task names.
@@ -601,7 +622,7 @@ pub(crate) fn task_reaches(name: &str) -> Vec<String> {
         let groups = graph_groups(line);
         if !groups.is_empty() {
             for group in groups {
-                reached.extend(group_rows(&group).into_iter().filter_map(|row| row.task));
+                reached.extend(group_rows(&group).into_iter().map(GroupRow::reached));
             }
             continue;
         }
@@ -629,7 +650,7 @@ pub(crate) fn task_reaches(name: &str) -> Vec<String> {
             // `verify:tiers` holds the `step graph run` line tiers 1 and 2 are.
             for inner in task_body(task).lines() {
                 for group in graph_groups(inner) {
-                    reached.extend(group_rows(&group).into_iter().filter_map(|row| row.task));
+                    reached.extend(group_rows(&group).into_iter().map(GroupRow::reached));
                 }
             }
         }
@@ -667,6 +688,15 @@ pub(crate) struct GroupRow {
     pub depends_on: Vec<String>,
     /// Its `run` argv.
     pub run: Vec<String>,
+}
+
+impl GroupRow {
+    /// The name a graph run reaches this row by: the task its `run` starts,
+    /// or, for a row that runs its own command (CLOUD-2974), its own id, which
+    /// is what callers run.
+    fn reached(self) -> String {
+        self.task.unwrap_or(self.id)
+    }
 }
 
 /// Every `[[step]]` row in `group`, in the order the committed `batten.toml`

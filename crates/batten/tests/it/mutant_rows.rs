@@ -90,6 +90,9 @@ fn the_preset_overlay_is_enabled_by_the_sweep_alone() {
         "crates/batten/src/preset.rs",
         "crates/batten/tests/it/mutant_rows.rs",
         "mise.toml",
+        // CLOUD-2974: the sweep's command moved into its own `[[step]]` row, so
+        // the committed table is where the sweep names the overlay.
+        "batten.toml",
     ];
     let naming = files_naming(&root, "preset-overlay");
     let stray: Vec<&String> = naming

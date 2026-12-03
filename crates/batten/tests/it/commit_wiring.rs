@@ -103,11 +103,43 @@ fn hk_step(step: &str) -> Vec<String> {
 /// `batten -- <verb>` through `cargo run -p batten` and `batten <verb>` through a
 /// resolved binary are the same engine, so both spellings count.
 fn resolves_to_the_engine(task: &str, verb: &str) -> bool {
-    let engine =
-        regex::Regex::new(&format!(r"\bbatten(\s+--)?\s+{verb}\b")).expect("a valid expression");
-    common::task_commands(task)
+    // `batten-pin` is the pinned engine, as a `[[step]]` row runs it (CLOUD-2983).
+    let engine = regex::Regex::new(&format!(r"\bbatten(-pin)?(\s+--)?\s+{verb}\b"))
+        .expect("a valid expression");
+    let mut commands = common::task_commands(task);
+    // A WRAPPER TASK THAT RETIRED INTO ITS ROW (CLOUD-2974) is judged by the
+    // row's own argv: callers run the row, so the row is the command.
+    if commands.is_empty()
+        && let Some(run) = step_row(task).and_then(|row| row.get("run").cloned())
+    {
+        commands.push(
+            run.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    commands.iter().any(|command| engine.is_match(command))
+}
+
+/// The committed `[[step]]` row `id`, where one is declared.
+fn step_row(id: &str) -> Option<toml::Table> {
+    common::committed_steps()
         .iter()
-        .any(|command| engine.is_match(command))
+        .filter_map(toml::Value::as_table)
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .cloned()
+}
+
+/// The group `id`'s row runs in: `commit-lint` is a group of rows (CLOUD-2974),
+/// so a gate's membership is what wires it into the range seam.
+fn group_of(id: &str) -> Option<String> {
+    step_row(id)?
+        .get("group")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Every file git tracks under `crates/`, as paths relative to the root.
@@ -145,10 +177,13 @@ fn the_range_seam_is_wired_commit_lint_depends_on_the_attribution_gate() {
     // commit-lint job each already run `mise run commit-lint` with BASE_SHA and
     // HEAD_SHA exported — without adding a task name to a workflow, which
     // `ci-local-parity` would then require `verify` to run too.
-    let depends = common::task_depends("commit-lint");
-    assert!(
-        depends.iter().any(|task| task == "commit-attribution"),
-        "commit-lint no longer depends on the attribution gate: {depends:?}"
+    // CLOUD-2974: `commit-lint` is a group of rows and CI runs the group, so
+    // membership is the dependency.
+    let group = group_of("commit-attribution");
+    assert_eq!(
+        group.as_deref(),
+        Some("commit-lint"),
+        "commit-lint no longer runs the attribution gate: {group:?}"
     );
 }
 
@@ -264,10 +299,11 @@ fn the_pattern_lives_in_batten_toml_and_exactly_once() {
 
 #[test]
 fn the_range_seam_is_wired_commit_lint_depends_on_commit_check() {
-    let depends = common::task_depends("commit-lint");
-    assert!(
-        depends.iter().any(|task| task == "commit-check"),
-        "commit-lint no longer depends on the convention gate: {depends:?}"
+    let group = group_of("commit-check");
+    assert_eq!(
+        group.as_deref(),
+        Some("commit-lint"),
+        "commit-lint no longer runs the convention gate: {group:?}"
     );
 }
 
