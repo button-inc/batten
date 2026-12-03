@@ -5354,22 +5354,38 @@ pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<Optio
     ))
 }
 
+/// The most commits [`revision_presence`] reads looking for a pushed commit on
+/// a clone with no commit-graph (CLOUD-3021). Measured at about 19 µs a commit
+/// reading packed objects, so the walk stays near 75 ms, inside the hook's
+/// 100 ms limit.
+pub const REVISION_WALK_BUDGET: usize = 4_000;
+
+/// The same budget where the clone has a commit-graph, whose lookups measured
+/// about 1 µs a commit: a month of this repository's history (8,703 commits)
+/// read in 9.5 ms, so this bound keeps the walk near 50 ms.
+pub const REVISION_WALK_BUDGET_GRAPH: usize = 50_000;
+
 /// Whether `revision` names a commit in this clone, and whether that commit is
-/// reachable from a remote-tracking ref (CLOUD-2949): `(known, pushed)`.
+/// reachable from a remote-tracking ref (CLOUD-3021): `Some((known, pushed))`,
+/// or `None` when the walk spent its budget ([`REVISION_WALK_BUDGET`], or
+/// [`REVISION_WALK_BUDGET_GRAPH`] with a commit-graph) without an answer.
 ///
 /// Only a full object id is looked up, never a ref name or a short id, since
 /// the question is about the exact commit a dispatch names; anything else is
-/// `(false, false)`. `pushed` is a tip equal to the commit or a merge-base of
-/// the two that is the commit, so a commit fetched from or pushed to any remote
-/// counts and one only on a local branch does not. No network, no spawn.
+/// `(false, false)`. `pushed` is a remote tip equal to the commit, or the
+/// commit found walking back from every tip, so a commit fetched from or pushed
+/// to any remote counts and one only on a local branch does not. `None` is
+/// could-not-look, never `false`: an old commit on a clone with no commit-graph
+/// may well be pushed, and the caller refuses on it rather than guessing. No
+/// network, no spawn.
 ///
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn revision_presence(dir: &Path, revision: &str) -> Result<(bool, bool)> {
+pub fn revision_presence(dir: &Path, revision: &str) -> Result<Option<(bool, bool)>> {
     let repo = open(dir)?;
     let Ok(id) = gix::ObjectId::from_hex(revision.as_bytes()) else {
-        return Ok((false, false));
+        return Ok(Some((false, false)));
     };
     let known = repo
         .try_find_header(id)
@@ -5377,43 +5393,64 @@ pub fn revision_presence(dir: &Path, revision: &str) -> Result<(bool, bool)> {
         .flatten()
         .is_some_and(|header| header.kind() == gix::object::Kind::Commit);
     if !known {
-        return Ok((false, false));
+        return Ok(Some((false, false)));
     }
     let Ok(references) = repo.references() else {
-        return Ok((true, false));
+        return Ok(None);
     };
     let Ok(remotes) = references.remote_branches() else {
-        return Ok((true, false));
+        return Ok(None);
     };
     let tips: Vec<gix::ObjectId> = remotes
         .flatten()
         .filter_map(|mut reference| reference.peel_to_id().ok().map(gix::Id::detach))
         .collect();
     if tips.contains(&id) {
-        return Ok((true, true));
+        return Ok(Some((true, true)));
     }
-    // ONE WALK FROM EVERY TIP, CUT OFF AT THE COMMIT'S OWN TIME. A merge-base
-    // per ref cost seconds over a few hundred remote refs; the cutoff bounds the
-    // walk to history younger than the commit, so a recent dispatch is cheap.
-    // A committer clock skewed older than an ancestor can prune a path and
-    // answer `false`: the conservative error, refusing rather than admitting.
+    // ONE WALK FROM EVERY TIP, CUT OFF AT THE COMMIT'S OWN TIME AND AT A COUNT.
+    // A merge-base per ref cost seconds over a few hundred remote refs; the
+    // time cutoff bounds the walk to history younger than the commit, and the
+    // count bounds it on a clone with no commit-graph. A committer clock skewed
+    // older than an ancestor can prune a path and answer `false`: the
+    // conservative error, refusing rather than admitting.
     let Some(seconds) = repo
         .find_commit(id)
         .ok()
         .and_then(|commit| commit.time().ok())
         .map(|time| time.seconds)
     else {
-        return Ok((true, false));
+        return Ok(None);
     };
-    let pushed = repo
+    let Ok(walk) = repo
         .rev_walk(tips)
         .sorting(gix::revision::walk::Sorting::ByCommitTimeCutoff {
             order: gix::revision::walk::CommitTimeOrder::NewestFirst,
             seconds,
         })
         .all()
-        .is_ok_and(|mut walk| walk.any(|info| info.is_ok_and(|info| info.id == id)));
-    Ok((true, pushed))
+    else {
+        return Ok(None);
+    };
+    let budget = if repo.commit_graph().is_ok() {
+        REVISION_WALK_BUDGET_GRAPH
+    } else {
+        REVISION_WALK_BUDGET
+    };
+    let mut read = 0;
+    for info in walk {
+        let Ok(info) = info else {
+            return Ok(None);
+        };
+        if info.id == id {
+            return Ok(Some((true, true)));
+        }
+        read += 1;
+        if read == budget {
+            return Ok(None);
+        }
+    }
+    Ok(Some((true, false)))
 }
 
 /// Whether this clone's local `branch` once pointed at `commit`, read from the
@@ -8558,12 +8595,21 @@ mod tests {
         fixture_ref(&dir, "refs/remotes/origin/main", &second);
         assert_eq!(
             revision_presence(&dir, &"0".repeat(40)).unwrap(),
-            (false, false)
+            Some((false, false))
         );
-        assert_eq!(revision_presence(&dir, "main").unwrap(), (false, false));
-        assert_eq!(revision_presence(&dir, &second).unwrap(), (true, true));
-        assert_eq!(revision_presence(&dir, &first).unwrap(), (true, true));
-        assert_eq!(revision_presence(&dir, &third).unwrap(), (true, false));
+        assert_eq!(
+            revision_presence(&dir, "main").unwrap(),
+            Some((false, false))
+        );
+        assert_eq!(
+            revision_presence(&dir, &second).unwrap(),
+            Some((true, true))
+        );
+        assert_eq!(revision_presence(&dir, &first).unwrap(), Some((true, true)));
+        assert_eq!(
+            revision_presence(&dir, &third).unwrap(),
+            Some((true, false))
+        );
         assert_eq!(
             merge_base_of(&dir, &third, &second).unwrap(),
             Some(second.clone())

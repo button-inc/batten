@@ -27861,8 +27861,8 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
 /// non-empty `source_revision`. Otherwise `{"known", "pushed"}`, from
 /// [`git::revision_presence`] in this checkout: an id that does not parse as an
 /// object id, or names no commit here, is `{false, false}`. A repository that
-/// cannot be opened is could-not-look, projected `null`, so it refuses nothing
-/// here: the shape gate in the consumer's module still judges the id.
+/// cannot be opened, or a walk that spent [`git::REVISION_WALK_BUDGET`], is
+/// could-not-look, projected `null`: unproven, which a module refuses on.
 fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
@@ -27879,10 +27879,10 @@ fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::V
         return facts::Look::IsNot;
     };
     match git::revision_presence(hook_authority_root(), revision) {
-        Ok((known, pushed)) => {
+        Ok(Some((known, pushed))) => {
             facts::Look::Is(serde_json::json!({ "known": known, "pushed": pushed }))
         }
-        Err(_) => facts::Look::CouldNotLook,
+        Ok(None) | Err(_) => facts::Look::CouldNotLook,
     }
 }
 
