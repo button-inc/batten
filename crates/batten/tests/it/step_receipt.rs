@@ -2955,8 +2955,9 @@ const WHOLE_TREE: [(&str, &str); 9] = [
 /// than the rows [`WHOLE_TREE`] names with their reasons (CLOUD-2784).
 #[test]
 fn no_step_row_keys_on_the_whole_tree() {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
-    let table: toml::Table = text.parse().expect("batten.toml is TOML");
+    let table: toml::Table = common::committed_config()
+        .parse()
+        .expect("batten.toml is TOML");
     let mut wide = Vec::new();
     for row in table
         .get("step")
