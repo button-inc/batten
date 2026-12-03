@@ -1269,6 +1269,15 @@ pub struct Receipt {
     /// developer without access is never blocked: this is their route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub state_repo_optional: bool,
+    /// The task runner's root config files, repo-relative, which every stage's
+    /// shim reads before the step's own program runs (CLOUD-2971). A traced
+    /// step's READ of one is a runner read, as `.git/` is, and not undeclared;
+    /// a row that lists one in `inputs` still keys on its bytes. Was a `const`
+    /// of four mise file names in `step.rs`, this consumer's runner compiled
+    /// into the core (rule 1). Undeclared is empty, which lifts nothing: the
+    /// lint only grows stricter, never blind (CLOUD-2789).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runner_config: Vec<String>,
 }
 
 /// The `[ready]` table: the refinement gate's consumer-set thresholds.

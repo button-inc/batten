@@ -330,6 +330,15 @@ fn declared(step: &str) -> Option<Step> {
     config.steps.into_iter().find(|row| row.id == step)
 }
 
+/// `[receipt] runner_config`: the runner files a traced read of is not
+/// undeclared. Empty where the config does not resolve, which lifts nothing.
+fn runner_config() -> Vec<String> {
+    crate::resolve::committed(Path::new("."), &Overrides::default())
+        .ok()
+        .and_then(|config| config.receipt)
+        .map_or_default(|receipt| receipt.runner_config)
+}
+
 /// The part of a row a key hashes: the three fields a row had before it could
 /// schedule (CLOUD-2785), serialized exactly as the whole row then was.
 #[derive(serde::Serialize)]
@@ -3670,6 +3679,7 @@ fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
         inputs: row.inputs(),
         exists: &exists_specs(&row),
         config: reads_config(&row),
+        runner: &runner_config(),
     };
     let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
     (linted, Some(accessed))
@@ -3683,6 +3693,8 @@ struct Declaration<'a> {
     exists: &'a [String],
     /// Whether the row reads the config through a [`CONFIG`] line.
     config: bool,
+    /// `[receipt] runner_config`: the runner files a read of is a runner read.
+    runner: &'a [String],
 }
 
 /// What `accessed`, a whole trace's reads and writes, says about
@@ -3719,6 +3731,7 @@ fn lint_accessed(
         declaration.inputs,
         declaration.exists,
         declaration.config,
+        declaration.runner,
         accessed,
         ignored,
     );
@@ -3826,20 +3839,12 @@ fn env_lines(
 /// selects. A probe of it is judged as any path's.
 ///
 /// [`Access::Probe`]: crate::mutate::trace::Access::Probe
-/// The task runner's root config, which every stage's shim reads before the
-/// step's own program runs (CLOUD-2971).
-const RUNNER_CONFIG: [&str; 4] = [
-    "mise.toml",
-    "mise.lock",
-    "mise.agent.toml",
-    "mise.agent.lock",
-];
-
 fn undeclared(
     root: &Path,
     inputs: &[String],
     exists: &[String],
     config: bool,
+    runner: &[String],
     touched: &[(std::path::PathBuf, crate::mutate::trace::Access)],
     ignored: &mut dyn FnMut(&str) -> bool,
 ) -> Vec<String> {
@@ -3862,7 +3867,7 @@ fn undeclared(
         // inside the trace re-reads the root's config, which the owner's mise
         // read before the trace began. A row that declares one still keys on
         // its bytes; only the refusal is lifted, and only for a read.
-        if RUNNER_CONFIG.contains(&relative.as_str())
+        if runner.iter().any(|name| *name == relative)
             && *access != crate::mutate::trace::Access::Write
         {
             continue;
@@ -4606,6 +4611,12 @@ mod tests {
         (root, dir.join("trace"))
     }
 
+    /// A fixture's `[receipt] runner_config`: two names, neither this
+    /// repository's runner, so a case proves the list is read, not a constant.
+    fn runner_names() -> Vec<String> {
+        vec!["runner.toml".to_owned(), "runner.lock".to_owned()]
+    }
+
     /// [`lint_accessed`] over `accessed`, for a row declaring `src/a.rs` in
     /// `root`, with nothing ignored.
     fn lint(
@@ -4618,6 +4629,7 @@ mod tests {
             inputs: &[String::from("src/a.rs")],
             exists: &[],
             config: false,
+            runner: &runner_names(),
         };
         lint_accessed(&declaration, accessed, file, &mut |_| false)
     }
@@ -4677,14 +4689,14 @@ mod tests {
     fn the_runner_config_read_from_a_lap_tree_is_not_undeclared() {
         use crate::mutate::trace::Access;
         let (root, file) = lint_fixture("step-lint-runner");
-        let mut accessed: Vec<_> = RUNNER_CONFIG
+        let mut accessed: Vec<_> = runner_names()
             .iter()
             .map(|name| (root.join(name), Access::Read))
             .collect();
-        accessed.push((root.join("mise.toml"), Access::Probe));
+        accessed.push((root.join("runner.toml"), Access::Probe));
         accessed.push((root.join("src/a.rs"), Access::Read));
         assert_eq!(lint(&root, &file, &accessed), Linted::Declared);
-        accessed.push((root.join("sub/mise.toml"), Access::Read));
+        accessed.push((root.join("sub/runner.toml"), Access::Read));
         let listing = file.with_extension("undeclared");
         assert_eq!(
             lint(&root, &file, &accessed),
@@ -4692,8 +4704,32 @@ mod tests {
         );
         assert_eq!(
             crate::fsio::read_to_string(&listing).unwrap(),
-            "sub/mise.toml\n"
+            "sub/runner.toml\n"
         );
+    }
+
+    // Fails by: the runner exemption read from a constant rather than the
+    // declared `[receipt] runner_config` (rule 1), so a runner file the
+    // config does not name is lifted, or one it names is refused.
+    #[test]
+    fn only_a_declared_runner_file_is_a_runner_read() {
+        use crate::mutate::trace::Access;
+        let read = |name: &str| vec![(Path::new("/repo").join(name), Access::Read)];
+        let named = runner_names();
+        let found = |runner: &[String], name: &str| {
+            super::undeclared(
+                Path::new("/repo"),
+                &[],
+                &[],
+                false,
+                runner,
+                &read(name),
+                &mut |_| false,
+            )
+        };
+        assert!(found(&named, "runner.toml").is_empty());
+        assert_eq!(found(&named, "mise.toml"), ["mise.toml"]);
+        assert_eq!(found(&[], "runner.toml"), ["runner.toml"]);
     }
 
     // Fails by: a hazard or an undeclared read letting the step record, a
@@ -4963,7 +4999,7 @@ mod tests {
             asked.push(path.to_owned());
             path == "target"
         };
-        let found = super::undeclared(root, &inputs, &[], false, &touched, &mut ignored);
+        let found = super::undeclared(root, &inputs, &[], false, &[], &touched, &mut ignored);
         assert_eq!(found, vec!["b".to_owned(), "c/missing".to_owned()]);
         assert!(
             !asked.iter().any(|path| path == "target/debug/t"),
@@ -4998,7 +5034,7 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        let found = super::undeclared(root, &inputs, &exists, false, &touched, &mut |_| false);
+        let found = super::undeclared(root, &inputs, &exists, false, &[], &touched, &mut |_| false);
         assert_eq!(
             found,
             ["other/build.rs", "sib/README.md", "sib/src/main.rs"].map(str::to_owned)
@@ -5026,7 +5062,7 @@ mod tests {
         let root = Path::new("/repo");
         let accessed = crate::mutate::trace::accesses(trace, Some(root)).expect("a whole trace");
         let inputs = vec!["src".to_owned()];
-        let found = super::undeclared(root, &inputs, &[], false, &accessed, &mut |_| false);
+        let found = super::undeclared(root, &inputs, &[], false, &[], &accessed, &mut |_| false);
         assert_eq!(found, vec!["build.rs".to_owned()]);
     }
 
@@ -5306,6 +5342,7 @@ mod tests {
             &[".".to_owned()],
             &[],
             false,
+            &[],
             &touched,
             &mut |_| false,
         );
