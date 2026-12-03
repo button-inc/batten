@@ -89,7 +89,7 @@ row here, so a new module lands with its line.
 - `grammar.rs` (crate `batten-core`) — the finding line's grammar: `PROVENANCE`, the line `Severity`, `head` and `is_headed`, in a leaf so the modules below `refusal` spell a head without reaching up (CLOUD-2789).
 - `land.rs` — the lap's REPLAY half, first consumer of `gitwrite.rs` and `lease.rs` (CLOUD-1335).
 - `lap_tree.rs` — a lap's frozen worktree (CLOUD-2971).
-- `since.rs` — a range-judging step's incremental base (CLOUD-2973): the commit of its last passing whole-range run, recorded per step in the shared mutate store and chosen where it is in `base..head`; the lap's baseline otherwise.
+- `since.rs` — CLOUD-2973's lap base.
 - `lap_counts.rs` — a lap's ran, hit and red counts under its task pid, and its closing counts line (CLOUD-2982).
 - `receipts.rs` (under `land/`) — published receipts (CLOUD-1544): `publish` carries every proof a gate minted (verify, step, claim, spent override, the mutate state) to `refs/heads/batten/receipts/<branch>` in the private state repository, never origin, and `pull` brings them back into a fresh checkout. Its `Stores` are built at the crate root (`receipt_stores`), so it reaches neither `record` nor `step` for their store names (CLOUD-2789).
 - `lease.rs` (crate `batten-core`) — the landing lease's compare-and-swap, spoken as git smart-HTTP over `fetch.rs` (CLOUD-1274).
