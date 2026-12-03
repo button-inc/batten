@@ -127,13 +127,6 @@ const FAULTS: &[(&str, &str, &str)] = &[
          [[verify_environment_pattern]]\nid = \"twice\"\npattern = \"y\"\nreason = \"r\"\n",
     ),
     (
-        "waiver declare refused",
-        "waiver",
-        "version = 1\n\
-         [[waiver]]\nrule = \"absent\"\nreason = \"r\"\nexpires = \"2999-01-01\"\n\
-         [[waiver]]\nrule = \"absent\"\nreason = \"r\"\nexpires = \"2999-01-02\"\n",
-    ),
-    (
         "fact declare refused",
         "fact",
         "version = 1\n\

@@ -164,7 +164,7 @@ fn a_handler_deny_creates_no_worktree() {
                  run = [\"sh\", \"-c\", \"echo refused by fixture >&2; exit 2\"]\n\
                  timeout_ms = 5000\n\
                  owner = \"CLOUD-2581\"\n\
-                 expires = \"2027-03-31\"\n",
+                 ",
             )
             .file("notes.md", "ordinary\n")
             .git()

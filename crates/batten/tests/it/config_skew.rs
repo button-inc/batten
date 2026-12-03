@@ -196,14 +196,12 @@ id = "readable-handler"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 
 [[hook.handler]]
 id = "from-a-newer-schema"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 this_key_does_not_exist_in_any_version = true
 "#;
 

@@ -23,7 +23,6 @@ on = "user-prompt-submit"
 run = ["sh", "./handler.sh"]
 timeout_ms = 5000
 owner = "CLOUD-2674"
-expires = "2027-03-31"
 "#;
 
 struct Bench {
