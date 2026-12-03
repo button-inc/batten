@@ -3492,11 +3492,11 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
         // BELOW THE DISK FLOOR THE GATE STOPS WITH A VERDICT (CLOUD-3018),
         // rather than writing on until the volume is full and the lap dies
         // with none.
-        if let Some(floor) = stall.disk {
-            if let Some(free) = below_floor((floor.free_mb)(&stall.git_dir), floor.floor_mb) {
-                win(root, arms, Raced::Disk(free, floor.floor_mb));
-                return;
-            }
+        if let Some(floor) = stall.disk
+            && let Some(free) = below_floor((floor.free_mb)(&stall.git_dir), floor.floor_mb)
+        {
+            win(root, arms, Raced::Disk(free, floor.floor_mb));
+            return;
         }
         if tick_of_beat == 0 {
             run = still(run, (stall.progress)(&stall.git_dir, stall.pid));

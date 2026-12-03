@@ -14696,16 +14696,15 @@ fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
     if before >= min {
         return Ok(());
     }
-    if let Some(prune) = prune.as_ref() {
-        if let Some(done) =
+    if let Some(prune) = prune.as_ref()
+        && let Some(done) =
             collect::collect_if_pressed(owner, prune, collect::engine_kept, &mut free, None, true)
-        {
-            writeln!(
-                out,
-                "land: collected before the lap, {} MB free",
-                done.free_after_mb
-            )?;
-        }
+    {
+        writeln!(
+            out,
+            "land: collected before the lap, {} MB free",
+            done.free_after_mb
+        )?;
     }
     let after = free().unwrap_or(before);
     match lap_room_refusal(after, min) {
