@@ -939,22 +939,24 @@ fn a_backgrounded_input_redirect_is_untouched() {
     allowed_background(&root, "cargo build < /tmp/answers", true);
 }
 
-// THE REFUSAL NAMES THE WAITS THAT ARE ALLOWED. The three rows that refuse a
-// wait routed only to `run_in_background` and `mise run alive` — the local
-// process the harness already reports — and never to the waits Batten ships
-// for a condition it cannot report (a head's check runs, a dispatched
-// workflow). An agent refused a sleep while waiting on a dev build concluded
-// that no wait existed, because the refusal carried only the negative. The set
-// is derived, not listed: a wait verb is a surface row declaring the polling
-// `interval` flag, so a new one fails here until every refusal names it.
+// THE REFUSAL SAYS HOW TO FIND THE WAITS THAT ARE ALLOWED (CLOUD-3025). The
+// three rows that refuse a wait routed only to `run_in_background` and
+// `mise run alive`, the local process the harness already reports, and never
+// to a wait for a condition it cannot report (a head's check runs, a
+// dispatched workflow). An agent refused a sleep while waiting on a dev build
+// concluded no wait existed. The route states the DISCOVERY PROCEDURE, never
+// the set: the waits change, so a listed set goes stale. The procedure is
+// `batten spec` and the polling `interval` flag, so this asserts the routes
+// name both, that the flag still finds at least one surface row, and that no
+// route names a wait verb itself.
 #[test]
-fn every_wait_refusal_routes_to_every_wait_verb_the_surface_declares() {
+fn every_wait_refusal_routes_to_the_procedure_that_finds_the_waits() {
     let waits: Vec<&str> = batten::surface_table::SURFACE
         .iter()
         .filter(|row| row.flags.iter().any(|flag| flag.id == "interval"))
         .map(|row| row.path)
         .collect();
-    assert!(!waits.is_empty(), "the surface declares no wait verb");
+    assert!(!waits.is_empty(), "the procedure finds no wait verb");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
     let text = fs::read_to_string(&root).expect("the root batten.toml reads");
     let config: toml::Value = toml::from_str(&text).expect("the root batten.toml parses");
@@ -978,11 +980,17 @@ fn every_wait_refusal_routes_to_every_wait_verb_the_surface_declares() {
             .flatten()
             .filter_map(|r| r.get("target").and_then(toml::Value::as_str))
             .collect();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.contains("`batten spec`") && t.contains("`interval`")),
+            "`{id}` routes to no discovery procedure: {targets:?}"
+        );
         for wait in &waits {
             let spelled = format!("batten {wait}");
             assert!(
-                targets.iter().any(|t| t.contains(&spelled)),
-                "`{id}` routes to no `{spelled}`: {targets:?}"
+                !targets.iter().any(|t| t.contains(&spelled)),
+                "`{id}` lists `{spelled}` instead of the procedure: {targets:?}"
             );
         }
     }
