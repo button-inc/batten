@@ -8534,6 +8534,17 @@ mod tests {
         assert_eq!(resolve_commit(&dir, "HEAD", "head").unwrap(), third);
         assert_eq!(is_ancestor(&dir, &first, &third).unwrap(), Some(true));
         assert_eq!(is_ancestor(&dir, &third, &first).unwrap(), Some(false));
+        // CLOUD-3021: an id naming nothing, a ref name, a pushed commit (the
+        // tip and an ancestor of it), and a local commit no remote reaches.
+        fixture_ref(&dir, "refs/remotes/origin/main", &second);
+        assert_eq!(
+            revision_presence(&dir, &"0".repeat(40)).unwrap(),
+            (false, false)
+        );
+        assert_eq!(revision_presence(&dir, "main").unwrap(), (false, false));
+        assert_eq!(revision_presence(&dir, &second).unwrap(), (true, true));
+        assert_eq!(revision_presence(&dir, &first).unwrap(), (true, true));
+        assert_eq!(revision_presence(&dir, &third).unwrap(), (true, false));
         assert_eq!(
             merge_base_of(&dir, &third, &second).unwrap(),
             Some(second.clone())
