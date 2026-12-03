@@ -310,6 +310,15 @@ pub enum WeakeningKind {
     /// notices. Removal is legitimate when the decision is DISCHARGED or its
     /// condition restated, and both are things a reviewer should see said.
     DeferralUnwatched,
+    /// A stage the authority's lap ran and this tree's lap no longer does
+    /// (CLOUD-2998), comparing the EFFECTIVE compositions: an empty `[[stage]]`
+    /// list is the shipped one, so replacing it with a list that drops a stage
+    /// is the same weakening as deleting that stage's row.
+    StageRemoved,
+    /// The `[filed_rows]` table the authority declared and this tree no longer
+    /// does (CLOUD-3003): absent, the Stop rung lists nothing and says nothing,
+    /// so the isolated review of a claim's filed rows stops running.
+    FiledRowsUnreviewed,
     /// The merge-method constraint admits a method it did not, or stopped
     /// constraining methods at all.
     CiMergeMethodAdded,
@@ -701,6 +710,8 @@ impl WeakeningKind {
         WeakeningKind::RegisterRemoved,
         WeakeningKind::ProvisionRemoved,
         WeakeningKind::DeferralUnwatched,
+        WeakeningKind::StageRemoved,
+        WeakeningKind::FiledRowsUnreviewed,
         WeakeningKind::HostSettingUnprojected,
         WeakeningKind::CiMergeCheckRemoved,
         WeakeningKind::CiMergeMethodAdded,
@@ -800,6 +811,8 @@ impl WeakeningKind {
             WeakeningKind::ProvisionRemoved => "provision-removed",
             WeakeningKind::HostSettingUnprojected => "host-setting-unprojected",
             WeakeningKind::DeferralUnwatched => "deferral-unwatched",
+            WeakeningKind::StageRemoved => "stage-removed",
+            WeakeningKind::FiledRowsUnreviewed => "filed-rows-unreviewed",
             WeakeningKind::CiMergeCheckRemoved => "ci-merge-check-removed",
             WeakeningKind::CiMergeMethodAdded => "ci-merge-method-added",
             WeakeningKind::CiLinearHistoryDropped => "ci-linear-history-dropped",
@@ -928,6 +941,10 @@ impl WeakeningKind {
         "A `[host]` key the authority projected and this tree no longer does.";
     const DEFERRAL_UNWATCHED: &'static str =
         "A `[[deferral]]` row the authority declared and this tree no longer does.";
+    const STAGE_REMOVED: &'static str =
+        "A stage the authority's lap ran and this tree's lap no longer does.";
+    const FILED_ROWS_UNREVIEWED: &'static str =
+        "The `[filed_rows]` review the authority declared is gone, so Stop reviews no filed row.";
     const CI_MERGE_CHECK_REMOVED: &'static str =
         "A required check is gone from the `[ci]` projection.";
     const CI_MERGE_METHOD_ADDED: &'static str = "The merge-method constraint admits a method it did not, or stopped constraining methods \
@@ -1043,6 +1060,8 @@ impl WeakeningKind {
             WeakeningKind::ProvisionRemoved => Self::PROVISION_REMOVED,
             WeakeningKind::HostSettingUnprojected => Self::HOST_SETTING_UNPROJECTED,
             WeakeningKind::DeferralUnwatched => Self::DEFERRAL_UNWATCHED,
+            WeakeningKind::StageRemoved => Self::STAGE_REMOVED,
+            WeakeningKind::FiledRowsUnreviewed => Self::FILED_ROWS_UNREVIEWED,
             WeakeningKind::CiMergeCheckRemoved => Self::CI_MERGE_CHECK_REMOVED,
             WeakeningKind::CiMergeMethodAdded => Self::CI_MERGE_METHOD_ADDED,
             WeakeningKind::CiLinearHistoryDropped => Self::CI_LINEAR_HISTORY_DROPPED,
@@ -1439,6 +1458,14 @@ pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
         field: "deferrals",
         coverage: Coverage::Compared(&[WeakeningKind::DeferralUnwatched]),
+    },
+    FieldCoverage {
+        field: "stages",
+        coverage: Coverage::Compared(&[WeakeningKind::StageRemoved]),
+    },
+    FieldCoverage {
+        field: "filed_rows",
+        coverage: Coverage::Compared(&[WeakeningKind::FiledRowsUnreviewed]),
     },
     FieldCoverage {
         field: "host",
@@ -2655,6 +2682,8 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(ci_weakenings(base.ci.as_ref(), working.ci.as_ref()));
     found.extend(host_weakenings(base.host.as_ref(), working.host.as_ref()));
     found.extend(deferral_weakenings(base, working));
+    found.extend(stage_weakenings(base, working));
+    found.extend(filed_rows_weakenings(base, working));
     found.extend(attribution_weakenings(
         base.attribution.as_ref(),
         working.attribution.as_ref(),
@@ -3298,6 +3327,47 @@ fn deferral_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         &issues(base),
         &issues(working),
         "deferral",
+    )
+}
+
+/// Each stage the base's lap ran that the working tree's lap no longer does
+/// (CLOUD-2998), over the EFFECTIVE compositions ([`crate::pipeline::Pipeline::load`]):
+/// an empty `[[stage]]` list is the shipped composition, so a list replacing
+/// it that drops a stage is caught as surely as a deleted row. Keyed on the
+/// step a row dispatches, which is the stage's identity; reordering or
+/// re-flagging a stage reports nothing.
+fn stage_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let steps = |config: &Config| -> Vec<String> {
+        crate::pipeline::Pipeline::load(&config.stages)
+            .steps
+            .iter()
+            .map(|row| format!("{:?}", row.step))
+            .collect()
+    };
+    removed_entries(
+        WeakeningKind::StageRemoved,
+        &steps(base),
+        &steps(working),
+        "stage",
+    )
+}
+
+/// The `[filed_rows]` table the base declared and the working tree does not
+/// (CLOUD-3003): removing it switches the Stop rung's review off. A changed
+/// brief path is not a weakening; the table's absence is.
+fn filed_rows_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let declared = |config: &Config| -> Vec<String> {
+        config
+            .filed_rows
+            .iter()
+            .map(|_| String::from("filed_rows"))
+            .collect()
+    };
+    removed_entries(
+        WeakeningKind::FiledRowsUnreviewed,
+        &declared(base),
+        &declared(working),
+        "table",
     )
 }
 
@@ -5556,6 +5626,39 @@ mod tests {
                 "`{key}` is ranked as a narrowing without saying why"
             );
         }
+    }
+
+    #[test]
+    fn dropping_a_stage_is_a_weakening_and_reordering_is_not() {
+        // CLOUD-2998. A lap that stops running a stage lowers the bar the lap is.
+        // Comparing the EFFECTIVE compositions matters: an empty `[[stage]]`
+        // list is the shipped one, so replacing it with a list lacking `verify`
+        // must report `verify` as surely as deleting a declared row does.
+        let stage = |step: &str| format!("[[stage]]\nstep = \"{step}\"\neffectful = false\n");
+        let both = config(&(stage("replay") + &stage("verify")));
+        let found = only(&both, &config(&stage("replay")));
+        assert_eq!(found.kind, WeakeningKind::StageRemoved);
+        assert!(found.key.contains("Verify"), "{found:?}");
+
+        let shipped_dropped = weakenings(&config(""), &config(&stage("replay")));
+        assert!(
+            shipped_dropped
+                .iter()
+                .any(|w| w.kind == WeakeningKind::StageRemoved && w.key.contains("Verify")),
+            "replacing the shipped composition drops its `verify`: {shipped_dropped:?}"
+        );
+
+        let reordered = config(&(stage("verify") + &stage("replay")));
+        assert!(weakenings(&both, &reordered).is_empty());
+    }
+
+    #[test]
+    fn dropping_the_filed_rows_review_is_a_weakening_and_moving_its_brief_is_not() {
+        // CLOUD-3003. Absent, the Stop rung reviews no filed row.
+        let table = |brief: &str| format!("[filed_rows]\nreview_brief = \"{brief}\"\n");
+        let found = only(&config(&table("a.md")), &config(""));
+        assert_eq!(found.kind, WeakeningKind::FiledRowsUnreviewed);
+        assert!(weakenings(&config(&table("a.md")), &config(&table("b.md"))).is_empty());
     }
 
     #[test]

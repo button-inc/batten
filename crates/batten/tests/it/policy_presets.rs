@@ -175,6 +175,8 @@ const PRESET_SCOPES: &[(&str, &[bool])] = &[
     ("claude-code-cloud", &[false]),
     ("claude-code-plan", &[false]),
     ("claude-code-dispatch", &[false]),
+    // CLOUD-2965: enabled at `mediated_call` by `dispatch row unready`.
+    ("claude-code-dispatch-ready", &[false]),
     ("claude-code-state", &[false]),
     ("ci-signal", &[true]),
     ("supply-chain", &[true]),
