@@ -835,6 +835,10 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
         // looks the session's recorded home up by it, so an inherited one would
         // name the developer's own session.
         "CLAUDE_CODE_SESSION_ID",
+        // NOR THE REMOTE SESSION'S ID (CLOUD-2967): the Stop rung reads it
+        // (`hook.rs`, `Harness::ClaudeCode`) to name this session among those a
+        // final message mentions, so an inherited one names the host's own.
+        "CLAUDE_CODE_REMOTE_SESSION_ID",
         // NOR THE HOST'S LIVE SESSION (CLOUD-2789): the retired
         // `wiring::live_session_root` read the cwd of the process this names
         // (gone with CLOUD-2953), so `doctor`'s `hook-wiring` judged the host

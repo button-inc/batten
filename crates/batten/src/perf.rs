@@ -1872,7 +1872,11 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
 ///
 /// `cargo-fmt-worst` is no step: it is `cargo-fmt` over [`COMMIT_WORST`], so the
 /// cost of the commit that stages the largest file is on the record, unbudgeted.
-fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
+///
+/// Public so the case pinning each arm to the step the consumer's hook calls
+/// reads that hook config from `tests/`, never from the core (rule 1).
+#[must_use]
+pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
     let words = |words: &[&str]| {
         words
             .iter()
@@ -4214,44 +4218,6 @@ pub fn latency_verdict(median: u64, budget: u64, slack: u64, loose_factor: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A COMMIT ARM TIMES THE COMMAND THE HOOK RUNS (CLOUD-2974). Every step
-    /// `hk.pkl` runs as `step run <id>` is timed as that argv, so the arm pays
-    /// the row's runner exactly as a commit does.
-    ///
-    /// Fails by: an arm timing the command the row replaced (it timed `batten
-    /// enforce` while the hook paid 5.5 s in the runner).
-    #[test]
-    fn a_commit_arm_times_the_row_the_hook_calls() {
-        let pkl = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hk.pkl"),
-        )
-        .unwrap_or_default();
-        assert!(!pkl.is_empty(), "hk.pkl reads");
-        let arms = commit_arms("batten", "x.toml");
-        let mut seen = 0;
-        for (id, argv) in &arms {
-            // The arm's own step: the first `check` after its first `["<id>"]`,
-            // which is the commit-time one (a pre-push step of the same name
-            // comes later in the file and is not this arm's).
-            let Some(at) = pkl.find(&format!("[\"{id}\"]")) else {
-                continue;
-            };
-            let check = pkl[at..]
-                .lines()
-                .find(|line| line.trim_start().starts_with("check ="))
-                .unwrap_or_default();
-            if check.contains(&format!("step run {id}\"")) {
-                seen += 1;
-                assert_eq!(
-                    argv[1..],
-                    ["step", "run", id],
-                    "the `{id}` arm times what the hook runs"
-                );
-            }
-        }
-        assert!(seen > 0, "no commit arm's step calls a row: {arms:?}");
-    }
 
     #[test]
     fn identical_arms_is_true_only_for_equal_digests() {
