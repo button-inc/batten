@@ -1949,8 +1949,6 @@ pub fn await_builds(held: &[PathBuf]) -> bool {
 /// same pass then freed 4,746 MB.
 #[must_use]
 pub fn await_collectors(held: &[PathBuf]) -> bool {
-    // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::land::record_wait_entry(Path::new("."), "disk");
     await_locks(held, Path::is_dir, &mut || {})
 }
 

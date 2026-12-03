@@ -1852,7 +1852,6 @@ fn a_head_moved_after_green_is_not_fast_forwarded() {
     );
 }
 
-#[cfg(target_os = "linux")]
 /// The lap record under `clone`'s git dir: the one file holding a line that
 /// starts `wait singleton`, which a lap writes before its first phase.
 fn lap_record_file(clone: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1869,7 +1868,6 @@ fn lap_record_file(clone: &std::path::Path) -> Option<std::path::PathBuf> {
     walk(&clone.join(".git"))
 }
 
-#[cfg(target_os = "linux")]
 /// How many lines of the lap record start `phase <phase> `.
 fn phase_lines(record: &std::path::Path, phase: &str) -> usize {
     let prefix = format!("phase {phase} ");
@@ -1880,7 +1878,6 @@ fn phase_lines(record: &std::path::Path, phase: &str) -> usize {
         .count()
 }
 
-#[cfg(target_os = "linux")]
 /// `batten land lap` over `clone`'s `file://` origin, one lap, the gate
 /// passing and the forge answering from `forge`, its output piped.
 ///
@@ -1897,6 +1894,7 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
         ),
     )
     .unwrap();
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1913,7 +1911,6 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
     lap
 }
 
-#[cfg(target_os = "linux")]
 /// **A LAP KILLED AT EACH PHASE RESUMES, REDOING THAT PHASE** (CLOUD-2970
 /// part 1). Over a `file://` origin and a fixture forge with no pull request,
 /// a lap reaches `lease`, `push` and `ready`. For each, the lap is killed with
@@ -1928,6 +1925,9 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
 /// push, or a phase entered with no line naming it.
 #[test]
 fn a_lap_killed_at_each_phase_resumes_redoing_only_that_phase() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     use std::io::BufRead as _;
     for phase in ["lease", "push", "ready"] {
         let dir = common::scratch(&format!("land-lap-killed-{phase}"));
@@ -2002,7 +2002,6 @@ fn await_line(record: &std::path::Path, prefix: &str, child: &mut std::process::
     }
 }
 
-#[cfg(target_os = "linux")]
 /// **A LAP KILLED IN THE DISK WAIT RESUMES AT ITS ENTRY** (CLOUD-2970 part
 /// 9). Below a `[prune]` band no volume can meet, with the build tree held by
 /// another collector, `land verify` waits on that holder; it is killed with
@@ -2013,6 +2012,9 @@ fn await_line(record: &std::path::Path, prefix: &str, child: &mut std::process::
 /// broke the collector's lock.
 #[test]
 fn a_lap_killed_in_the_disk_wait_resumes_at_its_entry() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let dir = common::scratch("land-disk-wait");
     let origin = common::feature_origin(&dir);
     let clone = common::feature_clone(&dir, &origin, "clone", false);
@@ -2052,7 +2054,6 @@ fn a_lap_killed_in_the_disk_wait_resumes_at_its_entry() {
     drop(held);
 }
 
-#[cfg(target_os = "linux")]
 /// How many lines under `clone`'s git dir start with `prefix`.
 fn lap_record_entries(clone: &std::path::Path, prefix: &str) -> usize {
     fn walk(path: &std::path::Path, prefix: &str) -> usize {
@@ -2117,4 +2118,16 @@ fn await_entry(
         let _ = rustix::event::poll(&mut fds, None);
         let _ = rustix::io::read(&watch, &mut events);
     }
+}
+
+/// Off Linux there is no inotify; the cases that call this return first.
+#[cfg(not(target_os = "linux"))]
+fn await_line(_: &std::path::Path, _: &str, _: &mut std::process::Child) {
+    unreachable!("a Linux-only case calls this")
+}
+
+/// Off Linux there is no inotify; the cases that call this return first.
+#[cfg(not(target_os = "linux"))]
+fn await_entry(_: &std::path::Path, _: &str, _: usize, _: &mut std::process::Child) {
+    unreachable!("a Linux-only case calls this")
 }

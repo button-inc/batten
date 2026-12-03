@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::common::{self, stderr, stdout};
+use batten::capture::StreamedChild as _;
 
 /// Steps a b lap (the same commit again) may run.
 const CEILING_B: u64 = 0;
@@ -615,9 +616,11 @@ fn ancestors(stage: &str) -> &'static [&'static str] {
 /// Fails by: a pass recorded only at the graph's end, so a kill after a step
 /// passed runs it again; or a pass recorded before its step finished, so a
 /// kill inside it answers `hit` for work never done.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for stage in ["fmt", "pin", "test", "mutants"] {
         for after in [false, true] {
             let point = if after { "after" } else { "in" };
@@ -659,10 +662,17 @@ fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
+            first.stderr(std::process::Stdio::piped());
             let mut child = first.spawn().expect("spawn the lap");
-            // THE HOLD IS AN EVENT: this read blocks until the held row writes.
-            let pid = std::fs::read_to_string(&fifo).expect("the hold's pid");
-            let pid = pid.trim().to_owned();
+            // THE HOLD IS AN EVENT, AND SO IS THE LAP'S END: a lap that exits
+            // before its hold fails the case with what it said, never a hang.
+            let Some(pid) = read_hold(&fifo, &child) else {
+                let out = child.streamed_wait().expect("the lap's output");
+                panic!(
+                    "{point} {stage}: the lap ended before its hold\n{}",
+                    stderr(&out)
+                );
+            };
             let pidfd = rustix::process::pidfd_open(
                 rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
                 rustix::process::PidfdFlags::empty(),
@@ -700,4 +710,50 @@ fn a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record() {
             }
         }
     }
+}
+
+/// The pid the held row writes to `fifo`, or `None` when `child` exits first.
+/// Waits on both, by `poll`, never a clock.
+#[cfg(target_os = "linux")]
+fn read_hold(fifo: &Path, child: &std::process::Child) -> Option<String> {
+    use rustix::event::{PollFd, PollFlags};
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(fifo)
+        .expect("open the hold's FIFO");
+    let lap = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the lap");
+    let mut said = String::new();
+    loop {
+        let mut chunk = [0_u8; 64];
+        match reader.read(&mut chunk) {
+            Ok(n) if n > 0 => {
+                said.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                if said.ends_with('\n') {
+                    return Some(said.trim().to_owned());
+                }
+            }
+            _ => {}
+        }
+        let mut fds = [
+            PollFd::new(&reader, PollFlags::IN),
+            PollFd::new(&lap, PollFlags::IN),
+        ];
+        let _ = rustix::event::poll(&mut fds, None);
+        if fds[1].revents().contains(PollFlags::IN) && !fds[0].revents().contains(PollFlags::IN) {
+            return None;
+        }
+    }
+}
+
+/// Off Linux the case returns before this is reached.
+#[cfg(not(target_os = "linux"))]
+fn read_hold(_: &Path, _: &std::process::Child) -> Option<String> {
+    unreachable!("a Linux-only case calls this")
 }

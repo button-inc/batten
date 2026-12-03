@@ -231,7 +231,6 @@ fn await_request(dir: &std::path::Path, needle: &str, child: &mut std::process::
     }
 }
 
-#[cfg(target_os = "linux")]
 /// **A LAP KILLED IN THE CI WAIT RESUMES THE WAIT** (CLOUD-2970 part 9).
 /// The wait is entered, its check-runs read while the required check is
 /// still running, and the process killed with `SIGKILL`; the next start
@@ -241,6 +240,9 @@ fn await_request(dir: &std::path::Path, needle: &str, child: &mut std::process::
 /// stops the next one before it reads.
 #[test]
 fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let dir = fixture("land-ci-killed-wait");
     common::git_in(
         &dir,
@@ -283,4 +285,10 @@ fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
             "round {round}: one entry per start"
         );
     }
+}
+
+/// Off Linux there is no inotify; the case that calls this returns first.
+#[cfg(not(target_os = "linux"))]
+fn await_request(_: &std::path::Path, _: &str, _: &mut std::process::Child) -> bool {
+    unreachable!("a Linux-only case calls this")
 }
