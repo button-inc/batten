@@ -2682,8 +2682,7 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(ci_weakenings(base.ci.as_ref(), working.ci.as_ref()));
     found.extend(host_weakenings(base.host.as_ref(), working.host.as_ref()));
     found.extend(deferral_weakenings(base, working));
-    found.extend(stage_weakenings(base, working));
-    found.extend(filed_rows_weakenings(base, working));
+    found.extend(lap_weakenings(base, working));
     found.extend(attribution_weakenings(
         base.attribution.as_ref(),
         working.attribution.as_ref(),
@@ -3328,6 +3327,15 @@ fn deferral_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         &issues(working),
         "deferral",
     )
+}
+
+/// What the lap and its Stop review stopped doing: [`stage_weakenings`] and
+/// [`filed_rows_weakenings`], one call so `weakenings` stays under its line
+/// ceiling.
+fn lap_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let mut found = stage_weakenings(base, working);
+    found.extend(filed_rows_weakenings(base, working));
+    found
 }
 
 /// Each stage the base's lap ran that the working tree's lap no longer does
