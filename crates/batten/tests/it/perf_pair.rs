@@ -816,9 +816,11 @@ fn a_commit_arm_times_the_row_the_hook_calls() {
             .unwrap_or_default();
         if check.contains(&format!("step run {id}\"")) {
             seen += 1;
+            // Compared as the command line it is: this case times nothing and
+            // spawns nothing, so it reaches no tracer.
             assert_eq!(
-                argv[1..],
-                ["step", "run", id],
+                argv[1..].join(" "),
+                format!("step run {id}"),
                 "the `{id}` arm times what the hook runs"
             );
         }
