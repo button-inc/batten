@@ -1010,7 +1010,7 @@ pub fn run(
                 structural,
             } => {
                 let root = git::worktree_root(Path::new("."))?;
-                replay::run(&root, &base, json, structural, out)
+                run_test_replay(&root, &base, json, structural, out)
             }
         },
         Some(Command::Forge { command }) => match command {
@@ -20563,6 +20563,41 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         since::record(&store, MUTANT_CHANGED, &head, seconds)?;
+    }
+    Ok(code)
+}
+
+/// `batten test replay` over the incremental range (CLOUD-2973): head against
+/// this step's last passing run where one is recorded in `base..head`, the
+/// given base otherwise; a run that exits 0 records head.
+fn run_test_replay(
+    root: &Path,
+    base: &str,
+    json: bool,
+    structural: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let step = if structural {
+        "test-replay-structural"
+    } else {
+        "test-replay"
+    };
+    let store = mutate_store(root)?;
+    let resolved = crate::git::rev_ids(root, &[base])?
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap_or_else(|| base.to_owned());
+    let head = crate::git::head_commit(root)?;
+    let chosen = if since::is_commit(&resolved) {
+        since::chosen(root, &store, step, (&resolved, &head), since::under_ci())?
+    } else {
+        base.to_owned()
+    };
+    let code = replay::run(root, &chosen, json, structural, out)?;
+    if matches!(code, ExitCode::Success) {
+        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        since::record(&store, step, &head, seconds)?;
     }
     Ok(code)
 }
