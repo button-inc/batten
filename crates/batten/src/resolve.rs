@@ -787,6 +787,11 @@ pub struct Resolved {
     /// local file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub state_repo_optional: bool,
+    /// `[receipt] runner_config` (CLOUD-2789), as the authority states it. Not
+    /// layered: each entry lifts the trace lint's refusal of a read, a
+    /// lowering a local file may not make.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runner_config: Vec<String>,
     /// The bot lane (CLOUD-1295), as the authority states it. Not layered, for
     /// the reason the neighbours above are not: a local file able to reach this
     /// table could add a login to `bots` or a path to `owned_manifests`, and
@@ -1793,6 +1798,10 @@ fn assemble(
             .receipt
             .as_ref()
             .is_some_and(|receipt| receipt.state_repo_optional),
+        runner_config: repo
+            .receipt
+            .as_ref()
+            .map_or_default(|receipt| receipt.runner_config.clone()),
         bot_lane: repo.bot_lane.clone(),
         census: repo.census.clone(),
         judge: repo.judge.clone(),
