@@ -3054,11 +3054,16 @@ mod tests {
             admit(&root, "HEAD", &[], (false, structural), &mut out).unwrap();
             String::from_utf8(out).unwrap()
         };
+        // CLOUD-2992: the kept compiler log names base bodies that did not
+        // compile against HEAD, each charged to itself, never a failed union.
         let plain = said(false);
-        assert!(plain.contains("union build failed"), "{plain}");
+        assert!(plain.contains("did not compile against HEAD"), "{plain}");
         assert!(plain.contains("union test run failed"), "{plain}");
         let structural = said(true);
-        assert!(!structural.contains("union build failed"), "{structural}");
+        assert!(
+            !structural.contains("did not compile against HEAD"),
+            "{structural}"
+        );
         assert!(
             !structural.contains("union test run failed"),
             "{structural}"
