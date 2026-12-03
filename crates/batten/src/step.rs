@@ -1426,7 +1426,8 @@ fn check(
     // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
     // only where that run never looked, so its verdict stands for this one.
     if let (Some(git_dir), Some(material)) = (&git_dir, &material)
-        && observed_holds(git_dir, material)
+        && let Ok(root) = crate::git::repo_root(Path::new("."))
+        && observed_holds(git_dir, &crate::git::canonical(&root), material)
     {
         return Answer::Hit(key);
     }
@@ -1769,7 +1770,9 @@ pub fn run_step(
         // retires build outputs, which no verdict reads, and every step run
         // is watched, so excluding it kept no set at all.
         if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none()) {
-            keep_observed(step, (args, command), artefacts, observed);
+            if let Some(at) = observed_at(step, (args, command), artefacts) {
+                keep_observed(&at, observed);
+            }
         }
     }
     if passed {
@@ -3584,46 +3587,57 @@ fn observed_still(body: &str, material: &str, root: &Path) -> bool {
         })
 }
 
-/// Whether the read set stored for `material`'s fixed part still holds.
-fn observed_holds(git_dir: &Path, material: &str) -> bool {
-    let Some(body) = crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
-    else {
-        return false;
-    };
-    crate::git::repo_root(Path::new("."))
-        .is_ok_and(|root| observed_still(&body, material, &crate::git::canonical(&root)))
+/// Whether the read set stored for `material`'s fixed part still holds over
+/// the worktree at `root`.
+fn observed_holds(git_dir: &Path, root: &Path, material: &str) -> bool {
+    crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
+        .is_some_and(|body| observed_still(&body, material, root))
 }
 
-/// Store what a traced, linted pass read, under its key's fixed part, so a
-/// later tree that moved only elsewhere answers `hit`. An economy: any part
-/// that will not form or store is dropped.
-fn keep_observed(
+/// Where a step's observed read set is kept and what it is keyed over: the
+/// worktree's root, its store, and the step's key material. Discovered here,
+/// once, so the functions handed them never ask the working directory
+/// (CLOUD-2904). `None` where any will not form.
+struct ObservedAt {
+    root: std::path::PathBuf,
+    git_dir: std::path::PathBuf,
+    material: String,
+}
+
+/// [`ObservedAt`] for `step` run as `command` with `args` over `artefacts`.
+fn observed_at(
     step: &str,
     (args, command): (&[String], &[String]),
     artefacts: Option<&Artefacts>,
-    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
-) {
-    let (Some(row), Ok(root), Ok(git_dir)) = (
-        declared(step),
-        crate::git::repo_root(Path::new(".")),
-        crate::git::store_git_dir(Path::new(".")),
-    ) else {
-        return;
-    };
-    let root = crate::git::canonical(&root);
-    let Some(material) = material_with(Path::new("."), &row, args, Some(command), artefacts, HOST)
-    else {
-        return;
-    };
+) -> Option<ObservedAt> {
+    let row = declared(step)?;
+    let root = crate::git::canonical(&crate::git::repo_root(Path::new(".")).ok()?);
+    let git_dir = crate::git::store_git_dir(&root).ok()?;
+    let material = material_with(&root, &row, args, Some(command), artefacts, HOST)?;
+    Some(ObservedAt {
+        root,
+        git_dir,
+        material,
+    })
+}
+
+/// Store what a traced, linted pass read, under its key's fixed part, so a
+/// later tree that moved only elsewhere answers `hit`. An economy: a set that
+/// will not form or store is dropped.
+fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)]) {
+    let ObservedAt {
+        root,
+        git_dir,
+        material,
+    } = at;
     let mut cache = BTreeMap::new();
     let mut ignored = |path: &str| {
         *cache
             .entry(path.to_owned())
-            .or_insert_with(|| crate::git::check_ignore(&root, path).unwrap_or(false))
+            .or_insert_with(|| crate::git::check_ignore(root, path).unwrap_or(false))
     };
-    if let Some(body) = observed_set(&material, &root, accessed, &mut ignored) {
-        let _ =
-            crate::record::keyed_write(&git_dir, OBSERVED, &key_of(fixed_part(&material)), &body);
+    if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
+        let _ = crate::record::keyed_write(git_dir, OBSERVED, &key_of(fixed_part(material)), &body);
     }
 }
 
