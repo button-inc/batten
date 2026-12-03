@@ -202,7 +202,10 @@ fn every_repository_policy_row_answers_alike_on_bytecode_and_the_interpreter() {
     };
     let mut bundles = policy::load(&repo, &resolved.rules, vocabulary, ModuleChecks::Run, None)
         .expect("this repository's policy loads");
+    // A REPOSITORY OF ITS OWN (CLOUD-2904): a bare scratch directory let a
+    // preset's load discover upward into this checkout.
     let root = common::scratch("policy-execution-preset-parity");
+    common::init_repo(&root);
     let mut presets = 0;
     for preset in batten::preset_catalog::MANIFESTS {
         for (scope, provider) in selections(preset) {
