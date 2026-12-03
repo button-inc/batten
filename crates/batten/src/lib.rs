@@ -2804,8 +2804,17 @@ fn engine_tools_outdated(held: &str, out: &mut dyn Write) -> Result<ExitCode> {
     else {
         return Ok(ExitCode::Internal);
     };
-    writeln!(out, "{}", reading.line())?;
+    output::line(out, &reading)?;
     Ok(reading.code())
+}
+
+/// [`engine::ToolsReading`] reaches the data channel through the funnel
+/// (CLOUD-371). Implemented here rather than in `engine`, which would give
+/// `engine` an edge up to `output` and `surface` (CLOUD-2789).
+impl output::Line for engine::ToolsReading {
+    fn line(&self) -> String {
+        engine::ToolsReading::line(self)
+    }
 }
 
 /// `engine outdated`'s flags, read into an [`Outdated`] request: `--record` and

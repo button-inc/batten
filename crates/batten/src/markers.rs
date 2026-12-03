@@ -40,8 +40,6 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
-// The section's declaration lives with the model (CLOUD-2789).
-use crate::config_check::markers::validate;
 use crate::config_model::Marker;
 
 /// One occurrence of a marker: the pointer, never the line.
@@ -96,9 +94,15 @@ fn scannable(read: io::Result<String>, path: &str) -> Result<Option<String>> {
 
 /// Find every occurrence of every marker under `root`.
 ///
-/// Hits come back sorted by `(path, line, marker)` — the same pointer tuple
-/// [`crate::rules`] sorts findings by — so identical input yields identical
-/// output whatever order the filesystem enumerated in.
+/// Hits come back sorted by `(path, line, marker)` — the same pointer tuple the
+/// rule engine sorts findings by — so identical input yields identical output
+/// whatever order the filesystem enumerated in.
+///
+/// THE TABLE ARRIVES VALIDATED: `config::parse` refuses a malformed or
+/// duplicated marker at load (`config_check::markers::validate`, CLOUD-253),
+/// which is the one place it is checked. Checking it again here reached the
+/// whole config-check module for a refusal no loaded table can reach
+/// (CLOUD-2789).
 ///
 /// A file whose bytes are not UTF-8 is skipped rather than refused: a
 /// repository legitimately contains binaries, and a marker is by definition
@@ -108,11 +112,9 @@ fn scannable(read: io::Result<String>, path: &str) -> Result<Option<String>> {
 ///
 /// # Errors
 ///
-/// Returns a [`UsageError`] (→ exit `1`) for a malformed marker, and an
-/// internal error (→ exit `3`) when the tree cannot be walked or a file cannot
-/// be read.
+/// Returns an internal error (→ exit `3`) when the tree cannot be walked or a
+/// file cannot be read.
 pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
-    validate(markers)?;
     // Cheap when irrelevant (house-style §4): no markers configured means no
     // tree walk at all.
     if markers.is_empty() {
@@ -387,13 +389,5 @@ mod tests {
                 marker: "m".to_owned(),
             }]
         );
-    }
-
-    /// Fails by: a duplicated id admitted, or a distinct one refused.
-    #[test]
-    fn a_table_refuses_only_a_duplicated_id() {
-        assert!(validate(&[marker("a", "A"), marker("b", "B")]).is_ok());
-        let err = validate(&[marker("a", "A"), marker("a", "B")]).unwrap_err();
-        assert!(err.downcast_ref::<UsageError>().is_some(), "{err:#}");
     }
 }
