@@ -601,7 +601,7 @@
         },
         "dispatch-revision": {
           "additionalProperties": false,
-          "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`.",
+          "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`, and when this clone could not answer (no repository, or a walk past its commit budget), which a module reads as unproven.",
           "properties": {
             "known": {
               "type": "boolean"
