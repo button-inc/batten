@@ -20876,6 +20876,9 @@ fn disk_admits(root: &Path, step: &str, err: &mut dyn Write) -> Result<bool> {
     // Measured on #1276: the lap's own disk watcher held both trees, this step
     // refused at 3,864 MB against 4,096, and the watcher then freed 4,746 MB.
     while after < min {
+        // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
+        // this step was handed, never the working directory (CLOUD-2904).
+        land::record_wait_entry(root, "disk");
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
         } else if let Some(task) = foreign_singleton(root)
