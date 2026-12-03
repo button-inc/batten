@@ -155,14 +155,44 @@ fn a_dispatch_at_a_short_or_named_revision_is_refused() {
         Some(2),
         "a source with no revision is the default branch and is refused"
     );
+    common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "pushed"]);
+    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
     assert_eq!(
-        verdict(
-            &repo,
-            CREATE,
-            r#"{"prompt":"p","model":"opus","effort":"low","source_url":"https://example.test/r","source_revision":"b8766788336386e605f68eb7c0b2e0f82e6b06da"}"#
-        ),
+        verdict(&repo, CREATE, &dispatch_at(&head)),
         Some(0),
-        "a full commit id is admitted"
+        "a full id of a pushed commit is admitted"
+    );
+}
+
+fn dispatch_at(revision: &str) -> String {
+    format!(
+        r#"{{"prompt":"p","model":"opus","effort":"low","source_url":"https://example.test/r","source_revision":"{revision}"}}"#
+    )
+}
+
+/// Fails by: `revision-unreached`, which stops reading `dispatch-revision`
+/// and admits an id naming nothing and a commit never pushed.
+#[test]
+fn a_dispatch_at_an_unknown_or_unpushed_commit_is_refused() {
+    let repo = repo("dispatch-tier-reached");
+    common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        verdict(&repo, CREATE, &dispatch_at(&"0".repeat(40))),
+        Some(2),
+        "a full id that names no commit here is refused"
+    );
+    assert_eq!(
+        verdict(&repo, CREATE, &dispatch_at(&head)),
+        Some(2),
+        "a local commit no remote-tracking ref reaches is refused"
+    );
+    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    assert_eq!(
+        verdict(&repo, CREATE, &dispatch_at(&head)),
+        Some(0),
+        "a commit a remote-tracking ref reaches is admitted"
     );
 }
 
