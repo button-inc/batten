@@ -721,7 +721,7 @@ fn read_hold(fifo: &Path, child: &std::process::Child) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut reader = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
         .open(fifo)
         .expect("open the hold's FIFO");
     let lap = rustix::process::pidfd_open(

@@ -1925,10 +1925,10 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
 /// push, or a phase entered with no line naming it.
 #[test]
 fn a_lap_killed_at_each_phase_resumes_redoing_only_that_phase() {
+    use std::io::BufRead as _;
     if !cfg!(target_os = "linux") {
         return;
     }
-    use std::io::BufRead as _;
     for phase in ["lease", "push", "ready"] {
         let dir = common::scratch(&format!("land-lap-killed-{phase}"));
         let origin = common::feature_origin(&dir);
