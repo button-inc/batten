@@ -752,7 +752,9 @@ fn stamp_bench(name: &str) -> PathBuf {
     let module = std::fs::read_to_string(root.join("policy/commit-stamp.rego"))
         .expect("the module is readable");
     let dir = scratch(name);
-    git_in(&dir, &["init", "-q", "-b", "main"]);
+    // THE TEMPLATE, NOT A FORK (CLOUD-1419's ratchet): `main` set after it.
+    crate::common::init_repo(&dir);
+    git_in(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     git_in(&dir, &["config", "commit.gpgsign", "false"]);
@@ -780,7 +782,8 @@ fn stamp_clone(bench: &Path, name: &str, email: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    git_in(&dir, &["init", "-q", "-b", "main"]);
+    crate::common::init_repo(&dir);
+    git_in(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git_in(&dir, &["config", "user.name", name]);
     git_in(&dir, &["config", "user.email", email]);
     git_in(&dir, &["config", "commit.gpgsign", "false"]);
