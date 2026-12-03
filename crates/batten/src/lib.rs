@@ -7562,9 +7562,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
 /// caller: the watcher thread hands it only the reach directory and the count,
 /// and the checkout to publish from is never the working directory's guess
 /// (CLOUD-2904).
-fn in_flight_publish<'a>(
-    handed: &'a (dyn Fn(&Path, usize) + Sync),
-) -> mutate::schema::InFlight<'a> {
+fn in_flight_publish(handed: &(dyn Fn(&Path, usize) + Sync)) -> mutate::schema::InFlight<'_> {
     mutate::schema::InFlight {
         floor: mutate::schema::REACH_PUBLISH_FLOOR,
         handed,
@@ -20358,7 +20356,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         (one, scope),
         None,
         Some(&in_flight_publish(&|reach, k| {
-            publish_in_flight(root, reach, k)
+            publish_in_flight(root, reach, k);
         })),
         out,
     )?;
@@ -20579,7 +20577,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         (judges, scope),
         Some(&handback),
         Some(&in_flight_publish(&|reach, k| {
-            publish_in_flight(root, reach, k)
+            publish_in_flight(root, reach, k);
         })),
         out,
     )?;
