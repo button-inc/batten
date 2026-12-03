@@ -16869,6 +16869,11 @@ id = "task run other"
 kind = "command"
 target = "mise run alive, backgrounded"
 
+[[verdict.route]]
+id = "check watch other"
+kind = "command"
+target = "for a condition the harness cannot report, backgrounded: `mise run ci-wait` for HEAD's required checks, or `batten pr watch --sha <sha> --required <checks> --answered <conclusions>` for any commit's check runs, a dispatched workflow's included"
+
 # CLOUD-821. NOT a narrower `sleep run blocked`: backgrounding is the remedy for
 # that one and the subject of this one, so an author reading the wrong class here
 # would be told to do the thing they already did.
@@ -16899,6 +16904,11 @@ id = "task run other"
 kind = "command"
 target = "mise run alive, backgrounded"
 
+[[verdict.route]]
+id = "check watch other"
+kind = "command"
+target = "for a condition the harness cannot report, backgrounded: `mise run ci-wait` for HEAD's required checks, or `batten pr watch --sha <sha> --required <checks> --answered <conclusions>` for any commit's check runs, a dispatched workflow's included"
+
 # THE OTHER HALF OF THE ROW ABOVE, and it exists because that row's own exemption
 # was the escape (CLOUD-1337). `timer run refused` allows a backgrounded `sleep`
 # wrapped in `until`/`while`, on sound reasoning: a loop testing a condition exits
@@ -16922,7 +16932,8 @@ costs is not the CPU of a `sleep`: it is a watcher that outlives the thing it \
 watches, because nothing retires it when the answer arrives. \
 A CONDITION THE HARNESS DOES NOT REPORT IS NOT THIS CLASS — a forge status, a \
 remote queue, a file another machine writes are all still allowed, and the \
-`until` form stays the recommended shape for them. \
+waits for them are the verbs this row routes to, never an `until` loop, which \
+`timer run refused` refuses. \
 The narrower reading is refused deliberately too: these eleven were ALSO broken, \
 since `pgrep -f` reads full command lines and a mediated call runs as \
 `bash -c` over the whole text, so the pattern was a substring of the polling \
@@ -16940,6 +16951,11 @@ target = "delete the loop and end the turn — the backgrounded task wakes you o
 id = "task watch other"
 kind = "command"
 target = "mise run alive, backgrounded"
+
+[[verdict.route]]
+id = "check watch other"
+kind = "command"
+target = "for a condition the harness cannot report, backgrounded: `mise run ci-wait` for HEAD's required checks, or `batten pr watch --sha <sha> --required <checks> --answered <conclusions>` for any commit's check runs, a dispatched workflow's included"
 
 # THE DURATION ESTIMATE, RETIRED. `sleep run blocked` and this row are the same
 # failure at two ends: there the caller waits in the foreground, here it WORKS in
