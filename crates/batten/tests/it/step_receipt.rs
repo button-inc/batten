@@ -2909,3 +2909,60 @@ fn under_ci_the_index_is_neither_read_nor_written() {
     assert!(repo.at_commit_entries().is_empty());
     assert_eq!(repo.runs(), 2);
 }
+
+/// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
+const WHOLE_TREE: [(&str, &str); 3] = [
+    (
+        "test:traced",
+        "untraced by design: its cases attach their own tracer, and one reads the whole checkout",
+    ),
+    (
+        "enforce-tree",
+        "its rules judge every tracked file; a per-rule key is CLOUD-2329's",
+    ),
+    (
+        "mutant-changed",
+        "keyed per mutant only through its carry, CLOUD-2959's",
+    ),
+];
+
+/// Fails by: a committed `[[step]]` row declaring `inputs = ["."]`, naming
+/// `HEAD^{tree}` in a tool line, or ending a `step base` line in `-- .`, other
+/// than the rows [`WHOLE_TREE`] names with their reasons (CLOUD-2784).
+#[test]
+fn no_step_row_keys_on_the_whole_tree() {
+    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
+    let table: toml::Table = text.parse().expect("batten.toml is TOML");
+    let mut wide = Vec::new();
+    for row in table
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let whole_inputs = row
+            .get("inputs")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|inputs| inputs.iter().any(|input| input.as_str() == Some(".")));
+        let whole_tool = row
+            .get("tools")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_array)
+            .any(|tool| {
+                let words: Vec<&str> = tool.iter().filter_map(toml::Value::as_str).collect();
+                words.contains(&"HEAD^{tree}")
+                    || (words.starts_with(&["batten", "step", "base"])
+                        && words.ends_with(&["--", "."]))
+            });
+        if (whole_inputs || whole_tool) && !WHOLE_TREE.iter().any(|(named, _)| *named == id) {
+            wide.push(id.to_owned());
+        }
+    }
+    assert!(wide.is_empty(), "rows keyed on the whole tree: {wide:?}");
+}
