@@ -2911,7 +2911,11 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 8] = [
+const WHOLE_TREE: [(&str, &str); 9] = [
+    (
+        "hk-drift",
+        "hk plans over every tracked file: a trace of its run touched 1,741 tracked paths in every top-level entry",
+    ),
     (
         "merge-conflict-markers",
         "a tree rule: `batten enforce --rule` lists every tracked directory, measured",
