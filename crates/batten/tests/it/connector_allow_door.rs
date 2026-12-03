@@ -62,7 +62,6 @@ matcher = "^mcp__"
 timeout_ms = 5000
 preapproves = true
 owner = "CLOUD-312"
-expires = "2027-02-28"
 "#;
 
 /// The COMMITTED shape (CLOUD-843): the same one row, dispatching the engine's
@@ -93,7 +92,6 @@ matcher = "^mcp__"
 timeout_ms = 5000
 preapproves = true
 owner = "CLOUD-312"
-expires = "2027-02-28"
 "#
     )
 }

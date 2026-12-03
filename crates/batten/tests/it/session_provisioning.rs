@@ -284,7 +284,7 @@ fn bench(name: &str, rows: &[(&str, u64)]) -> Bench {
     for (id, timeout_ms) in rows {
         let _ = write!(
             config,
-            "\n[[hook.handler]]\nid = \"{id}\"\non = \"session-start\"\nrun = [\"steps/{id}\"]\ntimeout_ms = {timeout_ms}\nowner = \"CLOUD-312\"\nexpires = \"2027-02-28\"\n"
+            "\n[[hook.handler]]\nid = \"{id}\"\non = \"session-start\"\nrun = [\"steps/{id}\"]\ntimeout_ms = {timeout_ms}\nowner = \"CLOUD-312\"\n"
         );
     }
     write(&repo, "batten.toml", &config);

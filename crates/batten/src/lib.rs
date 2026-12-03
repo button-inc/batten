@@ -20016,13 +20016,16 @@ fn narrow_to_change(root: &Path, names: Vec<String>, err: &mut dyn Write) -> Res
             .flatten()
             .next();
         match resolved {
-            Some(baseline) => since::chosen(
-                root,
-                &mutate_store(root)?,
-                MUTANT_DECLARED,
-                (&baseline, &head),
-                since::under_ci(),
-            )?,
+            Some(baseline) => {
+                let chosen = since::chosen(
+                    root,
+                    &mutate_store(root)?,
+                    MUTANT_DECLARED,
+                    (&baseline, &head),
+                    since::under_ci(),
+                )?;
+                if chosen == baseline { base } else { chosen }
+            }
             None => base,
         }
     } else {
@@ -20595,6 +20598,13 @@ fn run_test_replay(
         since::chosen(root, &store, step, (&resolved, &head), since::under_ci())?
     } else {
         base.to_owned()
+    };
+    // THE BASE AS GIVEN unless a recorded run narrows it: a resolved id in
+    // its place would rename every line that names the base.
+    let chosen = if chosen == resolved {
+        base.to_owned()
+    } else {
+        chosen
     };
     let code = replay::run(root, &chosen, json, structural, out)?;
     if matches!(code, ExitCode::Success) {

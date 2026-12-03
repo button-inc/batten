@@ -83,7 +83,6 @@ run = ["mise-tasks/run-shape-guard.sh"]
 matcher = "Bash"
 timeout_ms = 8000
 owner = "CLOUD-613"
-expires = "2027-02-28"
 "#,
     );
     dir
