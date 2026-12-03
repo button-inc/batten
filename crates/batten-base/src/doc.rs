@@ -859,6 +859,26 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["retry the write inside plan mode"],
     },
     VendoredDoc {
+        id: "turn report unread",
+        why: Some(
+            "A claim about another session's state is true only when written from a read of that session",
+        ),
+        act: &[
+            "read each named session with `get_session` or `list_events`",
+            "restate the final message from what the read shows",
+        ],
+        dont: &["repeat a session's state from an earlier turn or a summary"],
+    },
+    VendoredDoc {
+        id: "dispatch row unready",
+        why: Some("A builder handed an ungroomed row builds on a premise nobody checked"),
+        act: &[
+            "read the row with `batten mcp call Linear get_issue`",
+            "groom it with the `groom` skill until it reads Ready, then dispatch",
+        ],
+        dont: &["drop the `row:` line to get the dispatch through"],
+    },
+    VendoredDoc {
         id: "dispatch brief refused",
         why: Some(
             "A dispatched message is all the other session knows, so a brief missing a section sends it out blind",
