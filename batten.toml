@@ -15462,9 +15462,9 @@ precondition = "the owner has withdrawn or restated this ruling and records that
 
 [[verdict]]
 id = "path write held"
-gloss = "a write into the checkout while a land lap is live"
+gloss = "a write the live land lap reads, into the checkout or onto the board"
 class = """
-A `land` lap's gate dispatches every stage against the working tree, so a write made while it runs reaches the stages still to come, and the verdict the lap records would judge a tree no stage saw whole (CLOUD-2781, measured on #1276). While the lap holds the checkout's `land` singleton, a write tool aimed inside the checkout, a shell redirect to a relative target, and a `git` command that moves HEAD or the index are refused before they run. Wait for the lap to end (`mise run alive` reports it), or write outside the checkout. A write this misses is still caught at the gate's return, which voids the lap.
+A `land` lap's gate dispatches every stage against the working tree, so a write made while it runs reaches the stages still to come, and the verdict the lap records would judge a tree no stage saw whole (CLOUD-2781, measured on #1276). While the lap holds the checkout's `land` singleton, a write tool aimed inside the checkout, a shell redirect to a relative target, and a `git` command that moves HEAD or the index are refused before they run. The board and the pull request body are read by the gate too, so filing a new row (`save_issue` with no `id`) and editing the PR body are held for the same reason; editing an existing row and commenting are not. Wait for the lap to end (`mise run alive` reports it), or write outside the checkout. A write this misses is still caught at the gate's return, which voids the lap.
 """
 
 [[verdict.route]]
@@ -19843,7 +19843,44 @@ run = [
   "sh",
   "${DIST_HOST}",
 ]
-inputs = [".batten", ".cargo", ".claude", ".codex", ".config", ".cursor", ".gemini", ".github", ".gitignore", ".regal", ".schema", ".serena", "CHANGELOG.md", "Cargo.lock", "Cargo.toml", "LICENSE-APACHE", "README.md", "bench", "completions", "contracts", "crates", "dist-workspace.toml", "fuzz", "man", "mise-tasks", "mise.agent.lock", "mise.agent.toml", "mise.lock", "mise.toml", "packaging", "policy", "rules", "schema", "skills", "tests", "tools"]
+inputs = [
+  ".batten",
+  ".cargo",
+  ".claude",
+  ".codex",
+  ".config",
+  ".cursor",
+  ".gemini",
+  ".github",
+  ".gitignore",
+  ".regal",
+  ".schema",
+  ".serena",
+  "CHANGELOG.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "LICENSE-APACHE",
+  "README.md",
+  "bench",
+  "completions",
+  "contracts",
+  "crates",
+  "dist-workspace.toml",
+  "fuzz",
+  "man",
+  "mise-tasks",
+  "mise.agent.lock",
+  "mise.agent.toml",
+  "mise.lock",
+  "mise.toml",
+  "packaging",
+  "policy",
+  "rules",
+  "schema",
+  "skills",
+  "tests",
+  "tools",
+]
 tools = [
   ["batten", "step", "config", "--", "forge"],
   ["rustc", "--version"],
@@ -19927,7 +19964,53 @@ run = ["batten", "policy", "test"]
 # THE 45 TOP-LEVEL ENTRIES ITS RUN READS (CLOUD-2784), traced: `batten policy
 # test`'s own process tree touched 1,247 tracked paths in exactly these, and the
 # other 18 never. Lap 12 measured the same 45 of 63; six had keyed too narrowly.
-inputs = [".batten", ".cargo", ".claude", ".coderabbit.yaml", ".codex", ".config", ".cursor", ".gemini", ".github", ".gitignore", ".mcp.json", ".regal", ".schema", ".serena", "AGENTS.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "Cargo.lock", "Cargo.toml", "README.md", "SECURITY.md", "action.yml", "bench", "completions", "contracts", "crates", "fuzz", "hk-fix-selection.pkl", "hk.pkl", "install.sh", "man", "mise-tasks", "mise.agent.toml", "mise.lock", "mise.toml", "packaging", "policy", "release-plz.toml", "renovate.json5", "rules", "schema", "skills", "tests", "tools"]
+inputs = [
+  ".batten",
+  ".cargo",
+  ".claude",
+  ".coderabbit.yaml",
+  ".codex",
+  ".config",
+  ".cursor",
+  ".gemini",
+  ".github",
+  ".gitignore",
+  ".mcp.json",
+  ".regal",
+  ".schema",
+  ".serena",
+  "AGENTS.md",
+  "CHANGELOG.md",
+  "CODE_OF_CONDUCT.md",
+  "CONTRIBUTING.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "README.md",
+  "SECURITY.md",
+  "action.yml",
+  "bench",
+  "completions",
+  "contracts",
+  "crates",
+  "fuzz",
+  "hk-fix-selection.pkl",
+  "hk.pkl",
+  "install.sh",
+  "man",
+  "mise-tasks",
+  "mise.agent.toml",
+  "mise.lock",
+  "mise.toml",
+  "packaging",
+  "policy",
+  "release-plz.toml",
+  "renovate.json5",
+  "rules",
+  "schema",
+  "skills",
+  "tests",
+  "tools",
+]
 tools = [
   [
     "batten",
