@@ -948,7 +948,7 @@ fn engine_path_prints_the_cached_pinned_release() {
     );
     #[expect(
         clippy::disallowed_types,
-        reason = "runs the cached fixture release to show it is the pin"
+        reason = "stays, test-only: runs the cached fixture release to show it is the pin"
     )]
     let ran = std::process::Command::new(&path)
         .streamed_output()
