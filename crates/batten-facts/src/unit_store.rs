@@ -46,6 +46,10 @@ pub const TEST_CASE: &str = "test_case";
 pub const REPLAY: &str = "replay";
 /// The mutate row record.
 pub const MUTATE_ROW: &str = "mutate_row";
+/// Each (step, branch) group's recency (CLOUD-2979): key `<step> 0x00
+/// <branch>`, value a stamp one above the highest in the table. Retention
+/// removes the group with the lowest stamp first; nothing here reads a clock.
+pub const GROUP: &str = "group";
 
 /// Every table. Export and import iterate this, so a listed table needs no
 /// other registration.
@@ -61,6 +65,7 @@ pub const TABLES: &[&str] = &[
     TEST_CASE,
     REPLAY,
     MUTATE_ROW,
+    GROUP,
 ];
 
 /// The durability every write transaction commits with. redb already begins a
@@ -156,6 +161,8 @@ pub struct Units {
     db: Database,
     /// The (step, branch) every `put` of this process stamps its rows with.
     origin: std::sync::Mutex<Option<(String, String)>>,
+    /// The groups [`Units::used`] already stamped in this process.
+    used: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
 }
 
 impl std::fmt::Debug for Units {
@@ -274,6 +281,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
         Ok(db) => Ok(Units {
             db,
             origin: std::sync::Mutex::new(None),
+            used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }),
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
@@ -303,6 +311,47 @@ fn encode(value: &[u8], commit: &str, flags: u8, origin: Option<(&str, &str)>) -
     }
     out.extend_from_slice(value);
     out
+}
+
+/// The `GROUP` key of (step, branch).
+fn group_key(step: &str, branch: &str) -> Vec<u8> {
+    let mut key = step.as_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(branch.as_bytes());
+    key
+}
+
+/// The (step, branch) a `GROUP` key names.
+fn group_of(key: &[u8]) -> Option<(String, String)> {
+    let at = key.iter().position(|byte| *byte == 0)?;
+    let (step, branch) = key.split_at(at);
+    Some((
+        String::from_utf8_lossy(step).into_owned(),
+        String::from_utf8_lossy(&branch[1..]).into_owned(),
+    ))
+}
+
+/// A `GROUP` row's stamp.
+fn stamp_of(value: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(value.get(..8)?.try_into().ok()?))
+}
+
+/// Set (step, branch)'s stamp to one above the highest in `txn`'s `GROUP`
+/// table, as a row like any other so it exports and imports.
+fn stamp_group(txn: &redb::WriteTransaction, step: &str, branch: &str) -> Result<(), StoreError> {
+    let mut handle = txn.open_table(definition(GROUP)).map_err(fail)?;
+    let mut highest = 0;
+    for entry in handle.iter().map_err(fail)? {
+        let (key, value) = entry.map_err(fail)?;
+        if let Ok(row) = decode(key.value(), value.value()) {
+            highest = highest.max(stamp_of(&row.value).unwrap_or(0));
+        }
+    }
+    let stored = encode(&(highest + 1).to_le_bytes(), NO_ORIGIN, 0, None);
+    handle
+        .insert(group_key(step, branch).as_slice(), stored.as_slice())
+        .map_err(fail)?;
+    Ok(())
 }
 
 /// One length-prefixed text off the front of `rest`.
@@ -437,10 +486,51 @@ impl Units {
                 .as_ref()
                 .map(|(step, branch)| (step.as_str(), branch.as_str())),
         );
-        self.write(table, |handle| {
+        // THE ROW AND ITS GROUP'S RECENCY IN ONE TRANSACTION (CLOUD-2979): a
+        // kill between them can never leave a row its group does not cover.
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
             handle.insert(key, stored.as_slice()).map_err(fail)?;
-            Ok(())
-        })
+        }
+        if let Some((step, branch)) = &origin {
+            stamp_group(&txn, step, branch)?;
+        }
+        txn.commit().map_err(fail)?;
+        Ok(())
+    }
+
+    /// Mark the (step, branch) group used, once per process (CLOUD-2979): the
+    /// first time a process answers from a row of that group, it is the most
+    /// recent group; every later call is free, so a thousand reads write once.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn used(&self, step: &str, branch: &str) -> Result<(), StoreError> {
+        let group = (step.to_owned(), branch.to_owned());
+        if !self.used.lock().map_err(fail)?.insert(group) {
+            return Ok(());
+        }
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        stamp_group(&txn, step, branch)?;
+        txn.commit().map_err(fail)?;
+        Ok(())
+    }
+
+    /// Each group's stamp, by (step, branch).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn groups(&self) -> Result<std::collections::BTreeMap<(String, String), u64>, StoreError> {
+        Ok(self
+            .rows(GROUP)?
+            .into_iter()
+            .filter_map(|row| Some((group_of(&row.key)?, stamp_of(&row.value)?)))
+            .collect())
     }
 
     /// Every row of a table, in key order.
