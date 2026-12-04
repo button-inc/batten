@@ -125,3 +125,56 @@ violation contains {
 	regex.match(judging, entry.question)
 	not scheme_now > scheme_base
 }
+
+# ---------------------------------------------------------------------------
+# The predicate tier. The compiled tier is
+# crates/batten/tests/it/scheme_follows_judging.rs.
+
+patterns := {
+	"judging-pair": `test-expectation-changed crates/batten/(tests/it/(verdict)\.rs|src/(step)\.rs)::`,
+	"scheme-literal": `^pub const SCHEME: u32 = ([0-9]+);`,
+}
+
+admitted := `{"question":"Admit test-expectation-changed crates/batten/tests/it/verdict.rs::a?","answer":"Admit"}`
+
+scheme_at(n) := [sprintf("pub const SCHEME: u32 = %d;", [n])]
+
+tree(ledger, base_ledger, now, base) := {"tree": {
+	"base-delta": {
+		"added": [],
+		"edited": [".batten/asked.jsonl", "crates/batten/src/step.rs"],
+		"deleted": [],
+		"base-lines": {
+			".batten/asked.jsonl": base_ledger,
+			"crates/batten/src/step.rs": scheme_at(base),
+		},
+	},
+	"lines": {
+		".batten/asked.jsonl": ledger,
+		"crates/batten/src/step.rs": scheme_at(now),
+	},
+	"missing": {},
+}}
+
+test_an_admitted_judging_change_without_a_rise_is_refused if {
+	some v in violation with input as tree([admitted], [], 1, 1)
+		with data.batten.patterns as patterns
+	v.verdict == "version key stale"
+	v.subjects[0].line == 1
+}
+
+test_the_same_admission_with_the_scheme_raised_passes if {
+	count(violation) == 0 with input as tree([admitted], [], 2, 1)
+		with data.batten.patterns as patterns
+}
+
+test_a_line_already_on_the_base_is_not_read_again if {
+	count(violation) == 0 with input as tree([admitted], [admitted], 1, 1)
+		with data.batten.patterns as patterns
+}
+
+test_a_null_delta_is_a_finding if {
+	some v in violation with input as {"tree": {"base-delta": null, "lines": {}, "missing": {}}}
+		with data.batten.patterns as patterns
+	v.verdict == "diff read absent"
+}
