@@ -178,9 +178,12 @@ fn judge(case: &Case, outcome: &Outcome) -> Result<(), String> {
     }
 }
 
-/// The engine's counters for one lap: every `step counters` line's pairs.
+/// The engine's counters for one lap: every `step counters` line's pairs,
+/// a number SUMMED across the lap's steps (each step prints its own), any
+/// other value the last one printed.
 fn engine_counters(out: &Output) -> BTreeMap<String, String> {
-    format!("{}{}", stdout(out), stderr(out))
+    let mut counters: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in format!("{}{}", stdout(out), stderr(out))
         .lines()
         .filter_map(|line| line.trim().strip_prefix("step counters "))
         .flat_map(|rest| {
@@ -189,7 +192,17 @@ fn engine_counters(out: &Output) -> BTreeMap<String, String> {
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect::<Vec<_>>()
         })
-        .collect()
+    {
+        let summed = value.parse::<u64>().ok().map(|add| {
+            counters
+                .get(&name)
+                .and_then(|held| held.parse::<u64>().ok())
+                .unwrap_or(0)
+                + add
+        });
+        counters.insert(name, summed.map_or(value, |sum| sum.to_string()));
+    }
+    counters
 }
 
 // --- the fixture ---------------------------------------------------------

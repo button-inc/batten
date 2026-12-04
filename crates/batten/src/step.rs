@@ -651,6 +651,27 @@ fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String])
 /// costs a later run its base.
 fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) {
     if let Some(units) = crate::record::open_units(root) {
+        // A RECORD THAT SAYS THE SAME IS NOT WRITTEN AGAIN (CLOUD-3044): a
+        // re-run at the same head writes 0 records, and so publishes nothing.
+        let same = units
+            .get(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &at.head, run),
+            )
+            .ok()
+            .flatten()
+            .and_then(|bytes| StepRecord::decode(&bytes))
+            .is_some_and(|held| {
+                StepRecord { seq: 0, ..held }
+                    == StepRecord {
+                        seq: 0,
+                        ..record.clone()
+                    }
+            });
+        if same {
+            return;
+        }
+        RECORDS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let highest = units
             .scan_prefix(
                 batten_facts::unit_store::STEP_AT_COMMIT,
@@ -673,6 +694,17 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
             &at.head,
         );
     }
+}
+
+/// Step records this process wrote (CLOUD-3043's `records` counter).
+static RECORDS_WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The `records` counter line for this process's step run.
+fn records_line() -> String {
+    format!(
+        "step counters records={}",
+        RECORDS_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// The record at `at` for this run, if any.
@@ -815,6 +847,9 @@ fn base_answer(
         })
         .collect();
     if let Some(here) = records.get(&at.head) {
+        // THE SAME COMMIT COMPARES NOTHING AND DECIDES NOTHING NEW: the
+        // counters still say so, so a zero-change lap is measured, not silent.
+        let _ = writeln!(err, "step counters diffs=0 diff_base=record keys=0 ran=0");
         return answer_for(step, here.key.as_deref()?);
     }
     let config = crate::resolve::committed(root, &Overrides::default()).ok()?;
@@ -2084,6 +2119,7 @@ pub fn run_step(
     // passing one, so the same commit answers red without running.
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(Path::new("."), (step, args), command, start, value);
+        let _ = writeln!(err, "{}", records_line());
     }
     ran
 }
@@ -2162,6 +2198,7 @@ fn answered(
     };
     if let Some(start) = start {
         record_close(Path::new("."), (step, args), command, start, key);
+        let _ = writeln!(err, "{}", records_line());
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
