@@ -194,10 +194,12 @@ fn engine_counters(out: &Output) -> BTreeMap<String, String> {
 
 // --- the fixture ---------------------------------------------------------
 
-/// A synthetic unit: one file it reads, and the step that runs it.
+/// A synthetic unit: one file it reads, the step that runs it, and the steps
+/// it runs after.
 struct Unit {
     step: &'static str,
     file: &'static str,
+    after: &'static [&'static str],
 }
 
 /// The fixture's units: two whole-file units in steps of their own.
@@ -205,10 +207,14 @@ const UNITS: [Unit; 2] = [
     Unit {
         step: "f-a",
         file: "a.txt",
+        after: &[],
     },
     Unit {
         step: "f-b",
         file: "b.txt",
+        // AFTER `f-a`, so a lap held at `f-b` has always finished `f-a`: the
+        // stop cases need a finished unit beside a held one, never a race.
+        after: &["f-a"],
     },
 ];
 
@@ -219,13 +225,19 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
          run = [\"sh\", \"-c\", \"if [ \\\"$CONFORMANCE_HOLD\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi; echo {} >> {} && cat {} >/dev/null\"]\n\
-         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\n",
+         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\
+         depends_on = [{}]\n\n",
         unit.step,
         unit.step,
         unit.step,
         ledger.display(),
         unit.file,
         unit.file,
+        unit.after
+            .iter()
+            .map(|step| format!("\"{step}\""))
+            .collect::<Vec<_>>()
+            .join(", "),
     )
 }
 
@@ -820,10 +832,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     let mut child = lap_held(&dir, &case, "f-b", &report, &go);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
-    assert!(
-        !before.contains(&String::from("f-b")),
-        "held before it ran: {before:?}"
-    );
+    assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
         rustix::process::PidfdFlags::empty(),
