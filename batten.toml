@@ -19710,6 +19710,9 @@ id = "test:traced"
 # ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
 # passed the lap's memory cap and the kernel ended test-replay's run.
 group = "suite"
+# PER-CASE RECORDS (CLOUD-2784): each case is a unit, so a killed or re-run
+# suite runs only the cases not yet passed under their keys.
+journal = "nextest"
 depends_on = ["tree-clean"]
 run = [
   "env",
