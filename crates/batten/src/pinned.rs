@@ -502,10 +502,25 @@ pub fn repaired(root: &Path) -> PinnedFacts {
     // as absent for the rest of the session. That case is [`re_resolved`]'s, off
     // a spawn that has already failed, where the cost is bounded by rarity
     // instead of by this guard.
-    if !record_is_stale(root) {
+    if !(record_is_stale(root) || record_lapsed(root)) {
         return Look::CouldNotLook;
     }
     re_resolved(root)
+}
+
+/// Whether this checkout's record is absent where session setup has already
+/// filed facts beside it (CLOUD-2904): a mint that failed, not a tree that
+/// never had one.
+///
+/// Measured 4 Dec: `batten-facts/` held `task-argv` and no `pinned-programs`,
+/// so for the whole session `pin table other` refused nothing and a bare
+/// `jq` ran 1.7 against the pin's 1.8.2. The [`repaired`] guard skips an
+/// absent record because a fixture has none and asking there stormed the
+/// suite; a fixture has no [`STORE`] directory either, so the store's
+/// existence is what separates the two without a spawn.
+fn record_lapsed(root: &Path) -> bool {
+    record_path(root)
+        .is_some_and(|path| !path.exists() && path.parent().is_some_and(|store| store.is_dir()))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -1044,6 +1059,31 @@ mod tests {
         assert!(record_is_stale(&root), "the premise: the record is stale");
         let _ = repaired(&root);
         assert!(!record_is_stale(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An absent record beside other filed facts is a lapsed mint, and one
+    /// with no store at all is a tree that never had one (CLOUD-2904).
+    ///
+    /// Fails by: the lapse unread (the gate off for a whole session after one
+    /// failed mint), or a fixture with no store read as lapsed (the spawn storm
+    /// the narrowing exists to prevent).
+    #[test]
+    fn an_absent_record_beside_filed_facts_is_lapsed() {
+        let root = crate::scratch::scratch("pinned-lapsed");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        assert!(!record_lapsed(&root), "no store: a fixture, not a lapse");
+        let store = record_path(&root)
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .expect("the store");
+        std::fs::create_dir_all(&store).expect("store");
+        std::fs::write(store.join("task-argv"), "").expect("a sibling fact");
+        assert!(
+            record_lapsed(&root),
+            "a store with no record: a failed mint"
+        );
+        std::fs::write(store.join(RECORD), "").expect("the record");
+        assert!(!record_lapsed(&root), "a record on disk is not lapsed");
         let _ = std::fs::remove_dir_all(&root);
     }
 
