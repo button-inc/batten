@@ -1041,7 +1041,7 @@ pub const EXTERNAL: Class = Class::new(Cost::Read, Surface::Check);
 ///
 /// **Rust only, and deliberately.** CLOUD-310 rejected the tree-sitter route on
 /// a corpus of 46 extensionless shell programs, and both of its defects are
-/// artefacts of that corpus — file discovery, and the bash grammar's fit to
+/// artifacts of that corpus — file discovery, and the bash grammar's fit to
 /// `.bats`. Neither reaches `crates/**/*.rs`. What survives its rejection and
 /// binds here is the parse-coverage obligation: a file the parser cannot read is
 /// [`Look::CouldNotLook`], never an empty node set.

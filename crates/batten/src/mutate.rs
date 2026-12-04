@@ -2042,7 +2042,7 @@ const MANIFEST: &str = ".mutate-staged";
 /// **A MANIFEST RATHER THAN A WALK, and that is a measured defect rather than a
 /// preference.** The first version walked the staged tree and removed every file
 /// the tracked set did not name. A suite run inside that tree writes its own
-/// artefacts there — a `cargo` build directory reached **1.1 GB** on the first
+/// artifacts there — a `cargo` build directory reached **1.1 GB** on the first
 /// live sweep — so the walk then spent its time recursing through, and deleting,
 /// a build nothing asked it to judge. The manifest touches exactly the paths a
 /// run put there and never looks at anything else.

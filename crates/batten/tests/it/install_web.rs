@@ -119,7 +119,7 @@ struct Route {
 ///
 /// Single-threaded and serial by design: the script makes its requests in
 /// order, and a concurrent server would let a missing request pass unnoticed as
-/// a timing artefact. Unknown paths answer `404`. `build` is handed the host's
+/// a timing artifact. Unknown paths answer `404`. `build` is handed the host's
 /// own base URL, because a release host names itself in the `Location` it
 /// redirects to.
 fn host(build: impl FnOnce(&str) -> Vec<Route>) -> String {
