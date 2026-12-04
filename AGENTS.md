@@ -55,7 +55,11 @@ command in your container** (CLOUD-2117); a mechanism awaited over the instance 
 hand; your landed work spared. Can do it, do it; can't, file it.
 
 **An override ask is ONE yes/no on the override, never a menu of routes**
-(CLOUD-680). It carries the refusing gate and its verdict string, what the gate
+(CLOUD-680), asked through the harness's question tool, never chat — only that
+answer lands in `.batten/asked.jsonl`, the one record a gate reads — and shaped
+like that file's prior entries for the same gate: one per subject the refusal
+names (`test-replay` asks per row, naming its commits and each `test-…` line;
+CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
 asserts in a sentence, why the refusal should not stand here, the cost if you are
 wrong, and any part of the refusal you caused — then asks whether to override. A
 route reaching the same outcome with less of the gate applied is never offered as
