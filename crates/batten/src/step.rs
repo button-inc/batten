@@ -145,13 +145,16 @@ const SUPERSEDED_RECEIPTS: &str = "steps";
 /// count. `None` where there is none or the store will not open.
 fn receipt_read(step: &str, key: &str) -> Option<String> {
     let units = crate::record::open_units(Path::new("."))?;
-    let bytes = units
-        .get(
+    let row = units
+        .row(
             batten_facts::unit_store::STEP,
             &crate::record::receipt_key(step, key),
         )
         .ok()??;
-    String::from_utf8(bytes).ok()
+    // A READ IS A USE (CLOUD-2979): the group that wrote the row is stamped
+    // recent, so retention never evicts a record a lap still hits.
+    let _ = units.used(&row.step, &row.branch);
+    String::from_utf8(row.value).ok()
 }
 
 /// Store `receipt` as the step's receipt for `key`, at the commit checked out,
