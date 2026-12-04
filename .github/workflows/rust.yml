@@ -86,6 +86,10 @@ permissions:
 # install locked and no install write the lock, so that hazard is closed at the
 # root; the step-scoped assignment stays as the belt it now is.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
 

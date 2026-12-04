@@ -67,6 +67,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   # WHAT MAKES THE CACHE-WARM JOB'S `install_args` BIND, and it is worth 163
   # seconds (CLOUD-840). mise auto-installs a missing tool when a task runs or
   # when `mise exec` needs one, both default true — so every `cargo`/`rustc`

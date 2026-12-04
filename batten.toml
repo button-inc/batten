@@ -21445,7 +21445,10 @@ no_fix_reason = "class 3 (a design choice): remove the exception rather than add
 id = "hook add other"
 kind = "ratchet"
 glob = "batten.toml"
-pattern = "[[hook.handler]]"
+pattern = "\n[[hook.handler]]"
+# ANCHORED AT A LINE START (CLOUD-2973): the bare text also counted this row's
+# own `pattern` line and a commented-out handler, so a branch that removed a
+# handler read 17->18 and was refused for adding one.
 direction = "non_increasing"
 base = "origin/main"
 severity = "deny"
