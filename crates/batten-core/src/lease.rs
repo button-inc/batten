@@ -3660,6 +3660,24 @@ fn advertised_head<'a>(
 /// "there is nothing to fetch" and "the thing you named is not there" are
 /// different answers and only one of them is safe to continue from.
 pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fetched> {
+    fetch_filtered(remote, repo, reference, true)
+}
+
+/// [`fetch`], with `blobs` false asking for the commits and trees alone
+/// (CLOUD-1544): a reader that learns which keys a tree holds before it
+/// fetches any value. The network arm sends `filter blob:none` only where the
+/// server advertises `filter`; one that does not answers in full, which is
+/// still correct, only larger.
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn fetch_filtered(
+    remote: &str,
+    repo: &std::path::Path,
+    reference: &str,
+    blobs: bool,
+) -> Result<Fetched> {
     let advertisement = advertise(remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
@@ -3694,6 +3712,7 @@ pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fe
     if let Some(path) = local_remote(remote) {
         let objects = crate::git::objects_missing(path, repo, want)?
             .into_iter()
+            .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
             .map(|raw| Object {
                 id: raw.id,
                 kind: raw.kind,
@@ -3707,7 +3726,13 @@ pub fn fetch(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fe
         });
     }
     let haves = crate::git::recent_commits(repo, HAVE_WINDOW);
-    let body = upload_pack_request(want, &haves)?;
+    let filter = (!blobs
+        && advertisement
+            .capabilities
+            .iter()
+            .any(|capability| capability == "filter"))
+    .then_some("blob:none");
+    let body = upload_pack_request(want, &haves, filter)?;
     let responses = fetch::spend(&[Call {
         url: &format!(
             "{}/{}",
@@ -3783,8 +3808,18 @@ const HAVE_WINDOW: usize = 256;
 /// protocol — a second `want` carrying them again is a malformed request. No
 /// sideband is asked for, so the pack arrives raw rather than multiplexed, which
 /// is what lets the reader find it by scanning past the framed section.
-fn upload_pack_request(want: &str, haves: &[String]) -> Result<Vec<u8>> {
-    let mut body = pktline(&format!("want {want} no-progress ofs-delta\n"))?;
+fn upload_pack_request(want: &str, haves: &[String], filter: Option<&str>) -> Result<Vec<u8>> {
+    let caps = if filter.is_some() {
+        "no-progress ofs-delta filter"
+    } else {
+        "no-progress ofs-delta"
+    };
+    let mut body = pktline(&format!("want {want} {caps}\n"))?;
+    // A PARTIAL FETCH (CLOUD-1544): the filter line follows the wants, so the
+    // pack carries the trees and commits and no blob.
+    if let Some(filter) = filter {
+        body.extend_from_slice(&pktline(&format!("filter {filter}\n"))?);
+    }
     body.extend_from_slice(FLUSH);
     for have in haves {
         body.extend_from_slice(&pktline(&format!("have {have}\n"))?);
@@ -5886,7 +5921,8 @@ mod tests {
     /// `have` or the closing `done`.
     #[test]
     fn an_upload_pack_request_wants_then_haves_then_is_done() {
-        let request = upload_pack_request(&"a".repeat(40), &["b".repeat(40)]).expect("a request");
+        let request =
+            upload_pack_request(&"a".repeat(40), &["b".repeat(40)], None).expect("a request");
         let mut expected =
             pktline(&format!("want {} no-progress ofs-delta\n", "a".repeat(40))).expect("want");
         expected.extend_from_slice(FLUSH);

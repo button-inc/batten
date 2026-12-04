@@ -1256,17 +1256,75 @@ pub fn pull_rows(
         {
             continue;
         }
-        let theirs = held_by(remote, repo, &name, |_, _| true)?;
-        for (path, bytes) in &theirs.set {
-            let Some((table, _)) = path.split_once('/') else {
+        // TREES FIRST, NO BLOB (CLOUD-1544): a key's presence in the listing
+        // answers "receipted"; a value is fetched only for a key this store
+        // does not already hold.
+        for (path, id) in slot_listing(remote, repo, &name)? {
+            let Some((table, key)) = row_of(&path) else {
                 continue;
             };
-            if units.import(table, bytes).is_ok() {
+            if units.row(table, &key).ok().flatten().is_some() {
+                continue;
+            }
+            let object = lease::fetch_object(remote, &id)?;
+            if units.import(table, &object.body).is_ok() {
                 count += 1;
             }
         }
     }
     Ok(count)
+}
+
+/// A slot entry's table and key: `<table>/<shard>/<key hex>`.
+fn row_of(path: &str) -> Option<(&str, Vec<u8>)> {
+    let (table, rest) = path.split_once('/')?;
+    let hex = rest.rsplit('/').next()?;
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let key = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some((table, key))
+}
+
+/// Every blob path under slot `name` with its object id, from a fetch of its
+/// commits and trees alone. The fetched objects are kept, so the next exchange
+/// is a delta.
+fn slot_listing(remote: &str, repo: &Path, name: &str) -> Result<BTreeMap<String, String>> {
+    let fetched = lease::fetch_filtered(remote, repo, name, false)?;
+    if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
+    {
+        let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
+    }
+    let objects: BTreeMap<String, Object> = fetched
+        .objects
+        .into_iter()
+        .map(|object| (object.id.clone(), object))
+        .collect();
+    let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
+    let root = lease::commit_tree(&commit)
+        .map_err(|err| anyhow::anyhow!("receipt: the slot commit will not parse: {err}"))?;
+    let mut listing = BTreeMap::new();
+    let mut pending = vec![(String::new(), root)];
+    while let Some((prefix, id)) = pending.pop() {
+        for (name, child, nested) in
+            entries(&body_of(&objects, repo, &id, lease::ObjectKind::Tree)?)?
+        {
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if nested {
+                pending.push((path, child));
+            } else {
+                listing.insert(path, child);
+            }
+        }
+    }
+    Ok(listing)
 }
 
 /// The most passes [`retain_shared`] makes: each removes one group or reads a
