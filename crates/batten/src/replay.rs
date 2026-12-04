@@ -2850,6 +2850,59 @@ mod tests {
         assert_eq!(runs.get(), 1);
     }
 
+    /// A CHANGE OUTSIDE THE CRATE KEEPS A REPLAY VERDICT (CLOUD-2784): a test
+    /// with no dependency key keys on its crate's `src/` and `tests/` trees,
+    /// not HEAD's whole tree.
+    ///
+    /// Fails by: the whole-tree fallback, so a README edit misses every
+    /// replay verdict; or the crate's sources left out, so a source edit hits.
+    #[test]
+    fn a_change_outside_the_crate_keeps_a_replay_verdict() {
+        let (splices, _) = two_modified(UNCHANGED_BASE);
+        let (_, (_, modified)) = splices.iter().next().unwrap();
+        let dir = crate::scratch::scratch("replay-crate-sources");
+        crate::testing::contain_state(&dir.join("state"));
+        let repo = dir.join("repo");
+        let commit = |files: &[(&str, &str)]| {
+            for (path, body) in files {
+                let at = repo.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, body).unwrap();
+            }
+            let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+            crate::gitwrite::commit_paths(&repo, &paths, "fixture").unwrap();
+        };
+        commit(&[
+            ("crates/x/src/lib.rs", "pub fn f() {}\n"),
+            ("crates/x/tests/t.rs", "#[test] fn t() {}\n"),
+            ("README.md", "one\n"),
+        ]);
+        let journal = || Journal {
+            dir: PathBuf::from("journal"),
+            base: String::from("b"),
+            build: Some(String::from("c")),
+            tree: crate::git::resolve_ref(&repo, "HEAD^{tree}")
+                .unwrap()
+                .unwrap(),
+            root: repo.clone(),
+            deps: BTreeMap::new(),
+        };
+        let path = "crates/x/tests/t.rs";
+        let before = journal().key(path, &modified[0]);
+        commit(&[("README.md", "two\n")]);
+        assert_eq!(
+            before,
+            journal().key(path, &modified[0]),
+            "a change outside the crate keeps the verdict"
+        );
+        commit(&[("crates/x/src/lib.rs", "pub fn f() { let _ = 1; }\n")]);
+        assert_ne!(
+            before,
+            journal().key(path, &modified[0]),
+            "a change to the crate's sources misses"
+        );
+    }
+
     /// Fails by: a journal key that holds across a moved base commit, build,
     /// body, test or (for a test with no dependency key) HEAD tree; one that a
     /// tree move its dependency key does not see moves; or an entry kept
