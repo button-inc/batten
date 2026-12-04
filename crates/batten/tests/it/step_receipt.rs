@@ -3032,6 +3032,39 @@ fn a_base_tree_that_cannot_be_read_widens_and_never_skips() {
     );
 }
 
+/// A REBASED BRANCH STARTS FROM THE RECORD WRITTEN LAST UNDER ITS NAME
+/// (CLOUD-3044): the rebase gives the branch's commit a new id, so no record
+/// is on `target..HEAD`, but the branch's own last record still answers when
+/// nothing the step reads changed.
+///
+/// Fails by: base 3 missing, so a rebase that moves no input re-runs every
+/// step from the merge target.
+#[test]
+fn a_rebased_branch_starts_from_the_record_written_last_under_its_name() {
+    let repo = Repo::new("at-commit-rebased");
+    target_here(&repo);
+    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    repo.commit_files(&[("input.txt", "changed on the branch\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let ran = repo.runs();
+    // The trunk moves by a commit the step does not read; the branch rebases
+    // onto it, so its one commit takes a new id.
+    common::git_in(&repo.dir, &["checkout", "-q", "main"]);
+    repo.commit_files(&[("trunk.md", "trunk moved\n")]);
+    target_here(&repo);
+    common::git_in(&repo.dir, &["checkout", "-q", "feature"]);
+    common::git_in(&repo.dir, &["rebase", "-q", "main"]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), ran, "the rebased branch spawned nothing");
+    assert!(
+        common::stderr(&out).contains("diff_base=record keys=0"),
+        "{}",
+        common::stderr(&out)
+    );
+}
+
 /// A DIRTY TREE READS NO RECORD AND WRITES NONE (CLOUD-3044): its contents
 /// are no commit's, so no commit may answer for them or be answered by them.
 ///
