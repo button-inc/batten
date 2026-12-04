@@ -346,9 +346,9 @@ impl Pipeline {
     /// whichever list this returns, so a consumer's list meets every refusal the
     /// shipped one does, before any stage spends.
     #[must_use]
-    pub fn load(stages: &[StepRow]) -> Self {
+    pub fn load(stages: &[StepRow], shipped: &str) -> Self {
         if stages.is_empty() {
-            Self::shipped()
+            Self::shipped(shipped)
         } else {
             Self {
                 steps: stages.to_vec(),
@@ -370,8 +370,8 @@ impl Pipeline {
         clippy::expect_used,
         reason = "the document is embedded at build time and parsed by a unit test"
     )]
-    pub fn shipped() -> Self {
-        toml::from_str(SHIPPED).expect("the shipped landing composition parses")
+    pub fn shipped(text: &str) -> Self {
+        toml::from_str(text).expect("the shipped landing composition parses")
     }
 }
 
@@ -389,12 +389,14 @@ pub fn merge_on_stop(carried: &[Step], own: &[Step]) -> Vec<Step> {
         .collect()
 }
 
-/// The `landing-loop` preset's composition, as committed (CLOUD-2998).
-pub const SHIPPED: &str = include_str!("policy/presets/landing-loop/composition.toml");
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `landing-loop` composition the catalog ships, parsed.
+    fn shipped() -> Pipeline {
+        Pipeline::shipped(crate::preset_catalog::LANDING_COMPOSITION)
+    }
 
     fn row(step: Step, effectful: bool, on_stop: &[Step]) -> StepRow {
         StepRow {
@@ -411,7 +413,7 @@ mod tests {
     /// the order the newest-first unwind produced names its row.
     #[test]
     fn each_stopping_row_runs_todays_unwind_order() {
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         let stop = |step| shipped.on_stop(Some(step)).to_vec();
         assert!(stop(Step::Replay).is_empty());
         assert!(stop(Step::Verify).is_empty());
@@ -503,7 +505,7 @@ mod tests {
     /// passes both.
     #[test]
     fn a_refused_ready_and_a_failed_lease_are_not_entered() {
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         let entered = |step: Step, succeeded: bool| {
             shipped
                 .steps
@@ -551,7 +553,7 @@ mod tests {
     /// verifying at all.
     #[test]
     fn the_push_row_asks_about_the_bet_and_the_verify_row_does_not() {
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         let precheck = |step: Step| {
             shipped
                 .steps
@@ -568,7 +570,7 @@ mod tests {
     /// property rather than the presence.
     #[test]
     fn the_bet_settles_before_the_first_effectful_step() {
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         let settles = shipped
             .steps
             .iter()
@@ -645,7 +647,7 @@ mod tests {
     /// point: the embedded document is a build input, so its parse is a test.
     #[test]
     fn the_shipped_composition_loads_and_validates() {
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         assert_eq!(shipped.validate(), Vec::new());
         assert_eq!(shipped.steps.len(), 7);
         assert_eq!(shipped.steps.last().map(|row| row.step), Some(COMMIT_POINT));
@@ -657,7 +659,10 @@ mod tests {
     fn a_consumer_composition_replaces_the_default() {
         let own = [row(Step::Verify, false, &[]), row(COMMIT_POINT, true, &[])];
         assert_eq!(Pipeline::load(&own).steps, own.to_vec());
-        assert_eq!(Pipeline::load(&[]), Pipeline::shipped());
+        assert_eq!(
+            Pipeline::load(&[], crate::preset_catalog::LANDING_COMPOSITION),
+            shipped()
+        );
     }
 
     /// **A `compensate` KEY IS REFUSED**: the undo column went with CLOUD-2996.
@@ -691,7 +696,7 @@ mod tests {
             ],
         };
         assert_eq!(late.validate(), vec![Invalid::PushAfterReady(Step::Push)]);
-        let shipped = Pipeline::shipped();
+        let shipped = shipped();
         assert!(
             !shipped
                 .validate()
