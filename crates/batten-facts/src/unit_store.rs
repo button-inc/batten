@@ -520,6 +520,56 @@ impl Units {
         Ok(())
     }
 
+    /// The bytes the store holds, by redb's own statistic: never the file's
+    /// length, which a delete never shrinks (CLOUD-2979).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn stored_bytes(&self) -> Result<u64, StoreError> {
+        let txn = self.db.begin_write().map_err(fail)?;
+        let bytes = txn.stats().map_err(fail)?.stored_bytes();
+        txn.abort().map_err(fail)?;
+        Ok(bytes)
+    }
+
+    /// Remove every row of the (step, branch) group from every table, and the
+    /// group's own `GROUP` row, in one transaction: a kill leaves the group
+    /// whole or gone (CLOUD-2979). `keep` names keys that stay, by table.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn remove_group(
+        &self,
+        step: &str,
+        branch: &str,
+        keep: &dyn Fn(&str, &[u8]) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut doomed: Vec<(&str, Vec<u8>)> = Vec::new();
+        for table in TABLES.iter().filter(|table| **table != GROUP) {
+            for row in self.rows(table)? {
+                if row.step == step && row.branch == branch && !keep(table, &row.key) {
+                    doomed.push((table, row.key));
+                }
+            }
+        }
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        for (table, key) in &doomed {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            handle.remove(key.as_slice()).map_err(fail)?;
+        }
+        {
+            let mut handle = txn.open_table(definition(GROUP)).map_err(fail)?;
+            handle
+                .remove(group_key(step, branch).as_slice())
+                .map_err(fail)?;
+        }
+        txn.commit().map_err(fail)?;
+        Ok(())
+    }
+
     /// Each group's stamp, by (step, branch).
     ///
     /// # Errors

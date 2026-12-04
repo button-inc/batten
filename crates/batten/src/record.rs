@@ -1092,6 +1092,51 @@ pub fn try_open_units(
     Ok(Some(units))
 }
 
+/// Bring the store at or under `budget` bytes (CLOUD-2979): while it is over,
+/// the (step, branch) group used least recently goes whole, in one
+/// transaction, never `own_branch`'s. A `step` row a kept group's
+/// `step_at_commit` row points at stays. No count, no clock, no landing: the
+/// only order is the `GROUP` stamps. Best-effort and never a verdict: a
+/// removed row only makes a unit run again. Returns how many groups went.
+///
+/// # Errors
+///
+/// The store's own failure; the caller says so once and carries on.
+pub fn retain_recent(
+    units: &batten_facts::unit_store::Units,
+    budget: u64,
+    own_branch: &str,
+) -> Result<usize, batten_facts::unit_store::StoreError> {
+    use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
+    let mut removed = 0;
+    while units.stored_bytes()? > budget {
+        let groups = units.groups()?;
+        let Some(((step, branch), _)) = groups
+            .iter()
+            .filter(|((_, branch), _)| branch != own_branch)
+            .min_by_key(|(_, stamp)| **stamp)
+        else {
+            break;
+        };
+        let pointed: std::collections::BTreeSet<Vec<u8>> = units
+            .scan(STEP_AT_COMMIT)?
+            .into_iter()
+            .filter(|row| !(row.step == *step && row.branch == *branch))
+            .map(|row| row.value)
+            .collect();
+        let keep = |table: &str, key: &[u8]| {
+            table == STEP
+                && key
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .is_some_and(|at| pointed.contains(&key[at + 1..]))
+        };
+        units.remove_group(step, branch, &keep)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// The variable `run_land_lap` exports its branch in (CLOUD-2979): a lap's
 /// worktree is detached by design, so its steps read the branch from here.
 pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
@@ -2521,6 +2566,61 @@ mod tests {
             path.display()
         );
         assert!(path.is_absolute(), "{}", path.display());
+    }
+
+    /// CLOUD-2979: retention removes the least recently used group first and
+    /// stops once the store fits, never the lap's own branch, and keeps a
+    /// `step` row a kept group's `step_at_commit` row points at.
+    /// Fails by: size read from the file's length (redb never shrinks it, so
+    /// every group would go), the highest stamp removed first, the own branch
+    /// removed, or a pointed-at row dropped with its group.
+    #[test]
+    fn retention_removes_the_least_recently_used_group_until_the_store_fits() {
+        use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
+        let repo = enter_repo("retain-recent", &[("a", "a")]);
+        let units = open_units(&repo).unwrap();
+        let fill = |step: &str, branch: &str, n: u8| {
+            units.set_origin(step, branch);
+            for i in 0..n {
+                let key = receipt_key(step, &format!("k{i}"));
+                units.put(STEP, key.as_bytes(), &[i; 4096], "c").unwrap();
+            }
+        };
+        fill("old", "x", 8);
+        fill("mid", "y", 8);
+        fill("own", "lap", 8);
+        // `mid` points at one of `old`'s receipts, which must outlive `old`.
+        units.set_origin("mid", "y");
+        units.put(STEP_AT_COMMIT, b"at", b"k3", "c").unwrap();
+        let full = units.stored_bytes().unwrap();
+        assert_eq!(
+            retain_recent(&units, full, "lap").unwrap(),
+            0,
+            "already fits"
+        );
+        assert_eq!(retain_recent(&units, full - 1, "lap").unwrap(), 1);
+        let groups = units.groups().unwrap();
+        let has = |step: &str| groups.keys().any(|(name, _)| name == step);
+        assert!(!has("old") && has("mid") && has("own"), "{groups:?}");
+        assert!(
+            units
+                .get(STEP, receipt_key("old", "k3").as_bytes())
+                .unwrap()
+                .is_some(),
+            "the pointed-at receipt is kept"
+        );
+        assert_eq!(
+            retain_recent(&units, 1, "lap").unwrap(),
+            1,
+            "never the lap's branch"
+        );
+        let left = units.groups().unwrap();
+        assert_eq!(
+            left.keys()
+                .map(|(step, _)| step.as_str())
+                .collect::<Vec<_>>(),
+            ["own"]
+        );
     }
 
     fn inputs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
