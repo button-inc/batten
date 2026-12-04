@@ -981,3 +981,83 @@ fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
         "the receipt ref: {refs}"
     );
 }
+
+/// The scenarios each stop point is applied to: the document's S0 to S6.
+const SCENARIOS: [&str; 7] = [
+    "S0 first run, no store",
+    "S1 cold lap",
+    "S2 one unit changed",
+    "S3 zero-change lap",
+    "S4 a shard of a pool",
+    "S5 resuming an earlier stop",
+    "S6 store unreachable",
+];
+
+/// Each kind of stop the document names. No signal handler writes anything,
+/// so every kind is the same stop to a crash-only lap.
+const STOPS: [&str; 7] = [
+    "SIGKILL process group",
+    "SIGKILL parent alone",
+    "SIGTERM",
+    "SIGINT",
+    "SIGHUP",
+    "SIGPIPE",
+    "container destroyed",
+];
+
+/// One cell of the stop matrix: a point, a scenario, a kind of stop, and the
+/// recovery rows of section X it is judged by.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Stop {
+    point: String,
+    scenario: &'static str,
+    kind: &'static str,
+}
+
+/// The stop matrix, generated from the file's stop points: every point × every
+/// scenario × every kind of stop. Never written out as rows (CLOUD-3043, 4).
+fn stop_matrix(cases: &Cases) -> Vec<Stop> {
+    cases
+        .point
+        .iter()
+        .flat_map(|point| {
+            SCENARIOS.iter().flat_map(move |scenario| {
+                STOPS.iter().map(move |kind| Stop {
+                    point: point.id.clone(),
+                    scenario,
+                    kind,
+                })
+            })
+        })
+        .collect()
+}
+
+/// The matrix holds every stop point the file names under every scenario and
+/// every kind of stop, once each.
+///
+/// Fails by: a point, scenario or kind dropped from the generation, or a cell
+/// generated twice.
+#[test]
+fn the_stop_matrix_covers_every_point_scenario_and_kind() {
+    let cases = cases();
+    let matrix = stop_matrix(&cases);
+    assert_eq!(
+        matrix.len(),
+        cases.point.len() * SCENARIOS.len() * STOPS.len()
+    );
+    let unique: BTreeSet<&Stop> = matrix.iter().collect();
+    assert_eq!(unique.len(), matrix.len(), "no cell twice");
+    for point in &cases.point {
+        for scenario in SCENARIOS {
+            for kind in STOPS {
+                assert!(
+                    matrix.iter().any(|stop| stop.point == point.id
+                        && stop.scenario == scenario
+                        && stop.kind == kind),
+                    "{} {scenario} {kind}",
+                    point.id
+                );
+            }
+        }
+    }
+}
