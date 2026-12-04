@@ -6873,13 +6873,18 @@ sources = [
 line_sources = [".github/workflows/*.yml", ".github/workflows/*.yaml"]
 severity = "deny"
 
+# DENY, NOT WARN (CLOUD-2904): a program the pin provides, reached around it,
+# also builds around the pin's environment, and `mise.toml`'s `[env]` is where
+# the one build cache is set. Measured 4 Dec on #1276: a bare cargo run in the
+# checkout built a second 4.1 GB target beside the lap's warm one, with 20 GB of
+# disk free. A warning rode that call and nothing stopped it.
 [[rule]]
 id = "pin table other"
 no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
 kind = "policy"
 scope = "mediated_call"
 preset = "pinned-toolchain"
-severity = "warn"
+severity = "deny"
 
 # CONSUMER #1 EATS THE SAME FOOD, for the generic half of `ci-local-parity`'s
 # retirement (CLOUD-1161). What a hosted-CI run costs, and whether the wiring
@@ -15143,8 +15148,9 @@ target = "skills/profile/SKILL.md"
 # One build cache per checkout (CLOUD-2904). Measured 4 Dec on #1276: the
 # checkout's own `target/` (4.1 GB) recompiled every dependency for a two-case
 # run beside a warm 24 GB `lap-target`, with 20 GB of disk left. `mise.toml`'s
-# `[env]` points `CARGO_TARGET_DIR` at the lap's directory; this refuses the
-# two calls that leave it: a bare building `cargo`, and a written override.
+# `[env]` points `CARGO_TARGET_DIR` at the lap's directory. A bare program the
+# pin provides is `pin table other`'s to refuse; this refuses the one call that
+# preset cannot see, a written `CARGO_TARGET_DIR=` override.
 [[rule]]
 id = "cargo run refused"
 no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
@@ -15155,13 +15161,12 @@ severity = "deny"
 
 [[verdict]]
 id = "cargo run refused"
-gloss = "a cargo build would land outside the checkout's one target directory"
+gloss = "a command writes its own cargo target, outside the checkout's one target directory"
 class = """
 Every cargo build in a checkout shares the lap's target directory, which \
-`mise.toml`'s `[env]` sets from `batten step lap-target`. A bare `cargo` never \
-sees that value and builds into `./target`; a written `CARGO_TARGET_DIR=` \
-overrides it. Either compiles every dependency again and spends the disk twice: \
-measured 4.1 GB beside a warm 24 GB cache, with 20 GB free.
+`mise.toml`'s `[env]` sets from `batten step lap-target`. A written \
+`CARGO_TARGET_DIR=` overrides it, compiles every dependency again, and spends \
+the disk twice: measured 4.1 GB beside a warm 24 GB cache, with 20 GB free.
 """
 
 [[verdict.route]]
