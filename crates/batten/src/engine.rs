@@ -658,23 +658,10 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
     // copies the tree's own build into its store's LAP_ENGINE_DIR, which lives
     // in the owner checkout's git dir, outside the lap worktree's path. Only
     // that directory is admitted, and only for the store `root` resolves to.
-    let copied = crate::git::store_git_dir(&root)
+    crate::git::store_git_dir(&root)
         .ok()
         .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
-        .is_some_and(|engines| exe.starts_with(engines));
-    copied || in_target_dir(&exe, std::env::var_os("CARGO_TARGET_DIR").as_deref())
-}
-
-/// Whether `exe` is cargo's output under `target`, the running process's
-/// `CARGO_TARGET_DIR` (CLOUD-3034). A lap builds into its own target dir,
-/// outside the lap tree, and runs that build as `BATTEN_BIN`; it is the tree's
-/// build as much as `target/` inside the tree is. An unset or empty dir admits
-/// nothing.
-fn in_target_dir(exe: &Path, target: Option<&std::ffi::OsStr>) -> bool {
-    target
-        .filter(|dir| !dir.is_empty())
-        .and_then(|dir| std::fs::canonicalize(dir).ok())
-        .is_some_and(|dir| exe.starts_with(dir))
+        .is_some_and(|engines| exe.starts_with(engines))
 }
 
 /// Where a lap places its copy of the tree's own build, under the store's git
@@ -2002,21 +1989,6 @@ pub(crate) fn make_executable(path: &Path) -> Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_build_under_the_cargo_target_dir_is_the_trees_own() {
-        let dir = std::env::temp_dir().join(format!("batten-target-{}", std::process::id()));
-        let built = dir.join("debug");
-        std::fs::create_dir_all(&built).unwrap();
-        let exe = std::fs::canonicalize(&built).unwrap().join("batten");
-        assert!(in_target_dir(&exe, Some(dir.as_os_str())));
-        let elsewhere = std::env::temp_dir().join(format!("batten-other-{}", std::process::id()));
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        assert!(!in_target_dir(&exe, Some(elsewhere.as_os_str())));
-        assert!(!in_target_dir(&exe, None));
-        assert!(!in_target_dir(&exe, Some(std::ffi::OsStr::new(""))));
-    }
-
     #[cfg(test)]
     #[test]
     fn a_pin_is_rewritten_in_place_or_inserted_above_every_table() {
