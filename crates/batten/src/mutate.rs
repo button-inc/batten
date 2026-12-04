@@ -3063,9 +3063,13 @@ fn suite_env(root: &Path) -> Vec<(String, String)> {
         // are reused, not compiled into this target a second time. What cargo
         // uplifts still lands in `SUITE_TARGET`, never over the checkout's own
         // binary, which is the isolation the paragraph above is about.
+        // THE ONE BUILD ROOT, not the checkout's `target/` (CLOUD-2904): the
+        // lap and every other build of this checkout keep their units there.
         (
             String::from("CARGO_BUILD_BUILD_DIR"),
-            root.join("target").to_string_lossy().into_owned(),
+            crate::lap_tree::build_root(root)
+                .to_string_lossy()
+                .into_owned(),
         ),
         (
             String::from("BATTEN_TEST_SCRATCH_LANE"),

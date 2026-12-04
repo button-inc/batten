@@ -280,6 +280,23 @@ pub fn lap_target(owner: &Path) -> PathBuf {
     )
 }
 
+/// The one directory every cargo build of `repo` keeps its intermediate units
+/// in (CLOUD-2904): the inherited `CARGO_TARGET_DIR` when it is absolute (the
+/// lap's stage environment, `mise.toml`'s `[env]`), else [`lap_target`] of the
+/// checkout that owns `repo`.
+///
+/// A build that must not share uplifted artifacts (the mutation sweep, the
+/// replay union) keeps its own `CARGO_TARGET_DIR` and points
+/// `CARGO_BUILD_BUILD_DIR` here, so the dependency graph is compiled once per
+/// container and the disk holds one copy of it.
+#[must_use]
+pub fn build_root(repo: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| lap_target(&owner_of(repo)))
+}
+
 /// The checkout that owns `repo`: the marker's owner for a lap tree, `repo`
 /// itself for anything else (CLOUD-3018).
 #[must_use]
