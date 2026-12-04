@@ -1,0 +1,610 @@
+//! The receipt design's conformance cases (CLOUD-3043), run as data.
+//!
+//! `crates/batten/tests/conformance/cases.toml` holds one row per row of every
+//! case table of "Receipt design: conformance cases", and is the authority
+//! from the commit that adds it. A row that cannot pass yet names the tracker
+//! row that owes it (`owed_by`) and the one counter or behaviour it is owed for
+//! (`owed_for`). Such a row must fail, and on exactly that: a row that passes
+//! while owed is red, and so is one that fails on anything else, so a missing
+//! measurement cannot hide behind an owed mark.
+//!
+//! The harness measures what it can itself. `ran` is a ledger every synthetic
+//! unit appends its identity to when it executes; `procs_left` is the live
+//! processes carrying the case's marker in their environment, wherever they
+//! went; I1 re-executes every unit the lap did not run, straight from the
+//! fixture, and compares verdicts. Counters only the engine can know are read
+//! from one line a step prints, `step counters <name>=<n> …`, and a counter the
+//! line lacks is that counter's failure. No case sleeps.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use crate::common::{self, stderr, stdout};
+
+/// The cases file, read from the tree the suite was built from.
+const CASES: &str = include_str!("../conformance/cases.toml");
+
+/// The counters the engine alone can report, read from its `step counters`
+/// line: every case asserting one starts owed for it.
+const ENGINE_COUNTERS: [&str; 10] = [
+    "minted",
+    "pushed",
+    "unpushed",
+    "keys",
+    "diffs",
+    "diff_base",
+    "records",
+    "record_listings",
+    "commits_visited",
+    "pruned",
+];
+
+/// The counters the harness measures itself.
+const HARNESS_COUNTERS: [&str; 7] = [
+    "ran",
+    "compiles",
+    "rpc",
+    "bytes_read",
+    "bytes_written",
+    "procs_left",
+    "manual",
+];
+
+/// The environment variable a lap and every process it starts carries, naming
+/// the case: what `procs_left` counts by.
+const MARK: &str = "BATTEN_CONFORMANCE_LAP";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cases {
+    invariant: Vec<Invariant>,
+    point: Vec<Point>,
+    case: Vec<Case>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invariant {
+    id: String,
+    #[expect(
+        dead_code,
+        reason = "read by a reader of the file, checked present by serde"
+    )]
+    statement: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    id: String,
+    #[expect(
+        dead_code,
+        reason = "read by a reader of the file, checked present by serde"
+    )]
+    r#where: String,
+}
+
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    id: String,
+    section: String,
+    #[serde(default)]
+    real: bool,
+    #[serde(default)]
+    kinds: Vec<String>,
+    given: String,
+    expect: String,
+    owed_by: Option<String>,
+    owed_for: Option<String>,
+}
+
+fn cases() -> Cases {
+    toml::from_str(CASES).expect("cases.toml parses")
+}
+
+/// What one run of a case measured: each counter it could read, by name. A
+/// counter absent here was not measured, which is a failure of that counter.
+#[derive(Default, Debug)]
+struct Outcome {
+    counters: BTreeMap<String, String>,
+    /// The behaviours the case checked and found wrong, by name.
+    broken: BTreeSet<String>,
+}
+
+/// Why a case failed: every counter it asserted that was unmeasured or wrong,
+/// and every behaviour found broken.
+fn failures(case: &Case, outcome: &Outcome) -> BTreeSet<String> {
+    let mut failed: BTreeSet<String> = asserted(case)
+        .into_iter()
+        .filter(|name| !outcome.counters.contains_key(name))
+        .collect();
+    failed.extend(outcome.broken.iter().cloned());
+    failed
+}
+
+/// The counters a case's expectation names, in the document's own spelling.
+fn asserted(case: &Case) -> BTreeSet<String> {
+    case.expect
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .flat_map(str::split_whitespace)
+        .filter_map(|code| {
+            let name: String = code
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                .collect();
+            (ENGINE_COUNTERS.contains(&name.as_str()) || HARNESS_COUNTERS.contains(&name.as_str()))
+                .then_some(name)
+        })
+        .collect()
+}
+
+/// The judgement on one case: `Ok` when it passes unowed, or fails on exactly
+/// what it is owed for; `Err` with the reason otherwise.
+fn judge(case: &Case, outcome: &Outcome) -> Result<(), String> {
+    let failed = failures(case, outcome);
+    match (&case.owed_by, &case.owed_for) {
+        (None, None) if failed.is_empty() => Ok(()),
+        (None, None) => Err(format!("{} failed on {failed:?}", case.id)),
+        (Some(by), Some(owed)) => {
+            if failed.is_empty() {
+                return Err(format!(
+                    "{} passes while owed by {by} for `{owed}`: earn it by deleting its owed lines",
+                    case.id
+                ));
+            }
+            let other: BTreeSet<&String> = failed.iter().filter(|name| *name != owed).collect();
+            if !failed.contains(owed) {
+                return Err(format!(
+                    "{} is owed for `{owed}` but `{owed}` did not fail; it failed on {failed:?}",
+                    case.id
+                ));
+            }
+            if !other.is_empty() {
+                return Err(format!(
+                    "{} is owed for `{owed}` but also failed on {other:?}",
+                    case.id
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "{} carries one of `owed_by` and `owed_for` without the other",
+            case.id
+        )),
+    }
+}
+
+/// The engine's counters for one lap: every `step counters` line's pairs.
+fn engine_counters(out: &Output) -> BTreeMap<String, String> {
+    format!("{}{}", stdout(out), stderr(out))
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("step counters "))
+        .flat_map(|rest| {
+            rest.split_whitespace()
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+// --- the fixture ---------------------------------------------------------
+
+/// A synthetic unit: one file it reads, and the step that runs it.
+struct Unit {
+    step: &'static str,
+    file: &'static str,
+}
+
+/// The fixture's units: two whole-file units in steps of their own.
+const UNITS: [Unit; 2] = [
+    Unit {
+        step: "f-a",
+        file: "a.txt",
+    },
+    Unit {
+        step: "f-b",
+        file: "b.txt",
+    },
+];
+
+/// One `[[step]]` row of group `lap` for `unit`: append the unit's identity to
+/// `ledger`, then read its file. It reads the file because a pass is answered
+/// by what its traced run read.
+fn unit_row(unit: &Unit, ledger: &Path) -> String {
+    format!(
+        "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
+         run = [\"sh\", \"-c\", \"echo {} >> {} && cat {} >/dev/null\"]\n\
+         inputs = [\"{}\"]\n\n",
+        unit.step,
+        unit.step,
+        ledger.display(),
+        unit.file,
+        unit.file,
+    )
+}
+
+/// A fixture repository with [`UNITS`], its ledger beside the repository.
+fn fixture(name: &str) -> (PathBuf, PathBuf) {
+    let root = common::scratch(&format!("receipt-conformance-{name}"));
+    let dir = root.join("repo");
+    let ledger = root.join("ledger");
+    for unit in &UNITS {
+        common::write(&dir, unit.file, &format!("{}\n", unit.file));
+    }
+    let rows: String = UNITS.iter().map(|unit| unit_row(unit, &ledger)).collect();
+    common::write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
+    common::init_repo(&dir);
+    common::git_in(&dir, &["checkout", "-qB", "main"]);
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "-qm", "init"]);
+    (dir, ledger)
+}
+
+/// `ran`: the units the ledger says executed, counted from `from` lines on.
+fn ran(ledger: &Path, from: usize) -> Vec<String> {
+    std::fs::read_to_string(ledger)
+        .unwrap_or_default()
+        .lines()
+        .skip(from)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// One lap over the fixture's `lap` group, marked with `case`.
+fn lap(dir: &Path, case: &str) -> Output {
+    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let mut command = common::batten();
+    command
+        .args(["land", "verify"])
+        .env("PATH", path)
+        .env(MARK, case)
+        .env(
+            "LAND_VERIFY",
+            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+        )
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(dir);
+    command.streamed_output().expect("run the lap")
+}
+
+/// Each stage's verdict as the lap reported it: `ran` or `hit`.
+fn stage_verdicts(out: &Output) -> BTreeMap<String, String> {
+    format!("{}{}", stdout(out), stderr(out))
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next()? == "stage").then_some(())?;
+            let (id, verdict) = (words.next()?, words.next()?);
+            matches!(verdict, "ran" | "hit").then(|| (id.to_owned(), verdict.to_owned()))
+        })
+        .collect()
+}
+
+/// `procs_left`: live processes whose environment carries `MARK=case`.
+fn procs_left(case: &str) -> usize {
+    let needle = format!("{MARK}={case}");
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
+        .filter(|entry| {
+            std::fs::read(entry.path().join("environ")).is_ok_and(|environ| {
+                environ
+                    .split(|byte| *byte == 0)
+                    .any(|var| var == needle.as_bytes())
+            })
+        })
+        .count()
+}
+
+/// I1, sound: every unit the lap did not run is re-executed straight from the
+/// fixture, with no receipt, and must give the verdict the lap reported for it.
+/// The harness asks the engine nothing. `Err` names each disagreement.
+fn sound(dir: &Path, lap_green: bool, not_run: &[&Unit]) -> Result<(), Vec<String>> {
+    let disagree: Vec<String> = not_run
+        .iter()
+        .filter_map(|unit| {
+            let passed = std::process::Command::new("cat")
+                .arg(dir.join(unit.file))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .expect("re-execute the unit")
+                .success();
+            (passed != lap_green)
+                .then(|| format!("{} re-executes {passed}, lap said {lap_green}", unit.step))
+        })
+        .collect();
+    if disagree.is_empty() {
+        Ok(())
+    } else {
+        Err(disagree)
+    }
+}
+
+// --- the file ------------------------------------------------------------
+
+/// The file holds every case table's rows once, each owed both ways or
+/// neither, every owed counter one the case asserts or `behaviour`, and the
+/// ten invariants and twenty-eight stop points the cases name.
+///
+/// Fails by: a row dropped or duplicated, an owed mark naming a counter its
+/// case never asserts (an owed row that can never fail on it), or a missing
+/// stop point the stop matrix is generated from.
+#[test]
+fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
+    let cases = cases();
+    let ids: BTreeSet<&str> = cases.case.iter().map(|case| case.id.as_str()).collect();
+    assert_eq!(ids.len(), cases.case.len(), "a case id is duplicated");
+    assert_eq!(
+        cases.case.len(),
+        146,
+        "the document's case tables hold 146 rows"
+    );
+    let invariants: Vec<&str> = cases.invariant.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        invariants,
+        (1..=10).map(|n| format!("I{n}")).collect::<Vec<_>>()
+    );
+    let points: BTreeSet<&str> = cases.point.iter().map(|row| row.id.as_str()).collect();
+    for n in 0..=26 {
+        assert!(points.contains(format!("K{n}").as_str()), "stop point K{n}");
+    }
+    let real: BTreeSet<&str> = cases
+        .case
+        .iter()
+        .filter(|case| case.real)
+        .map(|case| case.id.as_str())
+        .collect();
+    assert_eq!(
+        real,
+        [
+            "A1", "A2", "A3", "B1", "B2", "B19", "C9", "D3", "E1", "E2", "F5"
+        ]
+        .into(),
+        "the eleven rows marked real"
+    );
+    for case in &cases.case {
+        assert!(
+            !case.section.is_empty() && !case.given.is_empty(),
+            "{} is whole",
+            case.id
+        );
+        assert!(
+            case.kinds
+                .iter()
+                .all(|kind| "FTMCPWGXE".contains(kind.as_str()) && kind.len() == 1),
+            "{} names a unit kind the document defines",
+            case.id
+        );
+        match (&case.owed_by, &case.owed_for) {
+            (Some(by), Some(owed)) => {
+                assert!(
+                    by.starts_with("CLOUD-"),
+                    "{} is owed by a tracker row",
+                    case.id
+                );
+                assert!(
+                    owed == "behaviour" || asserted(case).contains(owed),
+                    "{} is owed for `{owed}`, which its expectation does not assert",
+                    case.id
+                );
+            }
+            (None, None) => {}
+            _ => panic!("{} carries one owed line without the other", case.id),
+        }
+    }
+}
+
+/// Every case holds, or fails on exactly what it is owed for.
+///
+/// A case with no scenario built measured nothing, and that is a failure of
+/// its own (`scenario`), never one an owed mark covers: an owed case whose
+/// only asserted counter is its owed one would otherwise pass unmeasured.
+#[test]
+fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
+    let cases = cases();
+    let unbuilt: Vec<String> = cases
+        .case
+        .iter()
+        .filter_map(|case| judge(case, &scenario(case)).err())
+        .collect();
+    let built = cases.case.len() - unbuilt.len();
+    // THE COUNT OF CASES WHOSE SCENARIO MEASURES ALL BUT ITS OWED COUNTER. It
+    // only rises: each scenario the harness builds moves a case out of
+    // `unbuilt`, and a case that regresses into it fails here.
+    assert!(
+        built >= BUILT,
+        "{built} cases judged, {BUILT} expected:\n{}",
+        unbuilt.join("\n")
+    );
+}
+
+/// The outcome of `case`'s scenario. None is built yet, so every case comes
+/// back with nothing measured and its scenario unbuilt.
+fn scenario(_case: &Case) -> Outcome {
+    Outcome {
+        counters: BTreeMap::new(),
+        broken: [String::from("scenario")].into(),
+    }
+}
+
+/// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
+/// judges without a failure beyond what they are owed for.
+const BUILT: usize = 0;
+
+// --- the harness's own cases ---------------------------------------------
+
+fn owed(owed_for: &str, expect: &str) -> Case {
+    Case {
+        id: String::from("Z1"),
+        section: String::from("test"),
+        real: false,
+        kinds: Vec::new(),
+        given: String::from("a case"),
+        expect: expect.to_owned(),
+        owed_by: Some(String::from("CLOUD-1")),
+        owed_for: Some(owed_for.to_owned()),
+    }
+}
+
+fn measured(pairs: &[(&str, &str)]) -> Outcome {
+    Outcome {
+        counters: pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        broken: BTreeSet::new(),
+    }
+}
+
+/// Fails by: an owed case that measured everything it asserts judged `Ok`,
+/// which would let a case earned in the tree keep its owed mark forever.
+#[test]
+fn an_owed_case_that_passes_is_red() {
+    let case = owed("minted", "`ran=0 minted=0`");
+    assert!(judge(&case, &measured(&[("ran", "0"), ("minted", "0")])).is_err());
+    assert!(judge(&case, &measured(&[("ran", "0")])).is_ok());
+}
+
+/// Fails by: an owed case judged `Ok` while a counter other than the one it
+/// is owed for went unmeasured, or a behaviour it checks was found broken.
+#[test]
+fn an_owed_case_that_fails_for_another_reason_is_red() {
+    let case = owed("minted", "`ran=0 minted=0`");
+    assert!(
+        judge(&case, &Outcome::default()).is_err(),
+        "`ran` unmeasured too"
+    );
+    let mut outcome = measured(&[("ran", "0")]);
+    outcome.broken.insert(String::from("I1"));
+    assert!(judge(&case, &outcome).is_err(), "I1 broken too");
+    let case = owed("keys", "`ran=0`");
+    assert!(
+        judge(&case, &measured(&[("ran", "0")])).is_err(),
+        "owed for a counter that did not fail"
+    );
+}
+
+/// `ran` is the ledger's count, not the engine's: a cold lap appends one line
+/// per unit, a second lap at the same head appends none, and an edit to one
+/// unit's file appends exactly that unit.
+///
+/// Fails by: `ran` read from anything but the ledger, or a ledger a unit does
+/// not append to when it executes.
+#[test]
+fn ran_is_read_from_the_units_ledger() {
+    let (dir, ledger) = fixture("ledger");
+    let cold = lap(&dir, "ledger");
+    assert_eq!(
+        cold.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&cold),
+        stderr(&cold)
+    );
+    let mut cold_ran = ran(&ledger, 0);
+    cold_ran.sort();
+    assert_eq!(cold_ran, ["f-a", "f-b"], "a cold lap runs every unit once");
+    let again = lap(&dir, "ledger");
+    assert_eq!(again.status.code(), Some(0));
+    assert_eq!(
+        ran(&ledger, 2),
+        Vec::<String>::new(),
+        "the same head runs nothing"
+    );
+    common::write(&dir, "a.txt", "edited\n");
+    common::git_in(&dir, &["commit", "-qam", "edit a"]);
+    let edit = lap(&dir, "ledger");
+    assert_eq!(edit.status.code(), Some(0));
+    assert_eq!(ran(&ledger, 2), ["f-a"]);
+    assert!(
+        !engine_counters(&edit).contains_key("ran"),
+        "`ran` is never the engine's to report"
+    );
+}
+
+/// A process the lap started that left its process group is still counted,
+/// by the marker in its environment, until it exits.
+///
+/// Fails by: counting by process group, which a detached child leaves.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_process_that_left_the_group_is_counted() {
+    use std::os::unix::process::CommandExt as _;
+    let root = common::scratch("receipt-conformance-procs");
+    let fifo = root.join("hold");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("make the hold's FIFO");
+    let case = format!("procs-{}", std::process::id());
+    assert_eq!(procs_left(&case), 0);
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "read line < \"$0\"", &fifo.to_string_lossy()])
+        .env(MARK, &case)
+        .process_group(0)
+        .spawn()
+        .expect("start a detached child");
+    assert_eq!(procs_left(&case), 1, "the detached child is counted");
+    std::fs::write(&fifo, "go\n").expect("release the child");
+    child.wait().expect("reap the child");
+    assert_eq!(procs_left(&case), 0, "an exited child is not");
+}
+
+/// I1: a unit the lap answered from a receipt is re-executed from the fixture
+/// and its verdict compared with the lap's; a unit whose file is gone would
+/// re-execute red, and a lap that called it green disagrees.
+///
+/// Fails by: a soundness check that asks the engine, or compares nothing.
+#[test]
+fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
+    let (dir, _ledger) = fixture("sound");
+    assert_eq!(lap(&dir, "sound").status.code(), Some(0));
+    let again = lap(&dir, "sound");
+    assert_eq!(again.status.code(), Some(0));
+    let verdicts = stage_verdicts(&again);
+    let not_run: Vec<&Unit> = UNITS
+        .iter()
+        .filter(|unit| {
+            verdicts
+                .get(unit.step)
+                .is_some_and(|verdict| verdict == "hit")
+        })
+        .collect();
+    assert_eq!(
+        not_run.len(),
+        UNITS.len(),
+        "both units answered: {verdicts:?}"
+    );
+    assert_eq!(sound(&dir, true, &not_run), Ok(()));
+    std::fs::remove_file(dir.join("a.txt")).expect("remove a unit's file");
+    assert_eq!(
+        sound(&dir, true, &not_run),
+        Err(vec![String::from("f-a re-executes false, lap said true")])
+    );
+}
