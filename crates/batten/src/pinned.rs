@@ -35,8 +35,9 @@
 //! added back (`bin_paths`, CLOUD-2904): a pin can select a program rather
 //! than place it, and the Rust toolchain's directory is the rustup proxy
 //! directory the ambient `PATH` already carries, so the difference alone
-//! dropped `cargo`. `cargo run loose` still names it, as the floor that holds
-//! when this fact cannot be read.
+//! dropped `cargo`. The hook reads [`provided`], which falls back to the
+//! install store itself, so the preset holds where no record was minted and
+//! no cargo-only row is needed (CLOUD-2633).
 //!
 //! **Executable regular files only.** An install directory is often an extracted
 //! archive root, so `LICENSE`, `README.md`, `docs/` and `man/` sit beside the
@@ -665,6 +666,72 @@ fn composed_path(root: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// The programs the pin provides, as a mediated call reads them (CLOUD-2633):
+/// the minted record, else every program the mediator's install store holds.
+///
+/// THE STORE IS READ, NEVER ASKED, so this costs no spawn and has nothing to
+/// lapse. Measured 4 Dec: the session-start mint failed, the record was never
+/// written, and for the whole session `pin table other` refused nothing — a
+/// bare `jq` ran 1.7 against the pin's 1.8.2. A program the mediator installed
+/// is one it provides, whatever the record says; `cached` keeps its own
+/// meaning, minted or not, for `doctor`.
+#[must_use]
+pub fn provided(root: &Path) -> PinnedFacts {
+    match cached(root) {
+        Look::CouldNotLook => {
+            let installed = installed_programs(&installs_dir());
+            if installed.is_empty() {
+                Look::CouldNotLook
+            } else {
+                Look::Is(installed)
+            }
+        }
+        known => known,
+    }
+}
+
+/// The mediator's install store: `$MISE_DATA_DIR/installs`, else
+/// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
+fn installs_dir() -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    var("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share").join(MEDIATOR)))
+        .unwrap_or_default()
+        .join("installs")
+}
+
+/// Every executable an install store holds: under `<tool>/<version>/`, its
+/// `bin/`, and one level of subdirectory with its own `bin/` — the depths the
+/// store's archives extract to (`.mise-bins/`, `cargo-dist-<target>/`). A
+/// version that is a link (Rust's is the rustup proxy directory) is followed.
+fn installed_programs(installs: &Path) -> BTreeSet<String> {
+    let mut dirs = Vec::new();
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for tool in children(installs) {
+        for version in children(&tool) {
+            dirs.push(version.join("bin"));
+            for nested in children(&version) {
+                dirs.push(nested.join("bin"));
+                dirs.push(nested);
+            }
+            dirs.push(version);
+        }
+    }
+    programs_in(&dirs)
+}
+
 /// The directories the mediator installs its tools' programs into, one per
 /// line of its `bin-paths` answer; empty when it cannot say.
 fn bin_paths(root: &Path) -> Vec<PathBuf> {
@@ -1084,6 +1151,44 @@ mod tests {
         );
         std::fs::write(store.join(RECORD), "").expect("the record");
         assert!(!record_lapsed(&root), "a record on disk is not lapsed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every program the install store holds is provided, at the depths its
+    /// archives extract to, through a linked version (CLOUD-2633).
+    ///
+    /// Fails by: a linked version unread (Rust's toolchain, the one pinned
+    /// program also on the ambient `PATH`, dropping out again), a nested
+    /// archive's binary missed, or a non-executable named as a program.
+    #[test]
+    fn the_install_store_names_every_program_it_holds() {
+        let root = crate::scratch::scratch("pinned-installs");
+        let installs = root.join("installs");
+        let exe = |path: &Path| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, "").expect("file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+        };
+        exe(&installs.join("aqua-jqlang-jq/1.8.2/jq"));
+        exe(&installs.join("aqua-x-cov/0.9.2/.mise-bins/cargo-llvm-cov"));
+        exe(&installs.join("node/22.0.0/bin/node"));
+        exe(&root.join("cargo-home/bin/cargo"));
+        std::fs::write(installs.join("node/22.0.0/LICENSE"), "").expect("license");
+        std::fs::create_dir_all(installs.join("rust")).expect("rust");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("cargo-home/bin"), installs.join("rust/1.100.1"))
+            .expect("link");
+        let names = installed_programs(&installs);
+        for name in ["jq", "cargo-llvm-cov", "node", "cargo"] {
+            assert!(names.contains(name), "{name} missing from {names:?}");
+        }
+        assert!(!names.contains("LICENSE"), "a non-executable is no program");
+        assert!(installed_programs(&root.join("absent")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

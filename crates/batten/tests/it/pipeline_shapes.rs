@@ -17,7 +17,7 @@
 //! `cargo` row, which is exactly the drift the corpus exists to catch.
 //!
 //! Every `cargo` sample is written `mise exec -- cargo …` since CLOUD-271: the
-//! committed `cargo run loose` row refuses the unmediated route outright, so a
+//! committed `pin table other` row refuses the unmediated route outright, so a
 //! bare spelling would make the allows fail and — worse — make the denies pass
 //! for the wrong row, which is coverage that has stopped testing this predicate.
 //! The wrapper look-through means the mediated form is still judged as `cargo`,

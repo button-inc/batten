@@ -2316,7 +2316,7 @@ fn a_class_still_explains_when_the_config_cannot_be_read() {
 #[test]
 fn policy_explain_answers_a_rule_a_class_and_a_native() {
     let root = common::committed_repo().to_path_buf();
-    let names = ["cargo run loose", "tool run loose", "program-unknown"];
+    let names = ["pin table other", "tool run loose", "program-unknown"];
     let mut args = vec!["policy", "explain"];
     args.extend(names);
     let explained = batten_with(&root, &args, &[]);
@@ -2348,8 +2348,8 @@ fn policy_explain_answers_a_rule_a_class_and_a_native() {
     );
 
     // `policy rule` is `explain` with one name, byte for byte.
-    let rule = batten_with(&root, &["policy", "rule", "cargo run loose"], &[]);
-    let one = batten_with(&root, &["policy", "explain", "cargo run loose"], &[]);
+    let rule = batten_with(&root, &["policy", "rule", "pin table other"], &[]);
+    let one = batten_with(&root, &["policy", "explain", "pin table other"], &[]);
     assert_eq!(rule.stdout, one.stdout, "one projection, two spellings");
     assert_eq!(rule.status.code(), Some(0));
 
@@ -3732,18 +3732,6 @@ const SHAPE_CENSUS: &[ShapeCase] = &[
         site: CensusSite::Checkout,
     },
     ShapeCase {
-        call: CensusCall::Command("cargo test -p batten"),
-        rule: "cargo run loose",
-        site: CensusSite::Checkout,
-    },
-    ShapeCase {
-        // The wrapper does not launder it: `effective_program` steps past `env`
-        // to reach `cargo`, and the mediator is read from what it stepped over.
-        call: CensusCall::Command("env RUSTFLAGS=-Awarnings cargo build"),
-        rule: "cargo run loose",
-        site: CensusSite::Checkout,
-    },
-    ShapeCase {
         call: CensusCall::Command("gh pr create --title 'no key here'"),
         rule: "review name unnamed",
         site: CensusSite::Keyless,
@@ -4092,7 +4080,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // first and the refusal therefore names `review open unnamed`; the receipt
     // row's own case is the one below this.
     // `mise exec -- cargo test` and `mise run test:cargo` are here because
-    // `cargo run loose` is not a ban on the program (CLOUD-271): the row refuses
+    // `pin table other` is not a ban on the program (CLOUD-271): the row refuses
     // the ROUTE, and a row that closed the sanctioned route too would ban the
     // toolchain outright. `mise exec` is looked through, so this pair is the
     // only thing standing between `require_via` and exactly that.
@@ -4143,26 +4131,45 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     }
 }
 
+/// A bare `cargo` is refused by the one preset that covers every pinned
+/// program, with no recorded fact in the checkout (CLOUD-2633): the hook reads
+/// the mediator's install store, which `MISE_DATA_DIR` points at a stand-in
+/// holding `cargo`. The refusal names the route, not a ban (CLOUD-122).
+///
+/// Fails by: bare cargo allowed where no record was minted (the gap a
+/// cargo-only row stood in for), or a refusal that does not name `mise exec`.
 #[test]
 fn the_bare_cargo_refusal_names_the_sanctioned_route() {
-    // A deny reaches the model as the entire explanation (CLOUD-122), and this
-    // row's whole point is that the program is fine and the route is not — so a
-    // refusal that did not name the route would read as "cargo is banned" and
-    // send its reader looking for a way around rather than through.
     let root = common::committed_repo().to_path_buf();
-    let output = run_hook_in(&root, "exit-code", &claude_payload("cargo test -p batten"));
+    let data = common::scratch("bare-cargo-mise-data");
+    let cargo = data.join("installs/rust/1.100.1/cargo");
+    common::write(&data, "installs/rust/1.100.1/cargo", "");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let mut command = common::batten();
+    command
+        .current_dir(&root)
+        .args(["adjudicate", "--harness", "exit-code"])
+        .env("MISE_DATA_DIR", &data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn batten hook");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        // A call no land-stage row claims, so the preset is what answers.
+        .write_all(claude_payload("cargo metadata --no-deps").as_bytes())
+        .expect("write payload");
+    let output = child.streamed_wait().expect("run batten hook");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // CLOUD-1286: the route is one hop from the row id on the line. The claim
-    // this case makes is unchanged and still asserted end to end — a reader must
-    // be able to reach "the program is fine, the route is not" rather than
-    // reading the deny as "cargo is banned".
-    assert!(stderr.contains("cargo run loose"), "got: {stderr}");
-    let explained = batten_with(&root, &["policy", "explain", "cargo run loose"], &[]);
-    assert_eq!(explained.status.code(), Some(0), "the row resolves");
-    let text = String::from_utf8_lossy(&explained.stdout);
-    assert!(text.contains("mise exec -- cargo"), "got: {text}");
-    assert!(text.contains("mise run"), "got: {text}");
+    assert!(stderr.contains("pin reach loose"), "got: {stderr}");
+    assert!(stderr.contains("mise exec"), "the route is named: {stderr}");
 }
 
 #[test]

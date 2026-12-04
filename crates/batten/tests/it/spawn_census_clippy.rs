@@ -29,7 +29,7 @@
 //!
 //! Resolved through `mise which cargo` at this repository's root, as the retired
 //! suite did: the toy crate lives outside the tree, so a bare `cargo` there would
-//! resolve to whatever is ambient — the exact defect `no-bare-cargo` refuses. A
+//! resolve to whatever is ambient — the exact defect `pin table other` refuses. A
 //! host with no pinned cargo FAILS (`common::require_tool`): it used to return,
 //! and every case here passed over a clippy it never ran (CLOUD-2059).
 //!
