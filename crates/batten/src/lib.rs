@@ -905,13 +905,10 @@ pub fn run(
                 {
                     return answered;
                 }
-                let ran = run_step_watched(&step, (&args, shards), &command, err);
-                // AT THE LATEST WHEN THE STEP ENDS (CLOUD-1544): what the step
-                // recorded leaves this container now, not when the lap does.
-                if !crate::step::under_ci() {
-                    carry_quietly(true, err);
-                }
-                ran
+                // NO WHOLE-SET PUBLISH AT STEP END (CLOUD-1544): each row the
+                // step writes is published by the drainer as it is written,
+                // and the binary joins it before exiting.
+                run_step_watched(&step, (&args, shards), &command, err)
             }
             cli::StepCommand::Graph { groups, jobs } => {
                 crate::step::run_graph(&groups, jobs.as_deref(), err)
