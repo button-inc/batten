@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) use crate::common::state_host::{Host, https_host};
+use crate::common::state_host::{answer, git_with};
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
 use batten::capture::StreamedChild as _;
 use batten::land::receipts;
@@ -35,66 +37,12 @@ const PRODUCER: &str = "Fixture Producer <producer@example.com>";
 /// The branch every library-level case keys its ref and its claim on.
 const BRANCH: &str = "work";
 
-/// Run git in `dir` with `input` on stdin, returning stdout.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the stand-in IS git's own server half over a local bare repository, which is what makes the CAS under test git's rather than a mock's"
-)]
-fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start git");
-    // Taken and dropped, so git reads EOF: both services read the whole request
-    // before they answer, so writing it first cannot deadlock.
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = child.streamed_wait().unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-/// One pkt-line.
-fn pkt(line: &str) -> Vec<u8> {
-    format!("{:04x}{line}", line.len() + 4).into_bytes()
-}
-
 /// Answer one smart-HTTP call from the bare repository at `bare`.
 fn serve(bare: &Path, call: &batten::fetch::Call<'_>) -> batten::fetch::Response {
     batten::fetch::Response {
         status: 200,
         body: answer(bare, call.url, call.body.unwrap_or_default()),
         headers: Vec::new(),
-    }
-}
-
-/// The body a smart-HTTP exchange at `url` with request `input` answers, from
-/// the bare repository at `bare` — what `git http-backend` does.
-fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
-    if let Some((_, service)) = url.split_once("/info/refs?service=") {
-        let verb = service.trim_start_matches("git-");
-        let mut body = pkt(&format!("# service={service}\n"));
-        body.extend_from_slice(b"0000");
-        body.extend(git_with(
-            bare,
-            &[verb, "--stateless-rpc", "--advertise-refs", "."],
-            b"",
-        ));
-        body
-    } else {
-        let service = url.rsplit('/').next().unwrap();
-        let verb = service.trim_start_matches("git-");
-        git_with(bare, &[verb, "--stateless-rpc", "."], input)
     }
 }
 
@@ -451,132 +399,6 @@ fn a_local_path_origin_is_refused_never_a_verdict() {
 pub(crate) const ORIGIN_PATH: &str = "owner/repo";
 /// The repository path `BATTEN_STATE_REPO` names on the loopback host.
 pub(crate) const STATE_PATH: &str = "owner/state";
-
-/// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
-/// every request path it answered.
-pub(crate) struct Host {
-    pub(crate) base: String,
-    pub(crate) ca: PathBuf,
-    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl Host {
-    /// Every request path this host has answered so far.
-    fn requests(&self) -> Vec<String> {
-        self.log.lock().unwrap().clone()
-    }
-}
-
-/// Read one HTTP/1.1 request off `stream`: its target and its body, by
-/// `Content-Length` or chunked transfer.
-fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String, Vec<u8>)> {
-    let mut line = String::new();
-    stream.read_line(&mut line).ok()?;
-    let target = line.split_whitespace().nth(1)?.to_owned();
-    let (mut length, mut chunked) = (0usize, false);
-    loop {
-        let mut header = String::new();
-        if stream.read_line(&mut header).ok()? == 0 || header.trim().is_empty() {
-            break;
-        }
-        let (key, value) = header.split_once(':')?;
-        let value = value.trim();
-        if key.eq_ignore_ascii_case("content-length") {
-            length = value.parse().ok()?;
-        } else if key.eq_ignore_ascii_case("transfer-encoding") {
-            chunked = value.eq_ignore_ascii_case("chunked");
-        }
-    }
-    let mut body = Vec::new();
-    if chunked {
-        loop {
-            let mut size = String::new();
-            stream.read_line(&mut size).ok()?;
-            let size = usize::from_str_radix(size.trim().split(';').next()?, 16).ok()?;
-            let mut chunk = vec![0; size + 2];
-            stream.read_exact(&mut chunk).ok()?;
-            if size == 0 {
-                break;
-            }
-            body.extend_from_slice(&chunk[..size]);
-        }
-    } else {
-        body.resize(length, 0);
-        stream.read_exact(&mut body).ok()?;
-    }
-    Some((target, body))
-}
-
-/// Serve `repos` (URL path to bare repository) over loopback HTTPS.
-pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
-    use rustls_pki_types::pem::PemObject as _;
-    use std::io::Write as _;
-
-    let tls = scratch(&format!("{case}-tls")).join("tls");
-    std::fs::create_dir_all(&tls).unwrap();
-    crate::common::mint_ca_and_server_certificate(&tls);
-    let chain: Vec<rustls_pki_types::CertificateDer<'static>> =
-        rustls_pki_types::CertificateDer::pem_file_iter(tls.join("cert.pem"))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-    let key = rustls_pki_types::PrivateKeyDer::from_pem_file(tls.join("key.pem")).unwrap();
-    let config = std::sync::Arc::new(
-        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls_graviola::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap(),
-    );
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!(
-        "https://127.0.0.1:{}",
-        listener.local_addr().unwrap().port()
-    );
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = std::sync::Arc::clone(&log);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let Ok(connection) = rustls::ServerConnection::new(std::sync::Arc::clone(&config))
-            else {
-                continue;
-            };
-            let mut tls = rustls::StreamOwned::new(connection, stream);
-            let Some((target, body)) = read_request(&mut std::io::BufReader::new(&mut tls)) else {
-                continue;
-            };
-            seen.lock().unwrap().push(target.clone());
-            let path = target.trim_start_matches('/');
-            let answer = repos
-                .iter()
-                .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
-                .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body));
-            let head = match &answer {
-                Some(body) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                ),
-                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_owned(),
-            };
-            let _ = tls.write_all(head.as_bytes());
-            if let Some(body) = answer {
-                let _ = tls.write_all(&body);
-            }
-            tls.conn.send_close_notify();
-            let _ = tls.flush();
-        }
-    });
-    Host {
-        base,
-        ca: tls.join("ca.pem"),
-        log,
-    }
-}
 
 /// A clone on branch `work` whose origin is `host`'s `owner/repo`.
 pub(crate) fn wired_clone(case: &str, host: &Host) -> PathBuf {

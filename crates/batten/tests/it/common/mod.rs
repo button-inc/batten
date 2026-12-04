@@ -35,6 +35,8 @@
 // remainder is not dead code, it is another target's.
 #![allow(dead_code)]
 
+pub(crate) mod state_host;
+
 use batten::capture::Streamed as _;
 use batten::capture::StreamedChild as _;
 use std::fs;
