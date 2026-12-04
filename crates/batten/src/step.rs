@@ -592,18 +592,22 @@ struct StepRecord {
     engine: String,
     key: Option<String>,
     owed: bool,
+    /// Write order among the step's records: one more than the highest any
+    /// of them held when written. The only order base 3 reads; no clock.
+    seq: u64,
 }
 
 impl StepRecord {
     fn encode(&self) -> String {
         format!(
-            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\n",
+            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\nseq {}\n",
             self.tree,
             self.nonfile,
             self.branch,
             self.engine,
             self.key.as_deref().unwrap_or("-"),
-            u8::from(self.owed)
+            u8::from(self.owed),
+            self.seq
         )
     }
 
@@ -621,6 +625,7 @@ impl StepRecord {
             engine: field("engine")?,
             key: field("key").filter(|key| key != "-"),
             owed: field("owed")? == "1",
+            seq: field("seq").and_then(|seq| seq.parse().ok()).unwrap_or(0),
         })
     }
 }
@@ -646,6 +651,21 @@ fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String])
 /// costs a later run its base.
 fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) {
     if let Some(units) = crate::record::open_units(root) {
+        let highest = units
+            .scan_prefix(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                format!("{step}\0").as_bytes(),
+            )
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| StepRecord::decode(&row.value))
+            .map(|held| held.seq)
+            .max()
+            .unwrap_or(0);
+        let record = StepRecord {
+            seq: highest + 1,
+            ..record.clone()
+        };
         let _ = units.put(
             batten_facts::unit_store::STEP_AT_COMMIT,
             &record_key(step, &at.head, run),
@@ -694,6 +714,7 @@ fn record_at_start(
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: None,
         owed: true,
+        seq: 0,
     };
     record_write(root, step, &run, at, &record);
 }
@@ -730,6 +751,7 @@ fn record_close(
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: Some(key.to_owned()),
         owed: false,
+        seq: 0,
     };
     record_write(
         root,
@@ -812,7 +834,19 @@ fn base_answer(
                 .map(|record| (record, DiffBase::Record))
         })
     });
-    let base = on_branch.or_else(|| {
+    // BASE 3, A REBASE'S BASE: the record written last under this branch's
+    // name, by its write order. A rebase gives every commit a new id, so none
+    // of the branch's records is on `target..HEAD`, but its last one still
+    // holds the tree the branch was judged at.
+    let branch = crate::record::origin(root).1;
+    let named = || {
+        records
+            .values()
+            .filter(|record| record.branch == branch)
+            .max_by_key(|record| record.seq)
+            .map(|record| (record, DiffBase::Record))
+    };
+    let base = on_branch.or_else(named).or_else(|| {
         let merge = crate::git::merge_base(root, target.as_deref()?).ok()??;
         crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
             .ok()?
