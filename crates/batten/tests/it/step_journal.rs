@@ -411,6 +411,38 @@ fn a_traced_case_of_the_row_does_not_rerun_on_a_byte_it_did_not_read() {
     );
 }
 
+/// A case the row names in `whole_tree` reruns on any byte, though its record
+/// says what it read (CLOUD-2784, kind 3); the cases it does not name keep
+/// their recorded keys.
+///
+/// Fails by: the named case held over a byte it never recorded reading (the
+/// list unread), or an unnamed traced case rerun with it (the list applied to
+/// the whole row).
+#[test]
+fn the_named_whole_tree_case_reruns_on_any_byte() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-select-named");
+    common::write(
+        &repo,
+        "batten.toml",
+        "version = 1\n\n[[step]]\nid = \"suite\"\ninputs = [\".\"]\n\
+         tools = [[\"cargo\", \"--version\"]]\njournal = \"nextest\"\n\
+         whole_tree = [\"uses_beta\"]\n",
+    );
+    let log = common::scratch("step-select-named-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    common::write(&repo, "unread.txt", "no case read this\n");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        counts(&log),
+        [1, 2, 1, 2],
+        "the named case and the unrecorded one rerun, and only they do\n{err}"
+    );
+}
+
 /// A case with no traced record (one that attached its own tracer, which
 /// the recorder writes as untraced) keys on the whole tree (CLOUD-2784,
 /// kind 2): any byte reruns it, and an unmoved tree does not.
