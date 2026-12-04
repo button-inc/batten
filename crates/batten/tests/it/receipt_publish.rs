@@ -1378,3 +1378,39 @@ fn a_start_pushes_what_a_killed_process_left_unexported() {
         "the left row was pushed at the next start: {listed}"
     );
 }
+
+/// Fails by: shared retention removing by a clock or by count rather than by
+/// stamp (the newer group goes, or both), or removing the caller's own branch.
+#[test]
+fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
+    let case = "store-shared-retention";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let writer = units_at(case, "writer");
+    let step = batten_facts::unit_store::STEP;
+    writer.set_origin("s", "old");
+    writer.put(step, b"key-old", b"value-old", "c1").unwrap();
+    writer.set_origin("s", "newer");
+    writer.put(step, b"key-new", b"value-new", "c2").unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let removed =
+        receipts::retain_shared((REMOTE, &one.join(".git")), 0, "newer", 2).expect("retain");
+    assert_eq!(
+        removed, 1,
+        "the oldest group went and the own branch stayed"
+    );
+    let reader = units_at(case, "reader");
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    assert_eq!(
+        reader.get(step, b"key-old").unwrap(),
+        None,
+        "the oldest went"
+    );
+    assert_eq!(
+        reader.get(step, b"key-new").unwrap().as_deref(),
+        Some(&b"value-new"[..]),
+        "the own branch's group stayed"
+    );
+}
