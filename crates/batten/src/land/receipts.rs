@@ -950,7 +950,7 @@ fn publish_with(
     for _ in 0..CAS_TRIES {
         let theirs = read()?;
         let local = additions(&theirs.set)?;
-        match attempt(remote, repo, name, theirs, local, &prune, true, seconds)? {
+        match attempt((remote, repo, name), theirs, local, &prune, true, seconds)? {
             Ok(moved) => return Ok(moved),
             Err(reason) => last = reason,
         }
@@ -966,9 +966,7 @@ fn publish_with(
 /// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
 /// was nothing to move, `Ok(Err(reason))` when the swap was refused.
 fn attempt(
-    remote: &str,
-    repo: &Path,
-    name: &str,
+    (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
     prune: &impl Fn(&mut BTreeMap<String, Vec<u8>>),
@@ -1070,9 +1068,10 @@ fn first_slot() -> u8 {
 
 /// Every row the store has not exported, as the shared store names it:
 /// `<table>/<first two hex of key>/<key hex>`, one blob per row.
-fn unexported_entries(
-    units: &batten_facts::unit_store::Units,
-) -> Result<(BTreeMap<String, Vec<u8>>, Vec<(&'static str, Vec<u8>)>)> {
+/// The shared store's entries by path, and each row's (table, key) to mark.
+type Unexported = (BTreeMap<String, Vec<u8>>, Vec<(&'static str, Vec<u8>)>);
+
+fn unexported_entries(units: &batten_facts::unit_store::Units) -> Result<Unexported> {
     let mut entries = BTreeMap::new();
     let mut marks = Vec::new();
     for table in batten_facts::unit_store::TABLES {
@@ -1118,9 +1117,7 @@ pub fn publish_rows(
         }
         let theirs = held_by(remote, repo, &name, |_, _| true)?;
         match attempt(
-            remote,
-            repo,
-            &name,
+            (remote, repo, &name),
             theirs,
             entries.clone(),
             &|_| {},

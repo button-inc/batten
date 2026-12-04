@@ -2002,7 +2002,7 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         if std::fs::create_dir(&leaf).is_ok() && join().is_ok() {
             let name = format!("{prefix}{}", std::process::id());
             if let Some(total) = mem_total_bytes() {
-                cap_lap_memory(
+                let _ = cap_lap_memory(
                     Some(Path::new("/sys/fs/cgroup/memory")),
                     &leaf,
                     &name,
@@ -2048,6 +2048,7 @@ fn mem_total_bytes() -> Option<u64> {
 ///
 /// BEST-EFFORT like the boundary itself: a write that fails leaves the lap
 /// uncapped, never refused. Answers whether any cap was written.
+#[must_use]
 pub fn cap_lap_memory(
     v1_root: Option<&Path>,
     v2_leaf: &Path,

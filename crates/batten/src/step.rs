@@ -1804,7 +1804,10 @@ fn record_as(
     if !receipt.ends_with('\n') {
         receipt.push('\n');
     }
-    receipt.push_str(&format!("engine {}\n", crate::engine::release()));
+    let _ = std::fmt::Write::write_fmt(
+        &mut receipt,
+        format_args!("engine {}\n", crate::engine::release()),
+    );
     if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,
@@ -1927,25 +1930,8 @@ pub fn run_step(
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
     let start = at_commit(Path::new("."), shards);
-    // THE BASE ANSWERS BEFORE THE BUILD (CLOUD-3036, CLOUD-3044): it needs no
-    // key, so it needs no archive, and a lap re-run on a commit it already
-    // judged, or on a child that changes nothing the step reads, paid a whole
-    // suite build only to be told so.
-    if !bypassed()
-        && let Some(at) = start.as_ref()
-        && declared(step).as_ref().is_some_and(qualifies)
-        && let Some(answer) = base_answer(Path::new("."), (step, args), command, at, err)
-    {
-        announce(step);
-        let _ = writeln!(err, "{}", answer.line(step));
-        if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
-            return done;
-        }
-    }
-    // A MISS OWES ITS UNIT FROM HERE ON (CLOUD-3044): a kill after this line
-    // leaves a record saying so.
-    if let Some(at) = start.as_ref() {
-        record_at_start(Path::new("."), (step, args), command, at);
+    if let Some(done) = before_the_build((step, args), command, start.as_ref(), err) {
+        return done;
     }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
     // keyed on the test binaries it executes, so they exist before the key is
@@ -2066,6 +2052,36 @@ pub fn run_step(
         record_close(Path::new("."), (step, args), command, start, value);
     }
     ran
+}
+
+/// What a run settles before its build (CLOUD-3036, CLOUD-3044).
+///
+/// THE BASE ANSWERS FIRST: it needs no key, so it needs no archive, and a lap
+/// re-run on a commit it already judged, or on a child that changes nothing
+/// the step reads, paid a whole suite build only to be told so. Otherwise A
+/// MISS OWES ITS UNIT FROM HERE ON: the record is written now, so a kill after
+/// this leaves a record saying so.
+fn before_the_build(
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: Option<&AtCommit>,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    if !bypassed()
+        && let Some(at) = start
+        && declared(step).as_ref().is_some_and(qualifies)
+        && let Some(answer) = base_answer(Path::new("."), (step, args), command, at, err)
+    {
+        announce(step);
+        let _ = writeln!(err, "{}", answer.line(step));
+        if let Some(done) = answered((step, args), command, start, &answer, err) {
+            return Some(done);
+        }
+    }
+    if let Some(at) = start {
+        record_at_start(Path::new("."), (step, args), command, at);
+    }
+    None
 }
 
 /// The exit of a run answered from a receipt, a hit or a red, after indexing it
