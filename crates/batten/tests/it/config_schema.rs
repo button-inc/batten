@@ -260,8 +260,13 @@ fn a_config_requiring_a_newer_binary_boots_and_says_so() {
         "refusing here is how every mediated gate fails open"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // THE BINARY'S OWN IDENTITY, read from it: `VERSION` is stamped into this
+    // test crate, whose build can see a different tree digest from the binary's
+    // when a lap's tree moves between the two compilations.
+    let reported = common::stdout(&common::run(&dir, &["--version"]));
+    let running = reported.split_whitespace().last().unwrap_or_default();
     assert!(
-        stderr.contains("99.0.0") && stderr.contains(VERSION),
+        !running.is_empty() && stderr.contains("99.0.0") && stderr.contains(running),
         "the report must name both versions, got: {stderr}"
     );
     assert!(
