@@ -2920,6 +2920,33 @@ fn a_hit_compares_to_the_record_and_never_to_the_target() {
     );
 }
 
+/// A CHANGED NON-FILE PART MAKES ITS UNITS CANDIDATES (CLOUD-3044): a tool
+/// the row declares now answers differently, so the base's non-file digest no
+/// longer matches and the step runs, though no input file changed.
+///
+/// Fails by: the comparison reading only files, so a tool upgrade never
+/// re-runs a step a commit already judged.
+#[test]
+fn a_changed_non_file_part_makes_its_units_candidates() {
+    let repo = Repo::new("at-commit-nonfile");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    common::write(
+        &repo.dir,
+        "bin/counted",
+        "#!/bin/sh\necho x >>bin/tool.log\necho counted-2\n",
+    );
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2, "the changed tool ran the step");
+    assert!(
+        common::stderr(&out).contains("diff_base=record keys=1"),
+        "{}",
+        common::stderr(&out)
+    );
+}
+
 /// A DIRTY TREE READS NO RECORD AND WRITES NONE (CLOUD-3044): its contents
 /// are no commit's, so no commit may answer for them or be answered by them.
 ///
