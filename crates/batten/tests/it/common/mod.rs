@@ -802,23 +802,13 @@ pub(crate) fn batten() -> Batten {
 /// pinned environment, so a copy of the binary placed elsewhere (inside a
 /// fixture checkout, say) reads the same state store the case does.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject of an end-to-end test is the compiled binary, so there is nothing to move in-process without testing something else"
-)]
-pub(crate) fn batten_as(program: &Path) -> Batten {
-    let mut command = Command::new(program);
-    for name in declared_env_vars() {
-        command.env_remove(name);
-    }
-    // NOR THE SWEEP'S OWN SELECTION. A registered runner runs this suite as its
-    // baseline from inside `mutant:changed`, which exports
-    // the variables below, so every case that drives `batten mutate sweep`
-    // inherited the job's slice: measured on #1132, shard 15/16 sliced each
-    // case's one gate away and the `mutate.rs` baseline came back red. They are
-    // not surface flags, so the derivation above cannot see them; a case that
-    // wants one sets it after this.
-    for name in [
+/// The variables a case never inherits from the run that hosts it: the sweep's
+/// own selection, the host session's signals, the lap's exports. ONE LIST, read
+/// by [`batten_as`] and [`task_bash`] alike (CLOUD-2970): `task_bash` kept the
+/// lap's `BATTEN_LAP_BASE`, a commit of this repository, and a fixture's sweep
+/// refused it as `cannot resolve HEAD`, so `an_orphaned_sweep_…` hung.
+pub(crate) fn case_scrubbed() -> Vec<&'static str> {
+    vec![
         "MUTANT_GATES",
         "MUTANT_TASKS",
         "BATTEN_LAP_BASE",
@@ -901,7 +891,26 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
         // NOT the overlay variable itself: it is how a mutated preset reaches the
         // `batten` a suite spawns, and scrubbing it judged every preset row
         // against the embedded, unmutated text (85 false survivors).
-    ] {
+    ]
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: the subject of an end-to-end test is the compiled binary, so there is nothing to move in-process without testing something else"
+)]
+pub(crate) fn batten_as(program: &Path) -> Batten {
+    let mut command = Command::new(program);
+    for name in declared_env_vars() {
+        command.env_remove(name);
+    }
+    // NOR THE SWEEP'S OWN SELECTION. A registered runner runs this suite as its
+    // baseline from inside `mutant:changed`, which exports
+    // the variables below, so every case that drives `batten mutate sweep`
+    // inherited the job's slice: measured on #1132, shard 15/16 sliced each
+    // case's one gate away and the `mutate.rs` baseline came back red. They are
+    // not surface flags, so the derivation above cannot see them; a case that
+    // wants one sets it after this.
+    for name in case_scrubbed() {
         command.env_remove(name);
     }
     command.env("BATTEN_BIN", env!("CARGO_BIN_EXE_batten"));
@@ -1631,6 +1640,9 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
     // nextest over a fixture read the sweep's `NEXTEST_PROFILE` and asked the
     // fixture for a profile it has none of. The sweep's own spawns remove the
     // same set ([`batten::mutate::suite_scrubbed`]).
+    for name in case_scrubbed() {
+        command.env_remove(name);
+    }
     for key in batten::mutate::suite_scrubbed(
         std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()),
         &[],
