@@ -1990,6 +1990,8 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
                     }
                     std::thread::yield_now();
                 }
+                // ITS MEMORY CAP'S v1 TWIN (CLOUD-2970), emptied by the kill above.
+                let _ = std::fs::remove_dir(Path::new("/sys/fs/cgroup/memory").join(&name));
             }
         }
         let leaf = mount.join(format!("{prefix}{}", std::process::id()));
@@ -1998,6 +2000,16 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         // stream: a cgroupfs control write, committed by the kernel on the write.
         let join = || std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()); // stream: kernel control
         if std::fs::create_dir(&leaf).is_ok() && join().is_ok() {
+            let name = format!("{prefix}{}", std::process::id());
+            if let Some(total) = mem_total_bytes() {
+                cap_lap_memory(
+                    Some(Path::new("/sys/fs/cgroup/memory")),
+                    &leaf,
+                    &name,
+                    std::process::id(),
+                    total,
+                );
+            }
             return Boundary::Cgroup(leaf);
         }
         Boundary::Group
@@ -2007,6 +2019,65 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         let _ = root;
         Boundary::Group
     }
+}
+
+/// What the lap leaves the harness, in bytes (CLOUD-2970). Measured on this
+/// container, 4 Dec: the session's own processes (the agent, rust-analyzer,
+/// three language servers) held about 1.6 GiB; this keeps more than twice that.
+pub const LAP_MEMORY_HEADROOM: u64 = 4 << 30;
+
+/// The machine's memory, in bytes, from `/proc/meminfo`'s `MemTotal`.
+#[cfg(target_os = "linux")]
+fn mem_total_bytes() -> Option<u64> {
+    let text = crate::fsio::read_to_string("/proc/meminfo").ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.trim().strip_suffix("kB"))
+        .and_then(|kb| kb.trim().parse::<u64>().ok())
+        .map(|kb| kb * 1024)
+}
+
+/// CAP THE LAP BELOW THE MACHINE, so an exhausted lap is what the kernel kills
+/// (CLOUD-2970). Measured 3–4 Dec: four container restarts, each the
+/// container's OOM killer taking the agent while a lap or a test build held
+/// the memory; the boundary leaf could `cgroup.kill` its children but bounded
+/// nothing. The cap is `total` less [`LAP_MEMORY_HEADROOM`], written as
+/// `memory.max` on the v2 leaf where the controller is enabled there, and, on a
+/// hybrid host whose memory controller is v1, as `memory.limit_in_bytes` on a
+/// v1 leaf of the same name that `pid` joins. Children inherit both.
+///
+/// BEST-EFFORT like the boundary itself: a write that fails leaves the lap
+/// uncapped, never refused. Answers whether any cap was written.
+pub fn cap_lap_memory(
+    v1_root: Option<&Path>,
+    v2_leaf: &Path,
+    name: &str,
+    pid: u32,
+    total: u64,
+) -> bool {
+    let limit = total.saturating_sub(LAP_MEMORY_HEADROOM);
+    if limit == 0 {
+        return false;
+    }
+    let mut capped = false;
+    let v2_max = v2_leaf.join("memory.max");
+    if v2_max.exists() {
+        // stream: a cgroupfs control write, committed by the kernel on the write.
+        capped |= std::fs::write(&v2_max, limit.to_string()).is_ok(); // stream: kernel control
+    }
+    if let Some(v1_root) = v1_root.filter(|root| root.join("memory.limit_in_bytes").exists()) {
+        let leaf = v1_root.join(name);
+        let made = std::fs::create_dir(&leaf).is_ok() || leaf.is_dir();
+        // stream: cgroupfs control writes, committed by the kernel on the write.
+        if made
+            && std::fs::write(leaf.join("memory.limit_in_bytes"), limit.to_string()).is_ok() // stream: kernel control
+            && std::fs::write(leaf.join("cgroup.procs"), pid.to_string()).is_ok()
+        // stream: kernel control
+        {
+            capped = true;
+        }
+    }
+    capped
 }
 
 /// Where a writable cgroup2 hierarchy is mounted: the unified mount of a
@@ -3468,6 +3539,83 @@ mod tests {
     #[cfg(test)]
     use std::sync::Arc;
     use std::sync::mpsc;
+
+    fn cgroup_scratch(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("batten-cap-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("v2leaf")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_hybrid_host_caps_the_lap_on_a_v1_leaf_it_joins() {
+        let dir = cgroup_scratch("v1");
+        let v1 = dir.join("memory");
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::write(v1.join("memory.limit_in_bytes"), "9223372036854771712").unwrap();
+        let total = 16u64 << 30;
+        assert!(cap_lap_memory(
+            Some(&v1),
+            &dir.join("v2leaf"),
+            "lap-7",
+            4242,
+            total
+        ));
+        let leaf = v1.join("lap-7");
+        assert_eq!(
+            std::fs::read_to_string(leaf.join("memory.limit_in_bytes")).unwrap(),
+            (total - LAP_MEMORY_HEADROOM).to_string()
+        );
+        assert_eq!(
+            std::fs::read_to_string(leaf.join("cgroup.procs")).unwrap(),
+            "4242"
+        );
+        assert!(
+            !dir.join("v2leaf/memory.max").exists(),
+            "no v2 controller, no v2 write"
+        );
+    }
+
+    #[test]
+    fn a_v2_leaf_with_the_controller_is_capped_in_place() {
+        let dir = cgroup_scratch("v2");
+        std::fs::write(dir.join("v2leaf/memory.max"), "max").unwrap();
+        let total = 16u64 << 30;
+        assert!(cap_lap_memory(None, &dir.join("v2leaf"), "lap-7", 1, total));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            (total - LAP_MEMORY_HEADROOM).to_string()
+        );
+    }
+
+    #[test]
+    fn no_controller_anywhere_caps_nothing_and_refuses_nothing() {
+        let dir = cgroup_scratch("none");
+        assert!(!cap_lap_memory(
+            Some(&dir.join("memory")),
+            &dir.join("v2leaf"),
+            "lap-7",
+            1,
+            16 << 30
+        ));
+    }
+
+    #[test]
+    fn a_machine_smaller_than_the_headroom_is_left_uncapped() {
+        let dir = cgroup_scratch("small");
+        std::fs::write(dir.join("v2leaf/memory.max"), "max").unwrap();
+        assert!(!cap_lap_memory(
+            None,
+            &dir.join("v2leaf"),
+            "lap-7",
+            1,
+            LAP_MEMORY_HEADROOM
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            "max"
+        );
+    }
 
     #[test]
     fn an_empty_command_is_a_usage_error_never_a_verdict() {
