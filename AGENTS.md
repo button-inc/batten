@@ -133,8 +133,10 @@ else past ~2 minutes**. Gated — `sleep` is blocked, `task run blocked` the res
 a foreground command is _killed_ at ~2 min. **No fast list, `alive` included.**
 **The exit notification IS the wake-up; waiting for it costs nothing.** A
 backgrounded task re-invokes you when it exits (measured 523/524, failures
-included), so the turn in between is the _designed_ state, not one to fill —
-**"idle" means a turn with NOTHING backgrounded**, and it is committed-and-pushed,
+included), so never poll or wait for it: **the background holds the slow command,
+never your work** — read, diagnose, edit, commit and push while it runs; only a
+second build, test or lap waits for the exit (CLOUD-3031). **"idle" means a turn
+with NOTHING backgrounded**, and it is committed-and-pushed,
 never activity, that survives a reclaim. Manufacturing your own wake-ups with a
 backgrounded `sleep N; tail log` duplicates it (490 in a session, 2 mattered); **A LOOP IS NO EXEMPTION** (CLOUD-1337) — EVERY sleep is refused, either posture. Live task? `mise run alive`.
 
