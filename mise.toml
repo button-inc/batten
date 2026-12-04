@@ -455,14 +455,15 @@ RUSTC_WRAPPER = "{% if os() != 'windows' %}{{ exec(command='{ ' ~ env.BATTEN_BIN
 # engine that prints anything else (an older one without the verb, a stub under
 # test) leaves it unset, and `step base` refuses a value that is not hex.
 BATTEN_LAP_BASE = "{% if get_env(name='BATTEN_LAP_BASE', default='') != '' %}{{ get_env(name='BATTEN_LAP_BASE') }}{% else %}{% set lap = exec(command='{ ' ~ env.BATTEN_BIN | default(value='false') ~ ' step lap-base || ' ~ config_root ~ '/target/release/batten step lap-base || batten step lap-base; } 2>/dev/null || true') | trim %}{% if lap | length == 40 and lap | split(pat=' ') | length == 1 %}{{ lap }}{% endif %}{% endif %}"
-# ONE BUILD CACHE PER CHECKOUT (CLOUD-2904): every cargo build lands in the
-# lap's target directory, which `step lap-target` prints, so the checkout and
-# the lap share one set of fingerprints and the disk holds one copy. Measured
-# 4 Dec: the checkout's own `target/` (4.1 GB) recompiled every dependency
-# beside a warm 24 GB `lap-target`. A value already set (the lap's stage
-# environment, CI) wins; an engine without the verb prints nothing, so the
-# template leaves it unset and cargo's default stands.
-CARGO_TARGET_DIR = "{% if get_env(name='CARGO_TARGET_DIR', default='') != '' %}{{ get_env(name='CARGO_TARGET_DIR') }}{% else %}{% set dir = exec(command='{ ' ~ env.BATTEN_BIN | default(value='false') ~ ' step lap-target || ' ~ config_root ~ '/target/release/batten step lap-target || batten step lap-target; } 2>/dev/null || true') | trim %}{% if dir | length > 1 and dir | split(pat=' ') | length == 1 %}{{ dir }}{% else %}{{ config_root }}/target{% endif %}{% endif %}"
+# ONE BUILD CACHE PER CHECKOUT (CLOUD-2904): every cargo build of this checkout,
+# ad hoc or a lap's, lands in one directory outside it, so they share one set
+# of fingerprints and the disk holds one copy. Measured 4 Dec: the checkout's
+# own `target/` (9.2 GB) recompiled every dependency beside a 24 GB lap cache.
+# A STATIC PATH, NO SPAWN: an `exec` here runs on every `mise` call, which is
+# every git hook; the first form spawned batten and cost 14–19 ms of a hook
+# already 3–4x over its 100 ms limit (CLOUD-2633). A value already set (CI, a
+# lap's stages) wins, and `lap_tree::lap_target` adopts this one.
+CARGO_TARGET_DIR = "{{ get_env(name='CARGO_TARGET_DIR', default=env.HOME ~ '/.cache/batten/target' ~ config_root) }}"
 # THE COMPILER CACHE IS WIRED AND OFF (CLOUD-2907). `batten` execs
 # `BATTEN_RUSTC_NEXT` in front of rustc for a unit under `CARGO_HOME` only,
 # after its disk guard; set it to `sccache` to turn the chain on. It is NOT set

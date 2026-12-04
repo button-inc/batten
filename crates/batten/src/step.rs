@@ -2356,7 +2356,8 @@ fn journal_for(
         return None;
     }
     let root = crate::git::repo_root(Path::new(".")).ok()?;
-    let wrapped = crate::mutate::resume::journaled(&root, command, artifacts).ok()?;
+    let wrapped =
+        crate::mutate::resume::journaled(&root, command, artifacts, &row.whole_tree).ok()?;
     Some((wrapped, root))
 }
 
@@ -5777,6 +5778,7 @@ mod tests {
             depends_on: group.map_or_else(Vec::new, |_| vec![String::from("x")]),
             verdict: group.map(|_| crate::step_table::Verdict::Exit),
             journal: group.map(|_| crate::step_table::Journal::Nextest),
+            whole_tree: Vec::new(),
             exclude: None,
         };
         let today = r#"row {"id":"s","inputs":["a"],"tools":[["t","--version"]]}"#;
@@ -5821,6 +5823,7 @@ mod tests {
             depends_on: Vec::new(),
             verdict: None,
             journal: None,
+            whole_tree: Vec::new(),
             exclude: None,
         };
         // The platform's own shell spells each tool: one that answers, one
@@ -6117,6 +6120,7 @@ mod tests {
             depends_on: Vec::new(),
             verdict: None,
             journal: None,
+            whole_tree: Vec::new(),
             exclude: None,
         };
         let held = material(&root, &row, &[], None).expect("the line keys the step");

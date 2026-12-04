@@ -71,6 +71,12 @@ pub struct Step {
     /// sniffing the command's argv.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<Journal>,
+    /// The journaled cases that read the whole checkout by design, named
+    /// (CLOUD-2784, kind 3): each keeps the whole-tree key whatever its
+    /// recorded reads say, so any byte reruns it. Matched on the case's name
+    /// or its trailing `::` path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub whole_tree: Vec<String>,
 }
 
 /// How a step's verdict is read.
@@ -299,6 +305,7 @@ mod tests {
             depends_on: Vec::new(),
             verdict: None,
             journal: None,
+            whole_tree: Vec::new(),
         }
     }
 
@@ -328,6 +335,7 @@ mod tests {
             depends_on: after.iter().map(|id| (*id).to_owned()).collect(),
             verdict: None,
             journal: None,
+            whole_tree: Vec::new(),
         }
     }
 

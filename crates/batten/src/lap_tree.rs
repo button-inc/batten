@@ -272,8 +272,19 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
 /// cases failed in the lap and passed in the checkout. The state directory is
 /// no repository. Only an owner with no state directory falls back to
 /// `target/lap`.
+///
+/// AN INHERITED ABSOLUTE `CARGO_TARGET_DIR` OUTSIDE THE OWNER WINS (CLOUD-2904):
+/// `mise.toml`'s `[env]` names the checkout's one build cache, and `mise run
+/// land` hands it here, so the lap builds where every ad-hoc run of the
+/// checkout already has.
 #[must_use]
 pub fn lap_target(owner: &Path) -> PathBuf {
+    if let Some(inherited) = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && !dir.starts_with(owner))
+    {
+        return inherited;
+    }
     crate::state::repo_state_dir(owner).map_or_else(
         |_| owner.join("target").join("lap"),
         |state| state.join("lap-target"),
