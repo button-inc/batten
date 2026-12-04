@@ -856,7 +856,7 @@ fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
         .stderr(fs::File::create(&said).expect("the sweep's stderr file"))
         .spawn()
         .expect("spawn the shell over batten mutate");
-    hung.started_or(&said);
+    hung.started_or(shell.id(), &said);
     let children = format!("/proc/{0}/task/{0}/children", shell.id());
     let sweep: u32 = fs::read_to_string(&children)
         .expect("the shell's children")
@@ -924,6 +924,9 @@ fn hung_toy(name: &str) -> (PathBuf, Hung) {
 struct Hung {
     pids: std::sync::mpsc::Receiver<Vec<u32>>,
     gone: std::sync::mpsc::Receiver<()>,
+    /// The note fifo, which [`Hung::started_or`] closes empty when the sweep
+    /// ends before its case wrote it.
+    note: std::path::PathBuf,
 }
 
 #[cfg(unix)]
@@ -934,8 +937,9 @@ impl Hung {
         common::fifo(alive);
         let (named, pids) = std::sync::mpsc::channel();
         let note = note.to_path_buf();
+        let read = note.clone();
         std::thread::spawn(move || {
-            let text = fs::read_to_string(&note).expect("read the note fifo");
+            let text = fs::read_to_string(&read).expect("read the note fifo");
             let _ = named.send(
                 text.split_whitespace()
                     .map(|pid| pid.parse().expect("a recorded pid"))
@@ -948,7 +952,7 @@ impl Hung {
             let _ = fs::read_to_string(&alive);
             let _ = ended.send(());
         });
-        Self { pids, gone }
+        Self { pids, gone, note }
     }
 
     /// Block until the hung case has started, answering the two pids it
@@ -959,19 +963,29 @@ impl Hung {
         pids
     }
 
-    /// [`Hung::started`], bounded: a sweep that ends before its suite runs never
-    /// writes the note, so the wait fails with what the sweep said, read from
-    /// `stderr`, rather than hanging the suite to its slow-timeout.
-    fn started_or(&self, stderr: &Path) -> Vec<u32> {
-        let pids = self
-            .pids
-            .recv_timeout(std::time::Duration::from_secs(300))
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the hung case never started; the sweep said:\n{}",
-                    fs::read_to_string(stderr).unwrap_or_default()
-                )
-            });
+    /// [`Hung::started`], or the end of `sweep`'s process, whichever is first:
+    /// a sweep that ends before its suite runs never writes the note, so its
+    /// exit closes the note empty and the case fails with what the sweep said,
+    /// read from `stderr`. BOTH ARE EVENTS, never a clock (`sleep_ban`).
+    #[cfg(target_os = "linux")]
+    fn started_or(&self, sweep: u32, stderr: &Path) -> Vec<u32> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let note = self.note.clone();
+        std::thread::spawn(move || {
+            common::await_gone(sweep);
+            // Non-blocking: once the case wrote the note, no reader is left,
+            // and the open fails rather than waiting for one.
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+                .open(&note);
+        });
+        let pids = self.pids.recv().expect("the note's reader answers");
+        assert!(
+            !pids.is_empty(),
+            "the hung case never started; the sweep said:\n{}",
+            fs::read_to_string(stderr).unwrap_or_default()
+        );
         assert_eq!(pids.len(), 2, "the test binary and its child: {pids:?}");
         pids
     }
