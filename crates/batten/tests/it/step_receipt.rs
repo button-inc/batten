@@ -76,6 +76,10 @@ const FAIL: &str = "#!/bin/sh\necho 'stub failure detail' >&2\nexit \"${STUB_COD
 const RED: &str =
     "#!/bin/sh\necho ran >>bin/red.log\necho 'red detail' >&2\nexit \"${STUB_CODE:-0}\"\n";
 
+/// A stand-in for the engine itself, named `batten` (CLOUD-3033): it leaves a
+/// mark each time it runs and exits with the code the case chooses.
+const ENGINE: &str = "#!/bin/sh\necho ran >>bin/engine.log\nexit \"${STUB_CODE:-0}\"\n";
+
 /// A step command that PASSES after leaving the committed authority unloadable,
 /// so the record after it cannot recompute the key.
 const BREAK: &str = "#!/bin/sh\necho ran >>bin/ran.log\nprintf 'version = [\\n' >batten.toml\n";
@@ -196,6 +200,7 @@ impl Repo {
             ("bin/break", BREAK),
             ("bin/cargo", CARGO),
             ("bin/counted", COUNTED),
+            ("bin/batten", ENGINE),
         ] {
             common::write(&dir, file, body);
             #[cfg(unix)]
@@ -3025,4 +3030,57 @@ fn no_step_row_keys_on_the_whole_tree() {
         }
     }
     assert!(wide.is_empty(), "rows keyed on the whole tree: {wide:?}");
+}
+
+/// CLOUD-3033: every receipt names the engine that wrote it, on a line after
+/// the first, so a build later found wrong can be revoked as a set.
+///
+/// Fails by: no `engine` line, or one written on line 1, where `stored_key`
+/// reads the key.
+#[test]
+fn a_receipt_records_the_engine_that_wrote_it() {
+    let repo = Repo::new("engine-line");
+    repo.pass_once();
+    let receipts = repo.receipts();
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let mut lines = receipts[0].lines();
+    let first = lines.next().unwrap_or_default();
+    assert!(
+        !first.starts_with("engine "),
+        "line 1 is the stamp and key: {first}"
+    );
+    assert!(
+        lines.any(|line| line.starts_with("engine ")),
+        "an engine line after line 1: {:?}",
+        receipts[0]
+    );
+}
+
+/// CLOUD-3033: an engine row's `1` (a refused config) and `3` (a run it could
+/// not complete) are not verdicts, so neither is receipted and the next run
+/// spawns it again; its `2` is a red, receipted like any other.
+///
+/// Fails by: an engine row recording every code in `1..=125`, or the
+/// restriction reaching a row whose command is not the engine.
+#[test]
+fn a_batten_row_that_exits_one_or_three_writes_no_receipt() {
+    for (code, receipted) in [("1", false), ("3", false), ("2", true)] {
+        let repo = Repo::new(&format!("engine-exit-{code}"));
+        let run = || repo.run_step(&["mystep"], &["bin/batten"], &[("STUB_CODE", code)]);
+        let first = run();
+        assert_eq!(
+            first.status.code(),
+            code.parse().ok(),
+            "{}",
+            common::stderr(&first)
+        );
+        assert_eq!(repo.receipts().is_empty(), !receipted, "exit {code}");
+        let _ = run();
+        let runs = read(&repo.path("bin/engine.log")).lines().count();
+        assert_eq!(
+            runs,
+            if receipted { 1 } else { 2 },
+            "exit {code} spawns again: {runs}"
+        );
+    }
 }
