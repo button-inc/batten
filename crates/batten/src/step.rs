@@ -1719,6 +1719,21 @@ pub fn run_step(
     };
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
+    let start = at_commit(Path::new("."), shards);
+    // THE AT-COMMIT INDEX ANSWERS BEFORE THE BUILD (CLOUD-3036): it needs no
+    // key, so it needs no archive, and a lap re-run on a commit it already
+    // judged paid a whole suite build only to be told so.
+    if !bypassed()
+        && let Some(at) = start.as_ref()
+        && declared(step).as_ref().is_some_and(qualifies)
+        && let Some(answer) = at_commit_answer(step, args, command, at)
+    {
+        announce(step);
+        let _ = writeln!(err, "{}", answer.line(step));
+        if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
+            return done;
+        }
+    }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
     // keyed on the test binaries it executes, so they exist before the key is
     // taken, and every run, sharded or not, executes this one archive.
@@ -1727,7 +1742,6 @@ pub fn run_step(
         Err(code) => return code,
     };
     let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
-    let start = at_commit(Path::new("."), shards);
     let answer = check(step, args, Some(command), (artefacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
     if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
