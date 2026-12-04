@@ -13862,7 +13862,7 @@ fn run_land_lap(
     } else {
         Vec::new()
     };
-    let pipeline = pipeline::Pipeline::load(&stages);
+    let pipeline = pipeline::Pipeline::load(&stages, preset_catalog::LANDING_COMPOSITION);
     let faults = pipeline.validate();
     if !faults.is_empty() {
         for fault in &faults {
@@ -37012,7 +37012,7 @@ mod tests {
         crate::gitwrite::seed(&root).unwrap();
         let head = crate::git::head_commit(&root).unwrap();
         crate::gitwrite::set_ref(&root, crate::speculation::BASE_REF, &head).unwrap();
-        let row = crate::pipeline::Pipeline::shipped()
+        let row = crate::pipeline::Pipeline::shipped(crate::preset_catalog::LANDING_COMPOSITION)
             .steps
             .into_iter()
             .find(|row| row.precheck == Some(crate::pipeline::Precheck::BetSettled))
