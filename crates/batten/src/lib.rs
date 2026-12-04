@@ -7573,6 +7573,34 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
 /// [`record::retain_recent`] under the authority's `[records] budget`, once at
 /// lap entry. Says one line when a group went or the store failed; silent
 /// otherwise, and silent with no budget declared.
+/// The line a green landing is refused with when its store still holds
+/// `unexported` rows (CLOUD-1544): `receipts unexported <n>`, exit 2. `None`
+/// for a landing already not green, or one whose rows all left.
+fn unexported_verdict(ended: &Result<ExitCode>, unexported: usize) -> Option<String> {
+    (unexported > 0 && matches!(ended, Ok(ExitCode::Success)))
+        .then(|| format!("receipts unexported {unexported}"))
+}
+
+#[cfg(test)]
+mod unexported_verdict_tests {
+    use super::*;
+
+    /// A LAP HOLDING UNEXPORTED ROWS IS NOT GREEN (CLOUD-1544).
+    ///
+    /// Fails by: a green landing passed with rows still on the box, a red one
+    /// turned into this verdict (hiding its own), or a landing whose rows all
+    /// left refused.
+    #[test]
+    fn a_lap_holding_unexported_rows_is_not_green() {
+        assert_eq!(
+            unexported_verdict(&Ok(ExitCode::Success), 3).as_deref(),
+            Some("receipts unexported 3")
+        );
+        assert_eq!(unexported_verdict(&Ok(ExitCode::Success), 0), None);
+        assert_eq!(unexported_verdict(&Ok(ExitCode::Violation), 3), None);
+    }
+}
+
 fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
         .ok()
@@ -14036,8 +14064,8 @@ fn run_land_lap(
         // for the drainer's last pass, then count what the store still holds.
         land::receipts::join();
         let unexported = land::receipts::unexported_count();
-        if unexported > 0 && matches!(ended, Ok(ExitCode::Success)) {
-            writeln!(err, "receipts unexported {unexported}")?;
+        if let Some(line) = unexported_verdict(&ended, unexported) {
+            writeln!(err, "{line}")?;
             return Ok(ExitCode::Violation);
         }
         ended
