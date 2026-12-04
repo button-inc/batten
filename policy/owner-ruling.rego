@@ -37,6 +37,7 @@ violation contains {
 } if {
 	input.call.event == "pre-tool"
 	rulings := input.facts["row-rulings"]
+
 	# A `kept` that is not a number is no reading and raises nothing, as a null
 	# fact does, before the arithmetic below can meet it: the interpreter would
 	# answer could-not-look where the bytecode answers nothing (CLOUD-2789).
