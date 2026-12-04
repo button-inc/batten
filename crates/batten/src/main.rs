@@ -82,7 +82,13 @@ fn main() -> ExitCode {
     if let Err(failure) = resolution {
         return report(&failure, mode, &mut err);
     }
-    match real_main(mode, &mut err) {
+    // PUBLISH ON WRITE (CLOUD-1544): every open of the unit store arms the
+    // drainer, and a run that returns joins it, so its rows leave the box
+    // before the process does. A killed run leaves them for the next start.
+    let _armed = batten::record::ON_OPEN.set(batten::land::receipts::arm);
+    let outcome = real_main(mode, &mut err);
+    batten::land::receipts::join();
+    match outcome {
         Ok(code) => code.into(),
         Err(failure) => report(&failure, mode, &mut err),
     }

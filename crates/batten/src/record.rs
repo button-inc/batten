@@ -1065,11 +1065,17 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     Ok(common.join("batten-records").join("units.redb"))
 }
 
+/// What the binary runs on each open of the unit store (CLOUD-1544): the
+/// publisher's arm, set once at start so this module takes no `land` edge.
+pub static ON_OPEN: std::sync::OnceLock<
+    fn(&Path, &std::sync::Arc<batten_facts::unit_store::Units>),
+> = std::sync::OnceLock::new();
+
 /// The unit store of the repository at `root`, or `None` where it is not a
 /// repository or the store will not open: every caller treats that as a miss
 /// and runs the work, so a missing store costs time, never a verdict.
 #[must_use]
-pub fn open_units(root: &Path) -> Option<batten_facts::unit_store::Units> {
+pub fn open_units(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     try_open_units(root).ok().flatten()
 }
 
@@ -1082,13 +1088,21 @@ pub fn open_units(root: &Path) -> Option<batten_facts::unit_store::Units> {
 /// The store's own open error, for the caller to name in its pointer line.
 pub fn try_open_units(
     root: &Path,
-) -> Result<Option<batten_facts::unit_store::Units>, batten_facts::unit_store::OpenError> {
+) -> Result<
+    Option<std::sync::Arc<batten_facts::unit_store::Units>>,
+    batten_facts::unit_store::OpenError,
+> {
     let Ok(path) = units_path(root) else {
         return Ok(None);
     };
-    let units = batten_facts::unit_store::open(&path)?;
+    // ONE OPEN PER PROCESS: redb refuses a second open of the same file, and
+    // the drainer (CLOUD-1544) reads the handle every caller writes through.
+    let units = batten_facts::unit_store::open_shared(&path)?;
     let (step, branch) = origin(root);
     units.set_origin(&step, &branch);
+    if let Some(armed) = ON_OPEN.get() {
+        armed(root, &units);
+    }
     Ok(Some(units))
 }
 

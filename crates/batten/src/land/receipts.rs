@@ -1102,6 +1102,107 @@ pub fn publish_rows(
     ))
 }
 
+/// What the drainer publishes from and to, set once per process by [`arm`].
+struct Drain {
+    remote: String,
+    repo: std::path::PathBuf,
+    units: std::sync::Arc<batten_facts::unit_store::Units>,
+}
+
+static DRAIN: std::sync::OnceLock<Drain> = std::sync::OnceLock::new();
+/// A row was written since the drainer last read the store.
+static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The one drainer thread, while it runs.
+static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Arm publish-on-write for the store at `root` (CLOUD-1544): the store's
+/// `put` wakes the drainer from now on, and rows a killed process left
+/// unexported are pushed at once. Inert, and arming nothing, where the state
+/// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
+/// network call.
+pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
+    if DRAIN.get().is_some() {
+        return;
+    }
+    let value = std::env::var(crate::session::STATE_REPO_ENV).ok();
+    let origin = crate::git::remotes(root)
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|(name, url)| (name == "origin").then_some(url));
+    let Remote::At(remote) = state_remote(value.as_deref(), origin.as_deref()) else {
+        return;
+    };
+    let Ok(repo) = crate::git::store_git_dir(root) else {
+        return;
+    };
+    let drain = Drain {
+        remote,
+        repo,
+        units: std::sync::Arc::clone(units),
+    };
+    if DRAIN.set(drain).is_err() {
+        return;
+    }
+    units.on_put(wake);
+    wake();
+}
+
+/// The store's `on_put`: mark the store dirty and start the drainer if none
+/// runs. One push is in flight at a time; a wake during it is drained by the
+/// same thread's next pass.
+pub fn wake() {
+    DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Ok(mut worker) = WORKER.lock() else {
+        return;
+    };
+    if worker
+        .as_ref()
+        .is_some_and(|running| !running.is_finished())
+    {
+        return;
+    }
+    if let Some(done) = worker.take() {
+        let _ = done.join();
+    }
+    *worker = std::thread::Builder::new()
+        .name("batten-drain".to_owned())
+        .spawn(drain)
+        .ok();
+}
+
+/// Publish until no row was written since the last pass. A failed push leaves
+/// its rows unexported, for the next wake or the next process's start.
+fn drain() {
+    let Some(drain) = DRAIN.get() else {
+        return;
+    };
+    while DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
+        let _ = publish_rows(&drain.remote, &drain.repo, &drain.units, seconds);
+    }
+}
+
+/// On a normal exit: wait for the drainer, then drain once more here, so a
+/// wake that raced the thread's last check is never lost.
+pub fn join() {
+    let handle = WORKER.lock().ok().and_then(|mut worker| worker.take());
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+    drain();
+}
+
+/// Rows still unexported in the armed store; `0` where nothing is armed.
+#[must_use]
+pub fn unexported_count() -> usize {
+    DRAIN.get().map_or(0, |drain| {
+        batten_facts::unit_store::TABLES
+            .iter()
+            .map(|table| drain.units.unexported(table).map_or(0, |rows| rows.len()))
+            .sum()
+    })
+}
+
 /// Whether a pulled step receipt's `value` parses as a receipt for `key`.
 fn body_names_key(value: &[u8], key: &[u8]) -> bool {
     std::str::from_utf8(value)
