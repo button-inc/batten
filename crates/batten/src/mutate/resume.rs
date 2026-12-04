@@ -179,7 +179,7 @@ pub fn journaled(
     let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
-    crate::durable::replace(state.join(START), id_lines(&resources))?;
+    crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
     wrap(root, &state, &inputs, command)
 }
 
@@ -275,6 +275,18 @@ pub fn progress_line(step: &str, (hit, spawned, expect): (usize, usize, usize)) 
 /// ([`id_lines`]), read back at its end by [`moved_since_start`].
 const START: &str = "start";
 
+/// The [`START`] file of the worktree at `root` (CLOUD-3037). The run state
+/// is the owner checkout's for a lap too ([`crate::git::state_checkout`]),
+/// so a run in the owner's checkout — a seed above all — rewrote the one
+/// `start` a lap's run was comparing against, and the lap's `test:cargo` was
+/// refused as "moved under the run by" files only the owner had edited. Each
+/// worktree compares against its own.
+fn start_file(state: &Path, root: &Path) -> PathBuf {
+    let tree = crate::git::canonical(root);
+    let tag = blake3::hash(tree.as_os_str().as_encoded_bytes()).to_hex();
+    state.join(format!("{START}-{}", &tag[..16]))
+}
+
 /// Under the run state: one empty file per case this run reported from a
 /// pass without running it, named by its [`case_key`].
 const HIT: &str = "hit";
@@ -317,7 +329,7 @@ fn moved(start: &str, now: &std::collections::BTreeMap<String, String>) -> Vec<S
 /// The checkout cannot be read.
 pub fn moved_since_start(root: &Path) -> Result<Vec<String>> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
-    let Ok(start) = crate::fsio::read_to_string(state.join(START)) else {
+    let Ok(start) = crate::fsio::read_to_string(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
     Ok(moved(&start, &schema::resource_ids(root)?))
@@ -2080,6 +2092,27 @@ pub fn case_target(program: &str, package_dir: &Path, digest: Option<&str>) -> R
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a lap worktree and the owner checkout, which share one run
+    /// state, writing one `start`, so a run in the owner's checkout moved the
+    /// key a lap's run compared against (CLOUD-3037).
+    #[test]
+    fn each_worktree_compares_against_its_own_start() {
+        let state = std::path::Path::new("/state/test-run");
+        let owner = std::env::temp_dir().join("batten-start-owner");
+        let lap = std::env::temp_dir().join("batten-start-lap");
+        let (a, b) = (
+            super::start_file(state, &owner),
+            super::start_file(state, &lap),
+        );
+        assert_ne!(a, b);
+        assert_eq!(
+            a,
+            super::start_file(state, &owner),
+            "stable for one worktree"
+        );
+        assert!(a.starts_with(state));
+    }
+
     /// Fails by: a process outside every reach and sweep run read as nested,
     /// so no passing run ever seeds the next head's selection; or one inside
     /// a run read as free to seed under it (CLOUD-2789).
