@@ -866,7 +866,11 @@ no_proxy = "{% set ours = get_env(name='GITHUB_PERSONAL_ACCESS_TOKEN', default=g
 # puts the fixture beneath another checkout — builds whatever workspace cargo finds
 # by walking up, which is not the engine being tested (CLOUD-843).
 [vars]
-batten = "{{ get_env(name='BATTEN_BIN', default='cargo run --quiet -p batten --') }}"
+# THE DEFAULT IS THE PINNED ENGINE (CLOUD-3026): `batten` on PATH is the launcher
+# that follows `batten.toml`'s engine pin. `cargo run` here made every task, the
+# lap driver included, compile the tree cold (~40 min) and run an in-tree binary
+# that never follows the pin (`lib.rs:1207`). `BATTEN_BIN` names a binary under test.
+batten = "{{ get_env(name='BATTEN_BIN', default='batten') }}"
 # The `[tools]` pins `tools-current` excuses from "at latest" (CLOUD-2980), one
 # line each: name, held version, reason, the row that lifts it.
 # hk: held at 1.56.1; 2.0.0 breaks hk.pkl, hk.rs's plan parser and the hk contracts; CLOUD-3009.
