@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use batten::capture::StreamedChild as _;
+
 use crate::common::scratch;
 
 /// Run git in `dir` with `input` on stdin, returning stdout.
@@ -207,7 +209,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                 let mut queued = queued.lock().unwrap();
                 queued
                     .iter()
-                    .position(|(service, _)| target.ends_with(service))
+                    .position(|(service, _)| target.ends_with(*service))
                     .map(|at| queued.remove(at).1)
             };
             {
