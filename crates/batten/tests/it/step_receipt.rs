@@ -315,8 +315,24 @@ impl Repo {
         self.dir.join(rel)
     }
 
-    /// Every at-commit index entry's value (CLOUD-2972).
+    /// The content key of every closed step record (CLOUD-3044): a record
+    /// still owing its unit names none.
     fn at_commit_entries(&self) -> Vec<String> {
+        self.step_records()
+            .into_iter()
+            .filter(|record| record.contains("\nowed 0"))
+            .filter_map(|record| {
+                record
+                    .lines()
+                    .find_map(|line| line.strip_prefix("key "))
+                    .filter(|key| *key != "-")
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    /// Every step record's body, closed or owed (CLOUD-3044).
+    fn step_records(&self) -> Vec<String> {
         let Ok(units) = batten_facts::unit_store::open(&self.dir.join(STORE).join("units.redb"))
         else {
             return Vec::new();
@@ -2805,6 +2821,33 @@ fn a_nextest_row_answered_at_its_commit_builds_no_archive() {
         1,
         "a run at a commit the index already answered archives nothing"
     );
+}
+
+/// A CHILD COMMIT THAT TOUCHES NOTHING THE STEP READS RUNS NOTHING
+/// (CLOUD-3044): the record at the parent is the base, the one tree
+/// comparison finds no input changed, and the step's command is not spawned.
+///
+/// Fails by: the base never found (each commit recomputing the whole key and
+/// running on a miss), or the comparison ignoring `inputs` (any commit runs).
+#[test]
+fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
+    let repo = Repo::new("at-commit-child");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1);
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1, "the child commit spawned nothing");
+    assert!(
+        common::stderr(&out).contains("diff_base=record keys=0 ran=0"),
+        "{}",
+        common::stderr(&out)
+    );
+    repo.commit_files(&[("input.txt", "changed\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2, "a commit changing an input runs");
 }
 
 #[test]

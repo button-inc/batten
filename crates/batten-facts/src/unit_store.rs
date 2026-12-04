@@ -622,6 +622,31 @@ impl Units {
         self.rows(table)
     }
 
+    /// Every row of a table whose key starts with `prefix`, in key order: one
+    /// range read, so a step's records are listed without the whole table
+    /// (CLOUD-3044).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn scan_prefix(&self, table: &str, prefix: &[u8]) -> Result<Vec<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.range(prefix..).map_err(fail)? {
+            let (key, value) = entry.map_err(fail)?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            out.push(decode(key.value(), value.value())?);
+        }
+        Ok(out)
+    }
+
     /// Marks these rows sealed, in one transaction. A key with no row is skipped.
     ///
     /// # Errors
