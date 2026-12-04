@@ -1132,6 +1132,14 @@ pub struct FieldCoverage {
 /// next key added, which is the defect rather than a second copy of it.
 pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
+        field: "retention",
+        coverage: Coverage::NotPolicyBearing(
+            "`[records] budget` bounds the local unit store's size (CLOUD-2979). Removing a \
+             record only makes a unit run again, never changes a verdict, so no value of it \
+             weakens a gate: a smaller budget costs time, a larger one disk.",
+        ),
+    },
+    FieldCoverage {
         field: "unresolvable",
         coverage: Coverage::NotPolicyBearing(
             "the loader's own report of rows this build could not resolve, `#[serde(skip)]` \

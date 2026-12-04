@@ -394,6 +394,11 @@ pub struct Config {
     /// and never about the engine (non-negotiable rule 1).
     #[serde(default, rename = "record", skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<RecordDeclared>,
+    /// `[records]`: how much the local unit store may hold (CLOUD-2979). Unset,
+    /// nothing is ever removed; set, the least recently used (step, branch)
+    /// groups go first until the store fits, at lap entry alone.
+    #[serde(default, rename = "records", skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
     /// The programs a `[[recorder]]` may run, by id.
     ///
     /// Named rather than inline so one program has one spelling, which is
@@ -892,6 +897,7 @@ impl Config {
             forge: None,
             unresolvable: Vec::new(),
             records: Vec::new(),
+            retention: None,
             version: SUPPORTED_VERSION,
             deferrals: Vec::new(),
             host: None,
@@ -2808,6 +2814,21 @@ pub struct RecordDeclared {
     /// could-not-look, and the moment to catch that is at config load rather than
     /// after a green run nobody questions.
     pub writer: String,
+}
+
+/// `[records]`: the local unit store's retention (CLOUD-2979).
+///
+/// A BUDGET, NEVER A COUNT OR A CLOCK (owner, 4 Dec: "LRU by step/branch"): the
+/// store is sized by redb's stored bytes, and while it exceeds `budget` the
+/// (step, branch) group used least recently goes, never the lap's own branch.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Retention {
+    /// Bytes per store file. Unset, nothing is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
 }
 
 // ---- `redirect` (CLOUD-2789: moved from `redirect`, which re-exports it) ----
