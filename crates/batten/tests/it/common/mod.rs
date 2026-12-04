@@ -2801,7 +2801,7 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
 ///
 /// nextest runs each of the ~2,800 cases in its own process, so a `OnceLock`
 /// here is a `OnceLock` per CASE and would fork `git init` once per case —
-/// exactly the cost it exists to remove. The shared artefact has to live on the
+/// exactly the cost it exists to remove. The shared artifact has to live on the
 /// filesystem; the `OnceLock` below memoizes only the resolved PATH within one
 /// process.
 ///

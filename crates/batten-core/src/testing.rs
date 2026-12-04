@@ -245,7 +245,7 @@ mod distinct_nonempty_tests {
 /// counted as neither kind. Each failed silently. Asking the grammar retires
 /// the whole class, so these cases are about VARIANTS now rather than about
 /// line shapes — the distinctions the scan needed (a doc line, a lowercase
-/// name, a missing comma) were artefacts of reading text and are gone with it.
+/// name, a missing comma) were artifacts of reading text and are gone with it.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod declared_variants_tests {

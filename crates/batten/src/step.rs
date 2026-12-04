@@ -404,14 +404,14 @@ pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 /// gate that refuses a judging change which leaves it alone.
 pub const SCHEME: u32 = 1;
 
-/// [`material`], with a line for each test binary in `artefacts`, keyed on
+/// [`material`], with a line for each test binary in `artifacts`, keyed on
 /// the host `triple`.
 fn material_with(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
-    artefacts: Option<&Artefacts>,
+    artifacts: Option<&Artifacts>,
     triple: &str,
 ) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
@@ -440,8 +440,8 @@ fn material_with(
     // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
     // binary by file name: a rebuilt binary misses, and a byte-identical one
     // leaves the key where it was.
-    for (name, digest) in artefacts.into_iter().flatten() {
-        lines.push(format!("artefact {} {digest}", quoted(name)));
+    for (name, digest) in artifacts.into_iter().flatten() {
+        lines.push(format!("artifact {} {digest}", quoted(name)));
     }
     // THE DECLARED ENVIRONMENT (CLOUD-2786) is a `batten step env` entry of
     // `tools`, answered in-process by `tool_said`: a row without one keys byte
@@ -637,7 +637,7 @@ fn nonfile_of(material: &str) -> String {
     let head = material.split("\ninputs\n").next().unwrap_or(material);
     let kept: Vec<&str> = head
         .lines()
-        .filter(|line| !line.starts_with("artefact "))
+        .filter(|line| !line.starts_with("artifact "))
         .collect();
     crate::tools::digest(kept.join("\n").as_bytes())
 }
@@ -1564,10 +1564,10 @@ fn key_of(material: &str) -> String {
 }
 
 /// Each test binary of a nextest archive by file name, with its
-/// [`artefact_digest`] (CLOUD-2995).
-pub type Artefacts = BTreeMap<String, String>;
+/// [`artifact_digest`] (CLOUD-2995).
+pub type Artifacts = BTreeMap<String, String>;
 
-/// The digest of a built artefact's loaded bytes, as lowercase hex (CLOUD-2784).
+/// The digest of a built artifact's loaded bytes, as lowercase hex (CLOUD-2784).
 ///
 /// For an ELF file: the name and contents of every `SHF_ALLOC` section except
 /// `.note.gnu.build-id`, in section-header order — never the whole file, whose
@@ -1577,12 +1577,12 @@ pub type Artefacts = BTreeMap<String, String>;
 /// # Errors
 ///
 /// The file cannot be read.
-pub fn artefact_digest(path: &Path) -> std::io::Result<String> {
+pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     Ok(loaded_digest(&bytes))
 }
 
-/// [`artefact_digest`] over bytes already read.
+/// [`artifact_digest`] over bytes already read.
 fn loaded_digest(bytes: &[u8]) -> String {
     use object::{Object as _, ObjectSection as _, SectionFlags};
     const SHF_ALLOC: u64 = 0x2;
@@ -1683,7 +1683,7 @@ fn check(
     step: &str,
     args: &[String],
     command: Option<&[String]>,
-    (artefacts, at): (Option<&Artefacts>, Option<&AtCommit>),
+    (artifacts, at): (Option<&Artifacts>, Option<&AtCommit>),
 ) -> Answer {
     announce(step);
     if bypassed() {
@@ -1707,7 +1707,7 @@ fn check(
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST));
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST));
     let Some(key) = material.as_deref().map(key_of) else {
         // Blank the pending slot so a later `record` has nothing to match.
         // Best-effort: a store that will not take it leaves a `record` that
@@ -1810,12 +1810,12 @@ fn engine_row(command: &[String]) -> bool {
 fn record(
     step: &str,
     args: &[String],
-    (command, artefacts): (Option<&[String]>, Option<&Artefacts>),
+    (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
     elapsed: Option<std::time::Duration>,
     said: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record_as(step, args, (command, artefacts), elapsed, None, said, err)
+    record_as(step, args, (command, artifacts), elapsed, None, said, err)
 }
 
 /// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
@@ -1823,7 +1823,7 @@ fn record(
 fn record_as(
     step: &str,
     args: &[String],
-    (command, artefacts): (Option<&[String]>, Option<&Artefacts>),
+    (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
     elapsed: Option<std::time::Duration>,
     failed: Option<(&Failure, bool)>,
     said: &mut dyn Write,
@@ -1845,7 +1845,7 @@ fn record_as(
     let row = declared(step);
     let key = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artefacts, HOST))
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST))
         .map(|material| key_of(&material));
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
@@ -2009,8 +2009,8 @@ pub fn run_step(
         Ok(archived) => archived,
         Err(code) => return code,
     };
-    let artefacts = archived.as_ref().map(|(_, artefacts)| artefacts);
-    let answer = check(step, args, Some(command), (artefacts, start.as_ref()));
+    let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
+    let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
     if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
         return done;
@@ -2026,7 +2026,7 @@ pub fn run_step(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(step, command, artefacts);
+    let journaled = journal_for(step, command, artifacts);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
@@ -2070,7 +2070,7 @@ pub fn run_step(
             outcome: &ran,
             elapsed,
             report: &report,
-            artefacts,
+            artifacts,
         };
         after_failure(step, args, command, answer.recording().is_some(), &run, err);
     }
@@ -2092,7 +2092,7 @@ pub fn run_step(
         let _ = record(
             step,
             args,
-            (Some(command), artefacts),
+            (Some(command), artifacts),
             Some(elapsed),
             &mut recorded,
             &mut refused,
@@ -2105,7 +2105,7 @@ pub fn run_step(
         // retires build outputs, which no verdict reads, and every step run
         // is watched, so excluding it kept no set at all.
         if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
-            && let Some(at) = observed_at(step, (args, command), artefacts)
+            && let Some(at) = observed_at(step, (args, command), artifacts)
         {
             keep_observed(&at, observed);
         }
@@ -2329,14 +2329,14 @@ fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
 fn journal_for(
     step: &str,
     command: &[String],
-    artefacts: Option<&Artefacts>,
+    artifacts: Option<&Artifacts>,
 ) -> Option<(Vec<String>, std::path::PathBuf)> {
     let row = declared(step).filter(|_| !under_ci())?;
     if row.journal != Some(crate::step_table::Journal::Nextest) {
         return None;
     }
     let root = crate::git::repo_root(Path::new(".")).ok()?;
-    let wrapped = crate::mutate::resume::journaled(&root, command, artefacts).ok()?;
+    let wrapped = crate::mutate::resume::journaled(&root, command, artifacts).ok()?;
     Some((wrapped, root))
 }
 
@@ -2383,7 +2383,7 @@ fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<S
 
 /// An archived suite: the archive, and each binary in it by file name with
 /// its digest.
-type Archived = (std::path::PathBuf, Artefacts);
+type Archived = (std::path::PathBuf, Artifacts);
 
 /// Archive the suite `command`, a `cargo nextest run`, would run (CLOUD-2995),
 /// into the test-run state, and digest each binary it packs. `Ok(None)` for
@@ -2422,8 +2422,8 @@ fn archive_suite(
     if !matches!(built, Ok(ExitCode::Success)) {
         return Err(built);
     }
-    let artefacts = match archived_binaries(&root, command, published) {
-        Ok(artefacts) => artefacts,
+    let artifacts = match archived_binaries(&root, command, published) {
+        Ok(artifacts) => artifacts,
         Err(why) => {
             let _ = writeln!(
                 err,
@@ -2432,11 +2432,11 @@ fn archive_suite(
             return Err(Ok(ExitCode::Internal));
         }
     };
-    Ok(Some((archive, artefacts)))
+    Ok(Some((archive, artifacts)))
 }
 
 /// Each test binary `command` builds, by file name, with its
-/// [`artefact_digest`]: read from the `binary-path` files nextest's
+/// [`artifact_digest`]: read from the `binary-path` files nextest's
 /// `binaries-only` list names, the same files the archive just packed.
 ///
 /// UNDER THE ARCHIVE'S OWN ENVIRONMENT (`published`): a list run under
@@ -2447,7 +2447,7 @@ fn archived_binaries(
     root: &Path,
     command: &[String],
     published: &[(String, String)],
-) -> Result<Artefacts, String> {
+) -> Result<Artifacts, String> {
     let (head, _) = split_tail(command);
     let mut list: Vec<String> = [
         "cargo",
@@ -2475,15 +2475,15 @@ fn archived_binaries(
 }
 
 /// [`archived_binaries`] over a `binaries-only` document already in hand.
-fn binary_digests(document: &str) -> Option<Artefacts> {
+fn binary_digests(document: &str) -> Option<Artifacts> {
     let parsed: serde_json::Value = serde_json::from_str(document).ok()?;
-    let mut artefacts = Artefacts::new();
+    let mut artifacts = Artifacts::new();
     for binary in parsed.get("rust-binaries")?.as_object()?.values() {
         let path = Path::new(binary.get("binary-path")?.as_str()?);
         let name = path.file_name()?.to_str()?.to_owned();
-        artefacts.insert(name, artefact_digest(path).ok()?);
+        artifacts.insert(name, artifact_digest(path).ok()?);
     }
-    Some(artefacts)
+    Some(artifacts)
 }
 
 /// Every case `nextest list --message-format json` says the run selects: each
@@ -3091,9 +3091,9 @@ struct Ran<'a> {
     elapsed: std::time::Duration,
     /// `exec`'s record of it, which names the stored streams.
     report: &'a [u8],
-    /// The archived binaries its key carries ([`Artefacts`]), where it ran
+    /// The archived binaries its key carries ([`Artifacts`]), where it ran
     /// over an archive.
-    artefacts: Option<&'a Artefacts>,
+    artifacts: Option<&'a Artifacts>,
 }
 
 /// After a failed run: the flaky-suspect label and the failing cases with
@@ -3131,7 +3131,7 @@ fn after_failure(
         record_failure(
             step,
             args,
-            (command, run.artefacts),
+            (command, run.artifacts),
             run.elapsed,
             (&failure, all_suspect),
             err,
@@ -3145,7 +3145,7 @@ fn after_failure(
 fn record_failure(
     step: &str,
     args: &[String],
-    (command, artefacts): (&[String], Option<&Artefacts>),
+    (command, artifacts): (&[String], Option<&Artifacts>),
     elapsed: std::time::Duration,
     failed: (&Failure, bool),
     err: &mut dyn Write,
@@ -3155,7 +3155,7 @@ fn record_failure(
     let _ = record_as(
         step,
         args,
-        (Some(command), artefacts),
+        (Some(command), artifacts),
         Some(elapsed),
         Some(failed),
         &mut recorded,
@@ -3998,16 +3998,16 @@ struct ObservedAt {
     material: String,
 }
 
-/// [`ObservedAt`] for `step` run as `command` with `args` over `artefacts`.
+/// [`ObservedAt`] for `step` run as `command` with `args` over `artifacts`.
 fn observed_at(
     step: &str,
     (args, command): (&[String], &[String]),
-    artefacts: Option<&Artefacts>,
+    artifacts: Option<&Artifacts>,
 ) -> Option<ObservedAt> {
     let row = declared(step)?;
     let root = crate::git::canonical(&crate::git::repo_root(Path::new(".")).ok()?);
     let git_dir = crate::git::store_git_dir(&root).ok()?;
-    let material = material_with(&root, &row, args, Some(command), artefacts, HOST)?;
+    let material = material_with(&root, &row, args, Some(command), artifacts, HOST)?;
     Some(ObservedAt {
         root,
         git_dir,
@@ -5447,11 +5447,11 @@ mod tests {
         assert_eq!(found, vec!["build.rs".to_owned()]);
     }
 
-    /// Fails by: an artefact line missing from the key, or a constant digest
+    /// Fails by: an artifact line missing from the key, or a constant digest
     /// in it (a rebuilt test binary answering from the old receipt).
     #[test]
     fn a_changed_test_binary_misses_the_row_key() {
-        let root = crate::scratch::scratch("step-artefact-key");
+        let root = crate::scratch::scratch("step-artifact-key");
         crate::gitwrite::init_on_main(&root).unwrap();
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "tree").unwrap();
@@ -5460,7 +5460,7 @@ mod tests {
                 .unwrap();
         let command = ["cargo", "nextest", "run"].map(String::from);
         let key = |digests: &[(&str, &str)]| {
-            let artefacts: super::Artefacts = digests
+            let artifacts: super::Artifacts = digests
                 .iter()
                 .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
                 .collect();
@@ -5469,7 +5469,7 @@ mod tests {
                 &row,
                 &[],
                 Some(&command),
-                Some(&artefacts),
+                Some(&artifacts),
                 super::HOST,
             )
             .map(|material| super::key_of(&material))
@@ -5503,7 +5503,7 @@ mod tests {
         let digests = super::binary_digests(&document).expect("the document reads");
         assert_eq!(
             digests.get("fix-0123").map(String::as_str),
-            Some(super::artefact_digest(&bin).unwrap().as_str())
+            Some(super::artifact_digest(&bin).unwrap().as_str())
         );
         assert_eq!(super::binary_digests("{}"), None);
     }

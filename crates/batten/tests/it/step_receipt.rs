@@ -1699,7 +1699,7 @@ fn a_write_under_an_ignored_path_is_not_a_hazard() {
         // whatever `PATH` resolves, and a hosted session puts a shell stand-in
         // first that changes directory (measured: two `chdir`s from it turned
         // this trace unread). The writes are the same two syscalls.
-        "#!/bin/sh\ncat input.txt >/dev/null\nmkdir bin/out\necho artefact >bin/out/a\nunlink bin/out/a\nrmdir bin/out\n",
+        "#!/bin/sh\ncat input.txt >/dev/null\nmkdir bin/out\necho artifact >bin/out/a\nunlink bin/out/a\nrmdir bin/out\n",
     );
     let out = repo.run_step(&["whole"], &["build"], &[]);
     let again = repo.run_step(&["whole"], &["build"], &[]);
