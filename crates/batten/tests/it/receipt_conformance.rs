@@ -668,7 +668,10 @@ fn the_loopback_store_counts_and_faults_every_request() {
     assert!(plain.bytes_read > 0 && plain.bytes_written > 0, "{plain:?}");
     let landed = tip(&bare);
 
-    let pack = "git-receive-pack";
+    // THE POST ALONE: `info/refs?service=git-receive-pack` ends with the
+    // service's name too, and a fault on the advertisement never reaches the
+    // push it is meant to cut.
+    let pack = "/git-receive-pack";
     let next = |name: &str| {
         common::write(&work, "f", &format!("{name}\n"));
         common::git_in(&work, &["commit", "-qam", name]);
