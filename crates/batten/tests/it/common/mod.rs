@@ -478,20 +478,28 @@ pub(crate) fn task_block_template(name: &str) -> Option<String> {
     batten::mutate::task_block(&lines, name).map(|block| block.join("\n"))
 }
 
-/// `text` with `{{vars.batten}}` rendered as mise renders it with `BATTEN_BIN`
-/// unset: the `[vars] batten` default, read from the committed manifest (step
-/// 22). A task spells batten through that var, and a tier asserting what a task
-/// runs asserts the argv mise hands the shell, not the template.
+/// `text` with `{{vars.batten}}` rendered as mise renders it in CI with
+/// `BATTEN_BIN` unset: the `[vars] batten` CI arm, read from the committed
+/// manifest (step 22; CLOUD-3026 split the default into a CI arm, `cargo run`,
+/// and a session arm, the pinned `batten`). A task spells batten through that
+/// var, and a tier asserting what a task runs asserts the argv mise hands the
+/// shell, not the template.
 pub(crate) fn rendered(text: &str) -> String {
     let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
     let declared = parsed["vars"]["batten"]
         .as_str()
         .expect("[vars] declares batten");
-    let default = declared
-        .split_once("default='")
-        .and_then(|(_, rest)| rest.split_once('\''))
-        .map_or(declared, |(value, _)| value);
+    let ci_arm = declared
+        .split_once("get_env(name='CI', default='') != '' %}")
+        .and_then(|(_, rest)| rest.split_once("{%"))
+        .map(|(value, _)| value);
+    let default = ci_arm.unwrap_or_else(|| {
+        declared
+            .split_once("default='")
+            .and_then(|(_, rest)| rest.split_once('\''))
+            .map_or(declared, |(value, _)| value)
+    });
     text.replace("{{vars.batten}}", default)
 }
 
