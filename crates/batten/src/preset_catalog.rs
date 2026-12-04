@@ -1176,7 +1176,7 @@ the pipeline.",
     Manifest {
         name: "landing-loop",
         version: semver::Version::new(0, 0, 3),
-        composition: Some(include_str!("policy/presets/landing-loop/composition.toml")),
+        composition: Some(LANDING_COMPOSITION),
         suggested: true,
         install: None,
         modules: &[
@@ -2747,7 +2747,7 @@ confirm with `batten lint brief`",
     // `module-tested-bare-only`; no verdict changes.
     Manifest {
         name: "claude-code-dispatch-ready",
-        version: semver::Version::new(0, 0, 2),
+        version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
         install: None,
@@ -2812,6 +2812,10 @@ repository that may run without its state repository declares `[receipt] state_r
         patterns: &[],
     },
 ];
+
+/// The `landing-loop` preset's `[[stage]]` composition (CLOUD-2998): the one
+/// embedding, which [`crate::pipeline::Pipeline::load`]'s callers hand in.
+pub const LANDING_COMPOSITION: &str = include_str!("policy/presets/landing-loop/composition.toml");
 
 /// Every vendored preset's name, in a stable order.
 #[must_use]

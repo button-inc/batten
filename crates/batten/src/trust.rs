@@ -3346,7 +3346,7 @@ fn lap_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// re-flagging a stage reports nothing.
 fn stage_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let steps = |config: &Config| -> Vec<String> {
-        crate::pipeline::Pipeline::load(&config.stages)
+        crate::pipeline::Pipeline::load(&config.stages, crate::preset_catalog::LANDING_COMPOSITION)
             .steps
             .iter()
             .map(|row| format!("{:?}", row.step))
