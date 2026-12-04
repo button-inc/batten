@@ -917,6 +917,65 @@ fn append(path: &Path, line: &str) -> Option<()> {
     crate::durable::append(path, line).ok()
 }
 
+// MOVED FROM `land` (modules-ratchet): `record` and `step` marking a wait
+// through `crate::land` joined `land` to the crate's main cycle.
+
+/// Write a wait's entry line (CLOUD-2970 part 9) to the lap record of the
+/// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
+/// the rest. A detached `HEAD` writes nothing, and so does a record that
+/// cannot be written: the line marks the wait, it never stops it.
+pub fn record_wait_entry(root: &Path, line: &str) {
+    if let Ok(Some(branch)) = crate::git::current_branch(root) {
+        let _ = append_lap(root, &branch, &[format!("wait {line}")]);
+    }
+}
+
+/// Append `lines` to this branch's lap record.
+///
+/// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
+/// and a wait outcome go to the same file and are told apart by their KIND
+/// column, so two writers computing the path separately would be two authorities
+/// over one location.
+///
+/// A DETACHED HEAD HAS NOTHING TO KEY ON, exactly as the claim receipt does not,
+/// so the write is skipped rather than failing the lap. The work itself happened
+/// either way, and turning "nowhere to write this down" into "the lap failed"
+/// would report a verdict about the clone as a verdict about the branch.
+///
+/// ONE OPEN FOR THE WHOLE BATCH, which is what makes `land::record_wait`'s both-arms
+/// signature mean something: a race's two lines land together or not at all,
+/// rather than leaving a record with a winner and no loser — the exact shape a
+/// lap reading both sides would also produce.
+///
+/// The one public door is `land::record_disk`: the watcher's lines reach the record
+/// through it as each collection ends, so the record keeps one writer.
+pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+        return Ok(());
+    };
+    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let path = record_path(
+        &git_dir,
+        crate::config_model::LAP_RECORD,
+        branch,
+        claim.as_deref(),
+    );
+    let directory = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("land: create the record store {}", directory.display()))?;
+    let text: String = lines.iter().fold(String::new(), |mut text, line| {
+        text.push_str(line);
+        text.push('\n');
+        text
+    });
+    if text.is_empty() {
+        return Ok(());
+    }
+    crate::durable::append_whole_lines(&path, &text)
+        .with_context(|| format!("land: append to the lap record {}", path.display()))
+}
+
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -1452,63 +1511,4 @@ mod outcome_tests {
             "one\none\ntwo\n"
         );
     }
-}
-
-// MOVED FROM `land` (modules-ratchet): `record` and `step` marking a wait
-// through `crate::land` joined `land` to the crate's main cycle.
-
-/// Write a wait's entry line (CLOUD-2970 part 9) to the lap record of the
-/// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
-/// the rest. A detached `HEAD` writes nothing, and so does a record that
-/// cannot be written: the line marks the wait, it never stops it.
-pub fn record_wait_entry(root: &Path, line: &str) {
-    if let Ok(Some(branch)) = crate::git::current_branch(root) {
-        let _ = append_lap(root, &branch, &[format!("wait {line}")]);
-    }
-}
-
-/// Append `lines` to this branch's lap record.
-///
-/// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
-/// and a wait outcome go to the same file and are told apart by their KIND
-/// column, so two writers computing the path separately would be two authorities
-/// over one location.
-///
-/// A DETACHED HEAD HAS NOTHING TO KEY ON, exactly as the claim receipt does not,
-/// so the write is skipped rather than failing the lap. The work itself happened
-/// either way, and turning "nowhere to write this down" into "the lap failed"
-/// would report a verdict about the clone as a verdict about the branch.
-///
-/// ONE OPEN FOR THE WHOLE BATCH, which is what makes `land::record_wait`'s both-arms
-/// signature mean something: a race's two lines land together or not at all,
-/// rather than leaving a record with a winner and no loser — the exact shape a
-/// lap reading both sides would also produce.
-///
-/// The one public door is `land::record_disk`: the watcher's lines reach the record
-/// through it as each collection ends, so the record keeps one writer.
-pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow::Result<()> {
-    use anyhow::Context as _;
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
-        return Ok(());
-    };
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
-    let path = record_path(
-        &git_dir,
-        crate::config_model::LAP_RECORD,
-        branch,
-        claim.as_deref(),
-    );
-    let directory = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(directory)
-        .with_context(|| format!("land: create the record store {}", directory.display()))?;
-    let text: String = lines.iter().fold(String::new(), |mut text, line| {
-        text.push_str(line);
-        text.push('\n');
-        text
-    });
-    if text.is_empty() {
-        return Ok(());
-    }
-    crate::durable::append_whole_lines(&path, &text)
-        .with_context(|| format!("land: append to the lap record {}", path.display()))
 }
