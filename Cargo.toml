@@ -65,7 +65,7 @@ expect_used = "warn"
 # other lint above is promoted to an error only by `mise run lint:clippy`'s
 # `-D warnings`, so a lint left at `warn` here reports clean under
 # `mise exec -- cargo clippy -p batten --all-targets` — the escape
-# `no-bare-cargo`'s own refusal text recommends, measured by CLOUD-822 missing 10
+# `pin table other`'s own refusal text recommends, measured by CLOUD-822 missing 10
 # `expect_used` errors for exactly this reason. A gate whose verdict depends on
 # which sanctioned invocation ran is not a gate, so this one carries its own
 # severity. `crates/batten/tests/spawn_census.rs` asserts the level.

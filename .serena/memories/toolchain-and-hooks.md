@@ -49,12 +49,9 @@ gate on `cargo run`. Two different rules, which is what gets missed:
 - **Toolchain** pin: `pin reach loose`, from the vendored `pinned-toolchain`
   preset, fires on a bare `batten` off `PATH`.
 - **Engine** pin (`batten.toml`'s `engine =`, which says which batten
-  _adjudicates_): `cargo run loose` (`batten.toml:925`) — `pattern = "cargo"`,
-  **`require_via = "mise"`**. A bare `cargo run -p batten` from an agent's shell
-  is denied; `mise run land`'s own inner one is allowed because it arrives
-  through mise. That key IS the governed-task-vs-agent-shell distinction, so do
-  not hunt for a new predicate: CLOUD-2499 was filed claiming no gate existed and
-  cancelled on this. Remaining gap: `engine update`'s bare `cargo` from INSIDE
+  _adjudicates_): `pin table other` (CLOUD-2633). A bare `cargo run -p batten`
+  is denied; `mise run land`'s inner one arrives through mise and is allowed.
+  That IS the task-vs-shell distinction: CLOUD-2499 was cancelled on it. Remaining gap: `engine update`'s bare `cargo` from INSIDE
   the engine, which no mediated-call rule reaches (CLOUD-2172).
 
 **`mise exec --` is not a bash-era leftover** — it is environment composition,

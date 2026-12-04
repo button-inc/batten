@@ -22484,7 +22484,7 @@ fn pinned_for(
     envelope: &hook::Envelope,
 ) -> facts::Look<std::collections::BTreeSet<String>> {
     if policy.reads_pinned(envelope) {
-        pinned::cached(hook_authority_root())
+        pinned::provided(hook_authority_root())
     } else {
         facts::Look::CouldNotLook
     }
