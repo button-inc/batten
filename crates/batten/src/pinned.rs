@@ -520,8 +520,7 @@ pub fn repaired(root: &Path) -> PinnedFacts {
 /// suite; a fixture has no [`STORE`] directory either, so the store's
 /// existence is what separates the two without a spawn.
 fn record_lapsed(root: &Path) -> bool {
-    record_path(root)
-        .is_some_and(|path| !path.exists() && path.parent().is_some_and(|store| store.is_dir()))
+    record_path(root).is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -709,15 +708,13 @@ fn installs_dir() -> PathBuf {
 fn installed_programs(installs: &Path) -> BTreeSet<String> {
     let mut dirs = Vec::new();
     let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default()
+        std::fs::read_dir(dir).map_or_default(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
+        })
     };
     for tool in children(installs) {
         for version in children(&tool) {

@@ -1090,6 +1090,18 @@ pre-approved. The rule or handler that granted it is on the line.",
         applicability: Applicability::Advice,
     },
     VendoredVerdict {
+        id: "call pin now",
+        gloss: "a bare call to a pinned program ran through the pin",
+        class: "A program the pin provides, reached bare, runs another version or misses the \
+project's environment. The call ran unchanged behind the mediator's `exec --` instead of \
+being refused (CLOUD-2633).",
+        routes: &[run(
+            "pin run first",
+            "BATTEN_PIN_BYPASS=1 <command>, to keep it bare",
+        )],
+        applicability: Applicability::Advice,
+    },
+    VendoredVerdict {
         id: "commit port blocked",
         gloss: "a replay onto the landing target conflicted and stopped",
         class: "The replay is stateless: nothing is half-replayed, so there is no rebase to \

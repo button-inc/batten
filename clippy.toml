@@ -96,6 +96,12 @@ disallowed-types = [
 # is no such bound and the lint is the whole of it. `tests/sleep_ban.rs` asserts
 # the asymmetry in both directions.
 disallowed-methods = [
+  # ONE RULE INTERFACE (CLOUD-2633): a line the agent reads comes off a declared
+  # verdict, through `Advice::finding`. `Advice::rendered` takes text its caller
+  # already rendered, and a call site that formats its own prose there skips the
+  # registry's gloss, class and route — measured 4 Dec, the pin rewrite's warning
+  # was a hand-written `format!` no `[[verdict]]` row stood behind.
+  { path = "batten::advisory::Advice::rendered", reason = "a line not rendered from a declared verdict; push `Advice::finding` with a `Refusal::declared` (CLOUD-2633)", allow-invalid = true },
   # NO DAEMON (see `zombie_processes = "forbid"` in Cargo.toml): the primitives a
   # process detaches from the harness with. None is used; any use is the retired
   # `singleton detach` coming back, and long-running work is a harness task.
