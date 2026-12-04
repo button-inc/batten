@@ -69,6 +69,7 @@ pub(crate) struct Host {
     pub(crate) base: String,
     pub(crate) ca: PathBuf,
     log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    arrived: std::sync::Arc<std::sync::Condvar>,
     traffic: std::sync::Arc<std::sync::Mutex<Traffic>>,
     faults: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Fault)>>>,
 }
@@ -101,6 +102,15 @@ impl Host {
     /// Every request path this host has answered so far.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
+    }
+
+    /// Block until a request whose target ends with `suffix` has arrived: an
+    /// event, never a clock.
+    pub(crate) fn await_request(&self, suffix: &str) {
+        let mut log = self.log.lock().unwrap();
+        while !log.iter().any(|target| target.ends_with(suffix)) {
+            log = self.arrived.wait(log).unwrap();
+        }
     }
 
     /// The traffic counted so far.
@@ -187,6 +197,8 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     );
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&log);
+    let arrived = std::sync::Arc::new(std::sync::Condvar::new());
+    let signal = std::sync::Arc::clone(&arrived);
     let traffic = std::sync::Arc::new(std::sync::Mutex::new(Traffic::default()));
     let counted = std::sync::Arc::clone(&traffic);
     let faults = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -205,6 +217,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                 continue;
             };
             seen.lock().unwrap().push(target.clone());
+            signal.notify_all();
             let fault = {
                 let mut queued = queued.lock().unwrap();
                 queued
@@ -264,6 +277,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         base,
         ca: tls.join("ca.pem"),
         log,
+        arrived,
         traffic,
         faults,
     }
