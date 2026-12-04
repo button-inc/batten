@@ -712,3 +712,54 @@ fn the_loopback_store_counts_and_faults_every_request() {
         "a request never answered is counted"
     );
 }
+
+/// A directory holding a `rustc` shim that appends one line to `ledger` per
+/// invocation, then runs the next `rustc` on `PATH` after its own directory:
+/// put first on a fixture's `PATH`, it is the conformance suite's `compiles`.
+fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = root.join("shim");
+    std::fs::create_dir_all(&dir).expect("make the shim's directory");
+    let shim = dir.join("rustc");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho rustc >> '{}'\n\
+             self=$(cd \"$(dirname \"$0\")\" && pwd)\n\
+             PATH=$(printf %s \"$PATH\" | tr ':' '\\n' | grep -vxF \"$self\" | paste -sd: -)\n\
+             exec rustc \"$@\"\n",
+            ledger.display()
+        ),
+    )
+    .expect("write the shim");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("make it run");
+    dir
+}
+
+/// `compiles` is the shim's ledger: each `rustc` invocation through it adds
+/// one line, and the real compiler still answers.
+///
+/// Fails by: a shim that does not append, or one that recurses into itself.
+#[test]
+fn compiles_is_read_from_the_shim_ledger() {
+    let root = common::scratch("receipt-conformance-shim");
+    let ledger = root.join("compiles");
+    let shim = rustc_shim(&root, &ledger);
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    for _ in 0..2 {
+        let out = std::process::Command::new("rustc")
+            .arg("--version")
+            .env("PATH", &path)
+            .output()
+            .expect("run rustc through the shim");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("rustc "));
+    }
+    assert_eq!(ran(&ledger, 0).len(), 2, "two invocations, two lines");
+}
