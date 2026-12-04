@@ -14004,6 +14004,14 @@ fn run_land_lap(
         // AND AFTER THE LAST: the receipts the lap's own verbs wrote outside a
         // step (`receipt record verify`, the claim) leave with it.
         carry_quietly(true, err);
+        // A LAP HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (CLOUD-1544): wait
+        // for the drainer's last pass, then count what the store still holds.
+        land::receipts::join();
+        let unexported = land::receipts::unexported_count();
+        if unexported > 0 && matches!(ended, Ok(ExitCode::Success)) {
+            writeln!(err, "receipts unexported {unexported}")?;
+            return Ok(ExitCode::Violation);
+        }
         ended
     })
 }
