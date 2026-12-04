@@ -791,6 +791,20 @@ pub fn encode_row(row: &Row) -> Vec<u8> {
     encode_chunk(std::slice::from_ref(row))
 }
 
+/// One exported row read back: what [`encode_row`] wrote, or `None` where the
+/// bytes are not one row (CLOUD-1544's shared retention reads each slot blob).
+#[must_use]
+pub fn decode_row(bytes: &[u8]) -> Option<Row> {
+    let mut rows = decode_chunk(bytes).ok()?;
+    (rows.len() == 1).then(|| rows.remove(0))
+}
+
+/// A [`GROUP`] row's (step, branch) and its recency stamp.
+#[must_use]
+pub fn group_stamp(row: &Row) -> Option<((String, String), u64)> {
+    Some((group_of(&row.key)?, stamp_of(&row.value)?))
+}
+
 fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
     fn take<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
         let Some((len, rest)) = bytes.split_first_chunk::<4>() else {
