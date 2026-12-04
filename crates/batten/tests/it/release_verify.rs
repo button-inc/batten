@@ -616,12 +616,14 @@ fn a_release_head_whose_release_is_not_cut_is_not_sealed_once_settings_are_green
     assert!(stdout.contains("release path: failure"), "{stdout}");
 }
 
-/// THE RELEASE PR AS CI GRADES IT (CLOUD-2549): the trunk's engine, judged by
-/// the trunk's config through `--config-from`, over a head whose own
-/// `batten.toml` pins the NEXT release. Reading the trunk from that file
-/// refused the pin before anything was graded, and exited 3.
+/// THE PIN IS NEVER IGNORED, `--config-from` INCLUDED (CLOUD-2904, owner 4
+/// Dec: batten "never ignores its pin"). A head whose `batten.toml` pins a
+/// release no forge serves yet is refused at the fetch of that pin, naming it,
+/// and graded under no other engine. Replaces CLOUD-2549's case, which graded
+/// such a head under the trunk's engine: under the rule a head pins its dev
+/// prerelease until its last step.
 #[test]
-fn a_release_head_pinning_the_next_release_is_graded_under_config_from() {
+fn a_head_pinning_an_unpublished_release_is_refused_under_config_from() {
     let version = env!("CARGO_PKG_VERSION");
     let (code, stdout, stderr) = release_path_uncut_at(
         "release-path-next-pin",
@@ -629,9 +631,15 @@ fn a_release_head_pinning_the_next_release_is_graded_under_config_from() {
         &["--config-from", "{base}"],
         &["--seal", "release-guard.yml"],
     );
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("release path: failure"), "{stdout}");
-    assert!(!stderr.contains("could not look"), "{stderr}");
+    assert_ne!(code, Some(0), "graded under another engine: {stdout}");
+    assert!(
+        !stdout.contains("release path:"),
+        "nothing graded: {stdout}"
+    );
+    assert!(
+        stderr.contains("fetch"),
+        "the pin's fetch is what refused: {stderr}"
+    );
 }
 
 /// AN UNCUT RELEASE FAILS ONLY UNDER THE SEAL (CLOUD-2518). Every other caller
