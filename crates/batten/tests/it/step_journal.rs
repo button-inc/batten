@@ -387,6 +387,54 @@ fn a_moved_file_a_recorded_case_read_or_includes_reruns_it_alone() {
     );
 }
 
+/// A case the recorder traced keys on its recorded reads, as `test:traced`'s
+/// cases do once the row is journaled (CLOUD-2784, kind 1): a byte written
+/// to a file no record names reruns none of them.
+///
+/// Fails by: a traced case rerun over a byte it never read (the row keyed on
+/// the whole tree again), or the untraced case held over it.
+#[test]
+fn a_traced_case_of_the_row_does_not_rerun_on_a_byte_it_did_not_read() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-select-unread");
+    let log = common::scratch("step-select-unread-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    common::write(&repo, "unread.txt", "no case read this\n");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        counts(&log),
+        [1, 1, 1, 2],
+        "an unread byte reruns only the case with no recorded reads\n{err}"
+    );
+}
+
+/// A case with no traced record (one that attached its own tracer, which
+/// the recorder writes as untraced) keys on the whole tree (CLOUD-2784,
+/// kind 2): any byte reruns it, and an unmoved tree does not.
+///
+/// Fails by: the untraced case held over a byte (a stale pass on a case
+/// whose reads are unknown), or rerun on an unmoved tree.
+#[test]
+fn a_case_that_reaches_a_tracer_reruns_on_any_byte() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-select-anybyte");
+    let log = common::scratch("step-select-anybyte-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(runs(&log, "unrecorded"), 1, "an unmoved tree: {err}");
+    for (n, name) in ["a.txt", "deep/b.md"].into_iter().enumerate() {
+        common::write(&repo, name, "any byte\n");
+        let (passed, err) = selected_step(&repo, &log);
+        assert!(passed, "{err}");
+        assert_eq!(runs(&log, "unrecorded"), n + 2, "{name}: {err}");
+    }
+}
+
 /// An edit to a workspace package the sweep never probed reruns every
 /// recorded case, though no record names a function of it and no name a case
 /// reaches leads there: the conservative fold, since a record cannot say which
@@ -989,7 +1037,7 @@ fn suite_archive(repo: &std::path::Path) -> std::path::PathBuf {
     // ONE DIRECTORY PER COMMAND, so the archive is the one under any.
     let runs = batten::state::repo_state_dir(repo)
         .expect("the state dir")
-        .join("test-run");
+        .join("test-archive");
     std::fs::read_dir(&runs)
         .into_iter()
         .flatten()
