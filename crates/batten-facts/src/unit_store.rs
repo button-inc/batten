@@ -50,6 +50,10 @@ pub const MUTATE_ROW: &str = "mutate_row";
 /// <branch>`, value a stamp one above the highest in the table. Retention
 /// removes the group with the lowest stamp first; nothing here reads a clock.
 pub const GROUP: &str = "group";
+/// One measured perf path (CLOUD-2784): key the digest of the base binary's
+/// digest, the head binary's digest and the path's id; value the pair's
+/// records. A path whose two binaries and id match is not measured again.
+pub const PERF: &str = "perf";
 
 /// Every table. Export and import iterate this, so a listed table needs no
 /// other registration.
@@ -66,6 +70,7 @@ pub const TABLES: &[&str] = &[
     REPLAY,
     MUTATE_ROW,
     GROUP,
+    PERF,
 ];
 
 /// The durability every write transaction commits with. redb already begins a

@@ -1100,8 +1100,11 @@ struct Journal {
     /// The build's inputs ([`crate::mutate::resume::build_digest`]), `None`
     /// where they cannot be read.
     build: Option<String>,
-    /// HEAD's tree id: the dependency half of a test with none of its own.
+    /// HEAD's tree id: the dependency half of a test with none of its own
+    /// whose crate's sources cannot be read.
     tree: String,
+    /// The checkout, where a test's crate's source trees are read.
+    root: PathBuf,
     /// Each test's dependency key at HEAD, by `<path>::<inner>`, where one is
     /// known ([`dependency_keys`]).
     deps: BTreeMap<String, String>,
@@ -1127,6 +1130,7 @@ impl Journal {
             base: base.to_owned(),
             build,
             tree: tree.to_owned(),
+            root: root.to_path_buf(),
             deps,
         }
     }
@@ -1136,8 +1140,17 @@ impl Journal {
         let build = self.build.as_deref()?;
         let id = format!("{path}::{}", test.inner);
         let body = blake3::hash(test.base_body.as_bytes()).to_hex().to_string();
+        // THE FALLBACK IS THE CRATE'S SOURCES, NOT THE WHOLE TREE (CLOUD-2784):
+        // the build digest already keys every manifest and the lockfile, so a
+        // change outside the test's crate's `src/` and `tests/` no longer
+        // misses. Where those trees cannot be read, the whole tree still keys.
         let dependency = self.deps.get(&id).map_or_else(
-            || format!("tree\x1e{}", self.tree),
+            || {
+                crate_sources(&self.root, path).map_or_else(
+                    || format!("tree\x1e{}", self.tree),
+                    |sources| format!("src\x1e{sources}"),
+                )
+            },
             |key| format!("dep\x1e{key}"),
         );
         let mut hasher = blake3::Hasher::new();
@@ -1301,6 +1314,25 @@ fn dependency_keys(
         }
     }
     deps
+}
+
+/// HEAD's tree ids of the `src/` and `tests/` directories of the crate that
+/// holds `path` (CLOUD-2784), joined: the files a test in it can compile
+/// against beyond the manifests the build digest keys. `None` where `path` is
+/// in neither, or HEAD names neither tree.
+fn crate_sources(root: &Path, path: &str) -> Option<String> {
+    let crate_dir = ["/src/", "/tests/"]
+        .iter()
+        .find_map(|marker| path.find(marker).map(|at| &path[..at]))?;
+    let ids: Vec<String> = ["src", "tests"]
+        .iter()
+        .filter_map(|dir| {
+            crate::git::resolve_ref(root, &format!("HEAD:{crate_dir}/{dir}"))
+                .ok()
+                .flatten()
+        })
+        .collect();
+    (!ids.is_empty()).then(|| ids.join(" "))
 }
 
 /// The libtest module prefix and nextest binary id a `#[test]` in `path` runs
@@ -2711,6 +2743,8 @@ mod tests {
             base: String::from("base"),
             build: Some(String::from("build")),
             tree: String::from("tree"),
+            // No repository: every key takes the whole-tree fallback.
+            root: crate::scratch::scratch(name).join("no-repository"),
             deps: BTreeMap::new(),
         }
     }
@@ -2829,6 +2863,7 @@ mod tests {
             base: base.to_owned(),
             build: build.map(str::to_owned),
             tree: tree.to_owned(),
+            root: PathBuf::from("no-repository"),
             deps: dep
                 .then(|| (format!("{path}::{}", modified[0].inner), String::from("d")))
                 .into_iter()
