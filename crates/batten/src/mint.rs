@@ -206,7 +206,7 @@ fn rulings(text: &str) -> String {
 /// sorted, duplicates kept (CLOUD-2966). The mint and the `row-rulings` fact
 /// both call this, so the receipt and the call are digested one way.
 pub(crate) fn ruling_digests(text: &str) -> Vec<String> {
-    let mut digests: Vec<String> = crate::asked::markers(text)
+    let mut digests: Vec<String> = crate::owner_marker::markers(text)
         .iter()
         .map(|marker| blob_hash(&format!("{}\n{}", marker.at, marker.answer)))
         .collect();
