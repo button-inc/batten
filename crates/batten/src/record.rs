@@ -1104,7 +1104,7 @@ pub fn prune_landed(root: &Path, units: &batten_facts::unit_store::Units) -> boo
     let Ok(Some(trunk)) = crate::worktree::declared_trunk(root) else {
         return false;
     };
-    let Ok(Some(tip)) = git::resolve_ref(root, &crate::land::tracking_ref(&trunk.short)) else {
+    let Ok(Some(tip)) = git::resolve_ref(root, &crate::lease::tracking_ref(&trunk.short)) else {
         return false;
     };
     let errored = std::cell::Cell::new(false);
@@ -2266,7 +2266,7 @@ pub(crate) fn hold_decide(
         }
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::land::record_wait_entry(Path::new("."), "decide-lock");
+    crate::recorder::record_wait_entry(Path::new("."), "decide-lock");
     let taken = batten_facts::lock_wait::acquire_announced(
         open()?,
         &path,

@@ -2879,3 +2879,62 @@ mod pin_order_tests {
         assert_eq!(pin_out_of_order("= 1\nengine = \"x\"\n"), None);
     }
 }
+
+// MOVED FROM THE CRATE ROOT (CLOUD-2983, modules-ratchet): `step` reading the
+// pin through `crate::pinned_path` joined every module `step` reaches to the
+// root's cycle (61 -> 94).
+/// The `batten.toml` whose pin this run follows: the authority the run is
+/// judged by, so the ref under `--config-from`, the named directory's under
+/// `--config-in`, else the working tree's. `None` where there is none to read.
+///
+/// THE REF'S PIN, NEVER THE WORKING TREE'S, UNDER `--config-from` (CLOUD-2549).
+/// There the tree is the change under review, and its pin is part of that
+/// change: the release PR's names the release its own cut creates, which no
+/// forge serves yet, so following it failed the run before the verb. A branch
+/// does not choose the RELEASE that judges it (CLOUD-31), and a stale binary
+/// still follows the release the ref names. A source pin, the ref's as the
+/// tree's, is still followed to this checkout's own build, as it was before.
+pub(crate) fn pin_text(
+    root: &Path,
+    overrides: &crate::resolve::Overrides,
+) -> Option<std::sync::Arc<String>> {
+    let dir = overrides.config_in.as_deref().map_or(root, Path::new);
+    if let Some(judging_ref) = overrides.config_from.as_deref() {
+        return crate::git::show(dir, judging_ref, crate::config_model::CONFIG_FILE)
+            .ok()
+            .map(std::sync::Arc::new);
+    }
+    // THE HEAD ALONE: the pin is a top-level key, read off the lines before the
+    // first table header (`engine::declared`), and reading the whole ~1 MB
+    // authority for it was most of an invocation's prologue (2026-11-16).
+    crate::config::read_head(&dir.join(crate::config_model::CONFIG_FILE))
+        .ok()
+        .map(std::sync::Arc::new)
+}
+
+/// The release pin's tag and the path its verified binary is cached at, or
+/// `None` where `root`'s authority pins no release (CLOUD-2983).
+///
+/// Read as `follow_pin` reads it — the authority, then [`pin_text`] — and
+/// NEVER FETCHES: the path is where [`pinned_release`] keeps the binary,
+/// whether or not a file is there yet. `batten engine path` fills it; a judged
+/// step only ever reads it.
+///
+/// # Errors
+///
+/// A repository state directory that cannot be named.
+pub(crate) fn pinned_path(
+    root: &Path,
+    overrides: &crate::resolve::Overrides,
+) -> Result<Option<(String, PathBuf)>> {
+    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let Some(tag) = pin_text(&authority, overrides)
+        .and_then(|text| declared(&text))
+        .and_then(|pin| pin.release)
+    else {
+        return Ok(None);
+    };
+    let cache = crate::state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let path = cached_release(&cache, &tag);
+    Ok(Some((tag, path)))
+}

@@ -153,6 +153,7 @@ pub mod o200k;
 pub use batten_base::outcome;
 pub mod output;
 pub mod outputs;
+pub mod owner_marker;
 /// The in-process patch identity: what a change IS, independent of the commit
 /// carrying it and of the host's git configuration.
 pub use batten_base::pattern;
@@ -1353,56 +1354,6 @@ fn record_forge_refusal(root: &Path, envelope: &hook::Envelope, deny: &str, err:
 /// again in the same invocation (CLOUD-2062).
 const ENGINE_UPDATED: &str = "BATTEN_ENGINE_UPDATED";
 
-/// The `batten.toml` whose pin this run follows: the authority the run is
-/// judged by, so the ref under `--config-from`, the named directory's under
-/// `--config-in`, else the working tree's. `None` where there is none to read.
-///
-/// THE REF'S PIN, NEVER THE WORKING TREE'S, UNDER `--config-from` (CLOUD-2549).
-/// There the tree is the change under review, and its pin is part of that
-/// change: the release PR's names the release its own cut creates, which no
-/// forge serves yet, so following it failed the run before the verb. A branch
-/// does not choose the RELEASE that judges it (CLOUD-31), and a stale binary
-/// still follows the release the ref names. A source pin, the ref's as the
-/// tree's, is still followed to this checkout's own build, as it was before.
-fn pin_text(root: &Path, overrides: &Overrides) -> Option<std::sync::Arc<String>> {
-    let dir = overrides.config_in.as_deref().map_or(root, Path::new);
-    if let Some(judging_ref) = overrides.config_from.as_deref() {
-        return git::show(dir, judging_ref, crate::config_model::CONFIG_FILE)
-            .ok()
-            .map(std::sync::Arc::new);
-    }
-    // THE HEAD ALONE: the pin is a top-level key, read off the lines before the
-    // first table header (`engine::declared`), and reading the whole ~1 MB
-    // authority for it was most of an invocation's prologue (2026-11-16).
-    config::read_head(&dir.join(crate::config_model::CONFIG_FILE))
-        .ok()
-        .map(std::sync::Arc::new)
-}
-
-/// The release pin's tag and the path its verified binary is cached at, or
-/// `None` where `root`'s authority pins no release (CLOUD-2983).
-///
-/// Read as [`follow_pin`] reads it — the authority, then [`pin_text`] — and
-/// NEVER FETCHES: the path is where [`engine::pinned_release`] keeps the binary,
-/// whether or not a file is there yet. `batten engine path` fills it; a judged
-/// step only ever reads it.
-///
-/// # Errors
-///
-/// A repository state directory that cannot be named.
-pub(crate) fn pinned_path(root: &Path, overrides: &Overrides) -> Result<Option<(String, PathBuf)>> {
-    let authority = config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
-    let Some(tag) = pin_text(&authority, overrides)
-        .and_then(|text| engine::declared(&text))
-        .and_then(|pin| pin.release)
-    else {
-        return Ok(None);
-    };
-    let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
-    let path = engine::cached_release(&cache, &tag);
-    Ok(Some((tag, path)))
-}
-
 /// When this checkout pins an engine this binary is not, re-run this invocation
 /// under the pinned one; [`Followed::Nothing`] when nothing was stale.
 ///
@@ -1436,7 +1387,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
     // THE PIN IS READ FROM THE AUTHORITY, which is the worktree's own file when
     // it carries one and the repository's otherwise (CLOUD-2532).
     let authority = config::authority_root(&root).unwrap_or_else(|_| root.clone());
-    let Some(text) = pin_text(&authority, overrides) else {
+    let Some(text) = engine::pin_text(&authority, overrides) else {
         return Ok(Followed::Nothing);
     };
     let Some(pin) = engine::stale(&text, engine::running_stamp) else {
@@ -2717,7 +2668,7 @@ fn writable_dir(dir: &Path) -> bool {
 ///
 /// Exits 1 naming `batten.toml` where it pins no release.
 fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let Some((tag, _)) = pinned_path(root, &Overrides::default())? else {
+    let Some((tag, _)) = engine::pinned_path(root, &Overrides::default())? else {
         writeln!(out, "engine path: batten.toml pins no release")?;
         return Ok(ExitCode::Usage);
     };
@@ -13059,7 +13010,7 @@ fn run_land_linear(
     if shallow_refused(root, "linear", reference, err)? {
         return Ok(ExitCode::Internal);
     }
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // UNDER THE LAP'S OWN GATE, THE TIP REPLAY JUST FETCHED (CLOUD-1991,
     // CLOUD-2253 B5). The lap's Replay set `tracking` moments before this gate
     // started, and the gate's watcher arm reads the trunk for the whole run and
@@ -13587,7 +13538,7 @@ fn run_land_singleton(
     // THE LOCK. `recheck` is the pause a reclaim needs between two sightings;
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    land::record_wait_entry(root, "singleton");
+    crate::recorder::record_wait_entry(root, "singleton");
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(root, &git_dir);
@@ -15095,7 +15046,7 @@ fn settle_the_bet(
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
     // settled a bet against an unrelated branch's tracking ref.
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // `None`, never `""`. A ref that would not read is a could-not-look, and
     // flattening it into an empty string made it compare unequal to every
     // `main_at_bet` — which is `speculation::settle`'s "the trunk moved and took
@@ -15491,7 +15442,7 @@ fn note_the_cooldown(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     let Ok(Some(trunk)) = git::resolve_ref(root, &tracking) else {
         writeln!(
             err,
@@ -15545,7 +15496,7 @@ fn note_the_cooldown(
 /// row fetched it a fourth time; the first fetch answers all of them, and
 /// [`trunk_advanced`] hands it to that Replay.
 fn advance_trunk(root: &Path, reference: &str) {
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     advance_trunk_with(&tracking, || {
         lease::terms(root)
             .ok()
@@ -15604,7 +15555,7 @@ fn unwind_the_bet(
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
     let base = bet.published().unwrap_or_default().to_owned();
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // FULLY QUALIFIED, because both writers end in `gitwrite::set_ref` and its
     // `FullName::try_from` does not reject a SHORT name — it rejects a slashless
     // lowercase one and takes a slashed one VERBATIM as a full name. `branch`
@@ -15744,7 +15695,7 @@ fn place_the_bet(
     if bet.declined {
         return Ok(());
     }
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // THE HOLDER ALREADY LANDED. Their head is on the trunk, so an ordinary replay
     // reaches it and a bet would borrow a range that is not borrowed.
     if speculation::carries(root, &candidate, &tracking) {
@@ -16209,7 +16160,7 @@ fn run_land_fast_forward(
     };
     // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
     // lap killed anywhere in the poll resumes from this line.
-    land::record_wait_entry(root, &format!("fast-forward {sha}"));
+    crate::recorder::record_wait_entry(root, &format!("fast-forward {sha}"));
     let ask = fast_forward::Ask {
         repo,
         pr,
@@ -16456,7 +16407,7 @@ fn run_land_replay(
     } else {
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
-        let tracking = land::tracking_ref(reference);
+        let tracking = crate::lease::tracking_ref(reference);
         let replayed = if trunk_advanced(&tracking) {
             land::replay_onto(root, &tracking, branch, resolve)?
         } else {
@@ -17704,7 +17655,7 @@ fn run_lease_carries(
 fn trunk_watch(reference: &str, base: &str, repo: &str, interval: u64) -> main_watch::Config {
     main_watch::Config {
         repo: repo.to_owned(),
-        branch: land::short_ref(reference).to_owned(),
+        branch: crate::lease::short_ref(reference).to_owned(),
         base: base.to_owned(),
         interval,
     }
@@ -18314,7 +18265,7 @@ fn run_land_wait(
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
-    land::record_wait_entry(root, &format!("ci {sha}"));
+    crate::recorder::record_wait_entry(root, &format!("ci {sha}"));
     let roster = land_roster();
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever
@@ -18332,7 +18283,7 @@ fn run_land_wait(
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
     // settled a bet against an unrelated branch's tracking ref.
-    let tracking = land::tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // NO BASE IS A REFUSAL, NOT A SILENT BLOCK, and this is `main-watch.bats`'s
     // last case conserved. `Poll::moved` reads an empty base as *nothing to
     // compare against* and answers `None` for every reading — correct there, and
@@ -20876,7 +20827,7 @@ fn disk_admits(root: &Path, step: &str, err: &mut dyn Write) -> Result<bool> {
     while after < min {
         // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
         // this step was handed, never the working directory (CLOUD-2904).
-        land::record_wait_entry(root, "disk");
+        crate::recorder::record_wait_entry(root, "disk");
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
         } else if let Some(task) = foreign_singleton(root)
@@ -27890,7 +27841,8 @@ fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
     let Some(texts) = dispatch::judged_texts(&envelope.raw_tool, &envelope.input) else {
         return facts::Look::IsNot;
     };
-    let found: Vec<asked::Marker> = texts.into_iter().flat_map(asked::markers).collect();
+    let found: Vec<owner_marker::Marker> =
+        texts.into_iter().flat_map(owner_marker::markers).collect();
     if found.is_empty() {
         return facts::Look::Is((0, 0));
     }
@@ -38248,7 +38200,7 @@ mod tests {
                 })
                 .collect())
         }));
-        let tracking = crate::land::tracking_ref("main");
+        let tracking = crate::lease::tracking_ref("main");
         assert_eq!(
             crate::git::resolve_ref(&repo, &tracking).expect("read the tracking ref"),
             None,

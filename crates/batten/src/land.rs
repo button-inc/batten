@@ -273,25 +273,8 @@ pub fn record_landed_trunk(root: &Path, reference: &str, branch: &str) -> Result
     let Some(head) = crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))? else {
         return Ok(false);
     };
-    gitwrite::set_ref(root, &tracking_ref(reference), &head)?;
+    gitwrite::set_ref(root, &crate::lease::tracking_ref(reference), &head)?;
     Ok(true)
-}
-
-/// The tracking prefix this clone keeps the landing remote's refs under.
-///
-/// One spelling, because [`tracking_ref`] writes into it and [`prune`] deletes
-/// out of it: a prune keyed to a different prefix than the writer uses either
-/// deletes nothing or deletes the writer's own refs.
-///
-/// **THE PREFIX AND THE ADVERTISEMENT MUST NAME THE SAME REMOTE** (review of
-/// #848). This was a `const` reading `origin` while `advance` fetched from
-/// `$LAND_LOCK_REMOTE`, so a consumer whose landing remote is not `origin` had
-/// its FIRST lap delete every `origin/*` tracking ref that other remote does not
-/// advertise — a prune is destructive, so the mismatch is not a no-op in the
-/// forgiving direction. [`crate::lease::remote_name`] is the one authority on
-/// which remote that is, and every sibling already reads it.
-fn tracking_prefix() -> String {
-    format!("refs/remotes/{}/", crate::lease::remote_name())
 }
 
 /// Delete the tracking refs the remote no longer advertises.
@@ -315,7 +298,7 @@ fn prune(root: &Path, advertised: &[String]) {
     let Ok(local) = crate::git::refs(root) else {
         return;
     };
-    for reference in stale_tracking(&local, advertised, &tracking_prefix()) {
+    for reference in stale_tracking(&local, advertised, &crate::lease::tracking_prefix()) {
         let _ = gitwrite::delete_ref(root, &reference);
     }
 }
@@ -380,7 +363,7 @@ pub fn replay(
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
-    let tracking = tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     advance(root, remote, reference, &tracking)?;
     replay_onto(root, &tracking, branch, resolutions)
 }
@@ -460,7 +443,7 @@ pub fn replay_proposing(
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let tracking = tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     advance(root, remote, reference, &tracking)?;
     replay_onto_proposing(root, &tracking, branch, resolutions)
 }
@@ -538,42 +521,6 @@ pub fn proposal_lines(reference: &str, candidates: &[gitwrite::Candidate]) -> Ve
         ));
     }
     lines
-}
-
-/// Where a remote reference is tracked locally.
-///
-/// `refs/heads/main` on the remote is `refs/remotes/origin/main` here. Written as
-/// a function rather than formatted at the call site so the one place that
-/// decides this is greppable, and so a caller cannot pass a tracking ref where a
-/// remote one belongs.
-/// **THE `refs/heads/` PREFIX, NEVER THE LAST SEGMENT** (review of #848). This
-/// read `reference.rsplit('/').next()`, which is the leaf — so a consumer whose
-/// trunk is `release/1.x` got `refs/remotes/origin/1.x`, and `advance` then wrote
-/// the trunk's head into the tracking ref belonging to an unrelated branch named
-/// `1.x` while `stale` compared this branch's freshness against it. A slashed
-/// branch name is ordinary, not exotic.
-///
-/// `lease::lands_by_fast_forward` states the rule in this same crate — "ONE
-/// PREFIX, NEVER EVERY LEADING ONE" — and uses `strip_prefix` for it. A short
-/// name passes through unchanged, which is what the driver hands in.
-pub(crate) fn tracking_ref(reference: &str) -> String {
-    format!("{}{}", tracking_prefix(), short_ref(reference))
-}
-
-/// A branch's SHORT name — the whole of it, slashes included.
-///
-/// Extracted rather than repeated because it has two readers and they must not
-/// disagree about which trunk they name: [`tracking_ref`] builds the local ref,
-/// and the driver's staleness config builds the endpoint path
-/// (`git/ref/heads/<name>`). Both were `rsplit('/')` once and the fix reached
-/// only one of them, so a consumer on `release/1.x` had a tracking ref pointing
-/// at an unrelated `1.x` AND a staleness poll asking the forge for a ref that
-/// does not exist — one defect, two spellings, and only the first was found.
-pub(crate) fn short_ref(reference: &str) -> &str {
-    reference
-        .strip_prefix("refs/heads/")
-        .unwrap_or(reference)
-        .trim_start_matches('/')
 }
 
 /// Append this lap's outcome to the branch's record.
@@ -691,16 +638,6 @@ impl Hold {
     }
 }
 
-/// Write a wait's entry line (CLOUD-2970 part 9) to the lap record of the
-/// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
-/// the rest. A detached `HEAD` writes nothing, and so does a record that
-/// cannot be written: the line marks the wait, it never stops it.
-pub fn record_wait_entry(root: &Path, line: &str) {
-    if let Ok(Some(branch)) = crate::git::current_branch(root) {
-        let _ = record_line(root, &branch, &format!("wait {line}"));
-    }
-}
-
 /// The lap-record name of a phase a kill can land inside (CLOUD-2970 part 1):
 /// `phase <name> <sha>` is written as it is entered. `None` for a step that
 /// is not one of those phases.
@@ -727,44 +664,9 @@ pub fn record_line(root: &Path, branch: &str, line: &str) -> Result<()> {
     append(root, branch, &[line.to_owned()])
 }
 
-/// Append `lines` to this branch's lap record.
-///
-/// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
-/// and a wait outcome go to the same file and are told apart by their KIND
-/// column, so two writers computing the path separately would be two authorities
-/// over one location.
-///
-/// A DETACHED HEAD HAS NOTHING TO KEY ON, exactly as the claim receipt does not,
-/// so the write is skipped rather than failing the lap. The work itself happened
-/// either way, and turning "nowhere to write this down" into "the lap failed"
-/// would report a verdict about the clone as a verdict about the branch.
-///
-/// ONE OPEN FOR THE WHOLE BATCH, which is what makes `record_wait`'s both-arms
-/// signature mean something: a race's two lines land together or not at all,
-/// rather than leaving a record with a winner and no loser — the exact shape a
-/// lap reading both sides would also produce.
-///
-/// The one public door is [`record_disk`]: the watcher's lines reach the record
-/// through it as each collection ends, so the record keeps one writer.
+/// Append `lines` to this branch's lap record, through [`crate::recorder::append_lap`].
 fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
-        return Ok(());
-    };
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
-    let path = crate::recorder::record_path(&git_dir, LAP_RECORD, branch, claim.as_deref());
-    let directory = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(directory)
-        .with_context(|| format!("land: create the record store {}", directory.display()))?;
-    let text: String = lines.iter().fold(String::new(), |mut text, line| {
-        text.push_str(line);
-        text.push('\n');
-        text
-    });
-    if text.is_empty() {
-        return Ok(());
-    }
-    crate::durable::append_whole_lines(&path, &text)
-        .with_context(|| format!("land: append to the lap record {}", path.display()))
+    crate::recorder::append_lap(root, branch, lines)
 }
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
@@ -2019,7 +1921,7 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 /// None today: every failure is an [`EntryPublish`] arm, because the entry
 /// publish is durability and never stops a landing on a transport error.
 pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<EntryPublish> {
-    let tracking = tracking_ref(branch);
+    let tracking = crate::lease::tracking_ref(branch);
     let reference = format!("refs/heads/{branch}");
     let mut attempts: u32 = 0;
     let mut last_tip: Option<String> = None;
@@ -2938,7 +2840,7 @@ pub fn verify_raced(
     } = gate;
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk.map(|(trunk, reference)| {
-        let replayed_onto = crate::git::resolve_ref(root, &tracking_ref(reference))
+        let replayed_onto = crate::git::resolve_ref(root, &crate::lease::tracking_ref(reference))
             .ok()
             .flatten()
             .unwrap_or_else(|| trunk.base.clone());
@@ -3607,7 +3509,7 @@ pub fn stale(
     trunk: &crate::main_watch::Config,
     reference: &str,
 ) -> Option<String> {
-    let tracking = tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(reference);
     // The base this lap actually replayed onto, read from the ref `advance` set
     // rather than passed down through five signatures. Local, so it costs nothing
     // and cannot itself fail to reach anybody.
@@ -4318,7 +4220,7 @@ pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
     // this site was left on the literal, so the retirement either deleted
     // nothing and reported `Retired.tracking` false, or deleted a ref under
     // another remote entirely.
-    let tracking = tracking_ref(&reference);
+    let tracking = crate::lease::tracking_ref(&reference);
     let tracking_gone = crate::gitwrite::delete_ref(root, &tracking).is_ok();
 
     // THE SLUG IS THE STORE'S OWN SPELLING, not a second one. Every writer under
@@ -6791,8 +6693,14 @@ mod tests {
 
     #[test]
     fn a_remote_reference_resolves_to_its_tracking_ref() {
-        assert_eq!(tracking_ref("refs/heads/main"), "refs/remotes/origin/main");
-        assert_eq!(tracking_ref("main"), "refs/remotes/origin/main");
+        assert_eq!(
+            crate::lease::tracking_ref("refs/heads/main"),
+            "refs/remotes/origin/main"
+        );
+        assert_eq!(
+            crate::lease::tracking_ref("main"),
+            "refs/remotes/origin/main"
+        );
     }
 
     /// A wait line carries four columns led by its kind, like a replay line.
