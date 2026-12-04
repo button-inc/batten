@@ -814,15 +814,17 @@ fn a_second_container_hits_the_step_the_first_ran() {
         1,
         "A ran the step"
     );
-    let name = receipts::reference("work").unwrap();
-    let listed = git_in(&state_git, &["ls-tree", "-r", "--name-only", &name]);
-    assert_eq!(
+    // PUBLISHED ON WRITE (CLOUD-1544): the step's row is in a slot of the
+    // shared store before the process exits, never on a branch-named ref.
+    let listed: String = slots_in(&state_git)
+        .iter()
+        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
+        .collect();
+    assert!(
         listed
             .lines()
-            .filter(|path| path.starts_with("step/"))
-            .count(),
-        1,
-        "the step's receipt was published as the step ended: {listed}"
+            .any(|path| path.starts_with(&format!("{}/", batten_facts::unit_store::STEP))),
+        "the step's row was published as it was written: {listed}"
     );
 
     let pulled = in_container(&two, &state_two, &host, &["receipt", "pull"]);
@@ -1300,4 +1302,50 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("pull");
     assert_eq!(pulled, 0, "nothing new");
     assert_eq!(calls.get(), 1, "one listing and no fetch");
+}
+
+/// Fails by: a start not arming the drainer over rows already in the store, so
+/// a row written while the state repository could not be reached (a killed
+/// process, or one with it unset) never leaves the box.
+#[test]
+fn a_start_pushes_what_a_killed_process_left_unexported() {
+    let case = "store-start-pushes";
+    let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
+    let host = https_host(
+        case,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let one = wired_clone(case, &host);
+    crate::common::write(&one, "batten.toml", &format!("{CONFIG}{STEP_ROW}"));
+    crate::common::write(&one, "input.txt", "one\n");
+    crate::common::write(&one, ".gitignore", "bin/\n");
+    git_in(&one, &["add", "-A"]);
+    git_in(&one, &["commit", "-qm", "a step"]);
+    step_stubs(&one);
+    let state = scratch(&format!("{case}-state")).join("state");
+
+    // The state repository unset: the row is written and stays unexported.
+    let ran = in_container_naming(
+        &one,
+        &state,
+        &host,
+        "",
+        &["step", "run", "carried", "--", "mark"],
+    );
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    assert!(slots_in(&state_git).is_empty(), "nothing left while unset");
+
+    // The next process with it set pushes what the first left.
+    let pulled = in_container(&one, &state, &host, &["receipt", "pull"]);
+    assert_eq!(pulled.status.code(), Some(0), "{pulled:?}");
+    let listed: String = slots_in(&state_git)
+        .iter()
+        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
+        .collect();
+    assert!(
+        listed
+            .lines()
+            .any(|path| path.starts_with(&format!("{}/", batten_facts::unit_store::STEP))),
+        "the left row was pushed at the next start: {listed}"
+    );
 }
