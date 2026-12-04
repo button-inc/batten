@@ -241,8 +241,11 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         .to_owned()
                 }
+                // THE SMART CONTENT TYPE, which `git` itself requires before it
+                // reads an advertisement as smart HTTP rather than a dumb listing.
                 (Some(body), _) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    content_type(&target),
                     body.len()
                 ),
                 (None, _) => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -263,5 +266,17 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         log,
         traffic,
         faults,
+    }
+}
+
+/// The smart-HTTP content type of a response to `target`: an advertisement for
+/// `info/refs?service=<s>`, a result for a POST to `<s>`.
+fn content_type(target: &str) -> String {
+    match target.split_once("/info/refs?service=") {
+        Some((_, service)) => format!("application/x-{service}-advertisement"),
+        None => format!(
+            "application/x-{}-result",
+            target.rsplit('/').next().unwrap_or_default()
+        ),
     }
 }
