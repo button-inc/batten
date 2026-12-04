@@ -2422,12 +2422,15 @@ fn archive_suite(
     if !matches!(built, Ok(ExitCode::Success)) {
         return Err(built);
     }
-    let Some(artefacts) = archived_binaries(&root, command) else {
-        let _ = writeln!(
-            err,
-            "step run: the archive's binaries cannot be read; not recording"
-        );
-        return Err(Ok(ExitCode::Internal));
+    let artefacts = match archived_binaries(&root, command, published) {
+        Ok(artefacts) => artefacts,
+        Err(why) => {
+            let _ = writeln!(
+                err,
+                "step run: the archive's binaries cannot be read ({why}); not recording"
+            );
+            return Err(Ok(ExitCode::Internal));
+        }
     };
     Ok(Some((archive, artefacts)))
 }
@@ -2435,7 +2438,16 @@ fn archive_suite(
 /// Each test binary `command` builds, by file name, with its
 /// [`artefact_digest`]: read from the `binary-path` files nextest's
 /// `binaries-only` list names, the same files the archive just packed.
-fn archived_binaries(root: &Path, command: &[String]) -> Option<Artefacts> {
+///
+/// UNDER THE ARCHIVE'S OWN ENVIRONMENT (`published`): a list run under
+/// another one rebuilt the suite with other settings, and inside a lap that
+/// rebuild failed, so every nextest row exited 3 with nothing named. Its
+/// stderr is passed through, and the error says which part failed.
+fn archived_binaries(
+    root: &Path,
+    command: &[String],
+    published: &[(String, String)],
+) -> Result<Artefacts, String> {
     let (head, _) = split_tail(command);
     let mut list: Vec<String> = [
         "cargo",
@@ -2448,10 +2460,18 @@ fn archived_binaries(root: &Path, command: &[String]) -> Option<Artefacts> {
     ]
     .map(str::to_owned)
     .to_vec();
-    list.extend(split_scope(head.get(3..)?).0);
-    let (_, said) = crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Drop, &[])
-        .filter(|(code, _)| *code == 0)?;
-    binary_digests(&said)
+    list.extend(split_scope(head.get(3..).ok_or("no nextest scope")?).0);
+    let env: Vec<(String, Option<String>)> = published
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    let (code, said) =
+        crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Pass, &env)
+            .ok_or("`cargo nextest list` did not start")?;
+    if code != 0 {
+        return Err(format!("`cargo nextest list` exited {code}"));
+    }
+    binary_digests(&said).ok_or_else(|| String::from("a listed binary cannot be read"))
 }
 
 /// [`archived_binaries`] over a `binaries-only` document already in hand.
