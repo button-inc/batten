@@ -143,7 +143,32 @@ fn claim_path(units: &crate::unit_store::Units, exe: &str, partition: &str) {
 
 /// The store and row key the entry at `path` lives under: `path` is
 /// `<cache>/<partition>/<name>`, as [`root_under`] spells it.
+///
+/// A NESTED ENTRY IS STILL A ROW OF `<cache>` (CLOUD-2904). The config cache
+/// files under `<cache>/<partition>/config/` and the policy cache under
+/// `.../policy/`; read as `<partition>/<name>`, their store was
+/// `<cache>/<partition>/facts.redb`, a directory [`retire_directories`] removes
+/// at the start of every process — so neither was ever served warm, and each
+/// hook call re-parsed the config, recompiled every policy and rewrote both.
+/// Where the path runs through the running binary's own partition, the row
+/// is keyed by everything below `<cache>`, in `<cache>`'s one store.
 fn row_of(path: &Path) -> Option<(std::sync::Arc<crate::unit_store::Units>, Vec<u8>)> {
+    if let Some(own) = partition()
+        && let Some(at) = path
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == own))
+        && let Some(root) = at.parent()
+        && at != path.parent().unwrap_or(at)
+    {
+        let below = path.strip_prefix(root).ok()?;
+        let key = below
+            .iter()
+            .map(|part| part.to_str())
+            .collect::<Option<Vec<_>>>()?
+            .join("/");
+        let units = crate::unit_store::open_shared(&root.join(STORE)).ok()?;
+        return Some((units, key.into_bytes()));
+    }
     let partition = path.parent()?;
     let root = partition.parent()?;
     let key = format!(
@@ -632,6 +657,22 @@ mod tests {
         write(&path, "key-a", b"body");
         assert_eq!(read(&path, "key-a").as_deref(), Some(&b"body"[..]));
         assert!(read(&path, "key-b").is_none(), "another key is a miss");
+    }
+
+    /// CLOUD-2904: an entry filed one directory below the running binary's
+    /// partition — the config and policy caches' layout — survives the next
+    /// process's retirement of the old file-per-entry directories. Fails by:
+    /// keying it as `<partition>/<name>` under `<cache>/<partition>`, whose
+    /// store the retirement deletes, so every process reads it cold.
+    #[test]
+    fn a_nested_entry_outlives_the_next_process_retiring_directories() {
+        let dir = scratch("nested");
+        let own = partition().expect("the test binary names itself");
+        let cache = dir.join("cache");
+        let path = cache.join(own).join("config").join("entry.digest");
+        write(&path, "key", b"body");
+        retire_directories(&cache);
+        assert_eq!(read(&path, "key").as_deref(), Some(&b"body"[..]));
     }
 
     /// THE SELF-VALIDATING ENTRY: a body cut short or overwritten in place —
