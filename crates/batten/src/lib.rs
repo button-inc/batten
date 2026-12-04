@@ -909,7 +909,7 @@ pub fn run(
                 // AT THE LATEST WHEN THE STEP ENDS (CLOUD-1544): what the step
                 // recorded leaves this container now, not when the lap does.
                 if !crate::step::under_ci() {
-                    carry_quietly(Path::new("."), true, err);
+                    carry_quietly(true, err);
                 }
                 ran
             }
@@ -7379,7 +7379,7 @@ fn run_receipt(
         // reach gets the line the land lap gets, and exit `0`. The plain verb
         // keeps its exit `3` for a caller asking on purpose.
         ReceiptCommand::Pull { advisory: true } => {
-            carry_quietly(Path::new("."), false, out);
+            carry_quietly(false, out);
             Ok(ExitCode::Success)
         }
         ReceiptCommand::Pull { advisory: false } => run_receipt_transfer(false, overrides, out),
@@ -7590,7 +7590,7 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     }
 }
 
-fn carry_quietly(root: &Path, publish: bool, err: &mut dyn Write) {
+fn carry_quietly(publish: bool, err: &mut dyn Write) {
     // NO PRUNE AT LANDING (CLOUD-2979, owner 4 Dec): "We merge by fast forward
     // so once a branch is merged its receipts are valid on main". A branch cut
     // from the trunk after a landing finds the landed records; retention is
@@ -13913,7 +13913,7 @@ fn run_land_lap(
     // branch already proved — its step receipts, its claim, its verdict
     // journal and reach record — is here before the claim gate and before
     // verify, so neither re-asks what is already answered.
-    carry_quietly(root, false, err);
+    carry_quietly(false, err);
     if let Some(code) = run_land_entry_gates(root, branch, out, err)? {
         return Ok(code);
     }
@@ -13995,7 +13995,7 @@ fn run_land_lap(
         }
         // AND AFTER THE LAST: the receipts the lap's own verbs wrote outside a
         // step (`receipt record verify`, the claim) leave with it.
-        carry_quietly(root, true, err);
+        carry_quietly(true, err);
         ended
     })
 }
