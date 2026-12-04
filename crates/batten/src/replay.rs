@@ -854,10 +854,23 @@ fn replay(
         std::fs::remove_dir_all(&retired)
             .with_context(|| format!("test replay: retire {}", retired.display()))?;
     }
-    let published = [(
-        String::from("CARGO_TARGET_DIR"),
-        Some(target.to_string_lossy().into_owned()),
-    )];
+    // ITS OWN UPLIFT DIRECTORY, THE ONE BUILD ROOT'S UNITS (CLOUD-2904): the
+    // union tree's binaries never land over the checkout's, and its dependency
+    // graph is the one every other build of this checkout already compiled.
+    let published = [
+        (
+            String::from("CARGO_TARGET_DIR"),
+            Some(target.to_string_lossy().into_owned()),
+        ),
+        (
+            String::from("CARGO_BUILD_BUILD_DIR"),
+            Some(
+                crate::lap_tree::build_root(root)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ),
+    ];
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a
     // build that failed and for a subcommand it cannot find, so without this a
     // missing `nextest` reads as every base expectation broken — measured on the
