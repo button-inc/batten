@@ -957,9 +957,8 @@ fn every_wait_refusal_routes_to_the_procedure_that_finds_the_waits() {
         .map(|row| row.path)
         .collect();
     assert!(!waits.is_empty(), "the procedure finds no wait verb");
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = fs::read_to_string(&root).expect("the root batten.toml reads");
-    let config: toml::Value = toml::from_str(&text).expect("the root batten.toml parses");
+    let config: toml::Value =
+        toml::from_str(&common::committed_config()).expect("the root batten.toml parses");
     let verdicts = config
         .get("verdict")
         .and_then(toml::Value::as_array)
