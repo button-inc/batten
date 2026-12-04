@@ -7596,6 +7596,34 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
             let _ = writeln!(err, "records retention skipped: {error}");
         }
     }
+    // THE SHARED SIDE, BY THE SAME RULE AND BUDGET (CLOUD-1544): inert where
+    // the state repository is unset, and never a verdict.
+    let value = std::env::var(session::STATE_REPO_ENV).ok();
+    let origin = git::remotes(root)
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|(name, url)| (name == "origin").then_some(url));
+    let land::receipts::Remote::At(remote) =
+        land::receipts::state_remote(value.as_deref(), origin.as_deref())
+    else {
+        return;
+    };
+    let Ok(git_dir) = git::store_git_dir(root) else {
+        return;
+    };
+    let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    match land::receipts::retain_shared((&remote, &git_dir), budget, branch, seconds) {
+        Ok(0) => {}
+        Ok(removed) => {
+            let _ = writeln!(
+                err,
+                "shared records retained under {budget} bytes: {removed} group(s) removed"
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(err, "shared records retention skipped: {error}");
+        }
+    }
 }
 
 fn carry_quietly(publish: bool, err: &mut dyn Write) {
