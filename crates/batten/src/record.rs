@@ -2583,7 +2583,7 @@ mod tests {
             units.set_origin(step, branch);
             for i in 0..n {
                 let key = receipt_key(step, &format!("k{i}"));
-                units.put(STEP, key.as_bytes(), &[i; 4096], "c").unwrap();
+                units.put(STEP, &key, &[i; 4096], "c").unwrap();
             }
         };
         fill("old", "x", 8);
@@ -2604,7 +2604,7 @@ mod tests {
         assert!(!has("old") && has("mid") && has("own"), "{groups:?}");
         assert!(
             units
-                .get(STEP, receipt_key("old", "k3").as_bytes())
+                .get(STEP, &receipt_key("old", "k3"))
                 .unwrap()
                 .is_some(),
             "the pointed-at receipt is kept"
