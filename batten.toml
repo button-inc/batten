@@ -21531,7 +21531,11 @@ tools = [["batten", "step", "config"]]
 id = "merge-conflict-markers"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["batten", "enforce", "--rule", "source carry broken"]
+# THE INCREMENT, NOT THE TREE (CLOUD-2904): the rule's own command over
+# `${FILES}`, so a commit judges the files it staged (measured 2,576 ms for a
+# one-file commit when it rescanned every tracked file), while the lap, which
+# gives no paths, still runs over every tracked input.
+run = ["hk", "util", "check-merge-conflict", "--assume-in-merge", "${FILES}"]
 inputs = ["."]
 tools = [["batten", "step", "config"]]
 
