@@ -846,16 +846,17 @@ fn a_signalled_sweep_takes_its_suite_with_it() {
 fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
     let (root, hung) = hung_toy("orphaned");
     let body = format!("{} mutate sweep; :", env!("CARGO_BIN_EXE_batten"));
+    let said = common::scratch("mutate-orphaned-said").join("stderr");
     let mut shell = common::task_bash(&root, &body)
         .env("MUTANT_GATES", "toy")
         .env("MUTANT_TASKS", "mise.toml")
         // Far past any run here, so the bound cannot be what ends the suite.
         .env("BATTEN_MUTATE_SUITE_TIMEOUT", "3000")
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(fs::File::create(&said).expect("the sweep's stderr file"))
         .spawn()
         .expect("spawn the shell over batten mutate");
-    hung.started();
+    hung.started_or(&said);
     let children = format!("/proc/{0}/task/{0}/children", shell.id());
     let sweep: u32 = fs::read_to_string(&children)
         .expect("the shell's children")
@@ -954,6 +955,23 @@ impl Hung {
     /// recorded: its test binary, then the process it spawned.
     fn started(&self) -> Vec<u32> {
         let pids = self.pids.recv().expect("the note's reader answers");
+        assert_eq!(pids.len(), 2, "the test binary and its child: {pids:?}");
+        pids
+    }
+
+    /// [`Hung::started`], bounded: a sweep that ends before its suite runs never
+    /// writes the note, so the wait fails with what the sweep said, read from
+    /// `stderr`, rather than hanging the suite to its slow-timeout.
+    fn started_or(&self, stderr: &Path) -> Vec<u32> {
+        let pids = self
+            .pids
+            .recv_timeout(std::time::Duration::from_secs(300))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the hung case never started; the sweep said:\n{}",
+                    fs::read_to_string(stderr).unwrap_or_default()
+                )
+            });
         assert_eq!(pids.len(), 2, "the test binary and its child: {pids:?}");
         pids
     }
