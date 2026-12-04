@@ -7562,6 +7562,34 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
 /// a step ends. It never changes the step's verdict — a carry that fails costs
 /// the next session a re-run, not this one a gate — so it says one line on
 /// `err` and returns. Silent where the feature is off.
+/// [`record::retain_recent`] under the authority's `[records] budget`, once at
+/// lap entry. Says one line when a group went or the store failed; silent
+/// otherwise, and silent with no budget declared.
+fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
+    let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
+        .ok()
+        .and_then(|config| config.retention)
+        .and_then(|retention| retention.budget)
+    else {
+        return;
+    };
+    let Some(units) = record::open_units(root) else {
+        return;
+    };
+    match record::retain_recent(&units, budget, branch) {
+        Ok(0) => {}
+        Ok(removed) => {
+            let _ = writeln!(
+                err,
+                "records retained under {budget} bytes: {removed} group(s) removed"
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(err, "records retention skipped: {error}");
+        }
+    }
+}
+
 fn carry_quietly(root: &Path, publish: bool, err: &mut dyn Write) {
     // NO PRUNE AT LANDING (CLOUD-2979, owner 4 Dec): "We merge by fast forward
     // so once a branch is merged its receipts are valid on main". A branch cut
@@ -13877,6 +13905,10 @@ fn run_land_lap(
     if shallow_refused(root, "lap", reference, err)? {
         return Ok(ExitCode::Internal);
     }
+    // RETENTION AT LAP ENTRY AND NOWHERE ELSE (CLOUD-2979): least recently used
+    // (step, branch) groups go until the store fits `[records] budget`, never
+    // this lap's branch. Unset, nothing goes.
+    retain_at_entry(root, branch, err);
     // BEFORE ANY GATE ASKS (CLOUD-1544): what a sibling container of this
     // branch already proved — its step receipts, its claim, its verdict
     // journal and reach record — is here before the claim gate and before
