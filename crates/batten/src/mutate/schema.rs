@@ -14213,13 +14213,15 @@ struct DigestMemo {
 const DIGEST_MEMO: &str = "reach-digests.json";
 
 /// The key a [`DigestMemo`] is kept under: the sweep's whole seal `context`
-/// (tree snapshot, resources, schema, build, format) and the `engine` taking
-/// the digests. Any change to either takes every digest afresh.
-fn memo_key(context: &str, engine: &str) -> String {
+/// (tree snapshot, resources, schema, build, format) and the receipt `scheme`
+/// ([`crate::step::SCHEME`]). NO ENGINE (CLOUD-3033): a rebuilt engine of one
+/// scheme takes the digests alike; the record's `Provenance.engine` keeps
+/// which build took them.
+fn memo_key(context: &str, scheme: u32) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(context.as_bytes());
     hasher.update(b"\x1f");
-    hasher.update(engine.as_bytes());
+    hasher.update(&scheme.to_le_bytes());
     hasher.finalize().to_hex().to_string()
 }
 
@@ -14424,7 +14426,7 @@ fn reached(
     // unchanged tip takes none of them again, where the carry used to
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
-    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, engine_id()));
+    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::SCHEME));
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
          read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
@@ -17297,7 +17299,7 @@ mod tests {
             });
             asked
         };
-        let key = memo_key("context", "engine");
+        let key = memo_key("context", 1);
         let first = DigestMemo::loaded(&file, &key);
         assert_eq!(asked(&first, &executed), 1);
         first.save(&file).unwrap();
@@ -17309,7 +17311,7 @@ mod tests {
         );
         assert_eq!(again.take(&executed, &read, taken)[&case], "d");
         assert!(again.recalled.get());
-        for other in [memo_key("moved", "engine"), memo_key("context", "rebuilt")] {
+        for other in [memo_key("moved", 1), memo_key("context", 2)] {
             let fresh = DigestMemo::loaded(&file, &other);
             assert_eq!(asked(&fresh, &executed), 1, "another key takes it afresh");
             assert!(!fresh.recalled.get());

@@ -5196,8 +5196,9 @@ impl CargoPass {
         if crate::step::bypassed() {
             return None;
         }
-        let engine = std::fs::read(running_image().ok()?).ok()?;
-        let key = cargo_pass_key(root, diff, &engine, &|name| std::env::var(name).ok())?;
+        let key = cargo_pass_key(root, diff, crate::step::SCHEME, &|name| {
+            std::env::var(name).ok()
+        })?;
         Some(Self {
             root: root.to_path_buf(),
             diff: diff.map(Path::to_path_buf),
@@ -5214,12 +5215,12 @@ impl CargoPass {
     /// Record this run as passing whole, ONLY WHERE THE TREE STILL KEYS AS IT
     /// DID WHEN THE RUN BEGAN: an edit made while it ran was never judged.
     pub fn record(&self) {
-        let Ok(engine) = running_image().and_then(std::fs::read) else {
-            return;
-        };
-        let now = cargo_pass_key(&self.root, self.diff.as_deref(), &engine, &|name| {
-            std::env::var(name).ok()
-        });
+        let now = cargo_pass_key(
+            &self.root,
+            self.diff.as_deref(),
+            crate::step::SCHEME,
+            &|name| std::env::var(name).ok(),
+        );
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD), &self.key);
         }
@@ -5230,12 +5231,13 @@ impl CargoPass {
 /// scopes cannot serialise to the same bytes. Its material: [`CARGO_PASS_ENV`]'s
 /// values as `env` answers them, trimmed; the change's patch where there is
 /// one; the [`schema::tree_digest`] of `root`, every file but its build output
-/// and history; and `engine`, the judging binary's bytes. `None` where the
-/// patch or the tree cannot be read.
+/// and history; and the receipt `scheme` ([`crate::step::SCHEME`]), never the
+/// judging binary (CLOUD-3033). `None` where the patch or the tree cannot be
+/// read.
 fn cargo_pass_key(
     root: &Path,
     diff: Option<&Path>,
-    engine: &[u8],
+    scheme: u32,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let mut material = Vec::new();
@@ -5254,7 +5256,7 @@ fn cargo_pass_key(
         None => put(b"workspace"),
     }
     put(schema::tree_digest(root).ok()?.as_bytes());
-    put(blake3::hash(engine).as_bytes());
+    put(&scheme.to_le_bytes());
     Some(blake3::hash(&material).to_hex().to_string())
 }
 
@@ -6866,25 +6868,26 @@ mod tests {
         std::fs::write(&diff, "+pub fn one() -> u8 { 1 }\n").unwrap();
         let none = |_: &str| None;
         let shard = |name: &str| (name == SHARD).then(|| String::from("1/2"));
-        let key = |engine: &[u8], env: &dyn Fn(&str) -> Option<String>| {
-            cargo_pass_key(&root, Some(&diff), engine, env).unwrap()
+        let key = |scheme: u32, env: &dyn Fn(&str) -> Option<String>| {
+            cargo_pass_key(&root, Some(&diff), scheme, env).unwrap()
         };
-        let first = key(b"engine", &none);
-        assert_eq!(first, key(b"engine", &none), "the same inputs key alike");
+        let first = key(1, &none);
+        assert_eq!(first, key(1, &none), "the same inputs key alike");
         std::fs::create_dir_all(root.join("target/debug")).unwrap();
         std::fs::write(root.join("target/debug/out"), "built").unwrap();
-        assert_eq!(first, key(b"engine", &none), "build output is not an input");
-        assert_ne!(first, key(b"engine", &shard), "the shard is an input");
-        assert_ne!(first, key(b"other engine", &none), "the engine is an input");
-        let whole = cargo_pass_key(&root, None, b"engine", &none).unwrap();
+        assert_eq!(first, key(1, &none), "build output is not an input");
+        assert_ne!(first, key(1, &shard), "the shard is an input");
+        // NO ENGINE (CLOUD-3033): only the scheme stands for how it judges.
+        assert_ne!(first, key(2, &none), "the scheme is an input");
+        let whole = cargo_pass_key(&root, None, 1, &none).unwrap();
         assert_ne!(first, whole, "a change and the workspace are two scopes");
         std::fs::write(&diff, "+pub fn one() -> u8 { 2 }\n").unwrap();
-        let moved_patch = key(b"engine", &none);
+        let moved_patch = key(1, &none);
         assert_ne!(first, moved_patch, "the patch is an input");
         std::fs::write(root.join("tests/it.rs"), "").unwrap();
         assert_ne!(
             moved_patch,
-            key(b"engine", &none),
+            key(1, &none),
             "a case outside the patch is an input"
         );
     }
