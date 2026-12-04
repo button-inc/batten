@@ -218,8 +218,9 @@ const UNITS: [Unit; 2] = [
 fn unit_row(unit: &Unit, ledger: &Path) -> String {
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
-         run = [\"sh\", \"-c\", \"echo {} >> {} && cat {} >/dev/null\"]\n\
+         run = [\"sh\", \"-c\", \"if [ \\\"$CONFORMANCE_HOLD\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi; echo {} >> {} && cat {} >/dev/null\"]\n\
          inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\n",
+        unit.step,
         unit.step,
         unit.step,
         ledger.display(),
@@ -765,4 +766,87 @@ fn compiles_is_read_from_the_shim_ledger() {
         assert!(String::from_utf8_lossy(&out.stdout).starts_with("rustc "));
     }
     assert_eq!(ran(&ledger, 0).len(), 2, "two invocations, two lines");
+}
+
+/// A lap of `dir` started, not awaited, holding `unit` at its start: the unit
+/// writes its pid to `report` and blocks reading `go`.
+fn lap_held(dir: &Path, case: &str, unit: &str, report: &Path, go: &Path) -> std::process::Child {
+    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
+    let mut command = common::batten();
+    command
+        .args(["land", "verify"])
+        .env("PATH", path)
+        .env(MARK, case)
+        .env("CONFORMANCE_HOLD", unit)
+        .env("CONFORMANCE_REPORT", report)
+        .env("CONFORMANCE_GO", go)
+        .env(
+            "LAND_VERIFY",
+            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+        )
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command.spawn().expect("start the lap")
+}
+
+/// K6, held at a unit: a lap killed while one unit blocks at its start, before
+/// it ran, leaves that unit out of the ledger, and the same command again runs
+/// it and only the units not yet run; no process of the killed lap survives.
+///
+/// Fails by: a hold that never blocks (the unit is in the ledger before the
+/// kill), or a re-run that repeats a unit the killed lap finished.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
+    let (dir, ledger) = fixture("held-unit");
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("held-unit-{}", std::process::id());
+    let mut child = lap_held(&dir, &case, "f-b", &report, &go);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let before: Vec<String> = ran(&ledger, 0);
+    assert!(
+        !before.contains(&String::from("f-b")),
+        "held before it ran: {before:?}"
+    );
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let again = lap(&dir, &case);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&again),
+        stderr(&again)
+    );
+    common::await_gone_fd(&pidfd);
+    assert_eq!(procs_left(&case), 0, "no process of either lap survives");
+    let mut rerun = ran(&ledger, before.len());
+    rerun.sort();
+    let expected: Vec<String> = UNITS
+        .iter()
+        .map(|unit| unit.step.to_owned())
+        .filter(|step| !before.contains(step))
+        .collect();
+    assert_eq!(rerun, expected, "only what the killed lap did not finish");
 }
