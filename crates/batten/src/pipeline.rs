@@ -658,7 +658,10 @@ mod tests {
     #[test]
     fn a_consumer_composition_replaces_the_default() {
         let own = [row(Step::Verify, false, &[]), row(COMMIT_POINT, true, &[])];
-        assert_eq!(Pipeline::load(&own).steps, own.to_vec());
+        assert_eq!(
+            Pipeline::load(&own, crate::preset_catalog::LANDING_COMPOSITION).steps,
+            own.to_vec()
+        );
         assert_eq!(
             Pipeline::load(&[], crate::preset_catalog::LANDING_COMPOSITION),
             shipped()

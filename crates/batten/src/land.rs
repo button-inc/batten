@@ -6995,7 +6995,7 @@ mod tests {
         let root = crate::scratch::scratch("land-wait-entry");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        super::record_wait_entry(&root, "ci abc");
+        crate::recorder::record_wait_entry(&root, "ci abc");
         assert_eq!(
             super::branch_lap_lines(&root, "main"),
             [String::from("wait ci abc")]
