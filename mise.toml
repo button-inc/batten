@@ -4754,7 +4754,9 @@ run = [
   # the binary) holds at `opt-level = 0`, so the profile is overridden for this
   # entry alone, through `dist:lap`'s own `env`: 145 s cold, and the same 318
   # packages inventoried.
-  "mise run sbom-binary target/{{vars.dist_host}}/dist/batten {{vars.dist_host}}",
+  # THE BINARY IS WHERE CARGO PUT IT: a lap builds in its own target dir, and a
+  # bare `target/` read nothing there (dist:lap, `sbom: could not look`).
+  "mise run sbom-binary {{ get_env(name='CARGO_TARGET_DIR', default='target') }}/{{vars.dist_host}}/dist/batten {{vars.dist_host}}",
   "mise run sbom-binary-check",
 ]
 
