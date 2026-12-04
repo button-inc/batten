@@ -224,7 +224,7 @@ const UNITS: [Unit; 2] = [
 fn unit_row(unit: &Unit, ledger: &Path) -> String {
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
-         run = [\"sh\", \"-c\", \"if [ \\\"$CONFORMANCE_HOLD\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi; echo {} >> {} && cat {} >/dev/null\"]\n\
+         run = [\"sh\", \"-c\", \"if [ \\\"$CONFORMANCE_HOLD\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi; echo {} >> {} && cat {} >/dev/null && if [ \\\"$CONFORMANCE_HOLD_AFTER\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi\"]\n\
          inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\
          depends_on = [{}]\n\n",
         unit.step,
@@ -232,6 +232,7 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
         unit.step,
         ledger.display(),
         unit.file,
+        unit.step,
         unit.file,
         unit.after
             .iter()
@@ -782,7 +783,13 @@ fn compiles_is_read_from_the_shim_ledger() {
 
 /// A lap of `dir` started, not awaited, holding `unit` at its start: the unit
 /// writes its pid to `report` and blocks reading `go`.
-fn lap_held(dir: &Path, case: &str, unit: &str, report: &Path, go: &Path) -> std::process::Child {
+fn lap_held(
+    dir: &Path,
+    case: &str,
+    (unit, after): (&str, bool),
+    report: &Path,
+    go: &Path,
+) -> std::process::Child {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
@@ -795,7 +802,14 @@ fn lap_held(dir: &Path, case: &str, unit: &str, report: &Path, go: &Path) -> std
         .args(["land", "verify"])
         .env("PATH", path)
         .env(MARK, case)
-        .env("CONFORMANCE_HOLD", unit)
+        .env(
+            if after {
+                "CONFORMANCE_HOLD_AFTER"
+            } else {
+                "CONFORMANCE_HOLD"
+            },
+            unit,
+        )
         .env("CONFORMANCE_REPORT", report)
         .env("CONFORMANCE_GO", go)
         .env(
@@ -829,7 +843,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-unit-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, "f-b", &report, &go);
+    let mut child = lap_held(&dir, &case, ("f-b", false), &report, &go);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
     assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
@@ -855,21 +869,55 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
         rerun.contains(&String::from("f-b")),
         "the held unit runs again: {rerun:?}"
     );
-    // X1 AT K6, JUDGED AS THE FILE SAYS: a unit the killed lap finished must not
-    // run again. Measured on this fixture at `0bc761209`, `f-a` finished before
-    // the kill and ran again, which X1 is owed for (CLOUD-1544).
-    let x1 = cases()
-        .case
-        .into_iter()
-        .find(|case| case.id == "X1")
-        .expect("X1 is a row");
-    let mut outcome = Outcome::default();
-    if rerun.iter().any(|step| before.contains(step)) {
-        outcome.broken.insert(String::from("behaviour"));
-    }
+    // A FINISHED UNIT IS NOT RUN AGAIN at K6: `f-a` ran before `f-b` started,
+    // so it recorded before the hold. One stop point on one fixture; X1 is
+    // earned across every point, scenario and kind, never by this alone.
     assert_eq!(
-        judge(&x1, &outcome),
-        Ok(()),
-        "rerun {rerun:?} after {before:?}"
+        rerun,
+        ["f-b"],
+        "only the held unit runs again, after {before:?}"
+    );
+}
+
+/// K7, held after a unit: a lap killed once `f-b` finished its work and before
+/// its pass recorded runs `f-b` again (it was in flight, I5) and never `f-a`,
+/// which recorded before `f-b` started.
+///
+/// Fails by: an after-hold that never blocks (the lap exits before the kill),
+/// or a re-run that repeats the unit finished before the held one.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
+    let (dir, ledger) = fixture("held-after");
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("held-after-{}", std::process::id());
+    let mut child = lap_held(&dir, &case, ("f-b", true), &report, &go);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let before = ran(&ledger, 0);
+    assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let again = lap(&dir, &case);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&again),
+        stderr(&again)
+    );
+    common::await_gone_fd(&pidfd);
+    assert_eq!(procs_left(&case), 0, "no process of either lap survives");
+    assert_eq!(
+        ran(&ledger, before.len()),
+        ["f-b"],
+        "the in-flight unit alone"
     );
 }
