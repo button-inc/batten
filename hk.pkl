@@ -1246,7 +1246,7 @@ hooks {
       // definition (plan item 4c; the row keeps `--assume-in-merge`).
       ["merge-conflict-markers"] {
         glob = List("**")
-        check = "\(pinned) step run merge-conflict-markers"
+        check = "\(pinned) step run merge-conflict-markers -- {{files}}"
       }
     }
   }
