@@ -1269,6 +1269,125 @@ pub fn pull_rows(
     Ok(count)
 }
 
+/// The most passes [`retain_shared`] makes: each removes one group or reads a
+/// slot a rival swapped first, so the cap only stops a store that never fits.
+const RETAIN_PASSES: usize = 64;
+
+/// Bring the shared store at or under `budget` bytes (CLOUD-1544), the rule
+/// CLOUD-2979 sets for the local side: while the union of every slot's rows
+/// is over, the (step, branch) group with the lowest stamp goes from every
+/// slot holding it, never `own_branch`'s. The only order is the stamps; no
+/// clock is read. A lost swap is read again on the next pass, and a kill
+/// between swaps can only cause a re-run. Returns how many groups went.
+///
+/// # Errors
+///
+/// A remote that cannot be read or written.
+pub fn retain_shared(
+    (remote, repo): (&str, &Path),
+    budget: u64,
+    own_branch: &str,
+    seconds: i64,
+) -> Result<usize> {
+    use batten_facts::unit_store::{decode_row, group_stamp};
+    let mut removed = 0;
+    for _ in 0..RETAIN_PASSES {
+        let advertised = lease::advertise(remote, Service::UploadPack)?;
+        let mut slots = Vec::new();
+        for n in 0..SLOTS {
+            let name = slot_ref(n);
+            if advertised.head_of(&name) != ZERO {
+                let held = held_by(remote, repo, &name, |_, _| true)?;
+                slots.push((name, held));
+            }
+        }
+        let mut total = 0_u64;
+        let mut stamps: BTreeMap<(String, String), u64> = BTreeMap::new();
+        for (_, held) in &slots {
+            for (path, bytes) in &held.set {
+                let Some(row) = decode_row(bytes) else {
+                    continue;
+                };
+                if path.starts_with("group/") {
+                    if let Some((group, stamp)) = group_stamp(&row) {
+                        stamps.insert(group, stamp);
+                    }
+                } else {
+                    total += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                }
+            }
+        }
+        if total <= budget {
+            return Ok(removed);
+        }
+        let Some(oldest) = stamps
+            .iter()
+            .filter(|((_, branch), _)| branch != own_branch)
+            .min_by_key(|(_, stamp)| **stamp)
+            .map(|(group, _)| group.clone())
+        else {
+            return Ok(removed);
+        };
+        let in_group = |path: &str, bytes: &[u8]| {
+            decode_row(bytes).is_some_and(|row| {
+                if path.starts_with("group/") {
+                    group_stamp(&row).is_some_and(|(group, _)| group == oldest)
+                } else {
+                    (row.step.as_str(), row.branch.as_str())
+                        == (oldest.0.as_str(), oldest.1.as_str())
+                }
+            })
+        };
+        for (name, held) in slots {
+            let kept: BTreeMap<String, Vec<u8>> = held
+                .set
+                .iter()
+                .filter(|(path, bytes)| !in_group(path, bytes))
+                .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect();
+            if kept.len() != held.set.len() {
+                let _ = replace_slot((remote, repo, &name), held, &kept, seconds)?;
+            }
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// Swap slot `name` from what `theirs` read to exactly `set`: the one write
+/// that removes rows, where [`attempt`] only ever unions. Whether it applied.
+fn replace_slot(
+    (remote, repo, name): (&str, &Path, &str),
+    theirs: Held,
+    set: &BTreeMap<String, Vec<u8>>,
+    seconds: i64,
+) -> Result<bool> {
+    let objects = tree_objects(set)?;
+    let root = objects
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("receipt: a tree set with no root"))?;
+    let commit = commit_over(&root, set.len(), &theirs.head, seconds)?;
+    let new = commit.id.clone();
+    let mut seen = theirs.known.clone();
+    let mut objects: Vec<Object> = objects
+        .into_iter()
+        .filter(|object| seen.insert(object.id.clone()))
+        .collect();
+    objects.push(commit);
+    let pack = lease::pack_of(&objects)?;
+    let update = Update {
+        old: theirs.head,
+        new: new.clone(),
+        name: name.to_owned(),
+    };
+    let applied = matches!(lease::swap(remote, &update, &pack)?, Outcome::Applied);
+    if applied && crate::gitwrite::write_objects(repo, &objects).is_ok() {
+        let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+    }
+    Ok(applied)
+}
+
 /// Rows still unexported in the armed store; `0` where nothing is armed.
 #[must_use]
 pub fn unexported_count() -> usize {
