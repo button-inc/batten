@@ -84,7 +84,7 @@ const BREAK: &str = "#!/bin/sh\necho ran >>bin/ran.log\nprintf 'version = [\\n' 
 /// a case can see whether the journal's `--config-file` was added to it. The
 /// suite's archive build and its `binaries-only` list (CLOUD-2995) answer an
 /// empty suite and are not logged.
-const CARGO: &str = "#!/bin/sh\ncase \"$1 $2\" in\n'nextest archive') exit 0 ;;\n'nextest list') echo '{\"rust-binaries\":{}}'; exit 0 ;;\nesac\necho \"$@\" >>bin/cargo.log\n";
+const CARGO: &str = "#!/bin/sh\ncase \"$1 $2\" in\n'nextest archive') echo x >>bin/archive.log; exit 0 ;;\n'nextest list') echo '{\"rust-binaries\":{}}'; exit 0 ;;\nesac\necho \"$@\" >>bin/cargo.log\n";
 
 /// A tool that leaves a mark each time it is SPAWNED, so a key computed is
 /// observable apart from a command run (CLOUD-2972).
@@ -2773,6 +2773,29 @@ fn a_red_step_is_answered_red_at_the_same_commit_without_spawning() {
     assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
     assert_eq!(repo.lines("red.log"), 1);
     assert_eq!(repo.lines("tool.log"), spawned);
+}
+
+/// A NEXTEST ROW ANSWERED AT ITS COMMIT BUILDS NO SUITE (CLOUD-3036): the
+/// at-commit index needs no key, so it answers before the archive. A second
+/// run at the same commit archives nothing.
+#[test]
+fn a_nextest_row_answered_at_its_commit_builds_no_archive() {
+    let repo = Repo::new("at-commit-nextest");
+    let run = || repo.run_step(&["atcommit"], &["cargo", "nextest", "run"], &[]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(
+        repo.lines("archive.log"),
+        1,
+        "the first run archives its suite"
+    );
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(
+        repo.lines("archive.log"),
+        1,
+        "a run at a commit the index already answered archives nothing"
+    );
 }
 
 #[test]
