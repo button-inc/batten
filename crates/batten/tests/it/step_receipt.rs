@@ -2162,6 +2162,50 @@ mod killed_run {
         assert_eq!(repo.receipts().len(), 1, "exactly one receipt");
     }
 
+    /// **A KILLED STEP LEAVES A RECORD AND THE RERUN RUNS ONLY WHAT IS OWED**
+    /// (CLOUD-3044). The record is written when the step starts, owing its
+    /// unit; a `SIGKILL` mid-run leaves it so. The rerun of the same command
+    /// spawns it once and closes the record; a third run spawns nothing.
+    ///
+    /// Fails by: the record written only when the step ends (none left by the
+    /// kill), or an owed record read as decided (the rerun skipping the work).
+    #[test]
+    fn a_killed_step_leaves_a_record_and_the_rerun_runs_only_what_is_owed() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let repo = Repo::new("at-commit-killed");
+        let mut first = repo.looping("atcommit", "atkilled");
+        first.signal(rustix::process::Signal::KILL);
+        let _ = first.child.wait();
+        let records = repo.step_records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].contains("\nowed 1"), "{records:?}");
+        assert!(repo.at_commit_entries().is_empty(), "nothing closed");
+        // The same argv, a body that ends.
+        repo.script("loop", "#!/bin/sh\necho done >>\"$MARK\"\n");
+        let env = Repo::loop_env(&first.mark, &first.tick);
+        let done = || {
+            read(&first.mark)
+                .lines()
+                .filter(|line| *line == "done")
+                .count()
+        };
+        let out = repo
+            .step_command(&["atcommit"], &["loop"], &env)
+            .streamed_output()
+            .expect("rerun");
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+        assert_eq!(done(), 1, "the owed unit ran once");
+        assert_eq!(repo.at_commit_entries().len(), 1, "the record closed");
+        let out = repo
+            .step_command(&["atcommit"], &["loop"], &env)
+            .streamed_output()
+            .expect("third run");
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+        assert_eq!(done(), 1, "nothing owed, nothing spawned");
+    }
+
     /// **A STEP KILLED WAITING ON THE STEP LOCK LEAVES THE LOCK TO ITS
     /// HOLDER** (CLOUD-2970 part 9). A second `step run` of a step whose live
     /// run holds the lock is killed with `SIGKILL` at whatever instant; the
