@@ -4314,6 +4314,86 @@ pub fn latency_verdict(median: u64, budget: u64, slack: u64, loose_factor: u64) 
 mod tests {
     use super::*;
 
+    /// A committed scratch repository, so the unit store has a git dir.
+    fn store_repo(name: &str) -> Result<PathBuf> {
+        let dir = crate::scratch::scratch(name);
+        crate::testing::contain_state(&dir.join("state"));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        std::fs::write(repo.join("a"), "a")?;
+        crate::gitwrite::commit_paths(&repo, &[String::from("a")], "fixture")?;
+        Ok(repo)
+    }
+
+    fn pair_of(path: &str) -> Vec<Record> {
+        ["base", "head"]
+            .into_iter()
+            .map(|arm| Record {
+                arm,
+                path: path.to_owned(),
+                p50: 1.5,
+                p95: 2.5,
+                mean: 1.75,
+                runs: 10,
+                ir: Some(42),
+            })
+            .collect()
+    }
+
+    /// A MEASURED PATH IS NOT MEASURED AGAIN AT THE SAME TWO BINARIES
+    /// (CLOUD-2784), and is at a new one.
+    ///
+    /// Fails by: the memo never read (every path measured on every run), the
+    /// key missing a binary (a rebuilt head reusing the old numbers), or a
+    /// record read back different from the one stored.
+    #[test]
+    fn a_measured_path_is_not_measured_again_at_the_same_two_binaries() -> Result<()> {
+        let repo = store_repo("perf-memo")?;
+        let runs = std::cell::Cell::new(0);
+        let measure = || {
+            runs.set(runs.get() + 1);
+            Ok(pair_of("check"))
+        };
+        let binaries = (String::from("base-1"), String::from("head-1"));
+        let first = measured(&repo, Some(&binaries), "check", measure)?;
+        let again = measured(&repo, Some(&binaries), "check", measure)?;
+        assert_eq!(runs.get(), 1, "the second run read the stored pair");
+        assert_eq!(
+            encode_records(&first),
+            encode_records(&again),
+            "read back as stored"
+        );
+        let rebuilt = (String::from("base-1"), String::from("head-2"));
+        measured(&repo, Some(&rebuilt), "check", measure)?;
+        assert_eq!(runs.get(), 2, "a new head binary is measured");
+        measured(&repo, Some(&binaries), "stop", measure)?;
+        assert_eq!(runs.get(), 3, "another path is its own unit");
+        Ok(())
+    }
+
+    /// A GATE KILLED AFTER THREE PATHS MEASURES FIVE (CLOUD-2784): each pair
+    /// is stored as it completes, so a run that ends mid-gate keeps its paths.
+    ///
+    /// Fails by: storing the whole gate at its end, so a kill keeps nothing.
+    #[test]
+    fn a_gate_killed_after_three_paths_measures_five() -> Result<()> {
+        let repo = store_repo("perf-killed")?;
+        let binaries = (String::from("b"), String::from("h"));
+        let paths = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+        for path in paths.iter().take(3) {
+            measured(&repo, Some(&binaries), path, || Ok(pair_of(path)))?;
+        }
+        let runs = std::cell::Cell::new(0);
+        for path in &paths {
+            measured(&repo, Some(&binaries), path, || {
+                runs.set(runs.get() + 1);
+                Ok(pair_of(path))
+            })?;
+        }
+        assert_eq!(runs.get(), 5);
+        Ok(())
+    }
+
     #[test]
     fn identical_arms_is_true_only_for_equal_digests() {
         assert!(identical_arms("ab", "ab"));
