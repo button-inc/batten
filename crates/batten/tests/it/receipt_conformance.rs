@@ -608,3 +608,100 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
         Err(vec![String::from("f-a re-executes false, lap said true")])
     );
 }
+
+/// `git` against the loopback host, trusting its CA, never prompting.
+fn git_over(
+    host: &crate::common::state_host::Host,
+    dir: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    std::process::Command::new("git")
+        .arg("-c")
+        .arg(format!("http.sslCAInfo={}", host.ca.display()))
+        .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=2"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(dir)
+        .output()
+        .expect("run git against the host")
+}
+
+/// The loopback state repository counts every request and its bytes, and
+/// applies each fault a case queues: a failed request moves nothing, a reply
+/// dropped after applying leaves the push applied, a push applied in part
+/// moves nothing, and a request never answered is still counted.
+///
+/// Fails by: a request not counted, bytes not summed, or a fault that answers
+/// plainly — any of which lets a case's `rpc` or fault row pass unmeasured.
+#[test]
+fn the_loopback_store_counts_and_faults_every_request() {
+    use crate::common::state_host::{Fault, https_host};
+    let bare = crate::receipt_publish::state_repo("conformance-host");
+    let host = https_host("conformance-host", vec![("owner/state", bare.clone())]);
+    let url = format!("{}/owner/state", host.base);
+    let work = common::scratch("receipt-conformance-host").join("work");
+    common::write(&work, "f", "one\n");
+    common::init_repo(&work);
+    common::git_in(&work, &["add", "-A"]);
+    common::git_in(&work, &["commit", "-qm", "one"]);
+    let tip =
+        |bare: &Path| common::git_in(bare, &["rev-parse", "--verify", "-q", "refs/heads/main"]);
+
+    let push = git_over(&host, &work, &["push", "-q", &url, "HEAD:refs/heads/main"]);
+    assert!(
+        push.status.success(),
+        "a plain push lands: {}",
+        stderr(&push)
+    );
+    let plain = host.traffic();
+    assert!(
+        plain.rpc >= 2,
+        "advertisement and receive-pack, counted: {plain:?}"
+    );
+    assert!(plain.bytes_read > 0 && plain.bytes_written > 0, "{plain:?}");
+    let landed = tip(&bare);
+
+    let pack = "git-receive-pack";
+    let next = |name: &str| {
+        common::write(&work, "f", &format!("{name}\n"));
+        common::git_in(&work, &["commit", "-qam", name]);
+    };
+    let pushed = |host: &crate::common::state_host::Host| {
+        git_over(host, &work, &["push", "-q", &url, "HEAD:refs/heads/main"])
+            .status
+            .success()
+    };
+
+    next("two");
+    let before = host.traffic().rpc;
+    host.fault_on(pack, Fault::Fail);
+    assert!(!pushed(&host));
+    assert_eq!(tip(&bare), landed, "a failed request applies nothing");
+    assert!(host.traffic().rpc > before, "a failed request is counted");
+
+    host.fault_on(pack, Fault::ApplyInPart);
+    assert!(!pushed(&host));
+    assert_eq!(tip(&bare), landed, "a push applied in part moves no ref");
+
+    host.fault_on(pack, Fault::ApplyDropReply);
+    assert!(!pushed(&host), "the client never hears the push landed");
+    assert_ne!(
+        tip(&bare),
+        landed,
+        "a push applied with its reply dropped moved the ref"
+    );
+
+    let before = host.traffic().rpc;
+    host.fault_on("service=git-upload-pack", Fault::NeverAnswer);
+    assert!(
+        !git_over(&host, &work, &["ls-remote", &url])
+            .status
+            .success(),
+        "never answered"
+    );
+    assert_eq!(
+        host.traffic().rpc,
+        before + 1,
+        "a request never answered is counted"
+    );
+}
