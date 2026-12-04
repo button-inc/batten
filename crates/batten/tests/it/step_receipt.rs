@@ -2991,6 +2991,47 @@ fn a_changed_non_file_part_makes_its_units_candidates() {
     );
 }
 
+/// A BASE TREE THAT CANNOT BE READ WIDENS AND NEVER SKIPS (CLOUD-3044): the
+/// comparison fails, so the base answers nothing and the step's key decides.
+///
+/// Fails by: a failed comparison read as "nothing changed", which answers
+/// from the base without its tree ever being compared.
+#[test]
+fn a_base_tree_that_cannot_be_read_widens_and_never_skips() {
+    let repo = Repo::new("at-commit-unreadable");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    {
+        let units =
+            batten_facts::unit_store::open(&repo.dir.join(STORE).join("units.redb")).unwrap();
+        let table = batten_facts::unit_store::STEP_AT_COMMIT;
+        for row in units.scan(table).unwrap() {
+            let body = String::from_utf8(row.value).unwrap();
+            let torn: String = body
+                .lines()
+                .map(|line| {
+                    if line.starts_with("tree ") {
+                        format!("tree {}\n", "0".repeat(40))
+                    } else {
+                        format!("{line}\n")
+                    }
+                })
+                .collect();
+            units
+                .put(table, &row.key, torn.as_bytes(), &row.commit)
+                .unwrap();
+        }
+    }
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        !common::stderr(&out).contains("step counters"),
+        "no comparison was claimed: {}",
+        common::stderr(&out)
+    );
+}
+
 /// A DIRTY TREE READS NO RECORD AND WRITES NONE (CLOUD-3044): its contents
 /// are no commit's, so no commit may answer for them or be answered by them.
 ///

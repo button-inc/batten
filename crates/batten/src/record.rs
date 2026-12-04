@@ -2606,13 +2606,13 @@ mod tests {
         // `mid` points at one of `old`'s receipts, which must outlive `old`.
         units.set_origin("mid", "y");
         units.put(STEP_AT_COMMIT, b"at", b"k3", "c").unwrap();
-        let full = units.stored_bytes().unwrap();
+        let held = units.stored_bytes().unwrap();
         assert_eq!(
-            retain_recent(&units, full, "lap").unwrap(),
+            retain_recent(&units, held, "lap").unwrap(),
             0,
             "already fits"
         );
-        assert_eq!(retain_recent(&units, full - 1, "lap").unwrap(), 1);
+        assert_eq!(retain_recent(&units, held - 1, "lap").unwrap(), 1);
         let groups = units.groups().unwrap();
         let has = |step: &str| groups.keys().any(|(name, _)| name == step);
         assert!(!has("old") && has("mid") && has("own"), "{groups:?}");

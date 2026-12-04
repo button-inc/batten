@@ -335,6 +335,10 @@ fn procs_left(case: &str) -> usize {
 /// I1, sound: every unit the lap did not run is re-executed straight from the
 /// fixture, with no receipt, and must give the verdict the lap reported for it.
 /// The harness asks the engine nothing. `Err` names each disagreement.
+#[expect(
+    clippy::disallowed_types,
+    reason = "test-only: re-executing a fixture unit outside the engine is the point, so the harness asks the engine nothing"
+)]
 fn sound(dir: &Path, lap_green: bool, not_run: &[&Unit]) -> Result<(), Vec<String>> {
     let disagree: Vec<String> = not_run
         .iter()
@@ -448,7 +452,7 @@ fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
     // only rises: each scenario the harness builds moves a case out of
     // `unbuilt`, and a case that regresses into it fails here.
     assert!(
-        built >= BUILT,
+        std::cmp::max(built, BUILT) == built,
         "{built} cases judged, {BUILT} expected:\n{}",
         unbuilt.join("\n")
     );
@@ -564,6 +568,10 @@ fn ran_is_read_from_the_units_ledger() {
 /// Fails by: counting by process group, which a detached child leaves.
 #[test]
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "test-only: the case needs a raw child it can move out of its process group, which no common helper spawns"
+)]
 fn a_process_that_left_the_group_is_counted() {
     use std::os::unix::process::CommandExt as _;
     let root = common::scratch("receipt-conformance-procs");
@@ -624,6 +632,11 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
 }
 
 /// `git` against the loopback host, trusting its CA, never prompting.
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "test-only: a git client that must reach the loopback store with the proxy and CA variables cleared, which `common::git_in` keeps"
+)]
 fn git_over(
     host: &crate::common::state_host::Host,
     dir: &Path,
@@ -758,6 +771,11 @@ fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
 ///
 /// Fails by: a shim that does not append, or one that recurses into itself.
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "test-only: the case runs the rustc shim directly, as cargo would, to read the ledger it writes"
+)]
 fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
     let ledger = root.join("compiles");

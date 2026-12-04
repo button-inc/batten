@@ -167,6 +167,10 @@ pub(crate) fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String
 }
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one server thread: accept, read, fault, answer and count are one request's life, and splitting it threads six shared handles through every piece"
+)]
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
     use std::io::Write as _;
@@ -205,7 +209,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     let queued = std::sync::Arc::clone(&faults);
     std::thread::spawn(move || {
         // A request never answered keeps its connection here, open.
-        let mut held = Vec::new();
+        let mut unanswered = Vec::new();
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let Ok(connection) = rustls::ServerConnection::new(std::sync::Arc::clone(&config))
@@ -231,7 +235,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                 counted.bytes_read += body.len() as u64;
             }
             if fault == Some(Fault::NeverAnswer) {
-                held.push(tls);
+                unanswered.push(tls);
                 continue;
             }
             let path = target.trim_start_matches('/');

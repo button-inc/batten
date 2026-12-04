@@ -1631,7 +1631,7 @@ fn run_union(
     // a line naming it, so `said` reports what happened.
     let ran =
         crate::exec::piped_argv_status(tree, &argv, "", crate::exec::Diagnostics::Keep, published)
-            .map(|(status, output)| outcome_of(status.code(), signal_of(&status), output));
+            .map(|(status, output)| outcome_of(status.code(), signal_of(status), output));
     // ITS ONE LINE OF UNITS HELD AND RUN (CLOUD-2784 §5), as `test:cargo`'s.
     if let Some((state, _)) = wrapped {
         let (held, spawned) = crate::mutate::resume::tallies(state);
@@ -1827,15 +1827,15 @@ fn outcome_of(code: Option<i32>, signal: Option<i32>, mut output: String) -> (i3
     } else {
         ""
     };
-    output.push_str(&format!("ended by signal {signal}{why}"));
+    let _ = std::fmt::Write::write_fmt(&mut output, format_args!("ended by signal {signal}{why}"));
     (128 + signal, output)
 }
 
 /// The signal that ended `status`, where one did.
-fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {
-        std::os::unix::process::ExitStatusExt::signal(status)
+        std::os::unix::process::ExitStatusExt::signal(&status)
     }
     #[cfg(not(unix))]
     {
