@@ -334,6 +334,7 @@ mod override_owner;
 mod owner_quote;
 mod owner_ruling;
 mod ratchet_at_call;
+mod scheme_follows_judging;
 mod tools_outdated;
 mod turn_report;
 // The decoy is a `#!/bin/sh` script whose permission bits are the mechanism, so
