@@ -19599,7 +19599,9 @@ tools = [
 
 [[step]]
 id = "test:cargo"
-group = "ci"
+# ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
+# passed the lap's memory cap and the kernel ended test-replay's run.
+group = "suite"
 depends_on = ["tree-clean"]
 run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
 # KEEPS `.` (CLOUD-2784): its cases read across the tree (fixtures, policy,
@@ -19667,7 +19669,9 @@ journal = "nextest"
 # `strace` and nextest they run under. Two rows, one per argv of `test:traced`.
 [[step]]
 id = "test:traced"
-group = "ci"
+# ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
+# passed the lap's memory cap and the kernel ended test-replay's run.
+group = "suite"
 depends_on = ["tree-clean"]
 run = [
   "env",
@@ -20947,7 +20951,9 @@ tools = [
 # Measured 14 s on every lap of an unchanged head (CLOUD-2253's breakdown).
 [[step]]
 id = "test-replay"
-group = "ci"
+# ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
+# passed the lap's memory cap and the kernel ended test-replay's run.
+group = "suite"
 depends_on = ["tree-clean"]
 run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed

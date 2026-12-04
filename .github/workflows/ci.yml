@@ -484,8 +484,10 @@ jobs:
           save-if: false
       # THE JOB RUNS ITS GROUP WHOLE (CLOUD-2974): the rows `verify:tiers` runs
       # as group `ci`, with no skip list and no quick path. Under `CI` no
-      # receipt hits or records, so every row runs here.
-      - run: mise run batten -- step graph run ci
+      # receipt hits or records, so every row runs here. `suite` is the three
+      # whole-workspace suites, split from `ci` so a lap runs them one at a time
+      # (CLOUD-3038); this job still runs them all.
+      - run: mise run batten -- step graph run ci suite
         env:
           # The rustup cross targets are two std downloads this job never uses,
           # since cross-check and darwin-link are their own jobs. Set but empty
