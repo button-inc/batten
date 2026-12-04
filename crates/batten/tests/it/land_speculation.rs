@@ -23,7 +23,7 @@
 //!
 //! # The composition is the subject, not a lap
 //!
-//! Every case here decides over `Pipeline::shipped()` and `speculation::Bet`,
+//! Every case here decides over `Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION)` and `speculation::Bet`,
 //! both of which are pure. Driving a real lap would need a remote, a lease and a
 //! matrix to answer a question the step table already answers — and the defect
 //! was never in the lap's execution, it was in a row that declared no question.
@@ -37,7 +37,7 @@ use batten::speculation::Bet;
 
 /// The row that publishes, and the question it now asks.
 fn precheck_of(step: Step) -> Option<Precheck> {
-    Pipeline::shipped()
+    Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION)
         .steps
         .iter()
         .find(|row| row.step == step)

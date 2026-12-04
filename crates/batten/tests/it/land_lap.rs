@@ -1341,7 +1341,7 @@ fn held_ready(seen: Option<TapVerdict>, head: &str) -> land::StopFacts {
 /// hand-back last.
 #[test]
 fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
-    let shipped = Pipeline::shipped();
+    let shipped = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
     let own = shipped.on_stop(Some(Step::Wait));
     let acts = land::stop_plan(own, &[], &held_ready(Some(TapVerdict::Red), "a1"));
     assert_eq!(
@@ -1376,7 +1376,7 @@ fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
 /// reading), and hands the lease back once.
 #[test]
 fn an_unconfirmed_landing_carries_its_owed_steps_into_the_next_lease_only_stop() {
-    let pipeline = Pipeline::shipped();
+    let pipeline = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
     let carry = land::Carry {
         sha: String::from("f1rst"),
         verdict: Some(TapVerdict::Green),
@@ -1433,7 +1433,7 @@ fn an_unread_merge_state_runs_no_carried_step() {
     );
     // KEEP means the stop runs its own list alone: no cancel line for the
     // carried head.
-    let shipped = Pipeline::shipped();
+    let shipped = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
     let own = shipped.on_stop(Some(Step::Lease));
     let acts = land::stop_plan(own, &[], &held_ready(None, "s3cond"));
     assert!(
