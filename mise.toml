@@ -4730,7 +4730,7 @@ description = "The step graph's first two tiers — invoked through `verify`'s o
 # THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
 # and the others, and this env reaches every process the graph starts.
 env = { BASE_SHA = "{{ env.BATTEN_LAP_BASE }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ env.BATTEN_LAP_BASE }}", TEST_REPLAY_BASE = "{{ env.BATTEN_LAP_BASE }}", DIST_HOST = "{{vars.dist_host}}" }
-run = "{{vars.batten}} step graph run ci=3 commit-lint zizmor batten-check cross=2 darwin-link=2 semver dist=1 mutant=1 perf=1"
+run = "{{vars.batten}} step graph run ci=3 suite=1 commit-lint zizmor batten-check cross=2 darwin-link=2 semver dist=1 mutant=1 perf=1"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).
 [tasks."verify:cover"]
