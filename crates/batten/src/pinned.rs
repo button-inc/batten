@@ -31,9 +31,12 @@
 //! What the pin actually provides is the difference between the `PATH` it
 //! composes and the one this process already has: 49 names here, `bats` among
 //! them. Names in directories the ambient `PATH` already carries are excluded by
-//! construction — a program you would have reached anyway is not one the pin
-//! supplies, and `cargo` drops out for exactly that reason (its directory is
-//! ambient, and `no-bare-cargo` covers it by name).
+//! construction from the DIFFERENCE. The pin's own install directories are
+//! added back (`bin_paths`, CLOUD-2904): a pin can select a program rather
+//! than place it, and the Rust toolchain's directory is the rustup proxy
+//! directory the ambient `PATH` already carries, so the difference alone
+//! dropped `cargo`. `cargo run loose` still names it, as the floor that holds
+//! when this fact cannot be read.
 //!
 //! **Executable regular files only.** An install directory is often an extracted
 //! archive root, so `LICENSE`, `README.md`, `docs/` and `man/` sit beside the
@@ -647,6 +650,22 @@ fn composed_path(root: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// The directories the mediator installs its tools' programs into, one per
+/// line of its `bin-paths` answer; empty when it cannot say.
+fn bin_paths(root: &Path) -> Vec<PathBuf> {
+    mediator(root, &["bin-paths"]).map_or_default(|out| listed_dirs(&out))
+}
+
+/// One directory per non-empty line. Pure, for [`added_directories`]'s reason.
+fn listed_dirs(out: &[u8]) -> Vec<PathBuf> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Resolve the set by asking the mediator.
 fn resolve(root: &Path) -> PinnedFacts {
     let Some(composed) = composed_path(root) else {
@@ -662,7 +681,17 @@ fn resolve(root: &Path) -> PinnedFacts {
     if added.is_empty() {
         return Look::CouldNotLook;
     }
-    let programs = programs_in(&added);
+    // PLUS EVERY DIRECTORY THE PIN INSTALLS A TOOL INTO, AMBIENT OR NOT
+    // (CLOUD-2904). The difference alone missed every program a pin selects
+    // rather than places: the Rust toolchain's bin directory is the rustup
+    // proxy directory the ambient `PATH` already carries, and the pin chooses
+    // the toolchain through the environment, so `cargo` dropped out and a
+    // cargo-only shape row stood in for this preset. The difference still
+    // decides could-not-look above, and still catches what the pin puts on
+    // `PATH` without installing (the submodule runner in the header).
+    let mut dirs = added;
+    dirs.extend(bin_paths(root));
+    let programs = programs_in(&dirs);
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
@@ -1029,9 +1058,41 @@ mod tests {
 
     #[test]
     fn an_ambient_directory_is_never_added() {
-        // `cargo`'s directory is on both here, which is why the fact does not
-        // carry cargo and `no-bare-cargo` still does.
+        // `cargo`'s directory is on both here, so the difference alone never
+        // carries it: [`bin_paths`] is what does (CLOUD-2904).
         assert!(added_directories("/root/.cargo/bin", "/root/.cargo/bin:/usr/bin").is_empty());
+    }
+
+    /// The pin's install directories reach the set even where ambient: the
+    /// Rust toolchain's is the rustup proxy directory both `PATH`s carry.
+    ///
+    /// Fails by: an ambient install directory dropped from the set (the
+    /// cargo-only row standing in for the preset again), or a blank line read
+    /// as a directory.
+    #[test]
+    fn an_install_directory_counts_though_ambient() {
+        let dirs = listed_dirs(b"/root/.cargo/bin\n\n  /pin/tool/bin  \n");
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/root/.cargo/bin"),
+                PathBuf::from("/pin/tool/bin")
+            ]
+        );
+        let root = std::env::temp_dir().join(format!("pinned-install-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let cargo = bin.join("cargo");
+        std::fs::write(&cargo, "").expect("cargo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let mut dirs = added_directories("/pin/bin", "/pin/bin");
+        dirs.extend(listed_dirs(bin.to_string_lossy().as_bytes()));
+        assert!(programs_in(&dirs).contains("cargo"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
