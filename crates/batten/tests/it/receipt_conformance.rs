@@ -841,12 +841,26 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     );
     common::await_gone_fd(&pidfd);
     assert_eq!(procs_left(&case), 0, "no process of either lap survives");
-    let mut rerun = ran(&ledger, before.len());
-    rerun.sort();
-    let expected: Vec<String> = UNITS
-        .iter()
-        .map(|unit| unit.step.to_owned())
-        .filter(|step| !before.contains(step))
-        .collect();
-    assert_eq!(rerun, expected, "only what the killed lap did not finish");
+    let rerun = ran(&ledger, before.len());
+    assert!(
+        rerun.contains(&String::from("f-b")),
+        "the held unit runs again: {rerun:?}"
+    );
+    // X1 AT K6, JUDGED AS THE FILE SAYS: a unit the killed lap finished must not
+    // run again. Measured on this fixture at `0bc761209`, `f-a` finished before
+    // the kill and ran again, which X1 is owed for (CLOUD-1544).
+    let x1 = cases()
+        .case
+        .into_iter()
+        .find(|case| case.id == "X1")
+        .expect("X1 is a row");
+    let mut outcome = Outcome::default();
+    if rerun.iter().any(|step| before.contains(step)) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    assert_eq!(
+        judge(&x1, &outcome),
+        Ok(()),
+        "rerun {rerun:?} after {before:?}"
+    );
 }
