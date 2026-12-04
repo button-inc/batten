@@ -1214,8 +1214,25 @@ fn drain() {
     };
     while DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst) {
         let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
-        let _ = publish_rows(&drain.remote, &drain.repo, &drain.units, seconds);
+        if let Ok(moved) = publish_rows(&drain.remote, &drain.repo, &drain.units, seconds) {
+            PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
+        }
     }
+}
+
+/// Rows this process's drainer pushed (CLOUD-3043's `pushed` counter).
+static PUSHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The `pushed` counter line, where the drainer was armed: a process with no
+/// state repository prints none.
+#[must_use]
+pub fn pushed_line() -> Option<String> {
+    DRAIN.get().map(|_| {
+        format!(
+            "step counters pushed={}",
+            PUSHED.load(std::sync::atomic::Ordering::Relaxed)
+        )
+    })
 }
 
 /// On a normal exit: wait for the drainer, then drain once more here, so a
