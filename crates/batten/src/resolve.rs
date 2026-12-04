@@ -1951,6 +1951,25 @@ fn attribution(
         ("attribution", authority_set(repo.attribution.is_some())),
         ("commit", authority_set(repo.commit.is_some())),
         ("bot_lane", authority_set(repo.bot_lane.is_some())),
+        // `[receipt]`'s two emitted keys (CLOUD-2939, CLOUD-2789): each is
+        // emitted only when set, so a fixture without them never asked for a
+        // source, and a config that set `runner_config` failed every read.
+        (
+            "state_repo_optional",
+            authority_set(
+                repo.receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.state_repo_optional),
+            ),
+        ),
+        (
+            "runner_config",
+            authority_set(
+                repo.receipt
+                    .as_ref()
+                    .is_some_and(|receipt| !receipt.runner_config.is_empty()),
+            ),
+        ),
         ("judge", authority_set(repo.judge.is_some())),
         ("design", authority_set(repo.design.is_some())),
         ("ci", authority_set(repo.ci.is_some())),
@@ -2274,6 +2293,24 @@ mod tests {
                 spec.key
             );
         }
+    }
+
+    /// Fails by: a `[receipt]` key emitted only when set, with no source
+    /// registered, so the config that sets it fails every resolved read
+    /// (`emitted key runner_config carries no source`, CLOUD-2789).
+    #[test]
+    fn a_set_receipt_key_carries_a_source() {
+        let dir = repo(
+            "emitted-receipt-keys",
+            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"mise.toml\"]\n",
+            None,
+        );
+        let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
+        let document = resolved
+            .attributed()
+            .expect("every emitted key is attributed");
+        assert!(document.contains_key("runner_config"));
+        assert!(document.contains_key("state_repo_optional"));
     }
 
     #[test]
