@@ -1,0 +1,1351 @@
+# The receipt design's conformance cases (CLOUD-3043): one row per row of
+# every case table, the document's id, what it sets up and what it expects.
+# THIS FILE IS THE AUTHORITY from the commit that adds it; the document points
+# here. A row that cannot pass yet names the tracker row that owes it
+# (`owed_by`) and the counter or behaviour it is owed for (`owed_for`): it must
+# fail on exactly that, so earning a case is deleting those two lines.
+
+[[invariant]]
+id = "I1"
+statement = "**Sound.** Every unit not run is re-executed by the harness with receipts disabled, and gives the verdict the lap reported for it. This holds after red laps and killed laps too."
+
+[[invariant]]
+id = "I2"
+statement = "**Minimal.** With one writer, `ran ="
+
+[[invariant]]
+id = "I3"
+statement = "**Proportional.** The counters of a case are identical when it is repeated with 10× the units, 10× the branch's commits, 10× the store's receipts, records, branches and segments. `commits_visited` is bounded by the commits new since the step's base."
+
+[[invariant]]
+id = "I4"
+statement = "**Convergent.** For any sequence of stops, re-invoking the same command ends with the same set of (unit, key, verdict) and the same (step, commit, tree, unit → key) as the uninterrupted run."
+
+[[invariant]]
+id = "I5"
+statement = "**Bounded waste.** Units run across all interrupted runs ≤ `"
+
+[[invariant]]
+id = "I6"
+statement = "**No operator.** `manual = 0` and `procs_left = 0` after every stop, measured before the re-run."
+
+[[invariant]]
+id = "I7"
+statement = "**Idempotent.** 1,000 laps at an unchanged head, green or red, add 0 receipts and 0 records, and leave the shared store, the local disk, the refs, the git objects and the worktree count unchanged. `rpc` per lap is constant. Each lap meets the zero-change ceiling. The same holds for 1,000 laps each killed at K0."
+
+[[invariant]]
+id = "I8"
+statement = "**Justified skips.** Every unit not run has a receipt whose recorded reads match the current tree, in every interleaving."
+
+[[invariant]]
+id = "I9"
+statement = "**Portable.** Counters are identical across containers, paths, clocks, hostnames, users, branch names, job counts, unit scheduling orders, clone depths, and engine builds of one scheme version."
+
+[[invariant]]
+id = "I10"
+statement = "**Verdict.** A step's verdict is the conjunction of its units' receipts whether or not it ran. A unit with no receipt, or with both a pass and a failure, is never green. A lap that exits with `unpushed > 0` is not green."
+
+[[point]]
+id = "K0"
+where = "after the lap's record listing, before any step"
+
+[[point]]
+id = "K1"
+where = "during the record listing"
+
+[[point]]
+id = "K2"
+where = "after a step found its base, before its record is written"
+
+[[point]]
+id = "K3"
+where = "during the record's local write"
+
+[[point]]
+id = "K4"
+where = "record written locally, not pushed"
+
+[[point]]
+id = "K5"
+where = "during the record's push"
+
+[[point]]
+id = "K6"
+where = "a unit is running; the first unit has not finished"
+
+[[point]]
+id = "K7"
+where = "a unit finished, its receipt not yet logged"
+
+[[point]]
+id = "K8"
+where = "receipt logged locally, not pushed"
+
+[[point]]
+id = "K9"
+where = "during a receipt push"
+
+[[point]]
+id = "K10"
+where = "receipt pushed, before the next unit"
+
+[[point]]
+id = "K11"
+where = "the last unit's receipt pushed, before the step exits"
+
+[[point]]
+id = "K12"
+where = "between two steps"
+
+[[point]]
+id = "K13"
+where = "during a local store write"
+
+[[point]]
+id = "K14"
+where = "during a retention pass"
+
+[[point]]
+id = "K15"
+where = "during a slot swap"
+
+[[point]]
+id = "K16"
+where = "during creation of the lap's worktree"
+
+[[point]]
+id = "K17"
+where = "during removal of the lap's worktree"
+
+[[point]]
+id = "K18"
+where = "the parent only; children alive, one of which has detached into its own session"
+
+[[point]]
+id = "K19"
+where = "the kernel kills one unit for memory"
+
+[[point]]
+id = "K20"
+where = "a second instance of the lap starts in the same container while the first is alive"
+
+[[point]]
+id = "K20b"
+where = "a new commit arrives and the lap is started at it while the old lap is alive, sharing one local log"
+
+[[point]]
+id = "K21"
+where = "a push is applied by the store and its acknowledgement is lost"
+
+[[point]]
+id = "K22"
+where = "a push of several refs or objects is applied in part"
+
+[[point]]
+id = "K23"
+where = "objects are uploaded and the ref has not moved"
+
+[[point]]
+id = "K24"
+where = "each git child process alone, leaving its lock file, pid file or half-made worktree entry"
+
+[[point]]
+id = "K25"
+where = "during the start-up push of a leftover local log"
+
+[[point]]
+id = "K26"
+where = "during the fetch of a base commit by id"
+
+[[case]]
+id = "A0"
+section = "A. Same head"
+given = "setup: no store exists; no receipt anywhere — action: lap"
+expect = "`ran ="
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A0b"
+section = "A. Same head"
+given = "setup: a green lap at H whose records list units open — action: lap again"
+expect = "`ran=0`; `keys` = the open units; each step's record is written once more with none open; the lap after is A1"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A1"
+section = "A. Same head"
+real = true
+given = "setup: green lap at H, records listing none open — action: lap again, same container"
+expect = "`ran=0 keys=0 diffs=0 compiles=0 records=0 pushed=0`; zero-change ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A2"
+section = "A. Same head"
+real = true
+given = "setup: green lap at H elsewhere — action: lap in a fresh container"
+expect = "as A1; `record_listings=1`; fresh-container ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "record_listings"
+
+[[case]]
+id = "A3"
+section = "A. Same head"
+real = true
+given = "setup: as A2 — action: the fresh container runs a different engine build, same scheme version"
+expect = "as A2 for all kinds, `E` included"
+owed_by = "CLOUD-3033"
+owed_for = "behaviour"
+
+[[case]]
+id = "A3b"
+section = "A. Same head"
+given = "setup: green lap at H — action: same container, engine builds N, N+1, N in turn"
+expect = "third lap: `ran=0`, `rpc` equal to A1's; the local log and local store survived both switches"
+owed_by = "CLOUD-3033"
+owed_for = "ran"
+
+[[case]]
+id = "A4"
+section = "A. Same head"
+given = "setup: green lap at H — action: 1,000 laps"
+expect = "I7"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "A5"
+section = "A. Same head"
+given = "setup: lap at H with unit `r` red — action: lap again"
+expect = "`ran=0`; step red; lap red; zero-change ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A6"
+section = "A. Same head"
+given = "setup: lap at H killed after `j` of `n` units pushed, concurrency 1 — action: lap again, same container"
+expect = "`ran = n − j`, `records=0`, `diffs=0`"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "A6b"
+section = "A. Same head"
+given = "setup: as A6 — action: lap again, fresh container"
+expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=0`"
+owed_by = "CLOUD-1544"
+owed_for = "records"
+
+[[case]]
+id = "A7"
+section = "A. Same head"
+given = "setup: one address holds a pass and a failure for `f` — action: lap"
+expect = "`ran=1` (`f`); `f` reported flaky; step not green; an identical (key, verdict) is not stored twice, so I7 holds"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A8"
+section = "A. Same head"
+given = "setup: no receipts at H — action: two containers lap at once"
+expect = "I1; total `ran ≤"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A9"
+section = "A. Same head"
+given = "setup: a step whose declared run cost is below its declared key cost — action: lap"
+expect = "`ran="
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A9b"
+section = "A. Same head"
+given = "setup: a receipted step whose measured run cost is below its measured key cost — action: build"
+expect = "the build fails"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "A10"
+section = "A. Same head"
+given = "setup: a unit reads `a` on one run and `b` on the next — action: laps"
+expect = "the union is recorded; the third lap is A1"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "A11"
+section = "A. Same head"
+given = "setup: a unit reads a file git ignores, or one outside the tree — action: lap"
+expect = "the build fails unless the file's content is in the unit's recorded reads; with differing content in a second container, `ran=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "A12"
+section = "A. Same head"
+given = "setup: uncommitted changes in the tree — action: lap"
+expect = "`minted=0 records=0`; no unit answered from a receipt"
+owed_by = "CLOUD-3044"
+owed_for = "minted"
+
+[[case]]
+id = "B1"
+section = "B. A branch moving forward"
+real = true
+given = "change: a path no unit of the step reads"
+expect = "`ran=0 keys=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B2"
+section = "B. A branch moving forward"
+real = true
+given = "change: a path one unit reads"
+expect = "`ran=1 keys=1`; small-change ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B3"
+section = "B. A branch moving forward"
+given = "change: a path `k` units read"
+expect = "`ran=k`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B4"
+section = "B. A branch moving forward"
+given = "change: a new file in a directory `k` units listed"
+expect = "`ran=k`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B5"
+section = "B. A branch moving forward"
+given = "change: a path a unit probed and found absent now exists"
+expect = "that unit runs"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B6"
+section = "B. A branch moving forward"
+given = "change: a file that is itself a unit is deleted"
+expect = "the units that read or listed it run; the deleted unit does not; the record no longer names it"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B7"
+section = "B. A branch moving forward"
+given = "change: a file that is itself a unit is renamed, content unchanged"
+expect = "`ran=1`: the path is part of a unit's identity"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B8"
+section = "B. A branch moving forward"
+given = "change: 50 commits whose net change is one path"
+expect = "as B2"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B9"
+section = "B. A branch moving forward"
+given = "change: A → B → A: the tree returns to an earlier state"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B9b"
+section = "B. A branch moving forward"
+given = "change: a unit read {x} at A and {y} at B; back at A, `y` changes"
+expect = "`ran=0`; then `x` changes: `ran=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B10"
+section = "B. A branch moving forward"
+given = "change: step `s` last recorded 3 commits ago, the others at every commit"
+expect = "per step, `keys ="
+owed_by = "CLOUD-3044"
+owed_for = "keys"
+
+[[case]]
+id = "B11"
+section = "B. A branch moving forward"
+given = "change: a commit with an empty tree diff"
+expect = "`ran=0`; `C` runs 1"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B12"
+section = "B. A branch moving forward"
+given = "change: the tip's message is amended"
+expect = "as B11"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B13"
+section = "B. A branch moving forward"
+given = "change: a path under no step's inputs"
+expect = "`ran=0` for every step; zero-change ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B14"
+section = "B. A branch moving forward"
+given = "change: code a unit reads changes so that it reads a new path"
+expect = "it runs; its new receipt records the new reads; the next lap is A1"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B15"
+section = "B. A branch moving forward"
+given = "change: a receipt with no recorded reads"
+expect = "cannot be written: reads and verdict are one write, and the store rejects a receipt without reads"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B16"
+section = "B. A branch moving forward"
+given = "change: a new file that is itself a unit"
+expect = "`ran=1 keys=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B17"
+section = "B. A branch moving forward"
+given = "change: a new test that reaches function `f` (`T`, `M`)"
+expect = "the test runs; `f`'s mutants run; the same holds when the lap is killed between the two steps"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B18"
+section = "B. A branch moving forward"
+given = "change: a step with no units gains its first"
+expect = "`ran=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "B19"
+section = "B. A branch moving forward"
+real = true
+given = "change: one engine source file"
+expect = "`ran=0` for every step that neither compiles nor reads engine source; that count is in the row"
+owed_by = "CLOUD-3033"
+owed_for = "ran"
+
+[[case]]
+id = "B20"
+section = "B. A branch moving forward"
+given = "change: a file's mode bit, a symlink's target, a submodule pointer, a `.gitattributes` filter"
+expect = "the units reading it run, as B3"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "B21"
+section = "B. A branch moving forward"
+given = "change: reset to an earlier lapped commit"
+expect = "as A1"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C1"
+section = "C. Parts of the key that are not files"
+given = "change: a judging tool's version"
+expect = "every unit of the steps that tool judges; 0 elsewhere"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C2"
+section = "C. Parts of the key that are not files"
+given = "change: a step's arguments"
+expect = "every unit of that step; 0 elsewhere"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C3"
+section = "C. Parts of the key that are not files"
+given = "change: a configuration part the step reads"
+expect = "every unit of that step"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C4"
+section = "C. Parts of the key that are not files"
+given = "change: a configuration part the step does not read"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C5"
+section = "C. Parts of the key that are not files"
+given = "change: an environment variable the step declares"
+expect = "every unit of that step"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C6"
+section = "C. Parts of the key that are not files"
+given = "change: an environment variable no step declares"
+expect = "`ran=0`; units run with only declared variables set"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C6b"
+section = "C. Parts of the key that are not files"
+given = "change: a unit reads an undeclared variable"
+expect = "the build fails"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C7"
+section = "C. Parts of the key that are not files"
+given = "change: the lockfile, the build configuration, or the compiler's version"
+expect = "every unit that compiles or executes code; 0 elsewhere"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C8"
+section = "C. Parts of the key that are not files"
+given = "change: the receipt scheme version, a literal under the protected path"
+expect = "every unit of every step"
+owed_by = "CLOUD-3042"
+owed_for = "behaviour"
+
+[[case]]
+id = "C9"
+section = "C. Parts of the key that are not files"
+real = true
+given = "change: the engine build, scheme version unchanged"
+expect = "`ran=0` for all kinds, `E` included"
+owed_by = "CLOUD-3033"
+owed_for = "ran"
+
+[[case]]
+id = "C10"
+section = "C. Parts of the key that are not files"
+given = "change: the host triple"
+expect = "every unit of host-dependent steps; 0 elsewhere"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C11"
+section = "C. Parts of the key that are not files"
+given = "change: the checkout's path, the clock, the hostname, the user, modification times, the git directory, the job count"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C12"
+section = "C. Parts of the key that are not files"
+kinds = ["X"]
+given = "change: the remote value the step reads"
+expect = "that step runs; unchanged value: `ran=0`; the value keyed is the value the unit used"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C12b"
+section = "C. Parts of the key that are not files"
+kinds = ["X"]
+given = "change: the remote is unreachable"
+expect = "the step runs or fails; never a skip"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C13"
+section = "C. Parts of the key that are not files"
+given = "change: branches on scheme versions v and v+1 write to one store; laps v, v+1, v at one head"
+expect = "third lap `ran=0`; retention and folding under v leave v+1's bytes untouched"
+owed_by = "CLOUD-3042"
+owed_for = "ran"
+
+[[case]]
+id = "C14"
+section = "C. Parts of the key that are not files"
+given = "change: a step is renamed or the table reordered"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C15"
+section = "C. Parts of the key that are not files"
+given = "change: a step is added"
+expect = "`ran="
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "C16"
+section = "C. Parts of the key that are not files"
+given = "change: a step's inputs pattern changes"
+expect = "the units added to or removed from `U` only"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "C17"
+section = "C. Parts of the key that are not files"
+given = "change: a step moves between receipted and unreceipted"
+expect = "the step runs once; 0 elsewhere"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D1"
+section = "D. The merge target and rewritten history"
+kinds = ["G"]
+given = "action: the target moves at a path the step does not read; HEAD unchanged"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D2"
+section = "D. The merge target and rewritten history"
+kinds = ["G"]
+given = "action: the target moves at a path the step reads; HEAD unchanged"
+expect = "the units that read it"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D3"
+section = "D. The merge target and rewritten history"
+real = true
+given = "action: rebase onto a moved target whose new tip was lapped; no conflict; same container"
+expect = "`diff_base=record` (the pre-rebase record); `keys ≤"
+owed_by = "CLOUD-3044"
+owed_for = "diff_base"
+
+[[case]]
+id = "D3b"
+section = "D. The merge target and rewritten history"
+given = "action: as D3, the target's new tip never lapped"
+expect = "`ran` = units reading a target-moved path with no receipt"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D4"
+section = "D. The merge target and rewritten history"
+given = "action: D3 in a fresh container where the pre-rebase commit cannot be fetched"
+expect = "`diff_base=target`; `keys ≤"
+owed_by = "CLOUD-3044"
+owed_for = "diff_base"
+
+[[case]]
+id = "D5"
+section = "D. The merge target and rewritten history"
+given = "action: the branch is squashed to one commit, tree unchanged"
+expect = "`ran=0`; `C` runs 1"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D6"
+section = "D. The merge target and rewritten history"
+given = "action: the rebase leaves every patch and message unchanged"
+expect = "`C` runs 0: a commit's patch is keyed as a stable patch id"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D7"
+section = "D. The merge target and rewritten history"
+given = "action: a commit is cherry-picked to another branch"
+expect = "units whose inputs are unchanged: 0"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D8"
+section = "D. The merge target and rewritten history"
+given = "action: the branch is renamed"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D9"
+section = "D. The merge target and rewritten history"
+given = "action: a branch name is reused for unrelated history"
+expect = "I8; `ran ="
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D10"
+section = "D. The merge target and rewritten history"
+given = "action: the target is merged into the branch"
+expect = "`ran` = units reading a target-moved path with no receipt; `C` runs 1"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D11"
+section = "D. The merge target and rewritten history"
+given = "action: commits are dropped, reordered or squashed as fixups"
+expect = "`ran` = units whose inputs differ from every receipted state; `C` runs only commits whose patch id or message is new"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "D12"
+section = "D. The merge target and rewritten history"
+given = "action: another container force-pushes the branch"
+expect = "as D3 or D4, by whether the old tip can be fetched"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D13"
+section = "D. The merge target and rewritten history"
+given = "action: 100 successive rebases, one lap each"
+expect = "each lap as D3; the store grows by receipts actually minted and nothing else"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "D14"
+section = "D. The merge target and rewritten history"
+kinds = ["G"]
+given = "action: an old container's local target ref is stale"
+expect = "counters identical to a fresh container's; the target is fetched within the declared `rpc`"
+owed_by = "CLOUD-3044"
+owed_for = "rpc"
+
+[[case]]
+id = "E1"
+section = "E. Branches off the target"
+real = true
+given = "setup and action: new branch at a lapped target tip, no change, fresh container"
+expect = "as A2"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "E2"
+section = "E. Branches off the target"
+real = true
+given = "setup and action: as E1 with one unit changed"
+expect = "`ran=1 keys=1`; `diff_base=target`; small-change ceiling"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "E3"
+section = "E. Branches off the target"
+given = "setup and action: new branch cut from a target commit never lapped, `r` units reached by the target's unlapped commits, one unit changed"
+expect = "`ran = 1 + r`; `Δ` is the nearest recorded target ancestor to HEAD; `keys ="
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "E4"
+section = "E. Branches off the target"
+given = "setup and action: ten branches, each one unit different, ten containers at once"
+expect = "each `ran=1`; total 10"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "E5"
+section = "E. Branches off the target"
+given = "setup and action: two branches make the identical change"
+expect = "the second: `ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "E6"
+section = "E. Branches off the target"
+given = "setup and action: a branch lands by fast-forward; lap on the target at that commit; then a new branch off it"
+expect = "both `ran=0`; `pruned=0`"
+owed_by = "CLOUD-2979"
+owed_for = "ran"
+
+[[case]]
+id = "E7"
+section = "E. Branches off the target"
+given = "setup and action: after E6 the clock advances a year, the store under budget; a new branch off the target"
+expect = "`ran=0`; `pruned=0`"
+owed_by = "CLOUD-2979"
+owed_for = "ran"
+
+[[case]]
+id = "E8"
+section = "E. Branches off the target"
+given = "setup and action: the store goes over budget"
+expect = "the least recently used (step, branch) groups are removed first, down to budget; no count caps a group; no receipt a kept record names is removed"
+owed_by = "CLOUD-2979"
+owed_for = "behaviour"
+
+[[case]]
+id = "E9"
+section = "E. Branches off the target"
+given = "setup and action: a branch is cut from a commit whose records E8 removed"
+expect = "I8 and I2; no wrong skip"
+owed_by = "CLOUD-2979"
+owed_for = "behaviour"
+
+[[case]]
+id = "E10"
+section = "E. Branches off the target"
+given = "setup and action: 1,000 zero-change laps on branch `a` while branch `b` writes records"
+expect = "each lap wrote one stamp per (step, branch) it used and nothing else; when the store then goes over budget, `b`'s older groups go before any of `a`'s"
+owed_by = "CLOUD-2979"
+owed_for = "behaviour"
+
+[[case]]
+id = "E11"
+section = "E. Branches off the target"
+given = "setup and action: E1, E2, E3, A2, D4 and F5 in a depth-1 clone, and in a clone without blobs"
+expect = "counters unchanged; objects fetched bounded by the row's constant plus `Δ`"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "F1"
+section = "F. Scale"
+given = "setup: 2,000 commits, 79 steps, no change"
+expect = "every counter equals A1's"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "F2"
+section = "F. Scale"
+given = "setup: F1 plus a one-path change"
+expect = "every counter equals B2's"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "F3"
+section = "F. Scale"
+given = "setup: a step with 30,000 units, one changed"
+expect = "every counter, `bytes_read` and `bytes_written` included, equals B2's"
+owed_by = "CLOUD-3044"
+owed_for = "bytes_read"
+
+[[case]]
+id = "F4"
+section = "F. Scale"
+given = "setup: a store holding 1,000,000 receipts, 1,000,000 step records over 10,000 branches, and 10,000 unfolded segments"
+expect = "A1, A2, B2 and E2 counters are unchanged"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "F5"
+section = "F. Scale"
+real = true
+given = "setup: fresh container on the 2,000-commit branch"
+expect = "as A2"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "F6"
+section = "F. Scale"
+given = "setup: fresh container; a 30,000-unit step whose base record lists one unit open"
+expect = "`keys=1`; `bytes_read` equals B2's"
+owed_by = "CLOUD-3044"
+owed_for = "keys"
+
+[[case]]
+id = "G1"
+section = "G. By unit kind"
+kinds = ["M"]
+given = "change: the text of one function"
+expect = "that function's mutants; 0 others"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "G2"
+section = "G. By unit kind"
+kinds = ["M"]
+given = "change: a test that reaches `m` functions"
+expect = "the mutants of those functions; 0 others"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "G3"
+section = "G. By unit kind"
+kinds = ["M"]
+given = "change: the branch differs from the target in 664 files; the last record is one file ago"
+expect = "the mutants of that one file; `diff_base=record`; `keys` = the mutants that one file reaches"
+owed_by = "CLOUD-3044"
+owed_for = "diff_base"
+
+[[case]]
+id = "G4"
+section = "G. By unit kind"
+kinds = ["C"]
+given = "change: `n` new commits"
+expect = "`ran=n`; `commits_visited=n`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "G5"
+section = "G. By unit kind"
+kinds = ["P"]
+given = "change: a file in package `a`"
+expect = "`a` and the packages that depend on it; 0 others"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
+
+[[case]]
+id = "G6"
+section = "G. By unit kind"
+kinds = ["W"]
+given = "change: a path outside the step's read set"
+expect = "`ran=0`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "G7"
+section = "G. By unit kind"
+kinds = ["W"]
+given = "change: a path inside it"
+expect = "`ran=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "G8"
+section = "G. By unit kind"
+kinds = ["T"]
+given = "change: a file no test reads"
+expect = "`ran=0 compiles=0`"
+owed_by = "CLOUD-3039"
+owed_for = "ran"
+
+[[case]]
+id = "G9"
+section = "G. By unit kind"
+kinds = ["E"]
+given = "change: the engine build"
+expect = "`ran=0`"
+owed_by = "CLOUD-3033"
+owed_for = "ran"
+
+[[case]]
+id = "R1"
+section = "R. Red"
+given = "setup: unit `r` red at the base — action: a change that reaches only unit `v`"
+expect = "`ran=1` (`v`); step red"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "R2"
+section = "R. Red"
+given = "setup: as R1 — action: a change to what `r` reads"
+expect = "`ran=1` (`r`)"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "R3"
+section = "R. Red"
+given = "setup: unit `r` red — action: lap in a fresh container"
+expect = "`ran=0`; step red"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "R4"
+section = "R. Red"
+given = "setup: a unit is killed, by the kernel or with its lap — action: lap again"
+expect = "no receipt was minted for it; `ran=1`"
+owed_by = "CLOUD-3044"
+owed_for = "ran"
+
+[[case]]
+id = "V1"
+section = "V. Provenance"
+given = "action: read any minted receipt"
+expect = "it names the engine build and the judging tool that minted it"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "V2"
+section = "V. Provenance"
+given = "action: revoke engine build `b`"
+expect = "exactly `b`'s receipts are removed; the next lap's `ran` is the units only `b` had receipted"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "V3"
+section = "V. Provenance"
+given = "action: an engine change adds a store that mints a receipt outside the one mint path"
+expect = "the build fails"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X1"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: re-invoke in the same container"
+expect = "I1, I4, I5, I6, I8; units with a pushed receipt, or a complete entry in the local log, are not run"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X2"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: re-invoke in a fresh container, the old one destroyed"
+expect = "I1, I4, I5, I6, I8; units with a pushed receipt are not run"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X3"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: stop again at every point during the recovery, to depth 3"
+expect = "I1, I4, I5, I6, I8 at every depth"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X4"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: concurrency 1; stop every run after exactly one more receipt is pushed"
+expect = "the lap completes in `"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X5"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K11 and K12"
+expect = "the next run is exactly the run that follows an uninterrupted lap: A0b, then A1. Nothing was pending on the step's exit"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X6"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K6"
+expect = "the step's record at (step, HEAD) is already in the shared store, written before the first unit started"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X6b"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K2, K3, K4, K5"
+expect = "the next run writes the record; `ran ="
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "X7"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K13"
+expect = "the local store is discarded and refetched, never partly read. The local log is separate: its torn tail is dropped, its complete entries are pushed"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X7b"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K13 with the store unreachable"
+expect = "every unit is a candidate; I8; no refusal"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X8"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K14, K15"
+expect = "I8; at worst units run again; a second pass completes. Two swaps of one slot at once: one wins, the loser takes the next slot, and the union is preserved"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X9"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K16, K17, K18, K24"
+expect = "no worktree, hold, lock file or process survives into the next run; the checkout is clean; `manual=0`"
+owed_by = "CLOUD-1544"
+owed_for = "manual"
+
+[[case]]
+id = "X10"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K20, K20b"
+expect = "both proceed and I1, I2 hold, or exactly one proceeds; the local log is never torn; never a refusal that needs an operator"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X11"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K19, and any kill of a running unit"
+expect = "no receipt is minted for that unit; the step fails; the next lap runs that unit only"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X12"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: K21, K22, K23"
+expect = "the retry adds no duplicate and loses nothing; I4"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X13"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: a local log entry the store rejects every time"
+expect = "it is dropped and counted; the lap proceeds; `manual=0`"
+owed_by = "CLOUD-1544"
+owed_for = "manual"
+
+[[case]]
+id = "X14"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: stop every run after exactly `n` recorded operations, for every `n` above the count `s` a start-up takes"
+expect = "the lap completes within ⌈work ÷ (n − s)⌉ + 1 runs, work counted in recorded operations"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "X15"
+section = "Expected, for every stop point × scenario × kind of stop"
+given = "recovery: every recorded operation replayed failing: I/O error, disk full, no file handles, connection reset, rate limit, server error, expired credential"
+expect = "I8; nothing minted from a failed operation; `manual=0`"
+owed_by = "CLOUD-1544"
+owed_for = "manual"
+
+[[case]]
+id = "T1"
+section = "Deadlines, partitions and resources"
+given = "fault: a unit never returns"
+expect = "the lap record's last line is the `wait` line naming that unit; nothing ends the wait but a kill; killed there, no receipt is minted; re-invoking runs that unit only"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "T2"
+section = "Deadlines, partitions and resources"
+given = "fault: a push never returns"
+expect = "the lap record's last line is the `wait` line naming the push; the lap does not exit green; killed there, receipts stay in the local store with their verdicts; the next start pushes them first"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "T3"
+section = "Deadlines, partitions and resources"
+given = "fault: a record listing or a receipt read never returns"
+expect = "the lap record's last line is the `wait` line naming the read; killed there, nothing is written; re-invoking lists and reads again; I8"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "T4"
+section = "Deadlines, partitions and resources"
+given = "fault: the store is unreachable for the whole lap"
+expect = "the lap completes; `ran ="
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "T5"
+section = "Deadlines, partitions and resources"
+given = "fault: the store becomes unreachable mid-lap and returns"
+expect = "`unpushed = 0` at exit; no receipt lost or duplicated"
+owed_by = "CLOUD-1544"
+owed_for = "unpushed"
+
+[[case]]
+id = "T6"
+section = "Deadlines, partitions and resources"
+given = "fault: the local disk fills while logging a receipt"
+expect = "the step fails; re-invoking after space returns runs only owed units"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "T7"
+section = "Deadlines, partitions and resources"
+given = "fault: a container's clock is set to any value, before or after any other's"
+expect = "retention removes exactly what it removes with the clocks agreed; no receipt or record is dropped; I8"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "T8"
+section = "Deadlines, partitions and resources"
+given = "fault: the engine pin moves on the branch while a lap runs elsewhere"
+expect = "that lap finishes or is re-invoked; `ran` never includes a unit already receipted"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "T9"
+section = "Deadlines, partitions and resources"
+given = "fault: every other recorded external call never returns: a fetch, a worktree command, a lock, a child's exit, a retention pass, a fold, a write to a stalled output pipe"
+expect = "the lap record's last line is the `wait` line naming it; killed there, the same command again proceeds"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P1"
+section = "Concurrency cases"
+given = "setup: K shards cover a step"
+expect = "total `ran ="
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "P1b"
+section = "Concurrency cases"
+given = "setup: P1, then one unit is added to `U` and the pool runs again"
+expect = "every earlier unit is in the shard it was in; total `ran=1`"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "P1c"
+section = "Concurrency cases"
+given = "setup: P1"
+expect = "whichever shard's record a reader finds, the reader's counters are the same"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P2"
+section = "Concurrency cases"
+given = "setup: one shard is killed midway and never returns"
+expect = "a later lap runs exactly that shard's unfinished units; `keys` equals that count"
+owed_by = "CLOUD-1544"
+owed_for = "keys"
+
+[[case]]
+id = "P3"
+section = "Concurrency cases"
+given = "setup: two shards overlap"
+expect = "I1; duplicated units ≤ the overlap"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P4"
+section = "Concurrency cases"
+given = "setup: 32 writers publish at once, to an existing store and to one that does not yet exist"
+expect = "every receipt is readable; no writer retries beyond the declared bound"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P5"
+section = "Concurrency cases"
+given = "setup: two writers publish opposite verdicts for one key"
+expect = "A7"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P6"
+section = "Concurrency cases"
+given = "setup: a reader reads during a slot swap"
+expect = "it sees the union, never fewer receipts than before the swap"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P7"
+section = "Concurrency cases"
+given = "setup: retention runs during a sweep and a lap"
+expect = "no receipt minted or used by either is removed"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P8"
+section = "Concurrency cases"
+given = "setup: a container dies between two pushes"
+expect = "its pushed receipts stay readable; no reader waits for it"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P8b"
+section = "Concurrency cases"
+given = "setup: a container is frozen, another writer swaps the slot it used, and it resumes pushing"
+expect = "its later receipts are readable; none is lost; `manual=0`"
+owed_by = "CLOUD-1544"
+owed_for = "manual"
+
+[[case]]
+id = "P9"
+section = "Concurrency cases"
+given = "setup: a shard pool and an unsharded lap run at once"
+expect = "the lap drops candidates as the pool receipts them; duplicated units ≤ units in flight + units finished during the push in flight"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
+
+[[case]]
+id = "P10"
+section = "Concurrency cases"
+given = "setup: a pool runs at H while a lap runs at H+1"
+expect = "the lap's `ran` = the units `H..H+1` reaches, less those receipted meanwhile"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
+
+[[case]]
+id = "P11"
+section = "Concurrency cases"
+given = "setup: each unit's receipt is pushed before the next unit ends; a lap is killed after unit `j`; fresh container"
+expect = "`ran = n − j` exactly"
+owed_by = "CLOUD-1544"
+owed_for = "ran"
