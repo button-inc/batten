@@ -1544,6 +1544,26 @@ pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode
     Ok(ExitCode::Success)
 }
 
+/// `step lap-target`: print the one cargo target directory every build of
+/// this checkout uses, the lap's ([`crate::lap_tree::lap_target`] of the
+/// checkout that owns the current directory), exit 0.
+///
+/// ONE CACHE PER CONTAINER: the checkout and the lap each built into their
+/// own directory, so a filtered test run in the checkout compiled every
+/// dependency from nothing beside a warm 24 GB lap cache, and the two copies
+/// spent the disk twice. `mise.toml`'s `[env]` execs this verb, so every
+/// `mise exec -- cargo` and `mise run` lands in the lap's cache.
+///
+/// # Errors
+///
+/// `out` cannot be written.
+pub fn run_lap_target(out: &mut dyn Write) -> Result<ExitCode> {
+    let here = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let owner = crate::lap_tree::owner_of(&here);
+    writeln!(out, "{}", crate::lap_tree::lap_target(&owner).display())?;
+    Ok(ExitCode::Success)
+}
+
 /// A free-form value as one JSON string, or the value itself where it cannot be
 /// encoded (a `str` always can).
 fn quoted(value: &str) -> String {
@@ -2405,9 +2425,13 @@ fn archive_suite(
         // ONE ARCHIVE PER COMMAND: two nextest steps a lap runs at once each
         // wrote `test-run/suite.tar.zst`, so each could read the other's
         // archive mid-write.
+        // BESIDE `test-run`, NEVER UNDER IT: the journal prunes every
+        // directory under `test-run` it does not own (`retire_legacy`), so an
+        // archive there was deleted between its build and its run, and every
+        // nextest row exited 3 with "the archive's binaries cannot be read".
         let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
             .ok()?
-            .join("test-run")
+            .join("test-archive")
             .join(crate::tools::digest(command.join("\0").as_bytes()));
         let archive = dir.join("suite.tar.zst");
         let archiving = archive_argv(command, &archive)?;

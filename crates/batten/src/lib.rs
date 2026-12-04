@@ -916,6 +916,7 @@ pub fn run(
             cli::StepCommand::Cover => crate::step::run_cover(out, err),
             cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
             cli::StepCommand::LapBase => crate::step::run_lap_base(out, err),
+            cli::StepCommand::LapTarget => crate::step::run_lap_target(out),
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(&exclude, &patterns, out, err)
             }

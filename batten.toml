@@ -15140,6 +15140,35 @@ id = "prompt read first"
 kind = "document"
 target = "skills/profile/SKILL.md"
 
+# One build cache per checkout (CLOUD-2904). Measured 4 Dec on #1276: the
+# checkout's own `target/` (4.1 GB) recompiled every dependency for a two-case
+# run beside a warm 24 GB `lap-target`, with 20 GB of disk left. `mise.toml`'s
+# `[env]` points `CARGO_TARGET_DIR` at the lap's directory; this refuses the
+# two calls that leave it: a bare building `cargo`, and a written override.
+[[rule]]
+id = "cargo run refused"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/one-build-cache.rego"
+severity = "deny"
+
+[[verdict]]
+id = "cargo run refused"
+gloss = "a cargo build would land outside the checkout's one target directory"
+class = """
+Every cargo build in a checkout shares the lap's target directory, which \
+`mise.toml`'s `[env]` sets from `batten step lap-target`. A bare `cargo` never \
+sees that value and builds into `./target`; a written `CARGO_TARGET_DIR=` \
+overrides it. Either compiles every dependency again and spends the disk twice: \
+measured 4.1 GB beside a warm 24 GB cache, with 20 GB free.
+"""
+
+[[verdict.route]]
+id = "task run first"
+kind = "command"
+target = "mise exec -- cargo <verb> …, backgrounded, with no CARGO_TARGET_DIR= in the command"
+
 # The vendored `linear-history` preset (CLOUD-2273), enabled beside
 # `trunk-based` (CLOUD-2813). It refuses `git merge` unless `--ff-only`, and a
 # `git pull` that does not rebase, at the call. Shipped since v0.0.217 and never

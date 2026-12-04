@@ -743,6 +743,8 @@ pub enum StepCommand {
     },
     /// Print the lap's base commit (CLOUD-2973).
     LapBase,
+    /// Print the one cargo target directory every build in this checkout uses.
+    LapTarget,
     /// Print the sorted `env` lines a declared environment keys (CLOUD-2786):
     /// a step's environment half, declared as a `tools` entry.
     Env {
@@ -3834,6 +3836,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
                 .map_or_default(|values| values.cloned().collect()),
         }),
         ("lap-base", _) => Some(StepCommand::LapBase),
+        ("lap-target", _) => Some(StepCommand::LapTarget),
         ("graph", matches) => match matches.subcommand()? {
             ("run", matches) => Some(StepCommand::Graph {
                 groups: matches.get_many::<String>("group")?.cloned().collect(),
