@@ -2634,11 +2634,6 @@ pub(crate) fn piped(
 /// refusal as could-not-look — a recorder column that said `-` where it should
 /// have said `ready`. `spawn_resolving`'s third rung reads the shebang and runs
 /// the interpreter.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this is the placed adapter's ONE spawn, shared by both piped entry points so \
-              the inventory does not grow per calling shape (CLOUD-1051, CLOUD-1338)"
-)]
 fn piped_through(
     root: &Path,
     resolve_root: Option<&Path>,
@@ -2648,6 +2643,35 @@ fn piped_through(
     diagnostics: Diagnostics,
     published: &[(String, Option<String>)],
 ) -> Option<(i32, String)> {
+    let (status, output) = piped_through_status(
+        root,
+        resolve_root,
+        program,
+        args,
+        stdin,
+        diagnostics,
+        published,
+    )?;
+    Some((status.code()?, output))
+}
+
+/// [`piped_through`] with the child's whole exit status, so a caller can tell a
+/// child a signal ended from one that never spawned (CLOUD-3038): `None` here is
+/// only a spawn or wait that failed.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: this is the placed adapter's ONE spawn, shared by both piped entry points so \
+              the inventory does not grow per calling shape (CLOUD-1051, CLOUD-1338)"
+)]
+fn piped_through_status(
+    root: &Path,
+    resolve_root: Option<&Path>,
+    program: &str,
+    args: &[String],
+    stdin: &str,
+    diagnostics: Diagnostics,
+    published: &[(String, Option<String>)],
+) -> Option<(std::process::ExitStatus, String)> {
     let mut child = crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
         let mut command = Command::new(OsString::from(resolved));
         command
@@ -2730,7 +2754,7 @@ fn piped_through(
             output.push_str(reason.trim_end());
         }
     }
-    Some((finished.status.code()?, output))
+    Some((finished.status, output))
 }
 
 /// Start `program` with `args` and **do not wait** (CLOUD-1480).
@@ -2977,6 +3001,27 @@ pub(crate) fn piped_argv(
     // That one argument IS the difference between the two entry points, which is
     // why they share [`piped_through`] and not a signature.
     piped_through(
+        root,
+        Some(root),
+        program,
+        operands,
+        stdin,
+        diagnostics,
+        published,
+    )
+}
+
+/// [`piped_argv`] with the child's whole exit status (CLOUD-3038): a run a
+/// signal ended is told apart from one that never spawned.
+pub(crate) fn piped_argv_status(
+    root: &Path,
+    argv: &[String],
+    stdin: &str,
+    diagnostics: Diagnostics,
+    published: &[(String, Option<String>)],
+) -> Option<(std::process::ExitStatus, String)> {
+    let (program, operands) = argv.split_first()?;
+    piped_through_status(
         root,
         Some(root),
         program,
