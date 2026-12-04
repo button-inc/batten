@@ -468,6 +468,17 @@
         "$ref": "#/$defs/RecorderDeclared"
       }
     },
+    "records": {
+      "description": "`[records]`: how much the local unit store may hold (CLOUD-2979). Unset,\nnothing is ever removed; set, the least recently used (step, branch)\ngroups go first until the store fits, at lap entry alone.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Retention"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "redirect": {
       "description": "The per-path-class redirect table (CLOUD-280): what to run instead,\nkeyed by what is protected rather than by the verb reaching for it.\n\nConsulted before [`MutatingVerb::redirect`], which stays the fallback, so\nthe behaviour CLOUD-96 shipped is the floor rather than a regression.\nDeliberately a sibling of [`Config::protected`] rather than a widening of\nit: that set keeps its element type, so [`crate::trust`]'s\n`protected[<entry>]` weakening keys are untouched.\n\n[`MutatingVerb::redirect`]: crate::verbs::MutatingVerb::redirect",
       "type": "array",
@@ -4771,6 +4782,22 @@
           "const": "mise"
         }
       ]
+    },
+    "Retention": {
+      "description": "`[records]`: the local unit store's retention (CLOUD-2979).\n\nA BUDGET, NEVER A COUNT OR A CLOCK (owner, 4 Dec: \"LRU by step/branch\"): the\nstore is sized by redb's stored bytes, and while it exceeds `budget` the\n(step, branch) group used least recently goes, never the lap's own branch.",
+      "type": "object",
+      "properties": {
+        "budget": {
+          "description": "Bytes per store file. Unset, nothing is removed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     },
     "Returns": {
       "description": "What a declared command promises its output looks like (CLOUD-993).\n\n**Three values, deliberately, and the smallness is a design constraint rather\nthan a starting point.** A vocabulary that grows a variant per tool is the\ninference problem again with more syntax — the reader would be back to asking\nwhich of fifteen shapes arrived. These three are the distinctions a COUNT can\nactually rest on: a sequence whose length means something, a single value, and\nnothing promised at all.",
