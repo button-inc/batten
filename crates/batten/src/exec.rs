@@ -2069,13 +2069,10 @@ pub fn cap_lap_memory(
         let leaf = v1_root.join(name);
         let made = std::fs::create_dir(&leaf).is_ok() || leaf.is_dir();
         // stream: cgroupfs control writes, committed by the kernel on the write.
-        if made
-            && std::fs::write(leaf.join("memory.limit_in_bytes"), limit.to_string()).is_ok() // stream: kernel control
-            && std::fs::write(leaf.join("cgroup.procs"), pid.to_string()).is_ok()
-        // stream: kernel control
-        {
-            capped = true;
-        }
+        let limited =
+            made && std::fs::write(leaf.join("memory.limit_in_bytes"), limit.to_string()).is_ok(); // stream: kernel control
+        let joined = limited && std::fs::write(leaf.join("cgroup.procs"), pid.to_string()).is_ok(); // stream: kernel control
+        capped |= joined;
     }
     capped
 }
