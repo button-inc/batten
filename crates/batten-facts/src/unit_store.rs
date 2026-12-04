@@ -50,6 +50,10 @@ pub const MUTATE_ROW: &str = "mutate_row";
 /// <branch>`, value a stamp one above the highest in the table. Retention
 /// removes the group with the lowest stamp first; nothing here reads a clock.
 pub const GROUP: &str = "group";
+/// The environment variable a stage's command reads its step id from, and the
+/// step a row's origin records. Here, below both the lap's counters and the
+/// record, so neither crate module reaches the other for it.
+pub const STEP_ENV: &str = "BATTEN_STEP";
 /// One measured perf path (CLOUD-2784): key the digest of the base binary's
 /// digest, the head binary's digest and the path's id; value the pair's
 /// records. A path whose two binaries and id match is not measured again.
