@@ -4131,10 +4131,11 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     }
 }
 
-/// A bare `cargo` is refused by the one preset that covers every pinned
+/// A bare `cargo` is caught by the one preset that covers every pinned
 /// program, with no recorded fact in the checkout (CLOUD-2633): the hook reads
 /// the mediator's install store, which `MISE_DATA_DIR` points at a stand-in
-/// holding `cargo`. The refusal names the route, not a ban (CLOUD-122).
+/// holding `cargo`. On a host that cannot rewrite a call (`exit-code`), it is
+/// refused, and the refusal names the route, not a ban (CLOUD-122).
 ///
 /// Fails by: bare cargo allowed where no record was minted (the gap a
 /// cargo-only row stood in for), or a refusal that does not name `mise exec`.

@@ -463,6 +463,8 @@ pub enum Native by id {
     WorkspaceStateBroken => "workspace state broken",
     /// A call a declared rule or handler pre-approved.
     CallGrantNow => "call grant now",
+    /// A bare call to a pinned program, run through the pin (CLOUD-2633).
+    CallPinNow => "call pin now",
     /// A land replay conflicted and stopped.
     CommitPortBlocked => "commit port blocked",
     /// The configured gate refused the head `land` verified.

@@ -233,6 +233,112 @@ fn background(input: &serde_json::Value) -> String {
     envelope("auto", "Bash", input)
 }
 
+/// A stand-in for the mediator's install store holding `programs`, each an
+/// executable file, for `MISE_DATA_DIR` to name (CLOUD-2633).
+fn pinned_store(name: &str, programs: &[&str]) -> PathBuf {
+    let data = common::scratch(name);
+    for program in programs {
+        let relative = format!("installs/tool-{program}/1.0.0/{program}");
+        common::write(&data, &relative, "");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(data.join(&relative), std::fs::Permissions::from_mode(0o755))
+                .expect("mode");
+        }
+    }
+    data
+}
+
+/// A bare call to a pinned program runs under the pin instead of being refused
+/// (CLOUD-2633, owner ruling 4 Dec): the grant's input is the caller's command,
+/// byte for byte, behind the mediator's activation, and the call's own document
+/// records the rewrite.
+///
+/// Fails by: the call refused (the ruling unbuilt), the command changed beyond
+/// the prefix, only the first segment of a compound line reaching the pin, or
+/// a rewrite nobody is told about.
+#[test]
+fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
+    let data = pinned_store("pin-rewrite-store", &["cargo"]);
+    let rewritten = |command: &str| {
+        let documents = documents_from(
+            common::batten().env("MISE_DATA_DIR", &data),
+            &shell("default", command),
+        );
+        let text = serde_json::to_string(&documents).expect("documents");
+        assert!(
+            text.contains("call pin now"),
+            "the declared verdict says so: {text}"
+        );
+        assert!(
+            text.contains("BATTEN_PIN_BYPASS=1"),
+            "the way out is named: {text}"
+        );
+        updated_in(documents).expect("the grant carries the rewrite")["command"].clone()
+    };
+    assert_eq!(
+        rewritten("cargo metadata --no-deps"),
+        "mise exec -- cargo metadata --no-deps"
+    );
+    assert_eq!(
+        rewritten("cd crates && cargo metadata --no-deps"),
+        "mise exec -- sh -c 'cd crates && cargo metadata --no-deps'",
+        "every segment of a compound line reaches the pin"
+    );
+}
+
+/// `BATTEN_PIN_BYPASS=1` on the call keeps it bare: no rewrite, no refusal
+/// from the pin row (CLOUD-2633).
+///
+/// Fails by: the variable ignored (a caller who needs the ambient program
+/// rewritten anyway), or the call refused.
+#[test]
+fn the_bypass_variable_keeps_a_pinned_call_bare() {
+    let data = pinned_store("pin-rewrite-bypass", &["cargo"]);
+    let documents = documents_from(
+        common::batten().env("MISE_DATA_DIR", &data),
+        &shell("default", "BATTEN_PIN_BYPASS=1 cargo metadata --no-deps"),
+    );
+    assert!(
+        updated_in(documents.clone()).is_none(),
+        "no rewrite: {documents:?}"
+    );
+    let text = serde_json::to_string(&documents).expect("documents");
+    assert!(!text.contains("\"deny\""), "not refused: {text}");
+}
+
+/// A bare pinned call another row refuses is refused by that row, never
+/// rewritten past it (CLOUD-2633): rules decide in order, so the call is judged
+/// again without the pin row.
+///
+/// Fails by: the rewrite granting a call some other row denies.
+#[test]
+fn a_bare_call_another_row_refuses_is_not_rewritten() {
+    let data = pinned_store("pin-rewrite-other", &["gh"]);
+    let documents = documents_from(
+        common::batten().env("MISE_DATA_DIR", &data),
+        &shell("default", "gh pr merge 42"),
+    );
+    assert!(
+        updated_in(documents.clone()).is_none(),
+        "no rewrite: {documents:?}"
+    );
+    let refused = documents.iter().find_map(|document| {
+        let inner = document.get("hookSpecificOutput")?;
+        Some((
+            inner.get("permissionDecision")?.as_str()?.to_owned(),
+            inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
+        ))
+    });
+    let (decision, reason) = refused.unwrap_or_default();
+    assert_eq!(decision, "deny", "{documents:?}");
+    assert!(
+        !reason.contains("pin reach loose"),
+        "the other row's refusal: {reason}"
+    );
+}
+
 /// A backgrounded call that names no timeout runs with the host's maximum, and
 /// every other key is the call's own (CLOUD-2157). Measured 2026-10-08: a mutant
 /// sweep backgrounded with no `timeout` was killed at the 30-minute default.

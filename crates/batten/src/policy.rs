@@ -191,6 +191,13 @@ const REWRITE_RULE: &str = "rewrite";
 /// the one a host default makes wrong for the slow path a background row
 /// prescribes — Claude Code kills a backgrounded call at 30 minutes when it
 /// names none, measured 2026-10-08 on a mutant sweep (CLOUD-2157).
+///
+/// ONE AMENDMENT, AND IT IS NOT THIS LIST'S (owner ruling, 4 Dec, CLOUD-2633):
+/// the engine itself runs a bare call to a pinned program under the pin rather
+/// than refusing it (`rewrite_through_pin` in `lib.rs`). `command` stays off
+/// this list: that rewrite is fixed in the engine, keeps the caller's command
+/// byte for byte, and only puts the mediator's activation in front of it, so no
+/// module or config gains a way to choose the call it is judging.
 const REWRITABLE: &[&str] = &["timeout"];
 
 /// The ids a module publishes — a set of strings.
