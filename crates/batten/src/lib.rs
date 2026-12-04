@@ -7494,10 +7494,21 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         ]
     } else {
         let head = git::head_commit(here)?;
-        vec![
+        let mut moved = vec![
             land::receipts::pull(&remote, &git_dir, &name, &branch, &stores, &head)?,
             land::receipts::pull_mutate(&remote, &git_dir, mutate_name, &stores.mutate)?,
-        ]
+        ];
+        // THE SHARED STORE'S UNION (CLOUD-1544): every slot's rows, whichever
+        // branch or container wrote them.
+        if let Some(units) = record::open_units(&repo_root) {
+            let count = land::receipts::pull_rows(&remote, &git_dir, &units)?;
+            moved.push(land::receipts::Moved {
+                reference: "refs/heads/batten/store/*".to_owned(),
+                commit: crate::lease::ZERO.to_owned(),
+                count,
+            });
+        }
+        moved
     };
     Ok(Carried::Moved(moved))
 }
