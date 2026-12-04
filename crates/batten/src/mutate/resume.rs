@@ -144,6 +144,7 @@ pub fn journaled(
     root: &Path,
     command: &[String],
     artifacts: Option<&std::collections::BTreeMap<String, String>>,
+    whole_tree: &[String],
 ) -> Result<Vec<String>> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
@@ -172,7 +173,7 @@ pub fn journaled(
     // WHAT IT HELD is its [`EXPECT`], which the seed weighs against what passed.
     // WHAT IT HELD AND WHY THE REST WENT, one counted line (CLOUD-2784 part 1):
     // a selection that held 0 must name which test emptied it.
-    let line = match select(root, &state, &resources, command) {
+    let line = match select(root, &state, &resources, command, whole_tree) {
         Ok(census) => census.line(),
         Err(why) => format!("batten note selection held 0: {why:#}\n"),
     };
@@ -553,6 +554,7 @@ fn select(
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     command: &[String],
+    whole_tree: &[String],
 ) -> Result<Census> {
     let expect = state.join(EXPECT);
     let _ = std::fs::remove_dir_all(&expect);
@@ -579,11 +581,28 @@ fn select(
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
-    let (held, census) = held_census(root, resources, &env)?;
+    let (held, mut census) = held_census(root, resources, &env)?;
     for ((name, binary), key) in &held {
+        // A NAMED WHOLE-TREE CASE IS NEVER HELD (CLOUD-2784, kind 3): with no
+        // expectation it runs on every head, which is the whole-tree key.
+        if names_whole_tree(name, whole_tree) {
+            census.held -= 1;
+            continue;
+        }
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
     Ok(census)
+}
+
+/// Whether the case `name` is one the row names as reading the whole tree:
+/// the name itself, or a trailing `::` path of it.
+fn names_whole_tree(name: &str, whole_tree: &[String]) -> bool {
+    whole_tree.iter().any(|named| {
+        name == named
+            || name
+                .strip_suffix(named.as_str())
+                .is_some_and(|head| head.ends_with("::"))
+    })
 }
 
 /// What one reading of the reach store held, and why each record it did not
@@ -2566,7 +2585,7 @@ mod tests {
             std::fs::write(state.join(RUN), schema::tree_ids_digest(&ids("1"))).unwrap();
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
-            select(&state, &state, &ids(now), &[]).unwrap();
+            select(&state, &state, &ids(now), &[], &[]).unwrap();
             assert_eq!(has_pass(&state, "k"), kept, "tree {now}");
             assert!(
                 !state.join(PENDING).join("k").exists(),
