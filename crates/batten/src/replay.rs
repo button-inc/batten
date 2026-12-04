@@ -1625,7 +1625,13 @@ fn run_union(
     // `piped_argv` because it runs the child IN `tree`: `run_in_env`'s root
     // names only where a capture is stored, and the child inherits this
     // process's directory — the checkout, whose HEAD test passes.
-    let ran = crate::exec::piped_argv(tree, &argv, "", crate::exec::Diagnostics::Keep, published);
+    // A SIGNAL IS NOT A SPAWN FAILURE (CLOUD-3038): the lap's memory cap ended
+    // a union run with SIGKILL after 562 cases, and the replay said "it could
+    // not be spawned". A run a signal ended is answered with `128 + signal` and
+    // a line naming it, so `said` reports what happened.
+    let ran =
+        crate::exec::piped_argv_status(tree, &argv, "", crate::exec::Diagnostics::Keep, published)
+            .map(|(status, output)| outcome_of(status.code(), signal_of(&status), output));
     // ITS ONE LINE OF UNITS HELD AND RUN (CLOUD-2784 §5), as `test:cargo`'s.
     if let Some((state, _)) = wrapped {
         let (held, spawned) = crate::mutate::resume::tallies(state);
@@ -1804,6 +1810,38 @@ fn passes(outcome: Option<&(i32, String)>, test: &str) -> Result<bool> {
         bail!("test replay: could not replay {test}: {}", said(outcome));
     }
     Ok(!failed)
+}
+
+/// The union run's outcome from its exit `code`, or, where a signal ended it,
+/// `128 + signal` with a line naming the signal (CLOUD-3038).
+fn outcome_of(code: Option<i32>, signal: Option<i32>, mut output: String) -> (i32, String) {
+    if let Some(code) = code {
+        return (code, output);
+    }
+    let signal = signal.unwrap_or(0);
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    let why = if signal == 9 {
+        " (SIGKILL; under a lap, the memory cap ends a run this way)"
+    } else {
+        ""
+    };
+    output.push_str(&format!("ended by signal {signal}{why}"));
+    (128 + signal, output)
+}
+
+/// The signal that ended `status`, where one did.
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(status)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
 }
 
 fn said(outcome: Option<&(i32, String)>) -> String {
@@ -2908,6 +2946,16 @@ mod tests {
                 "{inner}"
             );
         }
+    }
+
+    #[test]
+    fn a_run_a_signal_ended_is_named_never_unspawned() {
+        let outcome = outcome_of(None, Some(9), String::from("ran 562"));
+        assert_eq!(outcome.0, 137);
+        let text = said(Some(&outcome));
+        assert!(text.contains("ended by signal 9 (SIGKILL"), "{text}");
+        assert!(!text.contains("could not be spawned"), "{text}");
+        assert_eq!(outcome_of(Some(4), None, String::new()).0, 4);
     }
 
     #[test]
