@@ -621,6 +621,13 @@ fn git_over(
         .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=2"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // THE HOST'S CA, NOT THE CONTAINER'S: `GIT_SSL_CAINFO` outranks
+        // `http.sslCAInfo`, and a proxy never reaches loopback.
+        .env_remove("GIT_SSL_CAINFO")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
         .current_dir(dir)
         .output()
         .expect("run git against the host")
