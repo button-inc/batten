@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 pub(crate) use crate::common::state_host::{Host, https_host};
 use crate::common::state_host::{answer, git_with};
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
-use batten::capture::StreamedChild as _;
 use batten::land::receipts;
 
 /// Any URL: the stand-in answers every call, so the host is never resolved.
