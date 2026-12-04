@@ -21705,7 +21705,7 @@ impl ReceiptLedger {
         for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
             let key = policy
                 .as_ref()
-                .map(|policy| commit_receipt_key(&material(&facts), policy, &engine::release()));
+                .map(|policy| commit_receipt_key(&material(&facts), policy, step::SCHEME));
             let hit = match (&units, &key) {
                 (Some(units), Some(key)) => matches!(
                     units.get(
@@ -21743,7 +21743,7 @@ impl ReceiptLedger {
             let _ = units.put(
                 batten_facts::unit_store::COMMIT_CHECK,
                 &commit_check_key(self.family, key),
-                format!("{stamp}\n").as_bytes(),
+                format!("{stamp}\nengine {}\n", engine::release()).as_bytes(),
                 commit,
             );
         }
@@ -21793,11 +21793,12 @@ fn receipt_policy_digest(overrides: &Overrides) -> Result<Option<String>> {
 
 /// What `commit check` reads about one commit: author, the blob ids it writes,
 /// and its message.
-/// One commit's receipt key (CLOUD-2983): its material, the policy digest, and
-/// the engine that judged it, so a pass one engine minted is never read by
-/// another.
-fn commit_receipt_key(material: &str, policy: &str, engine: &str) -> String {
-    crate::tools::digest(format!("{material}\npolicy\n{policy}\nengine\n{engine}").as_bytes())
+/// One commit's receipt key: its material, the policy digest, and the receipt
+/// scheme version ([`step::SCHEME`]). NO ENGINE (CLOUD-3033): engines of one
+/// scheme judge alike, so a pass one minted answers under another; the engine
+/// that wrote it is recorded in the entry's value instead.
+fn commit_receipt_key(material: &str, policy: &str, scheme: u32) -> String {
+    crate::tools::digest(format!("{material}\npolicy\n{policy}\nscheme\n{scheme}").as_bytes())
 }
 
 fn commit_receipt_material(facts: &git::ReceiptFacts) -> String {
@@ -21824,12 +21825,23 @@ fn attribution_receipt_material(facts: &git::ReceiptFacts) -> String {
 
 #[cfg(test)]
 mod commit_receipt_key_tests {
+    /// CLOUD-3033: the key is the material, the policy and the scheme; no
+    /// engine reaches it. Fails by: the scheme left out (raising it would not
+    /// miss), or an engine argument restored.
     #[test]
-    fn a_commit_receipt_key_names_the_engine() {
-        let one = super::commit_receipt_key("m", "p", "v0.0.1");
-        let two = super::commit_receipt_key("m", "p", "v0.0.2");
-        assert_ne!(one, two);
-        assert_eq!(one, super::commit_receipt_key("m", "p", "v0.0.1"));
+    fn a_commit_receipt_key_names_no_engine() {
+        let one = super::commit_receipt_key("m", "p", 1);
+        assert_eq!(one, super::commit_receipt_key("m", "p", 1));
+        assert_ne!(
+            one,
+            super::commit_receipt_key("m", "p", 2),
+            "the scheme is in the key"
+        );
+        assert_ne!(
+            one,
+            super::commit_receipt_key("m", "q", 1),
+            "the policy is in the key"
+        );
     }
 }
 

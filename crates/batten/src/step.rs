@@ -5564,7 +5564,8 @@ mod tests {
         if cfg!(unix) {
             assert_eq!(
                 key_of(&material),
-                "b28421b6aded411792cff9f3a418afb974a8d820181ef7137495c581a884cc6e",
+                // Moved once by the `scheme 1` line (CLOUD-3033).
+                "eacda357a9731a1acda6046867f6265568382d8679408c99cdf806917bbf55c4",
                 "{material}"
             );
         }
