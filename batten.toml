@@ -825,6 +825,15 @@ reason = "Background `mise run land`; it rebases, verifies, pushes and waits. On
 # ambient passes 1.97 the inequality reverses and the bare call goes back to
 # compiling silently against the wrong compiler — measured 2026-08-09, three
 # gates disagreeing with a green local run.
+#
+# NOT A SECOND AUTHORITY BESIDE `pin table other` (CLOUD-2904). That preset
+# covers every pinned program, cargo included since its fact reads the pin's
+# install directories (`pinned::bin_paths`), but it ABSTAINS where its recorded
+# fact cannot be read — a fresh clone, every fixture — because could-not-look
+# allows by design. Cargo is the one pinned program that is also ambient, so it
+# is the one a lapsed fact lets through to the wrong toolchain; this row is
+# the floor that holds without the fact. Measured 4 Dec: with this row removed,
+# a bare `cargo --version` ran.
 [[rule]]
 id = "cargo run loose"
 kind = "shape"
