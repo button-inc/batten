@@ -208,7 +208,7 @@ same_stage(program, step) if {
 
 # A MISE RUN IS THE TASKS IT RUNS (CLOUD-2788). Its verb is always `run`, so the
 # clause above would make every `mise run <task>` the stage a receipted
-# `step run ci-suite -- mise run ci` names; the task list is the identity, the
+# `step run <step> -- mise run ci` names; the task list is the identity, the
 # same answer `task-programs` reads, and a different task is development.
 same_stage(program, step) if {
 	program.name == "mise"

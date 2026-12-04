@@ -1029,3 +1029,50 @@ fn a_hyphen_spelled_id_is_the_same_row_as_the_space_form() {
         "`probe-read-absent` normalises to `probe read absent`: {text}"
     );
 }
+
+/// NO COMMENT OR MODULE NAMES A STEP ROW THAT DOES NOT EXIST (CLOUD-2784): a
+/// quoted `step run <id>` in the committed config or a policy module names a
+/// `[[step]]` the config declares. `ci-suite` was such a name: a row retired
+/// while its comments and one module's argv kept naming it.
+///
+/// Fails by: a retired step id left quoted in `batten.toml` or `policy/`.
+#[test]
+fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
+    let root = common::at_root(".");
+    let config = std::fs::read_to_string(root.join("batten.toml")).unwrap();
+    let parsed: toml::Value = toml::from_str(&config).unwrap();
+    let declared: std::collections::BTreeSet<String> = parsed
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("id")?.as_str().map(str::to_owned))
+        .collect();
+    let quoted = regex::Regex::new(r#"[`"](?:batten )?step run ([a-z][a-z0-9:_-]*)"#).unwrap();
+    let mut sources = vec![(String::from("batten.toml"), config.clone())];
+    for entry in std::fs::read_dir(root.join("policy")).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "rego") {
+            let name = format!("policy/{}", entry.file_name().to_string_lossy());
+            sources.push((name, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+    let quoted = &quoted;
+    let unknown: Vec<String> = sources
+        .iter()
+        .flat_map(|(name, text)| {
+            text.lines().enumerate().flat_map(move |(index, line)| {
+                quoted
+                    .captures_iter(line)
+                    .map(move |found| (format!("{name}:{}", index + 1), found[1].to_owned()))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .filter(|(_, id)| !declared.contains(id))
+        .map(|(at, id)| format!("{at} {id}"))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "undeclared step rows named: {unknown:?}"
+    );
+}

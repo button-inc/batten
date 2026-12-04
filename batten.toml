@@ -19649,8 +19649,8 @@ run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
 # NO `mise tasks info` LINE WHERE THE ARGV IS THE COMMAND (CLOUD-2789): `step
 # run` keys its own argv, so for this row and cross-check's, darwin-link's,
 # semver's and hk-drift's the line keyed the same words a second time and cost a
-# `mise` process on every hit. A row whose argv is `mise run <task>` (`ci-suite`)
-# or whose task sets an `env` the argv does not carry still keys the task.
+# `mise` process on every hit. A row whose argv is `mise run <task>` or whose
+# task sets an `env` the argv does not carry still keys the task.
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
@@ -21247,8 +21247,8 @@ tools = [
 # same tree (the gate set's `run` array stops at the first red tier), and the
 # carve is keyed, so a receipt earned under one carve never answers under
 # another.
-# THE MUTANT TIER, OUT OF THE SUITE'S TRACE (CLOUD-2789). Inside `ci-suite` the
-# sweep ran under that step's `strace -f`: a 5.7 GB trace and growing, ptrace on
+# THE MUTANT TIER, OUT OF THE SUITE'S TRACE (CLOUD-2789). Inside the retired
+# suite step that ran `mise run ci`, the sweep ran under its `strace -f`: a 5.7 GB trace and growing, ptrace on
 # every syscall of its builds, and its mirror copying the trace while it was
 # written. UNTRACED because the engine keys itself: a verdict is journaled and
 # reused while its function and its cases' files are unchanged, so a miss here

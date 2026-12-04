@@ -563,8 +563,8 @@ fn every_hk_check_step_calls_a_row() {
     }
 }
 
-/// NO TRACED STEP REACHES A MUTANT SWEEP (CLOUD-2789). `ci-suite` traces its
-/// command with `strace -f`, and its command was `mise run ci`, whose `hk check`
+/// NO TRACED STEP REACHES A MUTANT SWEEP (CLOUD-2789). A retired suite step
+/// traced its command with `strace -f`, and its command was `mise run ci`, whose `hk check`
 /// ran `mutant:changed`: the whole sweep ran under the trace, which grew past
 /// 5.7 GB a lap while the sweep's mirror copied it, and the land's `mutate cargo`
 /// was killed at 13.6 GB. The sweep keys itself, so it runs as its own step
