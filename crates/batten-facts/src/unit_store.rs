@@ -163,6 +163,10 @@ pub struct Units {
     origin: std::sync::Mutex<Option<(String, String)>>,
     /// The groups [`Units::used`] already stamped in this process.
     used: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Called after every `put` commits (CLOUD-1544): the binary's drainer,
+    /// which publishes the row. `import` never calls it; an imported row is
+    /// already exported.
+    on_put: std::sync::Mutex<Option<fn()>>,
 }
 
 impl std::fmt::Debug for Units {
@@ -282,6 +286,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
             db,
             origin: std::sync::Mutex::new(None),
             used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            on_put: std::sync::Mutex::new(None),
         }),
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
@@ -498,7 +503,19 @@ impl Units {
             stamp_group(&txn, step, branch)?;
         }
         txn.commit().map_err(fail)?;
+        // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
+        // no caller can forget and none publishes the whole set at its end.
+        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+            notify();
+        }
         Ok(())
+    }
+
+    /// Call `notify` after every `put` this store commits from now on.
+    pub fn on_put(&self, notify: fn()) {
+        if let Ok(mut held) = self.on_put.lock() {
+            *held = Some(notify);
+        }
     }
 
     /// Mark the (step, branch) group used, once per process (CLOUD-2979): the
