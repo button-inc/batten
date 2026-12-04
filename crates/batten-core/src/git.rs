@@ -1035,6 +1035,16 @@ fn open_upwards(dir: &Path, ceilings: Vec<PathBuf>) -> Result<gix::Repository> {
 /// clone that shares its index and packed-refs snapshots, and a write through
 /// one would leave every later read in the call answered from the shared copy.
 fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<gix::Repository> {
+    found_isolated(dir, ceilings, remember)
+        .ok_or_else(|| UsageError::raise(format!("{} is not a git repository", dir.display())))
+}
+
+/// [`open_isolated`] without its refusal: `None` where `dir` is in no
+/// repository. A caller that discards the error asks here, because building
+/// one is not free — under `RUST_BACKTRACE=1` every `anyhow` error captures a
+/// backtrace, and a hook call in a directory outside any repository built
+/// nine of them, 11.7% of its instructions, to throw each away.
+fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<gix::Repository> {
     let ceilings: Vec<PathBuf> = ceilings
         .into_iter()
         .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
@@ -1047,14 +1057,13 @@ fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<g
     // directory before comparing; this is that step, made explicit.
     let start = dir.canonicalize();
     let start = start.as_deref().unwrap_or(dir);
-    let refused = || UsageError::raise(format!("{} is not a git repository", dir.display()));
     // NO SCOPE, NO MEMO WORK: outside a hook call this is the plain open, without
     // a second walk or the config reads a remembered entry would need.
     if !remember || !scope_open() {
-        let repo = gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated())
-            .map_err(|_| refused())?;
+        let repo =
+            gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()?;
         crate::testing::refuse_fall_through(start, repo.git_dir());
-        return Ok(repo);
+        return Some(repo);
     }
     // THE WALK IS REMEMBERED TOO (CLOUD-2840's perf-gate). One hook call walked
     // up from the same directory nine times, each walk a `statx` per level and
@@ -1065,8 +1074,7 @@ fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<g
     let (found, trust) = if let Some(walked) = walked {
         walked
     } else {
-        let walked =
-            gix::discover::upwards_opts(start, discovery(&ceilings)).map_err(|_| refused())?;
+        let walked = gix::discover::upwards_opts(start, discovery(&ceilings)).ok()?;
         let _ = with_opens(|opens| opens.3.insert(walk_key, walked.clone()));
         walked
     };
@@ -1079,19 +1087,19 @@ fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<g
         cwd: std::env::current_dir().ok(),
     };
     if let Some(repo) = with_opens(|opens| opens.get(&key)).flatten() {
-        return Ok(repo);
+        return Some(repo);
     }
     // READ BEFORE THE OPEN, so a file changed while gix parses it is remembered
     // as what it was before — and the next call, reading the change, misses.
     let read = read_by_open(&key.git_dir);
-    let repo = gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated())
-        .map_err(|_| refused())?;
+    let repo =
+        gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()?;
     // Only the repository the key names: a `.git` made or removed between the
     // two walks would otherwise file another repository's handle under it.
     if repo.git_dir() == key.git_dir {
         let _ = with_opens(|opens| opens.remember(key, &repo, read));
     }
-    Ok(repo)
+    Some(repo)
 }
 
 /// The discovery options [`open_upwards`] walks with: the ceilings, ignored
@@ -3275,6 +3283,14 @@ pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
     .ok_or_else(refusal)?
     .map_err(|_| refusal())?;
     Ok(format!("{} <{}>", identity.name, identity.email))
+}
+
+/// [`git_dir`], or `None` where `dir` is in no repository, building no error
+/// ([`found_isolated`]): for a caller that would discard one.
+#[must_use]
+pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
+    let repo = found_isolated(dir, ceiling_dirs(), true)?;
+    Some(canonical(repo.git_dir()))
 }
 
 /// The absolute git directory for `dir` — **per-worktree**, not the common one.
@@ -11298,7 +11314,7 @@ pub fn marker_in(git_dir: &Path) -> Option<Marker> {
 
 /// The lap marker of the worktree holding `dir`, if `dir` is in a lap worktree.
 fn lap_owner(dir: &Path) -> Option<PathBuf> {
-    let own = crate::git::git_dir(dir).ok()?;
+    let own = crate::git::found_git_dir(dir)?;
     marker_in(&own).map(|marker| marker.owner)
 }
 
@@ -11313,6 +11329,13 @@ pub fn store_git_dir(dir: &Path) -> Result<PathBuf> {
         Some(owner) => crate::git::git_dir(&owner),
         None => crate::git::git_dir(dir),
     }
+}
+
+/// [`store_git_dir`], or `None` where `dir` is in no repository, building no
+/// error ([`crate::git::found_git_dir`]): for a caller that would discard one.
+#[must_use]
+pub fn found_store_git_dir(dir: &Path) -> Option<PathBuf> {
+    crate::git::found_git_dir(&lap_owner(dir).unwrap_or_else(|| dir.to_path_buf()))
 }
 
 /// The checkout a state directory under `dir` is named by: the owner in a lap

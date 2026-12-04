@@ -16811,7 +16811,7 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
         .or_else(|| lease::env_secs("LAND_LOCK_HEARTBEAT"))
         .filter(|secs| *secs > 0)
         .unwrap_or_else(|| lease::Terms::default().beat);
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::found_store_git_dir(root)?;
     // A red answer filed under this task by an earlier gate is not this
     // gate's (CLOUD-2253): the stall is built once per gate, just before it.
     step::clear_red(&git_dir, pid);
@@ -16978,7 +16978,7 @@ fn run_land_verify_gate(
         .as_ref()
         .map_or_else(std::process::id, |stall| stall.pid);
     published.push((step::TASK_PID.to_owned(), pid.to_string()));
-    let git_dir = crate::git::store_git_dir(root).ok();
+    let git_dir = crate::git::found_store_git_dir(root);
     if let Some(git_dir) = &git_dir {
         lap_counts::clear(git_dir, pid);
         *counted = Some((git_dir.clone(), pid));
@@ -18566,7 +18566,7 @@ impl<'clone> Heartbeat<'clone> {
         Self {
             root,
             terms: lease::terms(root).ok(),
-            git_dir: crate::git::store_git_dir(root).ok(),
+            git_dir: crate::git::found_store_git_dir(root),
             pid: std::process::id(),
             last: std::sync::atomic::AtomicI64::new(0),
             stood_down: std::sync::Mutex::new(None),
@@ -19937,7 +19937,7 @@ fn lease_receipt_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
     if branch.is_empty() {
         return None;
     }
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::found_store_git_dir(root)?;
     Some(
         git_dir
             .join("batten-receipts")
@@ -20879,7 +20879,7 @@ const fn waited_and_gained(freed_bytes: u64, free_after_mb: u64, before_mb: u64)
 /// name: the background build a below-floor step may wait for. This process's
 /// own lock (`land`'s, taken under its pid) is never one.
 fn foreign_singleton(root: &Path) -> Option<String> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::found_store_git_dir(root)?;
     let own = std::process::id().to_string();
     std::fs::read_dir(git_dir.join(task::SINGLETON_DIR))
         .ok()?
@@ -24988,7 +24988,7 @@ fn admitted(
 /// Where the stat-to-digest map the last pre-call snapshot read lives, beside
 /// the snapshots. No call id reaches it: every snapshot is `<id>.json`.
 fn protected_digest_cache(root: &Path) -> Option<PathBuf> {
-    crate::git::store_git_dir(root).ok().map(|dir| {
+    crate::git::found_store_git_dir(root).map(|dir| {
         dir.join("batten-facts")
             .join("protected-watch")
             .join("digests")
@@ -25007,7 +25007,7 @@ fn protected_snapshot_path(root: &Path, call: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    crate::git::store_git_dir(root).ok().map(|dir| {
+    crate::git::found_store_git_dir(root).map(|dir| {
         dir.join("batten-facts")
             .join("protected-watch")
             .join(format!("{safe}.json"))
@@ -29064,7 +29064,7 @@ fn unanswered_operator_block(
         .as_ref()
         .and_then(|transcript| transcript.path.clone())
         .unwrap_or_else(|| source.to_owned());
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::found_store_git_dir(root)?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, ANSWER_REFUSED, session, None);
     let key = format!("{session} {line}");
@@ -29601,7 +29601,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::found_store_git_dir(root)?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
     // partition the writer used (CLOUD-1300): a previous attempt's rows on a
