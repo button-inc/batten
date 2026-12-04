@@ -2675,6 +2675,32 @@ pub fn commit_record(dir: &Path, commit: &str) -> Result<CommitRecord> {
     })
 }
 
+/// `from` and up to `limit - 1` of its first-parent ancestors, newest first
+/// (CLOUD-3044): where a merge base's nearest recorded ancestor is looked for.
+///
+/// # Errors
+///
+/// When the repository cannot be opened or `from` does not resolve.
+pub fn first_parents(dir: &Path, from: &str, limit: usize) -> Result<Vec<String>> {
+    let repo = open(dir)?;
+    let mut id = repo
+        .rev_parse_single(from)
+        .map_err(|_| UsageError::raise(format!("{from:?} does not resolve")))?
+        .detach();
+    let mut out = Vec::new();
+    while out.len() < limit {
+        out.push(id.to_hex().to_string());
+        let commit = repo
+            .find_commit(id)
+            .map_err(|err| anyhow::anyhow!("reading {id}: {err}"))?;
+        let Some(parent) = commit.parent_ids().next() else {
+            break;
+        };
+        id = parent.detach();
+    }
+    Ok(out)
+}
+
 /// Every non-merge commit in `base..head`, as full SHAs.
 ///
 /// The enumeration half of an attribution run: [`commit_record`] is what reads
@@ -5501,6 +5527,44 @@ pub fn paths_changed_between(dir: &Path, from: &str, to: &str) -> Result<BTreeSe
     Ok(blobs_changed_between(dir, from, to, "**")?
         .into_iter()
         .map(|(path, _, _)| path)
+        .collect())
+}
+
+/// The tree id `commit` names (CLOUD-3044): what a step's record stores, so a
+/// later run compares trees without walking history.
+///
+/// # Errors
+///
+/// When the repository cannot be opened or `commit` is not a commit here.
+pub fn tree_of(dir: &Path, commit: &str) -> Result<String> {
+    let repository = open(dir)?;
+    let id = repository
+        .rev_parse_single(commit)
+        .map_err(|_| UsageError::raise(format!("{commit:?} is not a commit in this repository")))?;
+    let tree = id
+        .object()
+        .map_err(|err| anyhow::anyhow!("reading {commit}: {err}"))?
+        .peel_to_tree()
+        .map_err(|err| anyhow::anyhow!("{commit} names no tree: {err}"))?;
+    Ok(tree.id.to_string())
+}
+
+/// The paths that differ between two trees (or commits) and match any of
+/// `pathspecs`, by [`pathspec_matches`] (CLOUD-3044): the one comparison a
+/// step run makes against its base.
+///
+/// # Errors
+///
+/// When the repository cannot be opened or either revision is not a tree.
+pub fn paths_changed_in(
+    dir: &Path,
+    from_tree: &str,
+    to_tree: &str,
+    pathspecs: &[String],
+) -> Result<BTreeSet<String>> {
+    Ok(paths_changed_between(dir, from_tree, to_tree)?
+        .into_iter()
+        .filter(|path| pathspecs.iter().any(|spec| pathspec_matches(spec, path)))
         .collect())
 }
 

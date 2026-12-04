@@ -564,77 +564,287 @@ fn qualifies(row: &Step) -> bool {
         && !excluded
 }
 
-/// The at-commit index key: the step, its arguments, shards, the argv exactly
-/// as received, the commit and the host, newline-joined and digested.
-fn at_commit_key(step: &str, args: &[String], command: &[String], at: &AtCommit) -> String {
-    let mut lines = vec![String::from("sac1"), step.to_owned()];
+/// The run a step record is for (CLOUD-3044): its arguments, shards, the argv
+/// exactly as received and the host, digested. Not the commit: that is the
+/// record key's second field, so one prefix read lists a step's records.
+fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> String {
+    let mut lines = vec![String::from("run1")];
     lines.extend(args.iter().cloned());
-    lines.push(
-        at.shards
-            .map_or_else(|| String::from("-"), |shards| shards.to_string()),
-    );
+    lines.push(shards.map_or_else(|| String::from("-"), |shards| shards.to_string()));
     lines.push(serde_json::to_string(command).unwrap_or_default());
-    lines.push(at.head.clone());
-    lines.push(format!(
-        "{} {}",
-        std::env::consts::ARCH,
-        std::env::consts::OS
-    ));
+    lines.push(HOST.to_owned());
     crate::tools::digest(lines.join("\n").as_bytes())
 }
 
-/// The answer the at-commit index gives, or `None` for a miss: an entry whose
-/// receipt is gone, or whose receipt neither passes nor fails cleanly at its key.
-fn at_commit_answer(
-    step: &str,
-    args: &[String],
-    command: &[String],
-    at: &AtCommit,
-) -> Option<Answer> {
-    let units = crate::record::open_units(Path::new("."))?;
-    let entry = units
-        .get(
-            batten_facts::unit_store::STEP_AT_COMMIT,
-            at_commit_key(step, args, command, at).as_bytes(),
+/// A step record's key: `<step>\0<commit>\0<run>`.
+fn record_key(step: &str, commit: &str, run: &str) -> Vec<u8> {
+    format!("{step}\0{commit}\0{run}").into_bytes()
+}
+
+/// What a step record holds (CLOUD-3044): the commit's tree, the digest of
+/// the key's non-file parts, the branch and engine it was written under, the
+/// unit's content key once known, and whether the unit is still owed a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StepRecord {
+    tree: String,
+    nonfile: String,
+    branch: String,
+    engine: String,
+    key: Option<String>,
+    owed: bool,
+}
+
+impl StepRecord {
+    fn encode(&self) -> String {
+        format!(
+            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\n",
+            self.tree,
+            self.nonfile,
+            self.branch,
+            self.engine,
+            self.key.as_deref().unwrap_or("-"),
+            u8::from(self.owed)
         )
-        .ok()??;
-    let key = String::from_utf8(entry).ok()?;
-    let body = receipt_read(step, &key)?;
-    if stored_key(&body).as_deref() == Some(key.as_str()) {
-        return Some(Answer::Hit(key));
     }
-    match failure_of(&body, &key) {
-        Some((failure, false)) => Some(Answer::Red(key, failure)),
-        _ => None,
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .map(str::to_owned)
+        };
+        Some(Self {
+            tree: field("tree")?,
+            nonfile: field("nonfile")?,
+            branch: field("branch")?,
+            engine: field("engine")?,
+            key: field("key").filter(|key| key != "-"),
+            owed: field("owed")? == "1",
+        })
     }
 }
 
-/// Write the at-commit entry for a run that began at `start`, pointing at the
-/// receipt `value`: only off CI, for a qualifying row, over a tree still clean
-/// at the same commit. Best-effort: an error is ignored.
-fn index_at_commit(
+/// The non-file part of a key's material (CLOUD-3044): every line before the
+/// `inputs` section, less the archived test binaries, which follow from the
+/// files a tree comparison already reads.
+fn nonfile_of(material: &str) -> String {
+    let head = material.split("\ninputs\n").next().unwrap_or(material);
+    let kept: Vec<&str> = head
+        .lines()
+        .filter(|line| !line.starts_with("artefact "))
+        .collect();
+    crate::tools::digest(kept.join("\n").as_bytes())
+}
+
+/// The current non-file digest for `row`'s run: the row's tools asked once.
+fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String]) -> Option<String> {
+    material_with(root, row, args, Some(command), None, HOST).map(|material| nonfile_of(&material))
+}
+
+/// Write `record` for `step`'s run at `at`. Best-effort: a failed write only
+/// costs a later run its base.
+fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) {
+    if let Some(units) = crate::record::open_units(root) {
+        let _ = units.put(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            &record_key(step, &at.head, run),
+            record.encode().as_bytes(),
+            &at.head,
+        );
+    }
+}
+
+/// The record at `at` for this run, if any.
+fn record_at(root: &Path, step: &str, run: &str, at: &AtCommit) -> Option<StepRecord> {
+    let units = crate::record::open_units(root)?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            &record_key(step, &at.head, run),
+        )
+        .ok()??;
+    StepRecord::decode(&bytes)
+}
+
+/// THE RECORD IS WRITTEN WHEN THE STEP STARTS (CLOUD-3044), owing its unit,
+/// so a step killed midway leaves the fact that it was owed. A record already
+/// closed at this commit is left as it is. Only off CI, for a qualifying row,
+/// over a clean tree.
+fn record_at_start(
     root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
-    start: &AtCommit,
-    value: &str,
+    at: &AtCommit,
 ) {
     if bypassed() || !declared(step).as_ref().is_some_and(qualifies) {
         return;
     }
-    let end = at_commit(root, start.shards);
-    if end.is_some_and(|end| end.head == start.head)
-        && let Some(units) = crate::record::open_units(root)
-    {
-        let key = at_commit_key(step, args, command, start);
-        let _ = units.put(
-            batten_facts::unit_store::STEP_AT_COMMIT,
-            key.as_bytes(),
-            value.as_bytes(),
-            &start.head,
-        );
+    let run = run_digest(args, command, at.shards);
+    if record_at(root, step, &run, at).is_some_and(|held| !held.owed) {
+        return;
+    }
+    let Ok(tree) = crate::git::tree_of(root, &at.head) else {
+        return;
+    };
+    let record = StepRecord {
+        tree,
+        nonfile: String::from("-"),
+        branch: crate::record::origin(root).1,
+        engine: env!("CARGO_PKG_VERSION").to_owned(),
+        key: None,
+        owed: true,
+    };
+    record_write(root, step, &run, at, &record);
+}
+
+/// THE OWED LIST CLOSES ONCE (CLOUD-3044): the run that found its unit
+/// receipted at `key` writes the record with nothing owed. Only over a tree
+/// still clean at the commit the run began at.
+fn record_close(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: &AtCommit,
+    key: &str,
+) {
+    if bypassed() {
+        return;
+    }
+    let Some(row) = declared(step).filter(qualifies) else {
+        return;
+    };
+    if at_commit(root, start.shards).is_none_or(|end| end.head != start.head) {
+        return;
+    }
+    let Ok(tree) = crate::git::tree_of(root, &start.head) else {
+        return;
+    };
+    let Some(nonfile) = current_nonfile(root, &row, args, command) else {
+        return;
+    };
+    let record = StepRecord {
+        tree,
+        nonfile,
+        branch: crate::record::origin(root).1,
+        engine: env!("CARGO_PKG_VERSION").to_owned(),
+        key: Some(key.to_owned()),
+        owed: false,
+    };
+    record_write(
+        root,
+        step,
+        &run_digest(args, command, start.shards),
+        start,
+        &record,
+    );
+}
+
+/// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
+fn answer_for(step: &str, key: &str) -> Option<Answer> {
+    let body = receipt_read(step, key)?;
+    if stored_key(&body).as_deref() == Some(key) {
+        return Some(Answer::Hit(key.to_owned()));
+    }
+    match failure_of(&body, key) {
+        Some((failure, false)) => Some(Answer::Red(key.to_owned(), failure)),
+        _ => None,
     }
 }
+
+/// Which base a run compared against (CLOUD-3044), for the counters line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffBase {
+    Record,
+    Target,
+}
+
+/// THE BASE, then ONE COMPARISON (CLOUD-3044): the closed record at this
+/// commit answers alone; else the newest closed record on a commit in
+/// `target..HEAD`, else at the merge base or its nearest ancestor on the
+/// target that has one. A base whose tree differs from this commit's in no
+/// path the step reads, and whose non-file digest is this run's, answers with
+/// its receipt and nothing runs. Anything else is `None`: the key decides.
+/// Any failure widens to `None`, never to a skip.
+fn base_answer(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    at: &AtCommit,
+    err: &mut dyn Write,
+) -> Option<Answer> {
+    let row = declared(step).filter(qualifies)?;
+    let run = run_digest(args, command, at.shards);
+    let units = crate::record::open_units(root)?;
+    let records: BTreeMap<String, StepRecord> = units
+        .scan_prefix(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            format!("{step}\0").as_bytes(),
+        )
+        .ok()?
+        .into_iter()
+        .filter_map(|stored| {
+            let key = String::from_utf8(stored.key).ok()?;
+            let mut parts = key.split('\0');
+            let (_, commit, of_run) = (parts.next()?, parts.next()?, parts.next()?);
+            let record = StepRecord::decode(&stored.value)?;
+            (of_run == run && !record.owed && record.key.is_some())
+                .then(|| (commit.to_owned(), record))
+        })
+        .collect();
+    if let Some(here) = records.get(&at.head) {
+        return answer_for(step, here.key.as_deref()?);
+    }
+    let config = crate::resolve::committed(root, &Overrides::default()).ok()?;
+    let target = crate::worktree::land_target(root, config.must_land_on.as_deref())
+        .ok()
+        .flatten();
+    // THE BRANCH'S OWN COMMITS: `target..HEAD`, or with no target resolvable,
+    // `HEAD`'s own first-parent ancestry.
+    let branch_commits = match target.as_deref() {
+        Some(target) => crate::git::commits_in_range(root, target, &at.head).ok(),
+        None => crate::git::first_parents(root, &at.head, ANCESTOR_WINDOW).ok(),
+    };
+    let on_branch = branch_commits.and_then(|commits| {
+        commits.into_iter().find_map(|commit| {
+            records
+                .get(&commit)
+                .map(|record| (record, DiffBase::Record))
+        })
+    });
+    let base = on_branch.or_else(|| {
+        let merge = crate::git::merge_base(root, target.as_deref()?).ok()??;
+        crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
+            .ok()?
+            .into_iter()
+            .find_map(|commit| {
+                records
+                    .get(&commit)
+                    .map(|record| (record, DiffBase::Target))
+            })
+    });
+    let (record, kind) = base?;
+    let inputs = row.inputs.clone()?;
+    let tree = crate::git::tree_of(root, &at.head).ok()?;
+    let diffs = crate::git::paths_changed_in(root, &record.tree, &tree, &inputs).ok()?;
+    let nonfile = current_nonfile(root, &row, args, command)?;
+    let label = match kind {
+        DiffBase::Record => "record",
+        DiffBase::Target => "target",
+    };
+    let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
+    let _ = writeln!(
+        err,
+        "step counters diffs=1 diff_base={label} keys={candidates} ran=0"
+    );
+    if candidates > 0 {
+        return None;
+    }
+    answer_for(step, record.key.as_deref()?)
+}
+
+/// How far back a merge base's first-parent ancestry is searched for a record.
+const ANCESTOR_WINDOW: usize = 256;
 
 /// The tool line a row reads the config through (CLOUD-2960): `batten step
 /// config [-- <part>...]`, answered in-process as one `config <part> <digest>`
@@ -1415,7 +1625,13 @@ fn check(
     // computed or tool spawned, for a qualifying row over a clean tree.
     if let (Some(at), Some(command)) = (at, command)
         && row.as_ref().is_some_and(qualifies)
-        && let Some(answer) = at_commit_answer(step, args, command, at)
+        && let Some(answer) = base_answer(
+            Path::new("."),
+            (step, args),
+            command,
+            at,
+            &mut std::io::sink(),
+        )
     {
         return answer;
     }
@@ -1711,19 +1927,25 @@ pub fn run_step(
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
     let start = at_commit(Path::new("."), shards);
-    // THE AT-COMMIT INDEX ANSWERS BEFORE THE BUILD (CLOUD-3036): it needs no
+    // THE BASE ANSWERS BEFORE THE BUILD (CLOUD-3036, CLOUD-3044): it needs no
     // key, so it needs no archive, and a lap re-run on a commit it already
-    // judged paid a whole suite build only to be told so.
+    // judged, or on a child that changes nothing the step reads, paid a whole
+    // suite build only to be told so.
     if !bypassed()
         && let Some(at) = start.as_ref()
         && declared(step).as_ref().is_some_and(qualifies)
-        && let Some(answer) = at_commit_answer(step, args, command, at)
+        && let Some(answer) = base_answer(Path::new("."), (step, args), command, at, err)
     {
         announce(step);
         let _ = writeln!(err, "{}", answer.line(step));
         if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
             return done;
         }
+    }
+    // A MISS OWES ITS UNIT FROM HERE ON (CLOUD-3044): a kill after this line
+    // leaves a record saying so.
+    if let Some(at) = start.as_ref() {
+        record_at_start(Path::new("."), (step, args), command, at);
     }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
     // keyed on the test binaries it executes, so they exist before the key is
@@ -1838,8 +2060,10 @@ pub fn run_step(
     }
     let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
+    // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
+    // passing one, so the same commit answers red without running.
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
-        index_at_commit(Path::new("."), (step, args), command, start, value);
+        record_close(Path::new("."), (step, args), command, start, value);
     }
     ran
 }
@@ -1887,7 +2111,7 @@ fn answered(
         return None;
     };
     if let Some(start) = start {
-        index_at_commit(Path::new("."), (step, args), command, start, key);
+        record_close(Path::new("."), (step, args), command, start, key);
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),

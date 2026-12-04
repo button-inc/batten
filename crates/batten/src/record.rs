@@ -1159,7 +1159,7 @@ pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
 /// step from [`crate::lap_counts::STEP`], the branch from [`LAP_BRANCH`] or
 /// the checkout's own; [`batten_facts::unit_store::NO_ORIGIN`] for either
 /// that is not there.
-fn origin(root: &Path) -> (String, String) {
+pub(crate) fn origin(root: &Path) -> (String, String) {
     let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
     let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let step = named(crate::lap_counts::STEP).unwrap_or_else(none);
