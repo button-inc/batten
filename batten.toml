@@ -2121,6 +2121,18 @@ regex = 'DO-NOT-CLOSE'
 id = "fixture-git-init"
 regex = '\["init", "--?q'
 
+# CLOUD-3042: an admitted expectation change on a test of judging. The paths
+# are the test files of the verbs the step rows run, hand-kept: a new verb
+# must join this list, and nothing checks that it did.
+[[pattern]]
+id = "judging-pair"
+regex = 'test-expectation-changed crates/batten/(tests/it/(commit|attribution|config_lint|enforce_half|verdict|acceptance_corpus|step_receipt|commit_receipt)\.rs|src/(step|rules|verdict)\.rs)::'
+
+# CLOUD-3042: the receipt scheme literal, its number captured.
+[[pattern]]
+id = "scheme-literal"
+regex = '^pub const SCHEME: u32 = ([0-9]+);'
+
 [[pattern]]
 id = "memory-write-tool"
 # The tools this repository's memories change by, granted by the
@@ -6344,6 +6356,20 @@ base = "origin/main"
 delta_sources = ["crates/batten/tests/it/**/*.rs"]
 line_sources = ["crates/batten/tests/it/**/*.rs"]
 module = "policy/fixture-forks.rego"
+severity = "deny"
+
+# CLOUD-3042: an admitted change to a judging test's expectation raises the
+# receipt scheme in the same change, so receipts the old engine minted are not
+# reused under the new judgement.
+[[rule]]
+id = "version fix stale"
+no_fix_reason = "class 3 (review disposition): whether the change judges differently is the admission's reading; the remedy is one line the author writes"
+kind = "policy"
+scope = "tree"
+base = "origin/main"
+delta_sources = [".batten/asked.jsonl", "crates/batten/src/step.rs"]
+line_sources = [".batten/asked.jsonl", "crates/batten/src/step.rs"]
+module = "policy/scheme-follows-judging.rego"
 severity = "deny"
 
 # The landing path consults the required-check roster before it moves `main`
@@ -12120,6 +12146,7 @@ gates = [
   "rust-paths-check",
   "rust-quality",
   "sbom-inventory",
+  "scheme-follows-judging",
   "shell-hygiene",
   "shell-retirement",
   "shell-write-advisory",
@@ -14681,6 +14708,17 @@ target = "build the repository with Fixture::git, which copies the template inst
 id = "source read first"
 kind = "document"
 target = "crates/batten/tests/it/common/mod.rs"
+
+# CLOUD-3042.
+[[verdict]]
+id = "version key stale"
+gloss = "an admitted change to a judging test's expectation left the receipt scheme version where it was"
+class = "Stored receipts were judged by the old rule. Raise SCHEME by one in this change so they are not reused."
+
+[[verdict.route]]
+id = "version key first"
+kind = "document"
+target = "crates/batten/src/step.rs"
 
 # CLOUD-1570. `check` is the declared subject — "one named CI check, or a
 # `batten check` run" — and `read never` is the pair `patch read never` already
