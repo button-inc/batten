@@ -1504,6 +1504,18 @@ const fn recordable_failure(code: i32) -> bool {
     1 <= code && code <= 125
 }
 
+/// Whether `command` runs the engine itself: its first word is `batten` or
+/// `batten-pin`, by name at any path. AN ENGINE'S `1` AND `3` ARE NOT VERDICTS
+/// (CLOUD-3033): `1` is a config it refused and `3` a run it could not complete
+/// (`batten_base::exit`), so only its `2` is a red to record. A row reaching
+/// the engine through `sh -c` names `sh` and keeps every code.
+fn engine_row(command: &[String]) -> bool {
+    command
+        .first()
+        .and_then(|first| Path::new(first).file_name())
+        .is_some_and(|name| name == "batten" || name == "batten-pin")
+}
+
 /// Record the step's receipt, refusing when the key moved since the check.
 ///
 /// `said` takes the one line of success; a refusal goes to `err`.
@@ -1567,6 +1579,13 @@ fn record_as(
     if let Some((failure, flaky)) = failed {
         receipt = failure_body(&receipt, failure, flaky);
     }
+    // THE ENGINE THAT WROTE IT, OUTSIDE THE KEY (CLOUD-3033): never line 1, which
+    // `stored_key` reads; every other reader ignores a line it does not know.
+    // A build later found wrong has its receipts revoked as a set by this line.
+    if !receipt.ends_with('\n') {
+        receipt.push('\n');
+    }
+    receipt.push_str(&format!("engine {}\n", crate::engine::release()));
     if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,
@@ -2761,7 +2780,8 @@ fn after_failure(
         .err()
         .and_then(|error| error.downcast_ref::<crate::error::Passthrough>())
         .map(|carried| carried.0)
-        .filter(|code| recordable_failure(*code));
+        .filter(|code| recordable_failure(*code))
+        .filter(|code| !engine_row(command) || *code == 2);
     if let (Some(code), true) = (code, keyed) {
         let failure = Failure {
             code,
