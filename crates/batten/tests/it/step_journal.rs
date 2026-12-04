@@ -986,10 +986,17 @@ fn two_binary_fixture(name: &str) -> std::path::PathBuf {
 
 /// The archive a journaled run of `repo` builds (CLOUD-2995).
 fn suite_archive(repo: &std::path::Path) -> std::path::PathBuf {
-    batten::state::repo_state_dir(repo)
+    // ONE DIRECTORY PER COMMAND, so the archive is the one under any.
+    let runs = batten::state::repo_state_dir(repo)
         .expect("the state dir")
-        .join("test-run")
-        .join("suite.tar.zst")
+        .join("test-run");
+    std::fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join("suite.tar.zst"))
+        .find(|archive| archive.is_file())
+        .unwrap_or_else(|| runs.join("suite.tar.zst"))
 }
 
 /// Fails by: an unsharded journaled run spawning the declared argv with no
