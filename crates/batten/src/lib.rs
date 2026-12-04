@@ -16945,6 +16945,9 @@ fn run_land_verify_gate(
         .published()
         .map_or_default(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())]);
     published.extend(lap_markers());
+    // THE BRANCH, which the lap's detached worktree cannot name (CLOUD-2979):
+    // every row a step writes is stamped with it, and retention groups by it.
+    published.push((record::LAP_BRANCH.to_owned(), branch.to_owned()));
     // BUILT ONCE PER LAP, NEVER PER STEP (CLOUD-2783): the record says which.
     if let Some((engine, used)) = lap_engine(root) {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));

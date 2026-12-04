@@ -77,6 +77,13 @@ fn concurrency() -> ConcurrencyMode {
 
 const SEALED: u8 = 1;
 const EXPORTED: u8 = 2;
+/// The row carries the step and branch it was written under, after its commit
+/// (CLOUD-2979). A row without the bit reads as step `-`, branch `-`, so rows
+/// and chunks written before it decode unchanged.
+const ORIGIN: u8 = 4;
+
+/// The step and branch a row with no recorded origin reads as.
+pub const NO_ORIGIN: &str = "-";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +98,10 @@ pub struct Row {
     pub sealed: bool,
     /// Set once the record is on the shared ref.
     pub exported: bool,
+    /// The step the record was written under, or [`NO_ORIGIN`].
+    pub step: String,
+    /// The branch the record was written on, or [`NO_ORIGIN`].
+    pub branch: String,
 }
 
 /// The rows of one table written at one commit, ready to publish or just pulled.
@@ -143,6 +154,8 @@ fn fail(why: impl std::fmt::Display) -> StoreError {
 /// An open unit store.
 pub struct Units {
     db: Database,
+    /// The (step, branch) every `put` of this process stamps its rows with.
+    origin: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl std::fmt::Debug for Units {
@@ -258,7 +271,10 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     let mut builder = Builder::new();
     builder.set_concurrency_mode(mode);
     match builder.create(path) {
-        Ok(db) => Ok(Units { db }),
+        Ok(db) => Ok(Units {
+            db,
+            origin: std::sync::Mutex::new(None),
+        }),
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
     }
@@ -269,37 +285,80 @@ fn definition(table: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> 
 }
 
 /// A stored value: one flags byte, the commit's length as two bytes, the
-/// commit, then the value.
-fn encode(value: &[u8], commit: &str, flags: u8) -> Vec<u8> {
-    let commit = commit.as_bytes();
-    let len = u16::try_from(commit.len()).unwrap_or(u16::MAX);
+/// commit, then with [`ORIGIN`] the step and the branch each as two length
+/// bytes and the text, then the value.
+fn encode(value: &[u8], commit: &str, flags: u8, origin: Option<(&str, &str)>) -> Vec<u8> {
     let mut out = Vec::with_capacity(3 + commit.len() + value.len());
-    out.push(flags);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&commit[..usize::from(len)]);
+    out.push(flags | if origin.is_some() { ORIGIN } else { 0 });
+    let mut text = |part: &str| {
+        let part = part.as_bytes();
+        let len = u16::try_from(part.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&part[..usize::from(len)]);
+    };
+    text(commit);
+    if let Some((step, branch)) = origin {
+        text(step);
+        text(branch);
+    }
     out.extend_from_slice(value);
     out
 }
 
-fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
-    let [flags, a, b, rest @ ..] = stored else {
-        return Err(fail("a stored row is shorter than its header"));
+/// One length-prefixed text off the front of `rest`.
+fn text<'a>(rest: &mut &'a [u8], what: &str) -> Result<&'a [u8], StoreError> {
+    let [a, b, tail @ ..] = *rest else {
+        return Err(fail(format!(
+            "a stored row ends inside its {what}'s length"
+        )));
     };
     let len = usize::from(u16::from_le_bytes([*a, *b]));
-    if rest.len() < len {
-        return Err(fail("a stored row's commit runs past its end"));
+    if tail.len() < len {
+        return Err(fail(format!("a stored row's {what} runs past its end")));
     }
-    let (commit, value) = rest.split_at(len);
+    let (part, after) = tail.split_at(len);
+    *rest = after;
+    Ok(part)
+}
+
+fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
+    let [flags, rest @ ..] = stored else {
+        return Err(fail("a stored row is shorter than its header"));
+    };
+    let mut rest = rest;
+    let commit = text(&mut rest, "commit")?;
+    let (step, branch) = if flags & ORIGIN != 0 {
+        (text(&mut rest, "step")?, text(&mut rest, "branch")?)
+    } else {
+        (NO_ORIGIN.as_bytes(), NO_ORIGIN.as_bytes())
+    };
     Ok(Row {
         key: key.to_vec(),
-        value: value.to_vec(),
+        value: rest.to_vec(),
         commit: String::from_utf8_lossy(commit).into_owned(),
         sealed: flags & SEALED != 0,
         exported: flags & EXPORTED != 0,
+        step: String::from_utf8_lossy(step).into_owned(),
+        branch: String::from_utf8_lossy(branch).into_owned(),
     })
 }
 
+/// A row's origin to encode: `None` where it has none recorded.
+fn origin_of(row: &Row) -> Option<(&str, &str)> {
+    (row.step != NO_ORIGIN || row.branch != NO_ORIGIN)
+        .then(|| (row.step.as_str(), row.branch.as_str()))
+}
+
 impl Units {
+    /// Stamp every row this process puts from now on with `step` and `branch`
+    /// (CLOUD-2979): the binary supplies both, since this crate reads neither
+    /// git nor the environment. An imported row keeps its own.
+    pub fn set_origin(&self, step: &str, branch: &str) {
+        if let Ok(mut origin) = self.origin.lock() {
+            *origin = Some((step.to_owned(), branch.to_owned()));
+        }
+    }
+
     fn write<T>(
         &self,
         table: &str,
@@ -369,7 +428,15 @@ impl Units {
         value: &[u8],
         commit: &str,
     ) -> Result<(), StoreError> {
-        let stored = encode(value, commit, 0);
+        let origin = self.origin.lock().map_err(fail)?.clone();
+        let stored = encode(
+            value,
+            commit,
+            0,
+            origin
+                .as_ref()
+                .map(|(step, branch)| (step.as_str(), branch.as_str())),
+        );
         self.write(table, |handle| {
             handle.insert(key, stored.as_slice()).map_err(fail)?;
             Ok(())
@@ -487,7 +554,7 @@ impl Units {
         self.write(table, |handle| {
             for row in &rows {
                 let flags = EXPORTED | if row.sealed { SEALED } else { 0 };
-                let stored = encode(&row.value, &row.commit, flags);
+                let stored = encode(&row.value, &row.commit, flags, origin_of(row));
                 handle
                     .insert(row.key.as_slice(), stored.as_slice())
                     .map_err(fail)?;
@@ -503,7 +570,7 @@ fn encode_chunk(rows: &[Row]) -> Vec<u8> {
     let mut out = Vec::new();
     for row in rows {
         let flags = if row.sealed { SEALED } else { 0 };
-        let stored = encode(&row.value, &row.commit, flags);
+        let stored = encode(&row.value, &row.commit, flags, origin_of(row));
         for part in [row.key.as_slice(), stored.as_slice()] {
             let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&len.to_le_bytes());
@@ -655,6 +722,64 @@ mod tests {
         if let Some(path) = child_path() {
             write_forever(&path, true);
         }
+    }
+
+    /// CLOUD-2979: a row carries the (step, branch) its process set, through
+    /// export and import; a row with none reads as `-`, `-`, and so does a
+    /// row stored before the flag existed.
+    /// Fails by: the origin dropped on put, on export or on import, or an
+    /// old row misread past its commit.
+    #[test]
+    fn a_row_carries_its_step_and_branch_and_an_old_row_reads_as_none() {
+        let dir = crate::scratch::scratch("unit-store-origin");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units
+            .put(STEP, b"bare", b"v0", "c0")
+            .expect("put without an origin");
+        units.set_origin("lint", "feature/x");
+        units
+            .put(STEP, b"kept", b"v1", "c1")
+            .expect("put with an origin");
+        let rows = units.scan(STEP).expect("scan");
+        let row = |key: &[u8]| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .expect("the row")
+                .clone()
+        };
+        assert_eq!(
+            (row(b"bare").step.as_str(), row(b"bare").branch.as_str()),
+            ("-", "-")
+        );
+        let kept = row(b"kept");
+        assert_eq!(
+            (
+                kept.step.as_str(),
+                kept.branch.as_str(),
+                kept.commit.as_str()
+            ),
+            ("lint", "feature/x", "c1")
+        );
+        assert_eq!(kept.value, b"v1");
+        let other = open(&crate::scratch::scratch("unit-store-origin-2").join("units.redb"))
+            .expect("open a second store");
+        for chunk in units.export(STEP).expect("export") {
+            other.import(STEP, &chunk.bytes).expect("import");
+        }
+        let moved = other.scan(STEP).expect("scan the copy");
+        let carried = moved
+            .iter()
+            .find(|row| row.key == b"kept")
+            .expect("carried");
+        assert_eq!(
+            (carried.step.as_str(), carried.branch.as_str()),
+            ("lint", "feature/x")
+        );
+        let old = decode(b"k", &[SEALED, 2, 0, b'c', b'9', b'v']).expect("an old row");
+        assert_eq!(
+            (old.commit.as_str(), old.value.as_slice(), old.step.as_str()),
+            ("c9", &b"v"[..], "-")
+        );
     }
 
     #[test]
