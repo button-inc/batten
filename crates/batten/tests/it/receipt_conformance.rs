@@ -219,7 +219,7 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
          run = [\"sh\", \"-c\", \"echo {} >> {} && cat {} >/dev/null\"]\n\
-         inputs = [\"{}\"]\n\n",
+         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\n",
         unit.step,
         unit.step,
         ledger.display(),
