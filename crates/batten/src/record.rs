@@ -1086,7 +1086,28 @@ pub fn try_open_units(
     let Ok(path) = units_path(root) else {
         return Ok(None);
     };
-    batten_facts::unit_store::open(&path).map(Some)
+    let units = batten_facts::unit_store::open(&path)?;
+    let (step, branch) = origin(root);
+    units.set_origin(&step, &branch);
+    Ok(Some(units))
+}
+
+/// The variable `run_land_lap` exports its branch in (CLOUD-2979): a lap's
+/// worktree is detached by design, so its steps read the branch from here.
+pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
+
+/// The (step, branch) this process's rows are stamped with (CLOUD-2979): the
+/// step from [`crate::lap_counts::STEP`], the branch from [`LAP_BRANCH`] or
+/// the checkout's own; [`batten_facts::unit_store::NO_ORIGIN`] for either
+/// that is not there.
+fn origin(root: &Path) -> (String, String) {
+    let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
+    let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let step = named(crate::lap_counts::STEP).unwrap_or_else(none);
+    let branch = named(LAP_BRANCH)
+        .or_else(|| git::current_branch(root).ok().flatten())
+        .unwrap_or_else(none);
+    (step, branch)
 }
 
 /// A step receipt's row key in the `step` table: `<step id> 0x00 <content
