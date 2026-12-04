@@ -1152,3 +1152,152 @@ fn the_advisory_pull_never_stops_a_session_that_cannot_reach_the_state_repo() {
     let plain = in_container(&one, &state, &host, &["receipt", "pull"]);
     assert_eq!(plain.status.code(), Some(3), "{plain:?}");
 }
+
+// ---------------------------------------------------------------------------
+// THE SHARED STORE (CLOUD-1544): rows publish into 16 slot refs and a pull
+// takes the union of every slot.
+
+/// A unit store of its own for `case`/`name`.
+fn units_at(case: &str, name: &str) -> batten_facts::unit_store::Units {
+    let path = scratch(&format!("{case}-{name}-units")).join("units.redb");
+    batten_facts::unit_store::open(&path).unwrap()
+}
+
+/// The slot refs the state repository holds.
+fn slots_in(bare: &Path) -> Vec<String> {
+    git_in(
+        bare,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/batten/store/",
+        ],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The slot a writer in this process starts at.
+fn own_slot() -> u8 {
+    u8::try_from(std::process::id() & 0xf).unwrap()
+}
+
+/// Fails by: a publish replacing the slot's tree with its own rows (no union),
+/// so the first writer's row is gone; or the producer pairing dropping every
+/// row, so neither survives.
+#[test]
+fn two_writers_on_one_branch_both_survive() {
+    let case = "store-two-writers";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let (a, b) = (units_at(case, "a"), units_at(case, "b"));
+    a.put(batten_facts::unit_store::STEP, b"key-a", b"value-a", "c1")
+        .unwrap();
+    b.put(batten_facts::unit_store::STEP, b"key-b", b"value-b", "c1")
+        .unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &a, 1).expect("publish a");
+    receipts::publish_rows(REMOTE, &one.join(".git"), &b, 2).expect("publish b");
+    let reader = units_at(case, "reader");
+    let pulled = receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    assert_eq!(pulled, 2, "both rows pulled");
+    let step = batten_facts::unit_store::STEP;
+    assert_eq!(
+        reader.get(step, b"key-a").unwrap().as_deref(),
+        Some(&b"value-a"[..])
+    );
+    assert_eq!(
+        reader.get(step, b"key-b").unwrap().as_deref(),
+        Some(&b"value-b"[..])
+    );
+    assert!(
+        a.unexported(step).unwrap().is_empty(),
+        "a published row is marked exported"
+    );
+}
+
+/// Fails by: a lost swap retrying the same slot, or giving up, so the writer's
+/// row never reaches the store.
+#[test]
+fn a_writer_that_loses_the_swap_takes_the_next_slot() {
+    let case = "store-lost-swap";
+    let bare = state_repo(case);
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let start = receipts::slot_ref(own_slot());
+    // A rival's commit, moved onto the writer's first slot the moment its
+    // push arrives, so that swap is refused.
+    let empty = git_in(&bare, &["hash-object", "-t", "tree", "-w", "/dev/null"])
+        .trim()
+        .to_owned();
+    let rival = git_in(
+        &bare,
+        &[
+            "-c",
+            "user.name=r",
+            "-c",
+            "user.email=r@example.com",
+            "commit-tree",
+            &empty,
+            "-m",
+            "rival",
+        ],
+    )
+    .trim()
+    .to_owned();
+    let moved = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (hook_bare, hook_ref, hook_moved) = (bare.clone(), start.clone(), moved.clone());
+    stand_up(bare.clone(), move |call| {
+        if call.url.ends_with("/git-receive-pack") && !hook_moved.replace(true) {
+            git_in(&hook_bare, &["update-ref", &hook_ref, &rival]);
+        }
+    });
+    let writer = units_at(case, "writer");
+    writer
+        .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
+        .unwrap();
+    let published = receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    assert!(moved.get(), "the rival moved the first slot");
+    assert_eq!(
+        published.reference,
+        receipts::slot_ref(own_slot().wrapping_add(1)),
+        "the writer took the next slot"
+    );
+    let reader = units_at(case, "reader");
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    assert_eq!(
+        reader
+            .get(batten_facts::unit_store::STEP, b"key-w")
+            .unwrap()
+            .as_deref(),
+        Some(&b"value-w"[..])
+    );
+    assert_eq!(
+        slots_in(&bare).len(),
+        2,
+        "the rival's slot and the writer's"
+    );
+}
+
+/// Fails by: a pull fetching a slot whose tip this clone already holds, so a
+/// session with nothing new still pays a fetch per slot.
+#[test]
+fn a_pull_of_slots_already_held_is_one_listing() {
+    let case = "store-held-pull";
+    let bare = state_repo(case);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let counted = calls.clone();
+    stand_up(bare.clone(), move |_| counted.set(counted.get() + 1));
+    let one = first_clone(case);
+    let writer = units_at(case, "writer");
+    writer
+        .put(batten_facts::unit_store::STEP, b"key-h", b"value-h", "c1")
+        .unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    calls.set(0);
+    let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("pull");
+    assert_eq!(pulled, 0, "nothing new");
+    assert_eq!(calls.get(), 1, "one listing and no fetch");
+}
