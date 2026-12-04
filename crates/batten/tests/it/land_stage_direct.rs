@@ -268,7 +268,7 @@ fn an_unfiltered_suite_is_refused() {
 
 /// Spellings another row ANSWERS FIRST. A mediated call gets one decision, and
 /// the typed shape rows are judged before modules: a bare `cargo` is
-/// `cargo run loose`'s, a trailing `&` is `detached-call`'s. Each is still a
+/// `pin table other`'s, a trailing `&` is `detached-call`'s. Each is still a
 /// refusal, which is what the plan asks of every spelling; the same stage under
 /// a spelling those rows do not own is asserted as THIS row's above
 /// (`mise exec -- cargo …`, a `-c` script).

@@ -699,13 +699,13 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   before git asks for one; its predicate is over heredoc binding. A **mediated
   `cargo` that is a weaker form of a declared task's argv** is refused naming
   that task (CLOUD-822): `mise exec -- cargo clippy` — the escape
-  `no-bare-cargo`'s own refusal recommends — fixes the toolchain and says nothing
+  `pin table other`'s own refusal recommends — fixes the toolchain and says nothing
   about the strictness, so it reported clean over 10 `expect_used` errors and
   that exit 0 was then quoted as verification. The mapping is DERIVED from
   `mise.toml`'s task bodies, never restated, which is also why it cannot be a
   `shape` row: a pattern is a literal, and no `mediated_call` kind may spawn. A
   subcommand no task wraps is a genuine one-off and is untouched; a bare `cargo`
-  stays `no-bare-cargo`'s, so the two never report one command. Retiring all
+  stays `pin table other`'s, so the two never report one command. Retiring all
   into the engine is CLOUD-613. Bypass: `BATTEN_RUN_SHAPE_BYPASS=1`.
 - **The spawn is gated by one row, `prompt measure wrong`** (CLOUD-287): a
   subagent spawn was the only unmediated call in the wiring. It caps the prompt's
