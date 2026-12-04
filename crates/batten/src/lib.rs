@@ -7563,25 +7563,10 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
 /// the next session a re-run, not this one a gate — so it says one line on
 /// `err` and returns. Silent where the feature is off.
 fn carry_quietly(root: &Path, publish: bool, err: &mut dyn Write) {
-    // THE PRUNE FIRST, ON EVERY CALL (CLOUD-2979): records at a commit the
-    // trunk landed go, before the carry and before its detached-HEAD refusal,
-    // so a repository that never lands still prunes. Best-effort: it never
-    // changes a verdict.
-    // A store that will not open skips the prune and says so once (CLOUD-2997).
-    match record::try_open_units(root) {
-        Ok(Some(units)) => {
-            if record::prune_landed(root, &units) {
-                let _ = writeln!(
-                    err,
-                    "receipt prune: a record's ancestry could not be read; it is kept"
-                );
-            }
-        }
-        Ok(None) => {}
-        Err(error) => {
-            let _ = writeln!(err, "prune skipped: {error}");
-        }
-    }
+    // NO PRUNE AT LANDING (CLOUD-2979, owner 4 Dec): "We merge by fast forward
+    // so once a branch is merged its receipts are valid on main". A branch cut
+    // from the trunk after a landing finds the landed records; retention is
+    // least-recently-used per (step, branch), at lap entry alone.
     let verb = if publish { "publish" } else { "pull" };
     let line = match carry(publish, &Overrides::default()) {
         Ok(Carried::Off) => return,
