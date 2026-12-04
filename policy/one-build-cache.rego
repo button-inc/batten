@@ -8,12 +8,11 @@
 #   a warm 24 GB `lap-target`, on a disk with 20 GB free. A second cache is not
 #   only slow; it spends the container's scarcest resource twice.
 #
-#   TWO WAYS A CALL LEAVES THE ONE CACHE, both refused:
-#   1. a bare `cargo` that builds, outside `mise exec` / `mise run`, so the
-#      `[env]` value never reaches it (cargo then defaults to `./target`);
-#   2. a `CARGO_TARGET_DIR=` written into the command, which overrides it.
-#   A mediated cargo (`mise exec -- cargo …`) is the route, and cargo verbs
-#   that build nothing (`metadata`, `tree`, `--version`) stay free.
+#   A bare `cargo` outside `mise exec` / `mise run` never sees that value; it
+#   is refused by the `pinned-toolchain` preset (`pin table other`, deny),
+#   which covers every program the pin provides, not cargo alone. What is left
+#   for this module is the one call the preset cannot see: a written
+#   `CARGO_TARGET_DIR=` assignment, which overrides the cache even under mise.
 #
 #   THIS BLOCK IS YAML AND MUST STAY THE LAST COMMENT BLOCK BEFORE `package`.
 # schemas:
@@ -23,22 +22,6 @@ package batten.one_build_cache
 import rego.v1
 
 rules contains "cargo run refused"
-
-building := {"build", "b", "check", "c", "test", "t", "nextest", "clippy", "run", "r", "bench", "doc", "d", "rustc", "install", "mutants", "llvm-cov", "fix"}
-
-violation contains {
-	"rule": "cargo run refused",
-	"verdict": "cargo run refused",
-	"subjects": [{"count": 1}],
-} if {
-	object.get(input.call, "event", "pre-tool") == "pre-tool"
-	some program in input.call.programs
-	program.name == "cargo"
-	not program.mediated
-	some word in program.arguments
-	not startswith(word, "-")
-	word in building
-}
 
 violation contains {
 	"rule": "cargo run refused",
@@ -73,9 +56,10 @@ call(command, programs) := {"call": {
 	"roots": ["/r"],
 }}
 
-test_a_bare_cargo_build_is_refused if {
-	some _ in violation with input as call("cargo nextest run", [prog("cargo", ["nextest", "run"], false)])
-	some _ in violation with input as call("cargo check -q", [prog("cargo", ["check", "-q"], false)])
+# A bare cargo is the preset's to refuse, never this module's: one gate per
+# practice.
+test_a_bare_cargo_is_left_to_the_preset if {
+	count(violation) == 0 with input as call("cargo nextest run", [prog("cargo", ["nextest", "run"], false)])
 }
 
 test_a_mediated_cargo_build_is_the_route if {
@@ -107,24 +91,19 @@ test_a_message_that_names_the_variable_passes if {
 	)
 }
 
-test_a_cargo_that_builds_nothing_is_free if {
-	count(violation) == 0 with input as call("cargo metadata", [prog("cargo", ["metadata"], false)])
-	count(violation) == 0 with input as call("cargo --version", [prog("cargo", ["--version"], false)])
-}
-
-# The usual shape is `cd <dir> && cargo …`: a later segment is judged.
+# The usual shape is `cd <dir> && X=v cargo …`: a later segment is judged.
 test_a_later_segment_is_judged_too if {
 	some _ in violation with input as {"call": {
-		"command": "cd crates/batten && cargo test",
-		"segments": [{"words": ["cd", "crates/batten"]}, {"words": ["cargo", "test"]}],
-		"programs": [prog("cd", ["crates/batten"], false), prog("cargo", ["test"], false)],
+		"command": "cd crates/batten && CARGO_TARGET_DIR=t mise exec -- cargo test",
+		"segments": [{"words": ["cd", "crates/batten"]}, {"words": ["CARGO_TARGET_DIR=t", "mise", "exec", "--", "cargo", "test"]}],
+		"programs": [prog("cd", ["crates/batten"], false), prog("cargo", ["test"], true)],
 		"roots": ["/r"],
 	}}
 }
 
 test_a_post_tool_echo_is_not_repeated if {
 	count(violation) == 0 with input as {"call": object.union(
-		call("cargo build", [prog("cargo", ["build"], false)]).call,
+		call("CARGO_TARGET_DIR=t cargo build", [prog("env", ["CARGO_TARGET_DIR=t", "cargo", "build"], false)]).call,
 		{"event": "post-tool"},
 	)}
 }
