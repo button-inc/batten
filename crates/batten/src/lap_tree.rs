@@ -179,6 +179,12 @@ fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisione
         gitwrite::move_detached(&tree.common, &tree.id, commit)?;
         Provisioned::Reused
     } else {
+        // The build outputs outlive the relink (CLOUD-3047): a red lap's tree is
+        // replaced, but its `target/` holds what a cold compile costs minutes to
+        // rebuild, and cargo's own fingerprints decide what in it is stale.
+        let kept = kept_target(&tree.dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        let held = std::fs::rename(tree.dir.join("target"), &kept).is_ok();
         tree.remove()?;
         if let Some(parent) = tree.dir.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
@@ -189,11 +195,22 @@ fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisione
             })?;
         }
         gitwrite::link_detached(&tree.common, &tree.dir, commit, &tree.id)?;
+        if held {
+            let _ = std::fs::rename(&kept, tree.dir.join("target"));
+        }
         Provisioned::Linked
     };
     let at = crate::git::head_commit(&tree.dir)?;
     tree.mark(RUNNING, &at)?;
     Ok((tree, provisioned))
+}
+
+/// Where a lap tree's `target/` waits while the tree is removed and relinked:
+/// beside the tree, never inside it, so the removal cannot take it.
+fn kept_target(tree: &Path) -> std::path::PathBuf {
+    let mut name = tree.file_name().unwrap_or_default().to_os_string();
+    name.push(".target-kept");
+    tree.with_file_name(name)
 }
 
 /// Whether `root` is a lap worktree, by its marker.
