@@ -1304,6 +1304,35 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     assert_eq!(calls.get(), 1, "one listing and no fetch");
 }
 
+/// Fails by: the shared store keyed by branch, so a branch cut from the trunk
+/// after a landing pulls nothing of the landed branch's rows.
+#[test]
+fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
+    let case = "store-branch-cut";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    git_in(&two, &["checkout", "-q", "-b", "cut-after-landing"]);
+    let writer = units_at(case, "writer");
+    writer.set_origin("verify", BRANCH);
+    writer
+        .put(batten_facts::unit_store::STEP, b"key-l", b"value-l", "c1")
+        .unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let reader = units_at(case, "reader");
+    reader.set_origin("verify", "cut-after-landing");
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    assert_eq!(
+        reader
+            .get(batten_facts::unit_store::STEP, b"key-l")
+            .unwrap()
+            .as_deref(),
+        Some(&b"value-l"[..]),
+        "the new branch reads the landed branch's row"
+    );
+}
+
 /// Fails by: a start not arming the drainer over rows already in the store, so
 /// a row written while the state repository could not be reached (a killed
 /// process, or one with it unset) never leaves the box.
