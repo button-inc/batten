@@ -2850,6 +2850,76 @@ fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
     assert_eq!(repo.runs(), 2, "a commit changing an input runs");
 }
 
+/// `repo`'s HEAD as the merge target: `origin/main` there, and `origin/HEAD`
+/// naming it, as a clone of a remote reads.
+fn target_here(repo: &Repo) {
+    common::git_in(
+        &repo.dir,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    common::git_in(
+        &repo.dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+}
+
+/// A MISS COMPARES TO THE MERGE TARGET (CLOUD-3044): a new branch with no
+/// record of its own takes the record at its merge base, so a first commit
+/// that changes no input runs nothing.
+///
+/// Fails by: the merge base never consulted, so every new branch runs every
+/// step once before it has a record.
+#[test]
+fn a_miss_compares_to_the_merge_target() {
+    let repo = Repo::new("at-commit-target");
+    target_here(&repo);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1, "the new branch spawned nothing");
+    assert!(
+        common::stderr(&out).contains("diff_base=target keys=0"),
+        "{}",
+        common::stderr(&out)
+    );
+}
+
+/// A HIT COMPARES TO THE RECORD AND NEVER TO THE TARGET (CLOUD-3044): on a
+/// branch whose own commit changed an input, a later commit changing nothing
+/// compares to the branch's record, so it does not re-run for the input the
+/// branch already ran on.
+///
+/// Fails by: the comparison always made against the merge target, so every
+/// commit after the first input change runs again.
+#[test]
+fn a_hit_compares_to_the_record_and_never_to_the_target() {
+    let repo = Repo::new("at-commit-record");
+    target_here(&repo);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    repo.commit_files(&[("input.txt", "changed on the branch\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2, "the input change ran");
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2, "the later commit spawned nothing");
+    assert!(
+        common::stderr(&out).contains("diff_base=record keys=0"),
+        "{}",
+        common::stderr(&out)
+    );
+}
+
 /// A DIRTY TREE READS NO RECORD AND WRITES NONE (CLOUD-3044): its contents
 /// are no commit's, so no commit may answer for them or be answered by them.
 ///
