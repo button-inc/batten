@@ -3097,6 +3097,64 @@ fn a_red_base_with_nothing_changed_answers_red_without_running() {
     assert_eq!(repo.lines("red.log"), 1, "the red was not run again");
 }
 
+/// A CHILD COMMIT THAT CHANGES NO BUILD INPUT BUILDS NO ARCHIVE (CLOUD-3039):
+/// the base answers above `archive_suite`, so neither the build nor the
+/// command runs.
+///
+/// Fails by: the comparison waiting for an archive, so every commit pays the
+/// suite build to learn nothing changed.
+#[test]
+fn a_child_commit_that_changes_no_build_input_builds_no_archive() {
+    let repo = Repo::new("archive-child");
+    let run = || repo.run_step(&["atcommit"], &["cargo", "nextest", "run"], &[]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("archive.log"), 1);
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("archive.log"), 1, "the child built no archive");
+}
+
+/// A CHANGED BUILD INPUT BUILDS THE ARCHIVE ONCE (CLOUD-3039).
+///
+/// Fails by: the base answering past an input change, so a changed suite is
+/// never built or run.
+#[test]
+fn a_changed_build_input_builds_the_archive_once() {
+    let repo = Repo::new("archive-changed");
+    let run = || repo.run_step(&["atcommit"], &["cargo", "nextest", "run"], &[]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    repo.commit_files(&[("input.txt", "changed\n")]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("archive.log"), 2, "one more archive");
+}
+
+/// A SHARDED ROW WITH NO CANDIDATES BUILDS NO ARCHIVE (CLOUD-3039): the
+/// comparison runs before the run branches into its shards.
+///
+/// Fails by: the sharded branch taken ahead of the comparison.
+#[test]
+fn a_sharded_row_with_no_candidates_builds_no_archive() {
+    let repo = Repo::new("archive-sharded");
+    let run = || {
+        repo.run_step(
+            &["atcommit", "--shards", "2"],
+            &["cargo", "nextest", "run"],
+            &[],
+        )
+    };
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("archive.log"), 1);
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = run();
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("archive.log"), 1, "no shard built an archive");
+}
+
 #[test]
 fn a_clean_run_writes_one_entry() {
     let repo = Repo::new("at-commit-one");
