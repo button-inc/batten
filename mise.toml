@@ -4604,8 +4604,12 @@ description = "Every gate verify runs, and the receipt — invoked through `veri
 # `cargo run -p batten`, which takes cargo's lock and fingerprints the engine
 # before it even looks up its receipt, so a step that hit still queued behind
 # every sibling build.
+#
+# CI ONLY (CLOUD-3034): a session runs the pinned engine, `batten` on PATH, for
+# every step; a build of the tree is never the engine there. Naming the build
+# made `dist:lap`'s `sbom` run a lap-compiled binary the dev pin refused.
 depends = ["tree-clean"]
-env = { BATTEN_BIN = "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}/debug/batten" }
+env = { BATTEN_BIN = "{% if get_env(name='CI', default='') != '' %}{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}/debug/batten{% else %}batten{% endif %}" }
 # THE FAN (operator ruling, 2026-11-11). Every independent gate runs in ONE
 # `mise run --continue-on-error` invocation, listed cheapest first: mise starts
 # them in that order within its job limit, so the seconds-cheap gates report

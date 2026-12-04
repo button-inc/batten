@@ -848,8 +848,10 @@ fn the_gate_set_runs_the_engine_it_built_first() {
     let target = env_of("build:debug", "CARGO_TARGET_DIR");
     assert_eq!(
         env_of("verify:gated", "BATTEN_BIN"),
-        format!("{target}/debug/batten"),
-        "BATTEN_BIN names the binary build:debug writes"
+        format!(
+            "{{% if get_env(name='CI', default='') != '' %}}{target}/debug/batten{{% else %}}batten{{% endif %}}"
+        ),
+        "BATTEN_BIN names the binary build:debug writes in CI, and the pinned engine in a session"
     );
     assert_eq!(
         target, "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}",
