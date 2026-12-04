@@ -21732,7 +21732,10 @@ id = "token-bench-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "bench", "tokens", "--check"]
+# The walk reads the ignore files it honours, so they key the receipt too.
 inputs = [
+  ".gitignore",
+  ".ignore",
   "bench/tokens",
   "mise-tasks/token-bench.sh",
   "mise-tasks/token-bench-check.sh",
@@ -21748,14 +21751,9 @@ id = "install-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "release", "install"]
-inputs = [
-  "install.sh",
-  "crates/batten/src/dist.rs",
-  "crates/batten/Cargo.toml",
-  "Cargo.toml",
-  ".github/workflows/release-artifacts.yml",
-  ".github/workflows/dist.yml",
-]
+# THE WHOLE TREE: the verb checks every tracked file for executable magic, so any
+# file can change its answer, and a narrower list was an undeclared read.
+inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
