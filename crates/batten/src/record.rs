@@ -1089,51 +1089,6 @@ pub fn try_open_units(
     batten_facts::unit_store::open(&path).map(Some)
 }
 
-/// Drop every record written at a commit the trunk has landed (CLOUD-2979):
-/// the one retention rule, replacing every count cap. `T` is the declared
-/// trunk's tracking ref resolved to a commit; a record at `C` stays where
-/// `C == T` or `C` is no ancestor of `T`, so a record whose commit this clone
-/// does not hold stays too. With no declared trunk, or a ref that does not
-/// resolve, nothing is pruned. The facts table is keyed by binary, never by
-/// commit, and is never pruned here.
-///
-/// Whether some record's ancestry could not be read: that record is kept, and
-/// the caller says so once.
-#[must_use]
-pub fn prune_landed(root: &Path, units: &batten_facts::unit_store::Units) -> bool {
-    let Ok(Some(trunk)) = crate::worktree::declared_trunk(root) else {
-        return false;
-    };
-    let Ok(Some(tip)) = git::resolve_ref(root, &crate::lease::tracking_ref(&trunk.short)) else {
-        return false;
-    };
-    let errored = std::cell::Cell::new(false);
-    let seen = std::cell::RefCell::new(BTreeMap::<String, bool>::new());
-    let keep = |commit: &str| -> bool {
-        if commit == tip {
-            return true;
-        }
-        if let Some(kept) = seen.borrow().get(commit) {
-            return *kept;
-        }
-        let kept = git::merge_base_of(root, commit, &tip).map_or_else(
-            |_| {
-                errored.set(true);
-                true
-            },
-            |base| base.as_deref() != Some(commit),
-        );
-        seen.borrow_mut().insert(commit.to_owned(), kept);
-        kept
-    };
-    for table in batten_facts::unit_store::TABLES {
-        if *table != batten_facts::unit_store::FACTS {
-            let _ = units.retain(table, &keep);
-        }
-    }
-    errored.get()
-}
-
 /// A step receipt's row key in the `step` table: `<step id> 0x00 <content
 /// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
 /// step id can never run into the key that follows it.
@@ -2545,75 +2500,6 @@ mod tests {
             path.display()
         );
         assert!(path.is_absolute(), "{}", path.display());
-    }
-
-    /// Commit `name` with one new file in the fixture at `repo`; its id.
-    fn commit_one(repo: &Path, name: &str) -> String {
-        std::fs::write(repo.join(name), name).unwrap();
-        crate::gitwrite::commit_paths(repo, &[name.to_owned()], name).unwrap();
-        git::head_commit(repo).unwrap()
-    }
-
-    /// A `step` row at each of `commits`, keyed by the commit itself.
-    fn rows_at(units: &batten_facts::unit_store::Units, commits: &[&str]) {
-        for commit in commits {
-            units
-                .put(
-                    batten_facts::unit_store::STEP,
-                    commit.as_bytes(),
-                    b"r",
-                    commit,
-                )
-                .unwrap();
-        }
-    }
-
-    /// The commits the `step` table still holds records at, sorted.
-    fn kept_at(units: &batten_facts::unit_store::Units) -> Vec<String> {
-        let mut kept: Vec<String> = units
-            .scan(batten_facts::unit_store::STEP)
-            .unwrap()
-            .into_iter()
-            .map(|row| row.commit)
-            .collect();
-        kept.sort();
-        kept
-    }
-
-    #[test]
-    fn a_record_of_a_landed_ancestor_is_pruned_and_the_trunk_tips_is_kept() {
-        let repo = enter_repo(
-            "prune-landed",
-            &[(
-                "batten.toml",
-                "version = 1\nmust_land_on = \"origin/main\"\n",
-            )],
-        );
-        let a = git::head_commit(&repo).unwrap();
-        let b = commit_one(&repo, "b");
-        let tip = commit_one(&repo, "t");
-        crate::gitwrite::set_ref(&repo, "refs/remotes/origin/main", &tip).unwrap();
-        let c = commit_one(&repo, "c");
-        let absent = "f".repeat(40);
-        let units = open_units(&repo).unwrap();
-        rows_at(&units, &[&a, &b, &tip, &c, &absent]);
-        assert!(!prune_landed(&repo, &units), "every ancestry read");
-        let mut expected = vec![tip, c, absent];
-        expected.sort();
-        assert_eq!(kept_at(&units), expected);
-    }
-
-    #[test]
-    fn nothing_is_pruned_without_a_trunk_ref() {
-        let repo = enter_repo("prune-no-trunk", &[("a", "a")]);
-        let a = git::head_commit(&repo).unwrap();
-        let b = commit_one(&repo, "b");
-        let units = open_units(&repo).unwrap();
-        rows_at(&units, &[&a, &b]);
-        assert!(!prune_landed(&repo, &units));
-        let mut expected = vec![a, b];
-        expected.sort();
-        assert_eq!(kept_at(&units), expected);
     }
 
     fn inputs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

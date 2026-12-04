@@ -671,7 +671,11 @@ fn the_receipt_is_pointer_only() {
     assert!(!body.contains("one"), "{body}");
     assert!(!body.contains("input.txt"), "{body}");
     assert!(!body.contains("tool-1.0"), "{body}");
-    assert_eq!(body.lines().count(), 1, "{body}");
+    // The stamp and key, then the engine that wrote it (CLOUD-3033): a pointer
+    // and a provenance, never content.
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "{body}");
+    assert!(lines[1].starts_with("engine "), "{body}");
 }
 
 #[test]
@@ -2939,7 +2943,11 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 12] = [
+const WHOLE_TREE: [(&str, &str); 13] = [
+    (
+        "install-check",
+        "`batten release install` checks every tracked file for executable magic, so any file can change its answer (CLOUD-2974)",
+    ),
     (
         "test:cargo",
         "its suite reads the repository's own files: a trace of its run touched 1,736 tracked paths in every top-level entry; its cases are held per case instead",

@@ -140,9 +140,9 @@ pub const RECEIPTS: &str = "step-receipts";
 const SUPERSEDED_RECEIPTS: &str = "steps";
 
 /// A step's receipt for content key `key`, from the unit store's `step` table
-/// (CLOUD-2979): one row per key the step passed or failed under, kept until
-/// the commit it was written at lands ([`crate::record::prune_landed`]), never
-/// evicted by count. `None` where there is none or the store will not open.
+/// (CLOUD-2979): one row per key the step passed or failed under, kept through
+/// landing and evicted only least-recently-used per (step, branch), never by
+/// count. `None` where there is none or the store will not open.
 fn receipt_read(step: &str, key: &str) -> Option<String> {
     let units = crate::record::open_units(Path::new("."))?;
     let bytes = units
