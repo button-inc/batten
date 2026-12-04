@@ -2883,27 +2883,20 @@ mod pin_order_tests {
 // MOVED FROM THE CRATE ROOT (CLOUD-2983, modules-ratchet): `step` reading the
 // pin through `crate::pinned_path` joined every module `step` reaches to the
 // root's cycle (61 -> 94).
-/// The `batten.toml` whose pin this run follows: the authority the run is
-/// judged by, so the ref under `--config-from`, the named directory's under
-/// `--config-in`, else the working tree's. `None` where there is none to read.
-///
-/// THE REF'S PIN, NEVER THE WORKING TREE'S, UNDER `--config-from` (CLOUD-2549).
-/// There the tree is the change under review, and its pin is part of that
-/// change: the release PR's names the release its own cut creates, which no
-/// forge serves yet, so following it failed the run before the verb. A branch
-/// does not choose the RELEASE that judges it (CLOUD-31), and a stale binary
-/// still follows the release the ref names. A source pin, the ref's as the
-/// tree's, is still followed to this checkout's own build, as it was before.
+/// The `batten.toml` whose pin this run follows: the named directory's under
+/// `--config-in`, else the working tree's, `--config-from` or not. `None`
+/// where there is none to read.
 pub(crate) fn pin_text(
     root: &Path,
     overrides: &crate::resolve::Overrides,
 ) -> Option<std::sync::Arc<String>> {
     let dir = overrides.config_in.as_deref().map_or(root, Path::new);
-    if let Some(judging_ref) = overrides.config_from.as_deref() {
-        return crate::git::show(dir, judging_ref, crate::config_model::CONFIG_FILE)
-            .ok()
-            .map(std::sync::Arc::new);
-    }
+    // THE WORKING TREE'S PIN, ALWAYS, `--config-from` INCLUDED (CLOUD-2904).
+    // Following the ref's pin there ran `main`'s engine over a branch pinning a
+    // dev prerelease, and that engine refused the branch's own pin, so
+    // `config-lint:base` was red for the whole dev-pin phase. Owner, 4 Dec:
+    // batten "never ignores its pin". The ref is still the policy judged by;
+    // only the engine that judges it is the tree's.
     // THE HEAD ALONE: the pin is a top-level key, read off the lines before the
     // first table header (`engine::declared`), and reading the whole ~1 MB
     // authority for it was most of an invocation's prologue (2026-11-16).
