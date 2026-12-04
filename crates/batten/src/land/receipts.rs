@@ -915,6 +915,31 @@ fn publish_with(
     for _ in 0..CAS_TRIES {
         let theirs = read()?;
         let local = additions(&theirs.set)?;
+        match attempt(remote, repo, name, theirs, local, &prune, seconds)? {
+            Ok(moved) => return Ok(moved),
+            Err(reason) => last = reason,
+        }
+    }
+    // THE SERVER'S LAST WORD, carried: a remote that refuses every swap for
+    // a reason of its own (a rule, a hook) is not a race, and "run it again"
+    // alone would send the reader round the same loop.
+    Err(anyhow::anyhow!(
+        "receipt publish: {name} refused each of {CAS_TRIES} swaps (last: {last}); run it again"
+    ))
+}
+
+/// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
+/// was nothing to move, `Ok(Err(reason))` when the swap was refused.
+fn attempt(
+    remote: &str,
+    repo: &Path,
+    name: &str,
+    theirs: Held,
+    local: BTreeMap<String, Vec<u8>>,
+    prune: &impl Fn(&mut BTreeMap<String, Vec<u8>>),
+    seconds: i64,
+) -> Result<std::result::Result<Moved, String>> {
+    {
         let mut union = theirs.set;
         // Local wins a name both hold: every name is content-keyed but a
         // claim's and a compatibility receipt's, and for those this checkout's
@@ -929,11 +954,11 @@ fn publish_with(
         // NOTHING TO CARRY MINTS NO REF: an empty tree under a new ref says
         // nothing a reader could use, and would answer every pull with a fetch.
         if union.is_empty() && theirs.head == ZERO {
-            return Ok(Moved {
+            return Ok(Ok(Moved {
                 reference: name.to_owned(),
                 commit: ZERO.to_owned(),
                 count: 0,
-            });
+            }));
         }
         let objects = tree_objects(&union)?;
         let root = objects
@@ -941,11 +966,11 @@ fn publish_with(
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("receipt: a tree set with no root"))?;
         if root.id == theirs.root {
-            return Ok(Moved {
+            return Ok(Ok(Moved {
                 reference: name.to_owned(),
                 commit: theirs.head,
                 count,
-            });
+            }));
         }
         let commit = commit_over(&root, count, &theirs.head, seconds)?;
         let new = commit.id.clone();
@@ -972,20 +997,108 @@ fn publish_with(
                 if crate::gitwrite::write_objects(repo, &objects).is_ok() {
                     let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
                 }
-                return Ok(Moved {
+                Ok(Ok(Moved {
                     reference: name.to_owned(),
                     commit: new,
                     count,
-                });
+                }))
             }
-            Outcome::Rejected { reason } => last = reason,
+            Outcome::Rejected { reason } => Ok(Err(reason)),
         }
     }
-    // THE SERVER'S LAST WORD, carried: a remote that refuses every swap for
-    // a reason of its own (a rule, a hook) is not a race, and "run it again"
-    // alone would send the reader round the same loop.
+}
+
+/// The shared store's slot refs (CLOUD-1544): a fixed set, so no ref is ever
+/// named for a branch or a container and none needs deleting.
+pub const SLOTS: u8 = 16;
+
+/// Slot `n`'s ref.
+#[must_use]
+pub fn slot_ref(n: u8) -> String {
+    format!("refs/heads/batten/store/{:02x}", n % SLOTS)
+}
+
+/// The variable that fixes the first slot a writer tries, for tests.
+pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
+
+/// The slot this process tries first: [`SLOT_ENV`], else the low four bits of
+/// its process id, so concurrent writers spread over the slots.
+fn first_slot() -> u8 {
+    std::env::var(SLOT_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u8>().ok())
+        .unwrap_or_else(|| u8::try_from(std::process::id() & 0xf).unwrap_or(0))
+}
+
+/// Every row the store has not exported, as the shared store names it:
+/// `<table>/<first two hex of key>/<key hex>`, one blob per row.
+fn unexported_entries(
+    units: &batten_facts::unit_store::Units,
+) -> Result<(BTreeMap<String, Vec<u8>>, Vec<(&'static str, Vec<u8>)>)> {
+    let mut entries = BTreeMap::new();
+    let mut marks = Vec::new();
+    for table in batten_facts::unit_store::TABLES {
+        for row in units.unexported(table)? {
+            let hex = batten_facts::digest::hex(&row.key);
+            let shard = hex.get(..2).unwrap_or("00").to_owned();
+            entries.insert(
+                format!("{table}/{shard}/{hex}"),
+                batten_facts::unit_store::encode_row(&row),
+            );
+            marks.push((*table, row.key));
+        }
+    }
+    Ok((entries, marks))
+}
+
+/// Publish every row the store has not exported into one slot (CLOUD-1544):
+/// starting at [`first_slot`], a lost swap takes the next slot and never
+/// retries the same one, so no writer makes more than [`SLOTS`] attempts. A
+/// swap is a union with the slot it observed, so no writer replaces another's
+/// rows. What it pushed is marked exported.
+///
+/// # Errors
+///
+/// A remote that cannot be read, or one that refused every slot.
+pub fn publish_rows(
+    remote: &str,
+    repo: &Path,
+    units: &batten_facts::unit_store::Units,
+    seconds: i64,
+) -> Result<Moved> {
+    let (entries, marks) = unexported_entries(units)?;
+    let start = first_slot();
+    let mut last = String::new();
+    for offset in 0..SLOTS {
+        let name = slot_ref(start.wrapping_add(offset));
+        if entries.is_empty() {
+            return Ok(Moved {
+                reference: name,
+                commit: ZERO.to_owned(),
+                count: 0,
+            });
+        }
+        let theirs = held_by(remote, repo, &name, |_, _| true)?;
+        match attempt(
+            remote,
+            repo,
+            &name,
+            theirs,
+            entries.clone(),
+            &|_| {},
+            seconds,
+        )? {
+            Ok(moved) => {
+                for (table, key) in &marks {
+                    let _ = units.mark_exported(table, &[key.as_slice()]);
+                }
+                return Ok(moved);
+            }
+            Err(reason) => last = reason,
+        }
+    }
     Err(anyhow::anyhow!(
-        "receipt publish: {name} refused each of {CAS_TRIES} swaps (last: {last}); run it again"
+        "receipt publish: every one of {SLOTS} slots refused the swap (last: {last}); run it again"
     ))
 }
 

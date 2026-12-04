@@ -511,6 +511,19 @@ impl Units {
         Ok(())
     }
 
+    /// The rows of `table` not yet on the shared store, in key order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn unexported(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        Ok(self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| !row.exported)
+            .collect())
+    }
+
     /// Call `notify` after every `put` this store commits from now on.
     pub fn on_put(&self, notify: fn()) {
         if let Ok(mut held) = self.on_put.lock() {
@@ -735,6 +748,13 @@ fn encode_chunk(rows: &[Row]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// One row as a chunk of one, the bytes the shared store keeps per row
+/// (CLOUD-1544): `import` reads it back.
+#[must_use]
+pub fn encode_row(row: &Row) -> Vec<u8> {
+    encode_chunk(std::slice::from_ref(row))
 }
 
 fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
