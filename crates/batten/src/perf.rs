@@ -2323,17 +2323,25 @@ fn arms(
         ),
     ];
 
+    // ONE PATH IS ONE UNIT (CLOUD-2784): a path whose two binaries and id
+    // match a stored pair is not measured again, and a gate killed after some
+    // paths keeps theirs, so the next run measures the rest.
+    let binaries = crate::step::artefact_digest(base_bin)
+        .ok()
+        .zip(crate::step::artefact_digest(head_bin).ok());
     let mut records = Vec::new();
     for (id, input, base_cmd, head_cmd) in plan {
-        records.extend(hyperfine(
-            &check_repo,
-            out,
-            id,
-            input.as_deref(),
-            &base_cmd,
-            &head_cmd,
-            &state_text,
-        )?);
+        records.extend(measured(repo, binaries.as_ref(), id, || {
+            hyperfine(
+                &check_repo,
+                out,
+                id,
+                input.as_deref(),
+                &base_cmd,
+                &head_cmd,
+                &state_text,
+            )
+        })?);
     }
     // THE SESSION'S FIRST MOMENT (CLOUD-2840), in its own repository fixture:
     // the base binary runs every declared row inline there, the head starts
@@ -2349,6 +2357,93 @@ fn arms(
         &state_text,
     )?);
     Ok(records)
+}
+
+/// `run`'s records for path `id`, or the stored pair where the two binaries
+/// (`binaries`: base digest, head digest) and `id` match one (CLOUD-2784).
+/// Each measured pair is stored as it completes. With no digests, or no store,
+/// every path is measured.
+fn measured(
+    repo: &Path,
+    binaries: Option<&(String, String)>,
+    id: &str,
+    run: impl FnOnce() -> Result<Vec<Record>>,
+) -> Result<Vec<Record>> {
+    let table = batten_facts::unit_store::PERF;
+    let key = binaries.map(|(base, head)| {
+        crate::tools::digest(format!("perf1\n{base}\n{head}\n{id}").as_bytes())
+    });
+    let units = key.as_ref().and_then(|_| crate::record::open_units(repo));
+    if let (Some(units), Some(key)) = (&units, &key)
+        && let Ok(Some(bytes)) = units.get(table, key.as_bytes())
+        && let Some(records) = decode_records(&bytes)
+    {
+        return Ok(records);
+    }
+    let records = run()?;
+    if let (Some(units), Some(key)) = (&units, &key) {
+        let _ = units.put(
+            table,
+            key.as_bytes(),
+            encode_records(&records).as_bytes(),
+            "-",
+        );
+    }
+    Ok(records)
+}
+
+/// A pair's records as tab-separated lines: arm, path, p50, p95, mean, runs,
+/// and the instruction count or `-`.
+fn encode_records(records: &[Record]) -> String {
+    use std::fmt::Write as _;
+    records.iter().fold(String::new(), |mut text, record| {
+        let _ = writeln!(
+            text,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            record.arm,
+            record.path,
+            record.p50,
+            record.p95,
+            record.mean,
+            record.runs,
+            record
+                .ir
+                .map_or_else(|| String::from("-"), |ir| ir.to_string())
+        );
+        text
+    })
+}
+
+/// [`encode_records`] read back; `None` on any line that will not parse, so a
+/// torn row is measured again rather than read wrong.
+fn decode_records(bytes: &[u8]) -> Option<Vec<Record>> {
+    std::str::from_utf8(bytes)
+        .ok()?
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [arm, path, p50, p95, mean, runs, ir] = fields.as_slice() else {
+                return None;
+            };
+            Some(Record {
+                arm: match *arm {
+                    "base" => "base",
+                    "head" => "head",
+                    _ => return None,
+                },
+                path: (*path).to_owned(),
+                p50: p50.parse().ok()?,
+                p95: p95.parse().ok()?,
+                mean: mean.parse().ok()?,
+                runs: runs.parse().ok()?,
+                ir: if *ir == "-" {
+                    None
+                } else {
+                    Some(ir.parse().ok()?)
+                },
+            })
+        })
+        .collect()
 }
 
 /// One hyperfine invocation carrying BOTH commands, so the two arms are measured
