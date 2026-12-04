@@ -1823,6 +1823,18 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // the same one: a table that parses and gates nothing. A `[budget]` header
     // with no `[budget.instructions]` under it is refused here (CLOUD-50).
     crate::config_check::budget::validate(config.budget.as_ref())?;
+    // `[records] budget = 0` would empty the unit store at every lap entry,
+    // which is every record re-run for nothing (CLOUD-2979): refused, as a
+    // budget that bounds nothing is unset rather than zero.
+    if config
+        .retention
+        .as_ref()
+        .is_some_and(|retention| retention.budget == Some(0))
+    {
+        return Err(UsageError::raise(
+            "[records] budget = 0 empties the unit store on every lap; leave it unset to keep everything",
+        ));
+    }
     // Same shape, same reason, one table over: a `[refusal]` ceiling nothing can
     // satisfy is refused at load rather than discovered by the first person it
     // fires on.
