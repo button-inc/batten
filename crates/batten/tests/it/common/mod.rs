@@ -4097,8 +4097,9 @@ pub(crate) fn committed_config_file(name: &str) -> PathBuf {
     path
 }
 
-/// A fifo at `path` (moved from `mutate`, CLOUD-2991).
-#[cfg(unix)]
+/// A fifo at `path` (moved from `mutate`, CLOUD-2991). Compiled on every
+/// target so `cross-check` type-checks its callers; a caller off Unix returns
+/// before reaching it, by `cfg!`.
 #[expect(
     clippy::disallowed_types,
     reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"

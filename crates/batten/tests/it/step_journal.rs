@@ -1123,6 +1123,9 @@ const BLOCKER: &str = "#[cfg(test)]\nmod block {\n\
 /// end), so the next run starts every case over.
 #[test]
 fn a_nextest_step_killed_mid_suite_reruns_only_unfinished_cases() {
+    if !cfg!(unix) {
+        return;
+    }
     let repo = journal_fixture("step-journal-killed");
     common::write(&repo, "src/lib.rs", &format!("{LIB}{BLOCKER}"));
     common::git_in(&repo, &["add", "-A"]);

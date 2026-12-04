@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::common::{self, stderr, stdout};
-use batten::capture::StreamedChild as _;
 
 /// Steps a b lap (the same commit again) may run.
 const CEILING_B: u64 = 0;
@@ -669,6 +668,7 @@ fn killed_in_or_after_each_step() {}
 /// The body of [`a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record`].
 #[cfg(target_os = "linux")]
 fn killed_in_or_after_each_step() {
+    use batten::capture::StreamedChild as _;
     for stage in ["fmt", "pin", "test", "mutants"] {
         for after in [false, true] {
             let point = if after { "after" } else { "in" };
