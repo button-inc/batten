@@ -921,3 +921,63 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
         "the in-flight unit alone"
     );
 }
+
+/// K9, held at a store call: a `receipt publish` whose receive-pack the host
+/// never answers is killed there, and the same command again publishes: the
+/// state ref then holds the receipt, once (X12), and the stopped push left
+/// no process behind.
+///
+/// Fails by: a fault that answers (the first publish exits on its own), or a
+/// re-run that needs anything but the same command.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
+    use crate::common::StateHome as _;
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
+    };
+
+    let case = format!("k9-{}", std::process::id());
+    let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
+    let host = https_host(
+        &case,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let one = wired_clone(&case, &host);
+    let state = common::scratch(&format!("{case}-state")).join("state");
+    mint(&one, &state, "verify");
+
+    host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+    let before = host.traffic().rpc;
+    let mut held = common::batten();
+    held.args(["receipt", "publish"])
+        .current_dir(&one)
+        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
+        .env("SSL_CERT_FILE", &host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env(MARK, &case)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = held.state_dir(&state).spawn().expect("start the publish");
+    // THE HOLD IS AN EVENT: the host signals the request it never answers.
+    host.await_request("/git-receive-pack");
+    assert!(
+        child.try_wait().expect("poll the publish").is_none(),
+        "held, not exited"
+    );
+    assert!(host.traffic().rpc > before);
+    child.kill().expect("SIGKILL the publish");
+    child.wait().expect("reap the publish");
+    assert_eq!(procs_left(&case), 0, "the stopped push left nothing");
+
+    let again = verb(&one, &state, &host, STATE_PATH, "publish");
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    let refs = common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
+    assert!(
+        refs.lines().any(|name| name.starts_with("refs/heads/")),
+        "the receipt ref: {refs}"
+    );
+}
