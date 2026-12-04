@@ -400,7 +400,7 @@ fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
 /// A row's origin to encode: `None` where it has none recorded.
 fn origin_of(row: &Row) -> Option<(&str, &str)> {
     (row.step != NO_ORIGIN || row.branch != NO_ORIGIN)
-        .then(|| (row.step.as_str(), row.branch.as_str()))
+        .then_some((row.step.as_str(), row.branch.as_str()))
 }
 
 impl Units {
