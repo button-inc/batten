@@ -7282,3 +7282,62 @@ mod file_remote {
         assert!(swap(&remote, &update, &pack_of(&[]).expect("pack")).is_err());
     }
 }
+
+// MOVED FROM `batten::land` (modules-ratchet): `record` naming a tracking ref
+// through `crate::land` joined `land`, `step` and `mutate` to the crate's cycle.
+
+/// The tracking prefix this clone keeps the landing remote's refs under.
+///
+/// One spelling, because [`tracking_ref`] writes into it and [`prune`] deletes
+/// out of it: a prune keyed to a different prefix than the writer uses either
+/// deletes nothing or deletes the writer's own refs.
+///
+/// **THE PREFIX AND THE ADVERTISEMENT MUST NAME THE SAME REMOTE** (review of
+/// #848). This was a `const` reading `origin` while `advance` fetched from
+/// `$LAND_LOCK_REMOTE`, so a consumer whose landing remote is not `origin` had
+/// its FIRST lap delete every `origin/*` tracking ref that other remote does not
+/// advertise — a prune is destructive, so the mismatch is not a no-op in the
+/// forgiving direction. [`crate::lease::remote_name`] is the one authority on
+/// which remote that is, and every sibling already reads it.
+#[must_use]
+pub fn tracking_prefix() -> String {
+    format!("refs/remotes/{}/", remote_name())
+}
+
+/// Where a remote reference is tracked locally.
+///
+/// `refs/heads/main` on the remote is `refs/remotes/origin/main` here. Written as
+/// a function rather than formatted at the call site so the one place that
+/// decides this is greppable, and so a caller cannot pass a tracking ref where a
+/// remote one belongs.
+/// **THE `refs/heads/` PREFIX, NEVER THE LAST SEGMENT** (review of #848). This
+/// read `reference.rsplit('/').next()`, which is the leaf — so a consumer whose
+/// trunk is `release/1.x` got `refs/remotes/origin/1.x`, and `advance` then wrote
+/// the trunk's head into the tracking ref belonging to an unrelated branch named
+/// `1.x` while `stale` compared this branch's freshness against it. A slashed
+/// branch name is ordinary, not exotic.
+///
+/// `lands_by_fast_forward` states the rule in this same crate — "ONE
+/// PREFIX, NEVER EVERY LEADING ONE" — and uses `strip_prefix` for it. A short
+/// name passes through unchanged, which is what the driver hands in.
+#[must_use]
+pub fn tracking_ref(reference: &str) -> String {
+    format!("{}{}", tracking_prefix(), short_ref(reference))
+}
+
+/// A branch's SHORT name — the whole of it, slashes included.
+///
+/// Extracted rather than repeated because it has two readers and they must not
+/// disagree about which trunk they name: [`tracking_ref`] builds the local ref,
+/// and the driver's staleness config builds the endpoint path
+/// (`git/ref/heads/<name>`). Both were `rsplit('/')` once and the fix reached
+/// only one of them, so a consumer on `release/1.x` had a tracking ref pointing
+/// at an unrelated `1.x` AND a staleness poll asking the forge for a ref that
+/// does not exist — one defect, two spellings, and only the first was found.
+#[must_use]
+pub fn short_ref(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/heads/")
+        .unwrap_or(reference)
+        .trim_start_matches('/')
+}

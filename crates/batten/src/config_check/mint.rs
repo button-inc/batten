@@ -66,7 +66,7 @@ pub(crate) enum Piece {
     Field(String, usize),
     /// `{rulings:path}` — one git blob hash per owner-ruling marker in the
     /// string there (CLOUD-2966), each over `<at>\n<answer>` as
-    /// [`crate::asked::markers`] reads it, sorted and joined by `,`; `none`
+    /// [`crate::owner_marker::markers`] reads it, sorted and joined by `,`; `none`
     /// when the string holds no marker.
     Rulings(String),
 }

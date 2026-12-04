@@ -420,7 +420,7 @@ fn material_with(
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
-            crate::pinned_path(root, &Overrides::default())
+            crate::engine::pinned_path(root, &Overrides::default())
                 .ok()
                 .flatten()
         };
@@ -2639,7 +2639,7 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
             .map(|path| path.to_string_lossy().into_owned())
     };
     let pinned = || {
-        crate::pinned_path(Path::new("."), &Overrides::default())
+        crate::engine::pinned_path(Path::new("."), &Overrides::default())
             .ok()
             .flatten()
     };
@@ -3233,7 +3233,7 @@ fn step_lock_ending(
                 Some((cancel, ender))
             });
             // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-            crate::land::record_wait_entry(
+            crate::recorder::record_wait_entry(
                 root.unwrap_or(Path::new(".")),
                 &format!("step-lock {step}"),
             );
@@ -4130,7 +4130,7 @@ fn graph_phase(
         } else {
             let var = |name: &str| std::env::var(name).ok();
             let pinned = || {
-                crate::pinned_path(Path::new("."), &Overrides::default())
+                crate::engine::pinned_path(Path::new("."), &Overrides::default())
                     .ok()
                     .flatten()
             };
