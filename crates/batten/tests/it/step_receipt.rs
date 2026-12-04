@@ -2850,6 +2850,38 @@ fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
     assert_eq!(repo.runs(), 2, "a commit changing an input runs");
 }
 
+/// A DIRTY TREE READS NO RECORD AND WRITES NONE (CLOUD-3044): its contents
+/// are no commit's, so no commit may answer for them or be answered by them.
+///
+/// Fails by: `at_commit` ignoring an uncommitted change, so a record keyed to
+/// HEAD is written over bytes HEAD does not hold.
+#[test]
+fn a_dirty_tree_reads_no_record_and_writes_none() {
+    let repo = Repo::new("at-commit-dirty");
+    common::write(&repo.dir, "input.txt", "uncommitted\n");
+    let out = repo.run_step(&["atcommit"], &["ok"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(repo.step_records().is_empty(), "{:?}", repo.step_records());
+}
+
+/// A RED BASE WITH NOTHING CHANGED ANSWERS RED WITHOUT RUNNING (CLOUD-3044):
+/// a failing receipt decides its unit, so a child commit that changes no
+/// input reads the red and spawns nothing.
+///
+/// Fails by: only a passing base answering, so a red step re-runs on every
+/// commit.
+#[test]
+fn a_red_base_with_nothing_changed_answers_red_without_running() {
+    let repo = Repo::new("at-commit-red-base");
+    let red = || repo.run_step(&["atcommit"], &["red"], &[("STUB_CODE", "3")]);
+    let out = red();
+    assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
+    repo.commit_files(&[("unread.md", "not an input\n")]);
+    let out = red();
+    assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
+    assert_eq!(repo.lines("red.log"), 1, "the red was not run again");
+}
+
 #[test]
 fn a_clean_run_writes_one_entry() {
     let repo = Repo::new("at-commit-one");
