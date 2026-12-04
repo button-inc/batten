@@ -2315,9 +2315,13 @@ fn archive_suite(
         return Ok(None);
     }
     let planned = crate::git::repo_root(Path::new(".")).ok().and_then(|root| {
+        // ONE ARCHIVE PER COMMAND: two nextest steps a lap runs at once each
+        // wrote `test-run/suite.tar.zst`, so each could read the other's
+        // archive mid-write.
         let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
             .ok()?
-            .join("test-run");
+            .join("test-run")
+            .join(crate::tools::digest(command.join("\0").as_bytes()));
         let archive = dir.join("suite.tar.zst");
         let archiving = archive_argv(command, &archive)?;
         std::fs::create_dir_all(&dir).ok()?;
