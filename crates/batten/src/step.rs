@@ -394,6 +394,13 @@ fn material_on(
 /// triple share keys; two triples never do.
 pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 
+/// The receipt scheme version (CLOUD-3033): the one part of every key that
+/// stands for how the engine selects units, builds a record, reads a verdict
+/// and judges. A LITERAL, never derived from a build: engines of one scheme
+/// share every receipt, and raising it misses everything. CLOUD-3042 owns the
+/// gate that refuses a judging change which leaves it alone.
+pub const SCHEME: u32 = 1;
+
 /// [`material`], with a line for each test binary in `artefacts`, keyed on
 /// the host `triple`.
 fn material_with(
@@ -409,6 +416,7 @@ fn material_with(
         return None;
     };
     let mut lines: Vec<String> = vec![format!("step {}", serde_json::to_string(&row.id).ok()?)];
+    lines.push(format!("scheme {SCHEME}"));
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
     lines.push(row_line(row)?);
@@ -416,7 +424,6 @@ fn material_with(
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
         let var = |name: &str| std::env::var(name).ok();
-        let engine = || crate::engine::digest(root).ok();
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
@@ -424,18 +431,8 @@ fn material_with(
                 .ok()
                 .flatten()
         };
-        let keyed = keyed_command(command, tools, &engine, &trusted_stamp, &pinned, &var);
+        let keyed = keyed_command(command, tools, &running_engine, &pinned, &var);
         lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
-        // THE `batten` A LITERAL COMMAND RESOLVES ON PATH (CLOUD-2789). A row
-        // keyed literally — a bare `batten`, or one inside `sh -c` — ran
-        // whatever engine PATH held, and the key did not say which: measured
-        // on #1276, a dev build installed over the pin made seven rows fail at
-        // startup, and each failure replayed on every lap after the pin was
-        // restored. Its version line names the build, so another engine misses.
-        if names_path_engine(&keyed) {
-            let version = path_engine_version().unwrap_or_else(|| String::from("unread"));
-            lines.push(format!("path-engine {}", quoted(&version)));
-        }
     }
     // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
     // binary by file name: a rebuilt binary misses, and a byte-identical one
@@ -1007,41 +1004,40 @@ fn lap_base(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 /// `cargo run --quiet -p batten --` when it is not, and the base is
 /// `$BATTEN_SPEC_BASE` when a bet is out and `origin/main` when none is.
 ///
-/// - **A launcher that runs this tree's engine is `engine <digest>`**
-///   ([`crate::engine::digest`]): `cargo run` naming only `-p batten` and
-///   `--quiet`, which builds the tree it runs in, or a binary whose stamp
-///   ([`trusted_stamp`]) is that digest. Any other launcher keys literally, as
-///   before, so an engine the tree did not build never shares a key with one
-///   it did.
+/// - **A launcher of an engine is one word, never the engine's identity**
+///   (CLOUD-3033): the release pin's cached binary is `batten-pin`; `cargo run`
+///   naming only `-p batten` and `--quiet`, or the running engine at whatever
+///   path (`running`), is `batten`. Any other launcher keys literally.
 /// - **A word spelling the ref a `step base` tool of the row resolves is
 ///   `<base>`**: that tool already keys the base by its content, so its name
 ///   adds only the spelling.
 fn keyed_command(
     command: &[String],
     tools: &[Vec<String>],
-    engine: &dyn Fn() -> Option<String>,
-    stamp: &dyn Fn(&Path) -> Option<String>,
+    running: &dyn Fn(&Path) -> bool,
     pinned: &dyn Fn() -> Option<(String, PathBuf)>,
     var: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-    if let Some(tag) = pinned_tag(command, pinned) {
-        let mut keyed = vec![format!("engine-pin {tag}")];
+    // NO ENGINE IDENTITY IN A KEY (CLOUD-3033): the step is responsible for
+    // its output, so the engine that dispatched it is one word, `batten` or
+    // `batten-pin`, whatever its build, version or path. Which build wrote a
+    // receipt is recorded in its body, outside the key.
+    if pinned_tag(command, pinned).is_some() {
+        let mut keyed = vec![String::from("batten-pin")];
         keyed.extend(command.get(1..).unwrap_or_default().iter().cloned());
         return keyed;
     }
     let rest = launched_rest(command).or_else(|| {
         let first = Path::new(command.first()?);
-        let named = first.file_name().is_some_and(|name| name == "batten");
-        (named && stamp(first).is_some_and(|built| Some(built) == engine()))
-            .then(|| command.get(1..).unwrap_or_default())
+        running(first).then(|| command.get(1..).unwrap_or_default())
     });
-    let mut keyed = match (rest, rest.and_then(|_| engine())) {
-        (Some(rest), Some(digest)) => {
-            let mut keyed = vec![format!("engine {digest}")];
+    let mut keyed = match rest {
+        Some(rest) => {
+            let mut keyed = vec![String::from("batten")];
             keyed.extend(rest.iter().cloned());
             keyed
         }
-        _ => command.to_vec(),
+        None => command.to_vec(),
     };
     let reads_base = tools
         .iter()
@@ -1057,36 +1053,20 @@ fn keyed_command(
     keyed
 }
 
-/// Whether a keyed command still names `batten` literally: not already keyed by
-/// this tree's engine digest or the pin's tag, and some word runs a `batten`
-/// found on PATH (a bare first word, or a word of a `sh -c` script).
-fn names_path_engine(keyed: &[String]) -> bool {
-    let by_identity = keyed
-        .first()
-        .is_some_and(|first| first.starts_with("engine ") || first.starts_with("engine-pin "));
-    !by_identity
-        && keyed.iter().any(|word| {
-            word.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
-                .any(|token| token == "batten")
-        })
-}
-
-/// The `batten` PATH resolves, named by where it is, its length and when it
-/// was written, or `None` where PATH holds none. Read from the file, never by
-/// running it: a reinstall rewrites all three, so another build misses.
-fn path_engine_version() -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    let found = std::env::split_paths(&path)
-        .map(|dir| dir.join("batten"))
-        .find(|candidate| candidate.is_file())?;
-    let meta = std::fs::metadata(&found).ok()?;
-    let written = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    Some(format!("{} {} {written}", found.display(), meta.len()))
+/// Whether `first` is the running engine: this process's own binary, or the
+/// `${BATTEN_BIN}` a row expands its first word to (`expand_run`). Either is
+/// keyed as `batten`, so one engine at two paths gives one key.
+fn running_engine(first: &Path) -> bool {
+    let same = |other: &Path| {
+        first == other
+            || first
+                .canonicalize()
+                .ok()
+                .zip(other.canonicalize().ok())
+                .is_some_and(|(a, b)| a == b)
+    };
+    std::env::current_exe().is_ok_and(|exe| same(&exe))
+        || std::env::var_os("BATTEN_BIN").is_some_and(|bin| same(Path::new(&bin)))
 }
 
 /// The release pin's tag when `command` launches exactly its cached binary
@@ -1126,17 +1106,6 @@ fn launched_rest(command: &[String]) -> Option<&[String]> {
         }
     }
     package.then(|| command.get(dash + 1..)).flatten()
-}
-
-/// `binary`'s stamp, trusted only when the stamp is at least as new as the
-/// binary: a build after stamping leaves a stamp naming source the binary may
-/// no longer be, and that one is no stamp.
-fn trusted_stamp(binary: &Path) -> Option<String> {
-    let modified = |path: &Path| std::fs::metadata(path).ok()?.modified().ok();
-    let stamped = modified(&crate::engine::stamp_path(binary))?;
-    (stamped >= modified(binary)?)
-        .then(|| crate::engine::stamp_of(binary))
-        .flatten()
 }
 
 /// The [`BaseAsk`] a tool line's words after [`BASE`] spell, or `None` for any
@@ -4762,34 +4731,6 @@ mod tests {
         );
     }
 
-    // Fails by: a literal `batten` row keyed without the PATH engine, so a
-    // failure one engine caused replays under another (CLOUD-2789); or a row
-    // already keyed by digest or pin keyed twice, or a word merely containing
-    // `batten` read as running it.
-    #[test]
-    fn only_a_literal_batten_keys_the_path_engine() {
-        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
-        assert!(names_path_engine(&words(&["batten", "config", "lint"])));
-        assert!(names_path_engine(&words(&[
-            "sh",
-            "-c",
-            "batten doctor hooks && batten check"
-        ])));
-        assert!(!names_path_engine(&words(&[
-            "engine abc",
-            "config",
-            "lint"
-        ])));
-        assert!(!names_path_engine(&words(&["engine-pin v1", "config"])));
-        assert!(!names_path_engine(&words(&[
-            "cargo",
-            "test",
-            "-p",
-            "batten-core"
-        ])));
-        assert!(!names_path_engine(&words(&["opa", "check", "policy/"])));
-    }
-
     // Fails by: the runner exemption read from a constant rather than the
     // declared `[receipt] runner_config` (rule 1), so a runner file the
     // config does not name is lifted, or one it names is refused.
@@ -5591,6 +5532,26 @@ mod tests {
     // The literal was captured on unix, where the index mode it hashes is
     // `100644`; elsewhere the absence of env lines is the whole assertion. It
     // keys one fixed triple, since the host is key material (CLOUD-2973).
+    /// CLOUD-3033: every key carries the receipt scheme version, so raising it
+    /// misses everything, with a command or without one.
+    /// Fails by: the `scheme` line dropped from the material, or pushed only
+    /// for a commanded row.
+    #[test]
+    fn a_raised_scheme_version_changes_every_key() {
+        let root = crate::scratch::scratch("step-scheme");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let row = env_row("cloud-3033-scheme");
+        let line = format!("\nscheme {SCHEME}\n");
+        let bare = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        assert!(bare.contains(&line), "{bare}");
+        let run = vec![String::from("true")];
+        let commanded =
+            material_on(&root, &row, &[], Some(&run), "x86_64-unknown-linux-gnu").unwrap();
+        assert!(commanded.contains(&line), "{commanded}");
+    }
+
     #[test]
     fn a_row_without_env_keys_as_before() {
         let root = crate::scratch::scratch("step-env-pin");
@@ -6056,32 +6017,24 @@ mod keyed_command_tests {
         vec![words("batten step base -- crates")]
     }
 
-    const DIGEST: &str = "d1g35t";
     const BIN: &str = "/repo/target/debug/batten";
 
     /// The key's command for `command` under `spec` as `$BATTEN_LAP_BASE`,
-    /// with `BIN` stamped `stamp`.
-    fn key(command: &str, spec: Option<&str>, stamp: Option<&str>) -> Vec<String> {
-        let engine = || Some(String::from(DIGEST));
-        let stamped = |path: &Path| {
-            (path == Path::new(BIN))
-                .then(|| stamp.map(String::from))
-                .flatten()
-        };
+    /// with `BIN` the running engine when `running`.
+    fn key(command: &str, spec: Option<&str>, running: bool) -> Vec<String> {
+        let is_running = |path: &Path| running && path == Path::new(BIN);
         let var = |name: &str| (name == LAP_BASE).then(|| spec.map(String::from)).flatten();
-        keyed_command(&words(command), &tools(), &engine, &stamped, &|| None, &var)
+        keyed_command(&words(command), &tools(), &is_running, &|| None, &var)
     }
 
-    /// The key's command for `command` under engine digest `digest`, with the
-    /// release pin `pin` as `(tag, cache path)` (CLOUD-2983).
-    fn key_pinned(command: &str, digest: &str, pin: Option<(&str, &str)>) -> Vec<String> {
-        let engine = || Some(String::from(digest));
+    /// The key's command for `command` with the release pin `pin` as
+    /// `(tag, cache path)` (CLOUD-2983).
+    fn key_pinned(command: &str, pin: Option<(&str, &str)>) -> Vec<String> {
         let pinned = || pin.map(|(tag, path)| (String::from(tag), PathBuf::from(path)));
         keyed_command(
             &words(command),
             &tools(),
-            &engine,
-            &|_: &Path| None,
+            &|_: &Path| false,
             &pinned,
             &|_: &str| None,
         )
@@ -6090,51 +6043,50 @@ mod keyed_command_tests {
     const STATE_A: &str = "/state/a/engine/vA/batten";
     const STATE_B: &str = "/state/b/engine/vA/batten";
 
+    /// CLOUD-3033: the pin is not in the key, so moving it keeps every key.
+    /// Fails by: the tag kept in the pinned arm's word.
     #[test]
-    fn a_judge_row_under_the_pinned_engine_keeps_its_key_across_a_crates_edit() {
-        let pin = Some(("vA", STATE_A));
-        let before = key_pinned(&format!("{STATE_A} commit check"), "d1", pin);
-        let after = key_pinned(&format!("{STATE_A} commit check"), "d2", pin);
-        assert_eq!(before, after);
-        assert_eq!(before.first().map(String::as_str), Some("engine-pin vA"));
-    }
-
-    #[test]
-    fn a_judge_row_misses_when_the_pin_moves() {
+    fn a_pin_move_keeps_every_key() {
         let b = "/state/a/engine/vB/batten";
-        let at_a = key_pinned(
-            &format!("{STATE_A} commit check"),
-            "d1",
-            Some(("vA", STATE_A)),
-        );
-        let at_b = key_pinned(&format!("{b} commit check"), "d1", Some(("vB", b)));
-        assert_ne!(at_a, at_b);
-        assert_eq!(at_b.first().map(String::as_str), Some("engine-pin vB"));
+        let at_a = key_pinned(&format!("{STATE_A} commit check"), Some(("vA", STATE_A)));
+        let at_b = key_pinned(&format!("{b} commit check"), Some(("vB", b)));
+        assert_eq!(at_a, at_b);
+        assert_eq!(at_b.first().map(String::as_str), Some("batten-pin"));
     }
 
     #[test]
     fn two_containers_with_one_pin_share_a_judge_rows_key() {
-        let a = key_pinned(
-            &format!("{STATE_A} commit check"),
-            "d1",
-            Some(("vA", STATE_A)),
-        );
-        let b = key_pinned(
-            &format!("{STATE_B} commit check"),
-            "d1",
-            Some(("vA", STATE_B)),
-        );
+        let a = key_pinned(&format!("{STATE_A} commit check"), Some(("vA", STATE_A)));
+        let b = key_pinned(&format!("{STATE_B} commit check"), Some(("vA", STATE_B)));
         assert_eq!(a, b);
     }
 
     #[test]
     fn a_launcher_that_is_not_the_cached_pin_keys_literally() {
         let pin = Some(("vA", STATE_A));
-        let other = key_pinned("/usr/bin/batten commit check", "d1", pin);
+        let other = key_pinned("/usr/bin/batten commit check", pin);
         assert_eq!(other, words("/usr/bin/batten commit check"));
         let stale = "/state/a/engine/vZ/batten";
-        let unpinned = key_pinned(&format!("{stale} commit check"), "d1", pin);
+        let unpinned = key_pinned(&format!("{stale} commit check"), pin);
         assert_eq!(unpinned, words(&format!("{stale} commit check")));
+    }
+
+    /// CLOUD-3033: the running engine at two paths gives one key, the word
+    /// `batten`. Fails by: the path, or anything read off the binary, kept.
+    #[test]
+    fn the_running_engine_at_two_paths_gives_one_key() {
+        let at = |path: &'static str| {
+            keyed_command(
+                &words(&format!("{path} check")),
+                &tools(),
+                &|first: &Path| first == Path::new(path),
+                &|| None,
+                &|_: &str| None,
+            )
+        };
+        let one = at("/usr/local/bin/batten");
+        assert_eq!(one, at("/state/engine/batten"));
+        assert_eq!(one, words("batten check"));
     }
 
     #[test]
@@ -6177,31 +6129,26 @@ mod keyed_command_tests {
         let cargo = key(
             &format!("cargo run --quiet -p batten -- test replay --base {lap}"),
             Some(lap),
-            None,
+            false,
         );
-        let built = key(
-            &format!("{BIN} test replay --base {lap}"),
-            Some(lap),
-            Some(DIGEST),
-        );
+        let built = key(&format!("{BIN} test replay --base {lap}"), Some(lap), true);
         assert_eq!(cargo, built);
-        let expected: Vec<String> = ["engine d1g35t", "test", "replay", "--base", "<base>"]
+        let expected: Vec<String> = ["batten", "test", "replay", "--base", "<base>"]
             .map(String::from)
             .into();
         assert_eq!(cargo, expected);
     }
 
     #[test]
-    fn a_binary_the_tree_did_not_build_keys_literally() {
+    fn a_binary_that_is_not_the_running_engine_keys_literally() {
         let line = format!("{BIN} test replay --base origin/main");
-        assert_eq!(key(&line, None, Some("0ther"))[0], BIN);
-        assert_eq!(key(&line, None, None)[0], BIN);
+        assert_eq!(key(&line, None, false)[0], BIN);
         assert_ne!(
-            key(&line, None, Some("0ther")),
+            key(&line, None, false),
             key(
                 "cargo run -p batten -- test replay --base origin/main",
                 None,
-                None
+                false
             )
         );
     }
@@ -6214,7 +6161,7 @@ mod keyed_command_tests {
             "cargo run -p batten --features x -- test replay",
             "cargo run -- test replay",
         ] {
-            assert_eq!(key(line, None, None)[0], "cargo", "{line}");
+            assert_eq!(key(line, None, false)[0], "cargo", "{line}");
         }
     }
 
@@ -6223,25 +6170,7 @@ mod keyed_command_tests {
         let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
         for other in ["other/ref", "origin/main"] {
             let line = format!("cargo run -p batten -- test replay --base {other}");
-            assert_eq!(key(&line, Some(lap), None).last().unwrap(), other);
+            assert_eq!(key(&line, Some(lap), false).last().unwrap(), other);
         }
-    }
-
-    #[test]
-    fn a_stamp_older_than_its_binary_is_no_stamp() {
-        let dir = crate::scratch::scratch("keyed-command-stamp");
-        std::fs::create_dir_all(&dir).unwrap();
-        let binary = dir.join("batten");
-        std::fs::write(&binary, b"bin").unwrap();
-        crate::engine::stamp(&binary, DIGEST).unwrap();
-        assert_eq!(trusted_stamp(&binary).as_deref(), Some(DIGEST));
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&binary)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert_eq!(trusted_stamp(&binary), None);
     }
 }
