@@ -872,6 +872,40 @@ mod tests {
         );
     }
 
+    /// CLOUD-2979: a put stamps its group, and `used` stamps a group once per
+    /// process, each stamp one above the highest; a fresh process may stamp
+    /// again.
+    /// Fails by: `used` writing nothing, `used` writing on every call, or a
+    /// stamp that is not the new highest.
+    #[test]
+    fn a_group_is_stamped_by_its_put_and_once_per_process_by_use() {
+        let path = crate::scratch::scratch("unit-store-group").join("units.redb");
+        let units = open(&path).expect("open the store");
+        units.set_origin("lint", "a");
+        units.put(STEP, b"k", b"v", "c").expect("put");
+        let group = |name: (&str, &str), units: &Units| {
+            units
+                .groups()
+                .expect("groups")
+                .get(&(name.0.to_owned(), name.1.to_owned()))
+                .copied()
+        };
+        assert_eq!(group(("lint", "a"), &units), Some(1));
+        units.used("test", "b").expect("use");
+        assert_eq!(group(("test", "b"), &units), Some(2));
+        units.used("test", "b").expect("use again");
+        assert_eq!(group(("test", "b"), &units), Some(2), "once per process");
+        assert_eq!(
+            group(("lint", "a"), &units),
+            Some(1),
+            "another group untouched"
+        );
+        drop(units);
+        let later = open(&path).expect("reopen as another process would");
+        later.used("test", "b").expect("use in a new process");
+        assert_eq!(group(("test", "b"), &later), Some(3), "the new highest");
+    }
+
     #[test]
     fn a_record_committed_before_a_kill_is_read_back_whole() {
         let dir = crate::scratch::scratch(
