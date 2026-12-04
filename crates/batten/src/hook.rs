@@ -4288,6 +4288,22 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// This policy without the bundle that raises the rule `id` (CLOUD-2633):
+    /// the one whose enabling row is `id`, or whose modules declare it — a
+    /// module's violation names its own predicate, not the row that enabled it.
+    ///
+    /// For a decision that must be re-judged by every OTHER rule: rules decide
+    /// in order and the first deny returns, so a call one row refused was never
+    /// asked of the rows after it.
+    #[must_use]
+    pub fn without_bundle(&self, id: &str) -> Policy {
+        let mut policy = self.clone();
+        policy
+            .bundles
+            .retain(|bundle| bundle.id() != id && !bundle.declared().contains(id));
+        policy
+    }
+
     /// The policy that denies nothing.
     ///
     /// Not an error state: a repository with no authority, or a bypassed run, has

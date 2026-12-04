@@ -23760,11 +23760,22 @@ fn answer_decision(
     // A PRE-APPROVAL TAKES THE ADVICE INTO ITS OWN DOCUMENT (CLOUD-1949): two
     // documents on one stream is the collision above, with the grant as the
     // discarded one.
+    // ONLY WHERE THE HOST CAN CARRY THE REWRITTEN INPUT: elsewhere the grant
+    // would let the bare call run as written, so the refusal stands.
+    let rewritable = harness == crate::config_model::Harness::ClaudeCode
+        && harness
+            .capabilities()
+            .preapprove_reachable(&envelope.raw_event);
+    let (decision, through_pin) = if rewritable {
+        rewrite_through_pin(decision, (policy, facts), envelope, &mut advice)
+    } else {
+        (decision, None)
+    };
     let context = preapproval_context(harness, &decision, envelope, &mut advice, ceiling);
     emit_channel(harness, envelope, out, err, advice, ceiling, &decision)?;
     let rendering = Rendering {
         context: context.as_deref(),
-        updated_input: grant_rewrite(&decision, policy, envelope, facts),
+        updated_input: through_pin.or_else(|| grant_rewrite(&decision, policy, envelope, facts)),
     };
     let deny = match &decision {
         hook::Decision::Deny(refusal) => Some(refusal.rule().to_owned()),
@@ -23800,10 +23811,104 @@ fn push_repair_record(
         Some(context) => refusal::with_legend(hook_session_home(), &context, &repair.line_text()),
         None => repair.line_text(),
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a repair's own line_text: rendered from its class and rule id by `Repair`, never prose a call site chose"
+    )]
     advice.push(advisory::Advice::rendered(
         severity::AdvisoryTier::Advisory,
         record,
     ));
+}
+
+/// The verdict a bare call to a pinned program is refused under.
+const PIN_REACH: &str = "pin reach loose";
+
+/// A bare call to a pinned program, run under the pin instead of refused
+/// (CLOUD-2633, owner ruling 4 Dec): the deny becomes a grant whose input runs
+/// the same command line under the pin's environment, and the call's advice
+/// records the rewrite.
+///
+/// THE ENGINE'S ONE COMMAND REWRITE, AND IT IS FIXED. `policy::REWRITABLE`
+/// keeps `command` out of every module's and config's reach, because a rewrite
+/// a row could choose would replace the call it was asked to judge. This one
+/// chooses nothing: the command is the caller's, byte for byte, behind the
+/// mediator's own activation, so the only thing that moves is which toolchain
+/// it reaches — the thing `pin reach loose` refuses over. Every other deny, and
+/// every call whose input carries no command, is returned unchanged.
+///
+/// NO OTHER DENY IS LAUNDERED. Rules decide in order and the first deny
+/// returns, so a call the pin row refused was never asked of the rows after
+/// it. It is judged again without that row, and any other refusal is what
+/// the caller gets — a bare `gh pr merge` meets its own row, not a rewrite.
+fn rewrite_through_pin(
+    decision: hook::Decision,
+    (policy, facts): (&hook::Policy, &hook::Facts<'_>),
+    envelope: &hook::Envelope,
+    advice: &mut Vec<advisory::Advice>,
+) -> (hook::Decision, Option<serde_json::Value>) {
+    let hook::Decision::Deny(refusal) = decision else {
+        return (decision, None);
+    };
+    let command = envelope
+        .input
+        .get("command")
+        .and_then(serde_json::Value::as_str);
+    let (true, Some(command), Some(input)) = (
+        refusal.verdict() == Some(PIN_REACH),
+        command,
+        envelope.input.as_object(),
+    ) else {
+        return (hook::Decision::Deny(refusal), None);
+    };
+    let rest = hook::adjudicate(&policy.without_bundle(refusal.rule()), envelope, facts);
+    if matches!(rest, hook::Decision::Deny(_) | hook::Decision::Ask(_)) {
+        return (rest, None);
+    }
+    // THE CALLER'S WAY OUT, named in the warning: the variable on the call
+    // keeps it bare, and every other row has already judged it.
+    if command
+        .split_whitespace()
+        .any(|word| word == concat!("BATTEN_PIN_BYPASS", "=1"))
+    {
+        return (rest, None);
+    }
+    let mut updated = input.clone();
+    updated.insert(
+        String::from("command"),
+        serde_json::Value::from(through_pin(command)),
+    );
+    // A DECLARED VERDICT, NEVER PROSE: the line, its gloss and its route come
+    // off the vendored registry like every other rule's.
+    advice.push(advisory::Advice::finding(
+        severity::AdvisoryTier::Warning,
+        crate::refusal::Refusal::declared(
+            refusal.rule(),
+            crate::error::Native::CallPinNow,
+            &[],
+            crate::refusal::Fix::None,
+        ),
+    ));
+    (
+        hook::Decision::Preapproved(refusal),
+        Some(serde_json::Value::Object(updated)),
+    )
+}
+
+/// `command` run through the mediator: `<mediator> exec -- <command>` for one
+/// segment, and through `sh -c` for a compound line, so every segment reaches
+/// the pin and not only the first.
+fn through_pin(command: &str) -> String {
+    let mediator = pinned::MEDIATOR;
+    let compound = ["&&", "||", ";", "|", "\n", "&", "$(", "`"]
+        .iter()
+        .any(|operator| command.contains(operator));
+    if compound {
+        let quoted = command.replace('\'', r"'\''");
+        format!("{mediator} exec -- sh -c '{quoted}'")
+    } else {
+        format!("{mediator} exec -- {command}")
+    }
 }
 
 /// The input a pre-approval rewrites (CLOUD-2157), or `None` for any other
@@ -26572,6 +26677,10 @@ fn prepare_session_setup(
     };
     let session = envelope.session.as_deref().unwrap_or_default();
     if session_setup::prepare(&git_dir, raw, session) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "debt, CLOUD-2633: the setup instruction is prose, not a declared verdict; it moves to `Advice::finding` with its own class"
+        )]
         advice.push(advisory::Advice::rendered(
             severity::AdvisoryTier::Warning,
             session_setup::instruction(harness.backgrounds()),
@@ -27591,6 +27700,10 @@ fn push_drained(advice: &mut Vec<advisory::Advice>, refusal: refusal::Refusal) {
     ));
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its two `Advice::rendered` calls are the drain's payload, every line already `rule '<id>' …`, and its fixed `unchanged` pointer: the use the constructor exists for (CLOUD-2078)"
+)]
 fn drain_advisories(
     envelope: &hook::Envelope,
     overrides: &Overrides,
