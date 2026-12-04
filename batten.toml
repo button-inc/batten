@@ -19865,7 +19865,7 @@ depends_on = ["tree-clean"]
 run = [
   "sh",
   "-c",
-  "env CARGO_PROFILE_DIST_LTO=false CARGO_PROFILE_DIST_CODEGEN_UNITS=256 CARGO_PROFILE_DIST_OPT_LEVEL=0 CARGO_PROFILE_DIST_INCREMENTAL=true mise run dist \"$1\" --build-tool cargo-dist && mise run sbom-binary \"target/$1/dist/batten\" \"$1\" && mise run sbom-binary-check",
+  "env CARGO_PROFILE_DIST_LTO=false CARGO_PROFILE_DIST_CODEGEN_UNITS=256 CARGO_PROFILE_DIST_OPT_LEVEL=0 CARGO_PROFILE_DIST_INCREMENTAL=true mise run dist \"$1\" --build-tool cargo-dist && mise run sbom-binary \"${CARGO_TARGET_DIR:-target}/$1/dist/batten\" \"$1\" && mise run sbom-binary-check",
   "sh",
   "${DIST_HOST}",
 ]
