@@ -338,7 +338,7 @@ fn repairing_the_config_does_not_excuse_a_commit_already_signed() {
 #[test]
 fn the_refusal_echoes_no_part_of_the_signature_block() {
     // POINTER-ONLY (rule 4): a short SHA and a setting name. A signature block is
-    // a credential artefact this repository does not control.
+    // a credential artifact this repository does not control.
     let (dir, global) = repo("quiet");
     signing_key(&dir, "");
     signed_commit(&dir, "signed");

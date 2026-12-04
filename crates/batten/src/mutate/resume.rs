@@ -143,24 +143,24 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
 pub fn journaled(
     root: &Path,
     command: &[String],
-    artefacts: Option<&std::collections::BTreeMap<String, String>>,
+    artifacts: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<Vec<String>> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
     // comment edit that rebuilds a byte-identical binary keeps its passes.
-    let inputs = match artefacts {
+    let inputs = match artifacts {
         None => build_inputs(root, &resources)?,
         Some(_) => archived_inputs(root, &resources)?,
     };
     retire_legacy(&state)?;
-    match artefacts {
-        Some(artefacts) => {
+    match artifacts {
+        Some(artifacts) => {
             std::fs::create_dir_all(&state)?;
-            crate::durable::replace(state.join(ARTEFACT), artefact_lines(artefacts))?;
+            crate::durable::replace(state.join(ARTIFACT), artifact_lines(artifacts))?;
         }
-        None => match std::fs::remove_file(state.join(ARTEFACT)) {
+        None => match std::fs::remove_file(state.join(ARTIFACT)) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(err).context("retire the last run's binary digests"),
@@ -185,11 +185,11 @@ pub fn journaled(
 
 /// Under the run state: each archived test binary's file name and digest, one
 /// `name\tdigest` line each (CLOUD-2995), read by every case ([`case`]).
-const ARTEFACT: &str = "artefact";
+const ARTIFACT: &str = "artifact";
 
-/// `artefacts` as [`ARTEFACT`]'s lines.
-fn artefact_lines(artefacts: &std::collections::BTreeMap<String, String>) -> String {
-    artefacts
+/// `artifacts` as [`ARTIFACT`]'s lines.
+fn artifact_lines(artifacts: &std::collections::BTreeMap<String, String>) -> String {
+    artifacts
         .iter()
         .fold(String::new(), |mut lines, (name, digest)| {
             use std::fmt::Write as _;
@@ -198,11 +198,11 @@ fn artefact_lines(artefacts: &std::collections::BTreeMap<String, String>) -> Str
         })
 }
 
-/// The digest [`ARTEFACT`] under `state` holds for the binary at `program`, by
+/// The digest [`ARTIFACT`] under `state` holds for the binary at `program`, by
 /// its file name; `None` where the file or the binary is absent.
 fn archived_digest(state: &Path, program: &str) -> Option<String> {
     let name = Path::new(program).file_name()?.to_str()?;
-    let text = std::fs::read_to_string(state.join(ARTEFACT)).ok()?;
+    let text = std::fs::read_to_string(state.join(ARTIFACT)).ok()?;
     text.lines()
         .filter_map(|line| line.split_once('\t'))
         .find(|(file, _)| *file == name)
@@ -2070,7 +2070,7 @@ pub fn case_key(key: Key<'_>, test: &[String]) -> String {
 /// `package_dir`: its binary id ([`super::cover::binary_id`]) and its file
 /// name, whose cargo metadata suffix moves with the package, target, profile
 /// and features; and, where the run is over an archive, `digest`, the
-/// binary's `artefact_digest` (CLOUD-2995). That digest ignores debug
+/// binary's `artifact_digest` (CLOUD-2995). That digest ignores debug
 /// sections and the build id, so a relink of an unchanged tree keeps it
 /// (CLOUD-2784's guarantee), while a binary whose code moved misses.
 ///
@@ -2484,7 +2484,7 @@ mod tests {
 
     /// Fails by: a binary's digest left out of its case's target (a rebuilt
     /// binary whose code moved keeping the old pass), or a case reading
-    /// another binary's digest from the run's [`super::ARTEFACT`] file.
+    /// another binary's digest from the run's [`super::ARTIFACT`] file.
     #[test]
     fn a_case_target_carries_its_binarys_digest() {
         let base = crate::scratch::scratch("test-run-digest");
@@ -2502,7 +2502,7 @@ mod tests {
             ("fix-0123456789abcdef".to_owned(), "aa".to_owned()),
             ("other-fedcba9876543210".to_owned(), "bb".to_owned()),
         ]);
-        std::fs::write(base.join(super::ARTEFACT), super::artefact_lines(&digests)).unwrap();
+        std::fs::write(base.join(super::ARTIFACT), super::artifact_lines(&digests)).unwrap();
         assert_eq!(
             super::archived_digest(&base, "/elsewhere/fix-0123456789abcdef").as_deref(),
             Some("aa"),

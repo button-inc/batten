@@ -21023,7 +21023,7 @@ fn run_declared_sweep(
         return Ok(ExitCode::Success);
     }
     let names = narrowed.names;
-    // The staged tree lives beside the build artefacts rather than in
+    // The staged tree lives beside the build artifacts rather than in
     // the system temporary directory, and it PERSISTS between runs. Both
     // are the same economy: a declared suite can be a compiled tier, and
     // a tree re-created from scratch every sweep would rebuild the whole
@@ -21238,7 +21238,7 @@ fn semver_compare(
     // The registry could not satisfy the scratch resolve. The baseline is still
     // buildable from the lock it committed, so build it there instead.
     // Under `target/`, beside `cargo-semver-checks`' own `target/semver-checks/`
-    // scratch. A build artefact belongs where the build artefacts are: it is
+    // scratch. A build artifact belongs where the build artifacts are: it is
     // gitignored already, and `target-prune` reclaims it with everything else
     // rather than growing without bound in a state directory nobody prunes.
     //
