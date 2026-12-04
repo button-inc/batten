@@ -15,7 +15,7 @@ use std::path::Path;
 /// The grouped family the counts live in, one group per lap task pid.
 pub const FAMILY: &str = "step-counts";
 /// The environment variable a stage's command reads its step id from.
-pub const STEP: &str = "BATTEN_STEP";
+pub const STEP: &str = batten_facts::unit_store::STEP_ENV;
 /// The environment variable a stage's command reads its shard from (`-` for none).
 pub const SHARD: &str = "BATTEN_STEP_SHARD";
 
