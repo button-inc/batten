@@ -598,29 +598,49 @@ fn tree(entries: &[lease::TreeEntry]) -> Result<Object> {
 /// An object that will not serialise or hash.
 pub fn tree_objects(set: &BTreeMap<String, Vec<u8>>) -> Result<Vec<Object>> {
     let mut objects = Vec::new();
-    let mut kinds: BTreeMap<&str, Vec<lease::TreeEntry>> = BTreeMap::new();
-    for (path, bytes) in set {
-        let Some((kind, name)) = path.split_once('/') else {
-            continue;
-        };
-        let blob = object(lease::ObjectKind::Blob, bytes.clone())?;
-        kinds
-            .entry(kind)
-            .or_default()
-            .push((name.to_owned(), blob.id.clone(), false));
-        objects.push(blob);
+    // A root-level path names no kind: skipped, as it always was.
+    let nested: Vec<(&str, &Vec<u8>)> = set
+        .iter()
+        .filter(|(path, _)| path.contains('/'))
+        .map(|(path, bytes)| (path.as_str(), bytes))
+        .collect();
+    let root = tree_of(&nested, &mut objects)?;
+    objects.push(root);
+    Ok(objects)
+}
+
+/// The tree over `items` (paths relative to it), its subtrees and blobs pushed
+/// onto `objects` before it. Any depth: a receipt set is `kind/name`, the
+/// shared store `table/shard/key` (CLOUD-1544).
+fn tree_of(items: &[(&str, &Vec<u8>)], objects: &mut Vec<Object>) -> Result<Object> {
+    let mut dirs: BTreeMap<&str, Vec<(&str, &Vec<u8>)>> = BTreeMap::new();
+    let mut here: Vec<lease::TreeEntry> = Vec::new();
+    for (path, bytes) in items {
+        if let Some((dir, rest)) = path.split_once('/') {
+            dirs.entry(dir).or_default().push((rest, bytes));
+        } else {
+            let blob = object(lease::ObjectKind::Blob, (*bytes).clone())?;
+            here.push(((*path).to_owned(), blob.id.clone(), false));
+            objects.push(blob);
+        }
     }
-    let mut root = Vec::new();
-    // Every root entry is a tree and every kind tree holds only blobs, so plain
-    // byte order IS git's order at both levels: the `/` git appends to a tree's
-    // name for sorting moves nothing among names that are all trees.
-    for (kind, entries) in kinds {
-        let sub = tree(&entries)?;
-        root.push((kind.to_owned(), sub.id.clone(), true));
+    for (dir, inner) in dirs {
+        let sub = tree_of(&inner, objects)?;
+        here.push((dir.to_owned(), sub.id.clone(), true));
         objects.push(sub);
     }
-    objects.push(tree(&root)?);
-    Ok(objects)
+    // GIT'S ORDER: a tree sorts as if its name ended in `/`.
+    here.sort_by(|a, b| {
+        let key = |entry: &lease::TreeEntry| {
+            let mut name = entry.0.clone().into_bytes();
+            if entry.2 {
+                name.push(b'/');
+            }
+            name
+        };
+        key(a).cmp(&key(b))
+    });
+    tree(&here)
 }
 
 /// The identity a receipt-set commit is authored by — pinned, for
@@ -787,21 +807,36 @@ fn walk_published(
             continue;
         }
         known.insert(id.clone());
-        for (name, blob, nested) in entries(&read(&id, lease::ObjectKind::Tree)?)? {
-            if nested {
-                continue;
-            }
-            known.insert(blob.clone());
-            let path = format!("{kind}/{name}");
-            let Ok(bytes) = read(&blob, lease::ObjectKind::Blob) else {
-                continue;
-            };
-            if keep(&path, &bytes) {
-                set.insert(path, bytes);
-            }
-        }
+        walk_under(&kind, &id, &read, &keep, &mut set, &mut known)?;
     }
     Ok((set, known))
+}
+
+/// Every blob under the tree `id` at `prefix`, at any depth: a receipt set is
+/// `kind/name`, the shared store `table/shard/key` (CLOUD-1544).
+fn walk_under(
+    prefix: &str,
+    id: &str,
+    read: &impl Fn(&str, lease::ObjectKind) -> Result<Vec<u8>>,
+    keep: &impl Fn(&str, &[u8]) -> bool,
+    set: &mut BTreeMap<String, Vec<u8>>,
+    known: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    for (name, child, nested) in entries(&read(id, lease::ObjectKind::Tree)?)? {
+        known.insert(child.clone());
+        let path = format!("{prefix}/{name}");
+        if nested {
+            walk_under(&path, &child, read, keep, set, known)?;
+            continue;
+        }
+        let Ok(bytes) = read(&child, lease::ObjectKind::Blob) else {
+            continue;
+        };
+        if keep(&path, &bytes) {
+            set.insert(path, bytes);
+        }
+    }
+    Ok(())
 }
 
 /// What a publish or a pull did, as pointers: the ref, the commit it reads, and
@@ -915,7 +950,7 @@ fn publish_with(
     for _ in 0..CAS_TRIES {
         let theirs = read()?;
         let local = additions(&theirs.set)?;
-        match attempt(remote, repo, name, theirs, local, &prune, seconds)? {
+        match attempt(remote, repo, name, theirs, local, &prune, true, seconds)? {
             Ok(moved) => return Ok(moved),
             Err(reason) => last = reason,
         }
@@ -937,6 +972,7 @@ fn attempt(
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
     prune: &impl Fn(&mut BTreeMap<String, Vec<u8>>),
+    receipts: bool,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
     {
@@ -946,7 +982,9 @@ fn attempt(
         // reading is the newer one.
         union.extend(local);
         prune(&mut union);
-        let union = paired(union);
+        // A RECEIPT SET pairs each receipt with its producer; the shared
+        // store's rows carry their provenance inside the row (CLOUD-1544).
+        let union = if receipts { paired(union) } else { union };
         let count = union
             .keys()
             .filter(|path| !path.starts_with("producer/"))
@@ -1086,6 +1124,7 @@ pub fn publish_rows(
             theirs,
             entries.clone(),
             &|_| {},
+            false,
             seconds,
         )? {
             Ok(moved) => {
@@ -1190,6 +1229,47 @@ pub fn join() {
         let _ = handle.join();
     }
     drain();
+}
+
+/// Pull the shared store's union into `units` (CLOUD-1544): one listing of
+/// every slot, and a fetch only of a slot whose tip this clone does not
+/// already hold. Each row is imported as exported, so it is never pushed back.
+/// How many rows were imported.
+///
+/// # Errors
+///
+/// A remote that cannot be listed or a slot that cannot be fetched.
+pub fn pull_rows(
+    remote: &str,
+    repo: &Path,
+    units: &batten_facts::unit_store::Units,
+) -> Result<usize> {
+    let advertised = lease::advertise(remote, Service::UploadPack)?;
+    let mut count = 0;
+    for n in 0..SLOTS {
+        let name = slot_ref(n);
+        let tip = advertised.head_of(&name);
+        if tip == ZERO {
+            continue;
+        }
+        if crate::git::resolve_ref(repo, &cache_ref(&name))
+            .ok()
+            .flatten()
+            .is_some_and(|held| held == tip)
+        {
+            continue;
+        }
+        let theirs = held_by(remote, repo, &name, |_, _| true)?;
+        for (path, bytes) in &theirs.set {
+            let Some((table, _)) = path.split_once('/') else {
+                continue;
+            };
+            if units.import(table, bytes).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
 }
 
 /// Rows still unexported in the armed store; `0` where nothing is armed.
