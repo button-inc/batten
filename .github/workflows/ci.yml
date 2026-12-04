@@ -49,6 +49,10 @@ permissions:
 # silent re-download. That is the intended failure: `mise run ci-tools-check`
 # keeps the names honest, and this keeps the lists honest.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
   # Until CLOUD-2881 `[settings] lockfile` was false so that no install could

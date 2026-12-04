@@ -478,29 +478,20 @@ pub(crate) fn task_block_template(name: &str) -> Option<String> {
     batten::mutate::task_block(&lines, name).map(|block| block.join("\n"))
 }
 
-/// `text` with `{{vars.batten}}` rendered as mise renders it in CI with
-/// `BATTEN_BIN` unset: the `[vars] batten` CI arm, read from the committed
-/// manifest (step 22; CLOUD-3026 split the default into a CI arm, `cargo run`,
-/// and a session arm, the pinned `batten`). A task spells batten through that
-/// var, and a tier asserting what a task runs asserts the argv mise hands the
-/// shell, not the template.
+/// `text` with `{{vars.batten}}` rendered as mise renders it in CI: `[vars]
+/// batten` reads `BATTEN_BIN` and never `$CI` (CLOUD-2588), and `ci.yml`'s
+/// workflow `env` sets it to the tree's cargo build (CLOUD-3026), so the value
+/// is read from that workflow. A task spells batten through that var, and a
+/// tier asserting what a task runs asserts the argv mise hands the shell, not
+/// the template.
 pub(crate) fn rendered(text: &str) -> String {
-    let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
-    let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
-    let declared = parsed["vars"]["batten"]
-        .as_str()
-        .expect("[vars] declares batten");
-    let ci_arm = declared
-        .split_once("get_env(name='CI', default='') != '' %}")
-        .and_then(|(_, rest)| rest.split_once("{%"))
-        .map(|(value, _)| value);
-    let default = ci_arm.unwrap_or_else(|| {
-        declared
-            .split_once("default='")
-            .and_then(|(_, rest)| rest.split_once('\''))
-            .map_or(declared, |(value, _)| value)
-    });
-    text.replace("{{vars.batten}}", default)
+    let workflow =
+        fs::read_to_string(at_root(".github/workflows/ci.yml")).expect("the CI workflow");
+    let engine = workflow
+        .lines()
+        .find_map(|line| line.strip_prefix("  BATTEN_BIN: "))
+        .expect("ci.yml's workflow env names BATTEN_BIN");
+    text.replace("{{vars.batten}}", engine.trim())
 }
 
 /// One declared key's value out of a task block: a string as its contents, any

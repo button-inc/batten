@@ -872,8 +872,9 @@ no_proxy = "{% set ours = get_env(name='GITHUB_PERSONAL_ACCESS_TOKEN', default=g
 # that never follows the pin (`lib.rs:1207`). `BATTEN_BIN` names a binary under test.
 # CI BUILDS THE TREE: a runner has no `batten` on PATH, and a bare `batten` there
 # failed every job at its first task (`batten: not found`, exit 127,
-# dev-prerelease run 47238130870). GitHub Actions always sets `CI`.
-batten = "{% if get_env(name='BATTEN_BIN', default='') != '' %}{{ get_env(name='BATTEN_BIN') }}{% elif get_env(name='CI', default='') != '' %}cargo run --quiet -p batten --{% else %}batten{% endif %}"
+# dev-prerelease run 47238130870), so each workflow's `env` sets `BATTEN_BIN` to
+# that build; the manifest never reads `$CI` (`manifest state unseen`, CLOUD-2588).
+batten = "{{ get_env(name='BATTEN_BIN', default='batten') }}"
 # The `[tools]` pins `tools-current` excuses from "at latest" (CLOUD-2980), one
 # line each: name, held version, reason, the row that lifts it.
 # hk: held at 1.56.1; 2.0.0 breaks hk.pkl, hk.rs's plan parser and the hk contracts; CLOUD-3009.
@@ -4605,11 +4606,12 @@ description = "Every gate verify runs, and the receipt — invoked through `veri
 # before it even looks up its receipt, so a step that hit still queued behind
 # every sibling build.
 #
-# CI ONLY (CLOUD-3034): a session runs the pinned engine, `batten` on PATH, for
-# every step; a build of the tree is never the engine there. Naming the build
-# made `dist:lap`'s `sbom` run a lap-compiled binary the dev pin refused.
+# PASSED THROUGH, NEVER FORKED ON `$CI` (CLOUD-3034, CLOUD-2588): a session runs
+# the pinned engine, `batten` on PATH; a workflow sets `BATTEN_BIN` to its cargo
+# build in its own `env`. Naming the lap's build made `dist:lap`'s `sbom` run a
+# lap-compiled binary the dev pin refused.
 depends = ["tree-clean"]
-env = { BATTEN_BIN = "{% if get_env(name='CI', default='') != '' %}{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}/debug/batten{% else %}batten{% endif %}" }
+env = { BATTEN_BIN = "{{ get_env(name='BATTEN_BIN', default='batten') }}" }
 # THE FAN (operator ruling, 2026-11-11). Every independent gate runs in ONE
 # `mise run --continue-on-error` invocation, listed cheapest first: mise starts
 # them in that order within its job limit, so the seconds-cheap gates report

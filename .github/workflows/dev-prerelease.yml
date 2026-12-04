@@ -46,6 +46,10 @@ permissions: {}
 # A CALLER'S `env:` DOES NOT REACH A CALLED WORKFLOW, and this one calls none;
 # the binding is the same as `dist.yml`'s so each job installs its list only.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   # CUT ON REQUEST BY MANUAL DISPATCH, DRAFTS SERVED (CLOUD-2903): a run is
   # one person asking for one build, and a started run finishes. `ci-hygiene`
   # reads this declaration in place of a draft guard and a superseding group.
