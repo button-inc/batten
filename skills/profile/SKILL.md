@@ -78,9 +78,9 @@ after.json`, which also reports the frames that vanished. Keep the best
   are in `crates/batten/tests/fixtures/hooks/`. If the fixture is missing, run
   `mise run perf` once; it deletes `target/perf` first, so keep recordings in
   your scratch directory.
-- **Exit 2 is the deny channel.** `stop` exits 2 whenever it denies, and it
-  denies in `check-repo` too while the branch carries unlanded commits
-  (measured: samply reported `Exited(…, 2)` there). hyperfine needs `-i`, and
+- **Exit 2 is the deny channel.** `stop` exits 2 whenever it denies.
+  `check-repo` is its own repository, so the host branch's unlanded commits no
+  longer reach it, but hyperfine still needs `-i` for an arm that can deny, and
   `mise run profile` discards the status so every iteration is recorded.
 - **Background every recorder.** valgrind runs 20 to 100 times slower than
   native.

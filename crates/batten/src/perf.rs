@@ -1710,14 +1710,20 @@ fn stage(repo: &Path, out: &Path) -> Result<(PathBuf, PathBuf)> {
         std::fs::copy(fixture.join(from), check_repo.join(to))
             .with_context(|| format!("perf: could not stage {to}"))?;
     }
+    // ITS OWN REPOSITORY (5 Dec): staged under `target/perf`, a bare directory
+    // resolved the checkout around it, so `check` read that clone's `.git`, its
+    // branch's claim and lap receipts and its `batten.toml`, and the arm priced
+    // the host's state: 1.5x instructions on #1276, base and head reading
+    // different amounts of a store that grows over a branch.
+    crate::gitwrite::init_on_main(&check_repo)?;
     Ok((check_repo, hooks))
 }
 
 /// The `session-start` arm's fixture (CLOUD-2840): a git repository declaring
 /// one session-start row, so the hook does its real work there — spools the
 /// payload, names the session and advises the dispatch, spawning nothing — and
-/// the arm prices that, not an early return. `check-repo` is no repository, and making
-/// it one would move what every other arm measures.
+/// the arm prices that, not an early return. `check-repo` is a repository too
+/// (see [`stage`]), but declares no session-start row.
 fn stage_session(out: &Path) -> Result<PathBuf> {
     let session = out.join("session-repo");
     std::fs::create_dir_all(&session).context("perf: could not stage the session fixture")?;
