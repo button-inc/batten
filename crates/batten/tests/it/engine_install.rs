@@ -23,11 +23,23 @@ use std::path::{Path, PathBuf};
 /// (so `cargo`-built binaries still resolve their own tools), `HOME` in the
 /// case's scratch tree, and `env` on top.
 fn install(home: &Path, path: &[PathBuf], env: &[(&str, &str)]) -> std::process::Output {
+    install_with(home, path, env, &[])
+}
+
+/// [`install`] with `global` before the verb: a global flag such as
+/// `--config-from`.
+fn install_with(
+    home: &Path,
+    path: &[PathBuf],
+    env: &[(&str, &str)],
+    global: &[&str],
+) -> std::process::Output {
     // EXACTLY these directories: a root host's ambient PATH carries a writable
     // `/usr/local/bin`, which `engine install` would rightly choose.
     let joined = std::env::join_paths(path).expect("a PATH entry carries no separator");
     let mut command = common::batten();
     command
+        .args(global)
         .args(["engine", "install"])
         .current_dir(home)
         .env("HOME", home)
@@ -294,20 +306,39 @@ pub(crate) fn release_host(
 /// fetched and verified, rather than the binary that is running.
 #[test]
 fn the_version_comes_from_the_refs_manifest() {
+    installs_the_refs_release(
+        "engine-install-ref",
+        &[("BATTEN_VERSION_FROM_REF", "main")],
+        &[],
+    );
+}
+
+/// The global `--config-from <ref>` names the same ref (5 Dec): it once exited
+/// 0 having installed nothing, the flag parsed and never read.
+#[test]
+fn config_from_names_the_ref_whose_pin_is_installed() {
+    installs_the_refs_release(
+        "engine-install-config-from",
+        &[],
+        &["--config-from", "main"],
+    );
+}
+
+fn installs_the_refs_release(case: &str, extra: &[(&str, &str)], global: &[&str]) {
     // Linux only, said here so the case compiles everywhere (CLOUD-1148): the
     // TLS fixture's key material comes from `openssl`.
     if !cfg!(target_os = "linux") {
         return;
     }
-    let home = common::scratch_repo("engine-install-ref");
+    let home = common::scratch_repo(case);
     let named = home.join("bin");
     let (_host, served) = ref_release_host(&home);
     let named_str = named.display().to_string();
     let mut env = served_env(&served);
     env.push(("BATTEN_INSTALL_DIR", &named_str));
-    env.push(("BATTEN_VERSION_FROM_REF", "main"));
+    env.extend_from_slice(extra);
 
-    let output = install(&home, std::slice::from_ref(&named), &env);
+    let output = install_with(&home, std::slice::from_ref(&named), &env, global);
     assert!(
         output.status.success(),
         "{}{}",
