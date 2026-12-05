@@ -944,6 +944,10 @@ fn scenario_p1(case: &Case) -> Outcome {
             outcome
         }
         #[cfg(target_os = "linux")]
+        "P9" => scenario_p9(),
+        #[cfg(target_os = "linux")]
+        "P7" => scenario_p7(),
+        #[cfg(target_os = "linux")]
         "P4" => scenario_p4(),
         #[cfg(target_os = "linux")]
         "P11" => killed_after_one_push("p11"),
@@ -1671,8 +1675,8 @@ fn publish_spawned(
         .env("no_proxy", "127.0.0.1")
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     command.state_dir(state).spawn().expect("start the publish")
 }
 
@@ -1880,12 +1884,15 @@ fn scenario_p4() -> Outcome {
             .iter()
             .map(|(dir, state)| publish_spawned(dir, &case, (&host, state)))
             .collect();
-        let green = children
+        let outputs: Vec<Output> = children
             .into_iter()
-            .map(|mut child| child.wait().expect("reap a writer"))
-            .filter(std::process::ExitStatus::success)
-            .count();
-        let bound = WRITERS * usize::from(batten::land::receipts::SLOTS);
+            .map(|child| child.wait_with_output().expect("reap a writer"))
+            .collect();
+        let green = outputs.iter().filter(|out| out.status.success()).count();
+        // A WRITER'S DECLARED BOUND: a slot per attempt for its rows, and
+        // `CAS_TRIES` swaps each on its branch's receipt ref and the mutate ref.
+        let bound = WRITERS
+            * (usize::from(batten::land::receipts::SLOTS) + 2 * batten::land::receipts::CAS_TRIES);
         broken |= green != WRITERS
             || receive(&host) - pushes > bound
             || rows(&state_git) < before + WRITERS;
@@ -1895,6 +1902,140 @@ fn scenario_p4() -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// P9: a shard pool and an unsharded lap at once. The lap, in a fresh
+/// container, is held at `f-a`'s start; meanwhile share 1 of the pool laps
+/// `f-b` and publishes. Released, the lap drops `f-b`, which the pool has
+/// receipted, and runs only `f-a`: no unit runs twice.
+#[cfg(target_os = "linux")]
+fn scenario_p9() -> Outcome {
+    let pool = Pool::new("p9");
+    let (dir, state) = pool.container();
+    let case = format!("p9-{}", std::process::id());
+    let root = common::scratch("scenario-p9-fifos");
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let from = ran(&pool.ledger, 0).len();
+    let mut child = lap_held(
+        &dir,
+        &case,
+        ("f-a", false),
+        (&report, &go),
+        None,
+        Some((&pool.host, &state)),
+        &[],
+    );
+    let _ = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pooled = pool.share((1, 2), true);
+    std::fs::write(&go, "go\n").expect("release the held unit");
+    let finished = child.wait().expect("reap the lap");
+    let all = ran(&pool.ledger, from);
+    let lap_ran: Vec<&String> = all.iter().filter(|unit| !pooled.contains(unit)).collect();
+    let duplicated = all.len() - lap_ran.len() - pooled.len();
+    let mut outcome = measured(&[]);
+    if !finished.success() || duplicated > 0 || lap_ran != [&String::from("f-a")] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// P7: retention runs during a lap. Branches `old` and `new` lap; a lap on
+/// `inflight` is held at `f-b`'s start, `f-a` minted; meanwhile a lap on `cur`
+/// runs over a budget one byte under the store's size before `inflight`
+/// began. Retention removes least recently used groups, so `old` goes and no
+/// group the held lap minted or used does; once it resumes, it runs `f-b`.
+#[cfg(target_os = "linux")]
+fn scenario_p7() -> Outcome {
+    use batten_facts::unit_store::open;
+    let (dir, ledger) = fixture("scenario-p7");
+    for (branch, text) in [("old", "old\n"), ("new", "new\n")] {
+        common::git_in(&dir, &["checkout", "-qb", branch, "main"]);
+        commit_file(&dir, "a.txt", text);
+        let out = lap(&dir, "P7");
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let size = open(&store)
+        .expect("open the lap's store")
+        .stored_bytes()
+        .expect("its size");
+    // THE HELD LAP, in a worktree of its own on `inflight`, sharing the store.
+    let held_dir = dir.with_file_name("p7-inflight");
+    common::git_in(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inflight",
+            held_dir.to_str().expect("a path"),
+            "main",
+        ],
+    );
+    // BOTH INPUTS CHANGE, so `f-a` runs and mints and `f-b` runs too, and
+    // the hold at `f-b`'s start fires: an unchanged `f-b` would answer from
+    // the earlier laps and never start.
+    common::write(&held_dir, "b.txt", "inflight\n");
+    commit_file(&held_dir, "a.txt", "inflight\n");
+    let root = common::scratch("scenario-p7-fifos");
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("p7-{}", std::process::id());
+    let mut child = lap_held(
+        &held_dir,
+        &case,
+        ("f-b", false),
+        (&report, &go),
+        None,
+        None,
+        &[],
+    );
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = {}\n", size - 1),
+    );
+    commit_file(&dir, "a.txt", "cur\n");
+    let swept = lap(&dir, "P7");
+    let groups = open(&store)
+        .expect("open the lap's store")
+        .groups()
+        .expect("its groups");
+    std::fs::write(&go, "go\n").expect("release the held unit");
+    let resumed = child.wait().expect("reap the held lap");
+    common::await_gone_fd(&pidfd);
+    let branches: BTreeSet<&str> = groups.keys().map(|(_, branch)| branch.as_str()).collect();
+    let mut outcome = engine_counters_outcome(&swept, &ledger);
+    if !swept.status.success()
+        || !resumed.success()
+        || branches.contains("old")
+        || !branches.contains("inflight")
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// A lap's engine counters and nothing else: what a case that asserts only
+/// behaviour measured.
+#[cfg(target_os = "linux")]
+fn engine_counters_outcome(out: &Output, _ledger: &Path) -> Outcome {
+    Outcome {
+        counters: engine_counters(out),
+        broken: BTreeSet::new(),
+    }
 }
 
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {

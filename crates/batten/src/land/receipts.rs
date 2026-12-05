@@ -64,13 +64,15 @@ use crate::lease::{self, Object, Outcome, Service, Update, ZERO};
 /// repository.
 pub const REF_PREFIX: &str = "refs/heads/batten/receipts/";
 
-/// How many lost compare-and-swaps a publish absorbs before it reports.
+/// How many lost compare-and-swaps a publish absorbs before it reports: the
+/// largest shard pool the design declares (conformance P4).
 ///
-/// A COUNT, never a clock. Each loss means another session published in the
-/// window between a fetch and a swap, and each retry re-unions what it wrote, so
-/// a small bound is enough for any fleet that is not publishing to one branch in
-/// a tight loop.
-const CAS_TRIES: usize = 4;
+/// A COUNT, never a clock. Each loss means another writer's swap landed in the
+/// window between a fetch and a swap, and each retry re-unions what it wrote.
+/// A shard pool publishes to ONE branch's ref at once, so with K writers each
+/// publishing once, one writer loses at most K - 1 times: a bound of the pool
+/// size never fails a pool that size. Measured: 4 failed 24 of 32 writers.
+pub const CAS_TRIES: usize = 32;
 
 /// The three directories of a published tree.
 const STATEMENT: &str = "statement";
@@ -976,7 +978,16 @@ fn publish_with(
 ) -> Result<Moved> {
     let mut last = String::new();
     for _ in 0..CAS_TRIES {
-        let theirs = read()?;
+        // A TIP THAT MOVED BETWEEN THE ADVERTISEMENT AND THE FETCH IS A LOST
+        // RACE, as a refused swap is (conformance P4): the next try reads the
+        // ref afresh. Only the bound ends the loop.
+        let theirs = match read() {
+            Ok(theirs) => theirs,
+            Err(error) => {
+                last = format!("{error:#}");
+                continue;
+            }
+        };
         let local = additions(&theirs.set)?;
         match attempt((remote, repo, name), theirs, local, &prune, true, seconds)? {
             Ok(moved) => return Ok(moved),
@@ -1281,7 +1292,13 @@ pub fn publish_rows(
                 count: 0,
             });
         }
-        match publish_slot((remote, repo, &name), &entries, seconds)? {
+        // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
+        // P4): the next slot is tried, within the same bound.
+        let attempted = match publish_slot((remote, repo, &name), &entries, seconds) {
+            Ok(attempted) => attempted,
+            Err(error) => Err(format!("{error:#}")),
+        };
+        match attempted {
             Ok(moved) => {
                 for (table, key) in &marks {
                     let _ = units.mark_exported(table, &[key.as_slice()]);
@@ -1399,6 +1416,17 @@ fn drain() {
             PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
         }
     }
+}
+
+/// Pull the shared store's rows another writer published since this
+/// process armed (conformance P9): what a unit about to run asks first, so a
+/// lap beside a shard pool drops what the pool has receipted. How many rows
+/// arrived; `0` where nothing is armed or the store cannot be read, which
+/// leaves the miss a miss.
+pub fn refresh() -> usize {
+    DRAIN.get().map_or(0, |drain| {
+        pull_rows(&drain.remote, &drain.repo, &drain.units).unwrap_or(0)
+    })
 }
 
 /// Rows this process's drainer pushed (CLOUD-3043's `pushed` counter).

@@ -977,6 +977,7 @@ fn base_answer(
         DiffBase::Target => "target",
     };
     let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
+    BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
     counters(
         err,
         &format!("step counters diffs=1 diff_base={label} keys={candidates} ran=0"),
@@ -986,6 +987,10 @@ fn base_answer(
     }
     answer_for(step, record.key.as_deref()?)
 }
+
+/// Whether this process's base comparison keyed its step: its counters line
+/// counted the key, so the miss that follows must not count it again.
+static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How far back a merge base's first-parent ancestry is searched for a record.
 const ANCESTOR_WINDOW: usize = 256;
@@ -2377,6 +2382,22 @@ pub fn answer_before_running(
         }
         None => check(step, args, Some(command), (None, None)),
     };
+    // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
+    // a shard pool beside this lap may have receipted the unit since the lap
+    // pulled, and a unit it receipted is not run twice.
+    let answer = if matches!(answer, Answer::Miss(_)) && crate::land::receipts::refresh() > 0 {
+        check(step, args, Some(command), (None, None))
+    } else {
+        answer
+    };
+    // A KEYED MISS IS A KEY (CLOUD-3043 P2): with no base to compare, the key
+    // decided this run, and `keys` counts what keys decide. A base that keyed
+    // the step already counted it on its own line.
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
+        && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        counters(err, "step counters keys=1");
+    }
     if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
         return None;
     }

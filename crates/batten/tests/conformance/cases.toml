@@ -229,8 +229,6 @@ id = "A6b"
 section = "A. Same head"
 given = "setup: as A6 — action: lap again, fresh container"
 expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=1`"
-owed_by = "CLOUD-1544"
-owed_for = "records"
 
 [[case]]
 id = "A7"
@@ -1214,8 +1212,6 @@ id = "P4"
 section = "Concurrency cases"
 given = "setup: 32 writers publish at once, to an existing store and to one that does not yet exist"
 expect = "every receipt is readable; no writer retries beyond the declared bound"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P5"
@@ -1236,8 +1232,6 @@ id = "P7"
 section = "Concurrency cases"
 given = "setup: retention runs during a sweep and a lap"
 expect = "no receipt minted or used by either is removed"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P8"
@@ -1256,8 +1250,6 @@ id = "P9"
 section = "Concurrency cases"
 given = "setup: a shard pool and an unsharded lap run at once"
 expect = "the lap drops candidates as the pool receipts them; duplicated units ≤ units in flight + units finished during the push in flight"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P10"
