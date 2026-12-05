@@ -390,7 +390,9 @@ fn a_stage_inside_a_script_file_is_refused() {
         (&format!(". {sourced}"), false),
     ]);
     // The mutation's target: a file that only names the stage runs nothing.
-    none_refused(&[(&format!("sh {harmless}"), false)]);
+    // Through `bash`, which no keyed row runs: `sh` is itself a stage's program
+    // (`lint:rego`, `shfmt`), so `sh <file>` judged the wrapper, not the file.
+    none_refused(&[(&format!("bash {harmless}"), false)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
