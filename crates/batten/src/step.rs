@@ -6367,7 +6367,7 @@ mod tests {
         let key = || material_on(&root, &row, &[], Some(&run), HOST).unwrap();
         let before = key();
         std::fs::write(root.join("crates/lib.rs"), "fn b() {}\n").unwrap();
-        crate::gitwrite::commit_paths(&root, &paths[1..], "edit").unwrap();
+        crate::gitwrite::commit_paths(&root, &paths, "edit").unwrap();
         assert_eq!(before, key());
     }
 
