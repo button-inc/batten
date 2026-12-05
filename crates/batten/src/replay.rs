@@ -807,6 +807,43 @@ fn admit(
     })
 }
 
+/// mise's own list of directories whose config it trusts.
+const MISE_TRUST: &str = "MISE_TRUSTED_CONFIG_PATHS";
+
+/// The variables every child the replay spawns in `tree` runs under: the
+/// union's own `target`, the one `build` root (CLOUD-2904), and mise's trust
+/// of the tree (CLOUD-3055).
+///
+/// THE TREE IS OUTSIDE THE CHECKOUT, so mise never trusted its `mise.toml`, and
+/// a base body that asks mise anything failed on the refusal and read as a
+/// changed expectation. mise trusts by directory prefix and splits the list
+/// on `:`, so the canonical tree goes first and `inherited`, the operator's
+/// own list, is kept after it.
+fn published(
+    tree: &Path,
+    target: &Path,
+    build: &Path,
+    inherited: Option<&str>,
+) -> Vec<(String, Option<String>)> {
+    let canonical = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    let mut trust = canonical.to_string_lossy().into_owned();
+    if let Some(rest) = inherited.filter(|rest| !rest.is_empty()) {
+        trust.push(':');
+        trust.push_str(rest);
+    }
+    vec![
+        (String::from(MISE_TRUST), Some(trust)),
+        (
+            String::from("CARGO_TARGET_DIR"),
+            Some(target.to_string_lossy().into_owned()),
+        ),
+        (
+            String::from("CARGO_BUILD_BUILD_DIR"),
+            Some(build.to_string_lossy().into_owned()),
+        ),
+    ]
+}
+
 /// Materialise HEAD under the repository's state directory, splice each base
 /// body in, and run each modified test there. A test that fails, or a tree that
 /// will not build, is `test-expectation-changed`.
@@ -857,20 +894,12 @@ fn replay(
     // ITS OWN UPLIFT DIRECTORY, THE ONE BUILD ROOT'S UNITS (CLOUD-2904): the
     // union tree's binaries never land over the checkout's, and its dependency
     // graph is the one every other build of this checkout already compiled.
-    let published = [
-        (
-            String::from("CARGO_TARGET_DIR"),
-            Some(target.to_string_lossy().into_owned()),
-        ),
-        (
-            String::from("CARGO_BUILD_BUILD_DIR"),
-            Some(
-                crate::lap_tree::build_root(root)
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        ),
-    ];
+    let published = published(
+        &tree,
+        &target,
+        &crate::lap_tree::build_root(root),
+        std::env::var(MISE_TRUST).ok().as_deref(),
+    );
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a
     // build that failed and for a subcommand it cannot find, so without this a
     // missing `nextest` reads as every base expectation broken — measured on the
@@ -1902,6 +1931,45 @@ fn said(outcome: Option<&(i32, String)>) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The value `published` gives `name`, if it publishes it at all.
+    fn value_of(set: &[(String, Option<String>)], name: &str) -> Option<String> {
+        set.iter()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| value.clone())
+    }
+
+    /// Fails by: the replay tree's `mise.toml` left untrusted (CLOUD-3055), so
+    /// a base body that asks mise fails on the refusal and reads as a changed
+    /// expectation.
+    #[test]
+    fn every_child_trusts_the_replay_tree_and_builds_where_it_is_told() {
+        let tree = std::env::temp_dir();
+        let set = published(&tree, Path::new("/t"), Path::new("/b"), None);
+        let canonical = std::fs::canonicalize(&tree).unwrap();
+        assert_eq!(
+            value_of(&set, MISE_TRUST),
+            Some(canonical.to_string_lossy().into_owned())
+        );
+        assert_eq!(value_of(&set, "CARGO_TARGET_DIR").as_deref(), Some("/t"));
+        assert_eq!(
+            value_of(&set, "CARGO_BUILD_BUILD_DIR").as_deref(),
+            Some("/b")
+        );
+    }
+
+    /// Fails by: an operator's own trusted directories dropped for the
+    /// replay's children (CLOUD-3055); mise splits the list on `:`.
+    #[test]
+    fn an_inherited_trust_list_is_kept_after_the_tree() {
+        let tree = std::env::temp_dir();
+        let set = published(&tree, Path::new("/t"), Path::new("/b"), Some("/a"));
+        let canonical = std::fs::canonicalize(&tree).unwrap();
+        assert_eq!(
+            value_of(&set, MISE_TRUST),
+            Some(format!("{}:/a", canonical.to_string_lossy()))
+        );
+    }
 
     /// Fails by: a cut not recovered from the file it moved, so no base body
     /// is respelled through it.
