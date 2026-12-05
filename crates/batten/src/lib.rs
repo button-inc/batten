@@ -70,6 +70,7 @@ pub mod completion;
 pub mod config;
 pub mod config_check;
 pub mod config_model;
+pub mod config_reads;
 pub use batten_base::config_edit;
 pub mod contract;
 pub mod decision;

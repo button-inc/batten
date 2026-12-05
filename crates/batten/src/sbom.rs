@@ -345,7 +345,7 @@ pub fn run(
     // a linked worktree must not scan or read the main checkout's.
     let root = crate::git::worktree_root(Path::new("."))?;
     let config = crate::resolve::committed(&root, overrides)?;
-    let Some(declared) = config.sbom else {
+    let Some(declared) = config.sbom() else {
         return Err(UsageError::raise(format!(
             "{VERB}: no [sbom] table declares a subject, so there is nothing to name"
         )));

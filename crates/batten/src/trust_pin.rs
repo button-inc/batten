@@ -249,7 +249,7 @@ pub fn load(
 #[must_use]
 pub fn offline_fallback(config: &Config) -> bool {
     config
-        .trust
+        .trust()
         .as_ref()
         .is_some_and(|trust| trust.offline_fallback)
 }

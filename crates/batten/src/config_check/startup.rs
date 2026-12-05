@@ -234,10 +234,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            parsed.rules[0].environments.as_deref(),
+            parsed.rules()[0].environments.as_deref(),
             Some(&[String::from("agent")][..])
         );
-        assert_eq!(parsed.startup[0].preset.as_deref(), Some("mise"));
+        assert_eq!(parsed.startup()[0].preset.as_deref(), Some("mise"));
     }
 
     #[test]

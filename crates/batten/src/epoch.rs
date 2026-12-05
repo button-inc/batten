@@ -72,7 +72,7 @@ pub const DEFAULT_TRACKED: &str = crate::config_model::CONFIG_FILE;
 /// happens to be checked out.
 pub fn tracked_paths(config: &Config) -> Result<Vec<String>> {
     let declared = config
-        .epoch
+        .epoch()
         .as_ref()
         .map(|epoch| epoch.tracked.as_slice())
         .filter(|tracked| !tracked.is_empty());
@@ -324,7 +324,7 @@ fn authority(dir: &Path, base_ref: Option<&str>) -> Result<Config> {
 pub fn for_rule(dir: &Path, base_ref: Option<&str>, rule: &str, verdict: &str) -> Result<String> {
     let config = authority(dir, base_ref)?;
     let tracked = tracked_paths(&config)?;
-    let row = config.rules.iter().find(|row| row.id == rule);
+    let row = config.rules().iter().find(|row| row.id == rule);
     let reads = match row.and_then(|row| row.module.as_deref()) {
         Some(module) => {
             let path = canonical_repo_path(module)?;

@@ -1912,14 +1912,14 @@ fn record_agent_context(
 ) -> Result<()> {
     let config = crate::config::load(Path::new(crate::config_model::CONFIG_FILE))?;
     let declared = config
-        .transcript
+        .transcript()
         .as_ref()
         .and_then(|declared| declared.path.as_deref());
     let agent = match crate::transcript::resolve(
         Path::new("."),
         declared,
         config
-            .transcript
+            .transcript()
             .as_ref()
             .and_then(|declared| declared.harness),
     ) {
@@ -2287,7 +2287,8 @@ fn verified_by(root: &Path) -> Result<Vec<String>> {
     let declared = if site.path.is_file() {
         crate::config::load_site(&site)?
             .0
-            .receipt
+            .receipt()
+            .clone()
             .map(|receipt| receipt.verified_by)
     } else {
         None
