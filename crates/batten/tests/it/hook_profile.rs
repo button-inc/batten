@@ -53,8 +53,11 @@ use batten::facts::Look;
 use batten::hk;
 use common::{at_root, git_in, init_repo, run, scratch, stderr, stdout, write};
 
-/// A hook that still disables the slow tier — the clean half of the economy arm.
-const WIRED_HOOK: &str = "#!/usr/bin/env bash\nhk run pre-commit --profile '!slow'\n";
+/// A `[hook.git]` row that still disables the slow tier — the clean half of the
+/// economy arm. Every git hook dispatches through this table (CLOUD-2701), so
+/// the row is the hook.
+const WIRED_HOOK: &str =
+    "[hook.git]\npre-commit = [\"hk\", \"run\", \"pre-commit\", \"--profile\", \"!slow\"]\n";
 
 /// This repository's own `amends` line, so the scratch config resolves from the
 /// package cache this checkout already warmed rather than from the network.
@@ -92,7 +95,7 @@ id = "hook declare other"
 kind = "policy"
 scope = "tree"
 module = "hook-profile.rego"
-line_sources = [".claude/hooks/git-hook.sh"]
+line_sources = ["batten.toml"]
 severity = "deny"
 
 [[rule.plan]]
@@ -132,7 +135,7 @@ class = "A fixture class, mirroring the committed row."
 [[verdict.route]]
 id = "source read first"
 kind = "document"
-target = ".claude/hooks/git-hook.sh"
+target = "batten.toml"
 "#,
     )
 }
@@ -141,7 +144,7 @@ target = ".claude/hooks/git-hook.sh"
 /// `hk.pkl` with `steps` added — or none at all when `steps` is `None`.
 fn fixture(name: &str, hook: &str, steps: Option<&str>) -> PathBuf {
     let dir = scratch(&format!("hook-profile-{name}"));
-    write(&dir, "batten.toml", &config());
+    write(&dir, "batten.toml", &format!("{}\n{hook}", config()));
     write(
         &dir,
         "hook-profile.rego",
@@ -150,7 +153,6 @@ fn fixture(name: &str, hook: &str, steps: Option<&str>) -> PathBuf {
     if let Some(steps) = steps {
         write(&dir, "hk.pkl", &hk_config(steps));
     }
-    write(&dir, ".claude/hooks/git-hook.sh", hook);
     init_repo(&dir);
     git_in(&dir, &["add", "-A"]);
     git_in(&dir, &["commit", "-qm", "fixture"]);
@@ -271,7 +273,7 @@ fn no_plan_is_could_not_look() {
 fn a_hook_that_stopped_passing_the_flag_is_refused() {
     let dir = fixture(
         "unflagged",
-        "#!/usr/bin/env bash\nhk run pre-commit\n",
+        "[hook.git]\npre-commit = [\"hk\", \"run\", \"pre-commit\"]\n",
         Some(&step("test", "slow")),
     );
     let outcome = check(&dir);
@@ -287,7 +289,7 @@ fn a_hook_that_stopped_passing_the_flag_is_refused() {
 fn the_flag_in_a_comment_alone_does_not_satisfy_it() {
     let dir = fixture(
         "commented",
-        "#!/usr/bin/env bash\n# we pass --profile '!slow' here\nhk run pre-commit\n",
+        "[hook.git]\n# we pass --profile '!slow' here\npre-commit = [\"hk\", \"run\", \"pre-commit\"]\n",
         Some(&step("test", "slow")),
     );
     let outcome = check(&dir);
