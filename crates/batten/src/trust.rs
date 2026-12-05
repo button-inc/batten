@@ -59,7 +59,7 @@
 //! Every comparison is key-local and order-independent, so the report is a
 //! deterministic function of the two configs and nothing else.
 
-#![allow(
+#![expect(
     clippy::disallowed_methods,
     reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
 )]

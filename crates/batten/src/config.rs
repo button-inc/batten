@@ -45,7 +45,7 @@
 //! no fallback to a built-in grammar and no directory walk. A named directory
 //! with no `batten.toml` is could-not-look, for exactly `--config-from`'s reason.
 
-#![allow(
+#![expect(
     clippy::disallowed_methods,
     reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
 )]
