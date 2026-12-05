@@ -2895,8 +2895,12 @@ fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
 }
 
 /// `repo`'s HEAD as the merge target: `origin/main` there, and `origin/HEAD`
-/// naming it, as a clone of a remote reads.
+/// naming it, as a clone of a remote reads. The remote is configured too,
+/// pointing at the repository itself, since `git::remote_default_branch`
+/// reads `origin/HEAD` only for a configured remote, as a clone has one.
 fn target_here(repo: &Repo) {
+    let url = repo.dir.display().to_string();
+    common::git_in(&repo.dir, &["config", "remote.origin.url", &url]);
     common::git_in(
         &repo.dir,
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -3025,8 +3029,10 @@ fn a_base_tree_that_cannot_be_read_widens_and_never_skips() {
     repo.commit_files(&[("unread.md", "not an input\n")]);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    // EVERY STEP PRINTS ITS COUNTERS (CLOUD-3043); what must be absent is a
+    // comparison's base, which a failed tree read never claims.
     assert!(
-        !common::stderr(&out).contains("step counters"),
+        !common::stderr(&out).contains("diff_base="),
         "no comparison was claimed: {}",
         common::stderr(&out)
     );

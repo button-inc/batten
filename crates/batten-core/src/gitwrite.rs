@@ -2462,8 +2462,21 @@ impl Node {
             };
             key(left).cmp(&key(right))
         });
+        // A TREE THE ODB HOLDS IS NOT WRITTEN AGAIN (CLOUD-2974): gix's loose
+        // write compresses, writes a tempfile and renames it even over an
+        // existing object, and `index_commit` rebuilds every tree of the index
+        // on every git hook, where all but the changed paths' trees exist.
+        let tree = gix::objs::Tree { entries };
+        let mut encoded = Vec::new();
+        gix::objs::WriteTo::write_to(&tree, &mut encoded)
+            .map_err(|err| anyhow::anyhow!("gitwrite: a tree will not encode: {err}"))?;
+        let id = gix::objs::compute_hash(repo.object_hash(), gix::object::Kind::Tree, &encoded)
+            .map_err(|err| anyhow::anyhow!("gitwrite: a tree will not hash: {err}"))?;
+        if repo.has_object(id) {
+            return Ok(id);
+        }
         Ok(repo
-            .write_object(gix::objs::Tree { entries })
+            .write_object(tree)
             .map_err(|err| anyhow::anyhow!("gitwrite: a tree will not write: {err}"))?
             .detach())
     }

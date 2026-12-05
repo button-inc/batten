@@ -771,7 +771,17 @@ fn lock(dir: &Path) -> Result<batten_facts::lock_wait::Held> {
 #[must_use]
 pub fn load(repo_root: &Path, admission: &str) -> Option<Record> {
     let path = record_path(repo_root, admission).ok()?;
-    let bytes = crate::fsio::read(path).ok()?;
+    // THE FILE, ELSE THE SPENT ROW (CLOUD-1544): a record spent in another
+    // container arrives as a unit-store row, and reads spent here.
+    let bytes = crate::fsio::read(path).ok().or_else(|| {
+        crate::record::open_units(repo_root)?
+            .get(
+                batten_facts::unit_store::OVERRIDE,
+                format!("{admission}.json").as_bytes(),
+            )
+            .ok()
+            .flatten()
+    })?;
     let record: Record = serde_json::from_slice(&bytes).ok()?;
     (record.predicate_type == PREDICATE_TYPE).then_some(record)
 }
@@ -881,6 +891,22 @@ pub fn consume(
         ..record.clone()
     };
     store(repo_root, &spent)?;
+    // THE SPEND IS A ROW TOO (CLOUD-1544), published as every unit row is,
+    // so the next container reads it spent. No store (not a repository)
+    // keeps the file alone.
+    if let Some(units) = crate::record::open_units(repo_root) {
+        let bytes = serde_json::to_vec_pretty(&spent).context("serialize the override record")?;
+        units
+            .put(
+                batten_facts::unit_store::OVERRIDE,
+                format!("{admission}.json").as_bytes(),
+                &bytes,
+                "-",
+            )
+            .map_err(|error| {
+                anyhow::anyhow!("override: the unit store refused the spend: {error}")
+            })?;
+    }
     Ok(Ok(spent))
 }
 

@@ -739,8 +739,11 @@ fn held(remote: &str, repo: &Path, name: &str, claim: &str) -> Result<Held> {
     })
 }
 
-/// Read what `remote` holds at `name`, keeping the entries `keep` admits.
-fn held_by(
+/// Read what `remote` holds at `name`, keeping the entries `keep` admits,
+/// every one of them: a store slot's `table/shard/key` rows carry no
+/// `producer/` sibling, so pairing them, as [`held_by`] does, read a held slot
+/// as empty and the next publish's swap dropped every row it held (CLOUD-1544).
+fn held_slot(
     remote: &str,
     repo: &Path,
     name: &str,
@@ -776,8 +779,23 @@ fn held_by(
     Ok(Held {
         head: fetched.head,
         root,
-        set: paired(set),
+        set,
         known,
+    })
+}
+
+/// [`held_slot`], with only the entries that carry their `producer/` sibling:
+/// what a receipt set or the mutate ref holds.
+fn held_by(
+    remote: &str,
+    repo: &Path,
+    name: &str,
+    keep: impl Fn(&str, &[u8]) -> bool,
+) -> Result<Held> {
+    let held = held_slot(remote, repo, name, keep)?;
+    Ok(Held {
+        set: paired(held.set),
+        ..held
     })
 }
 
@@ -1115,7 +1133,7 @@ pub fn publish_rows(
                 count: 0,
             });
         }
-        let theirs = held_by(remote, repo, &name, |_, _| true)?;
+        let theirs = held_slot(remote, repo, &name, |_, _| true)?;
         match attempt(
             (remote, repo, &name),
             theirs,
@@ -1372,7 +1390,7 @@ pub fn retain_shared(
         for n in 0..SLOTS {
             let name = slot_ref(n);
             if advertised.head_of(&name) != ZERO {
-                let held = held_by(remote, repo, &name, |_, _| true)?;
+                let held = held_slot(remote, repo, &name, |_, _| true)?;
                 slots.push((name, held));
             }
         }

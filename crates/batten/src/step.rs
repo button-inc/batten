@@ -2232,7 +2232,24 @@ pub fn answer_before_running(
         return None;
     }
     let start = at_commit(Path::new("."), shards);
-    let answer = check(step, args, Some(command), (None, start.as_ref()));
+    // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
+    // through `check` its counters line went to a sink, so a step the base
+    // answered reported no `diff_base` and the lap measured nothing. `check`
+    // is then asked without `at`, so a miss is compared once.
+    let based = start.as_ref().filter(|_| !bypassed()).and_then(|at| {
+        declared(step)
+            .as_ref()
+            .is_some_and(qualifies)
+            .then(|| base_answer(Path::new("."), (step, args), command, at, err))
+            .flatten()
+    });
+    let answer = match based {
+        Some(answer) => {
+            announce(step);
+            answer
+        }
+        None => check(step, args, Some(command), (None, None)),
+    };
     if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
         return None;
     }
