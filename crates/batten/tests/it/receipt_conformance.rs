@@ -1999,9 +1999,10 @@ fn scenario_d(case: &Case) -> Outcome {
         "T1" => scenario_t1(case),
         // X11: a running unit is killed (`f-b`, held at its start, gets
         // SIGKILL; the lap itself lives). No receipt for it, the step fails,
-        // and the next lap runs that unit only.
+        // and the next lap runs that unit only. R4 is the same: a unit the
+        // kernel kills mints no receipt, and the next lap runs it alone.
         #[cfg(target_os = "linux")]
-        "X11" => {
+        "X11" | "R4" => {
             let (dir, ledger) = fixture(&own(case, ""));
             let root = dir.parent().expect("the fixture's root").to_path_buf();
             let (report, go) = (root.join("report"), root.join("go"));
