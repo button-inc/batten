@@ -407,6 +407,11 @@ fn lap(dir: &Path, case: &str) -> Output {
 /// [`lap`] with `first` ahead of everything on `PATH`: a shim the harness
 /// counts through, such as [`rustc_shim`]'s.
 fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
+    lap_env(dir, case, first, &[])
+}
+
+/// [`lap_with`] with `vars` set in the lap's environment.
+fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) -> Output {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
@@ -433,6 +438,7 @@ fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
         .env_remove("BATTEN_TASK_PID")
         .env_remove("GH_REPO")
         .env_remove("CI")
+        .envs(vars.iter().copied())
         .current_dir(dir);
     command.streamed_output().expect("run the lap")
 }
@@ -771,6 +777,53 @@ fn scenario(case: &Case) -> Outcome {
         }
         // B16: a new file that is itself a unit: its file and its row arrive
         // in one commit, and only it runs.
+        // C2: `f-a`'s arguments change; every unit of `f-a` runs, 0 elsewhere.
+        "C2" => ran_exactly(
+            after_config(case, |config| {
+                config.replacen("\"--quiet\"", "\"--quiet\", \"--color=never\"", 1)
+            }),
+            1,
+        ),
+        // C4: a configuration part no step reads; nothing runs.
+        "C4" => after_config(case, |config| format!("{config}# a part no step reads\n")),
+        // C14: the step table is reordered; nothing runs.
+        "C14" => after_config(case, |config| {
+            let rows: Vec<&str> = config.split("[[step]]").collect();
+            let (head, steps) = rows.split_first().expect("a header and rows");
+            let mut steps = steps.to_vec();
+            steps.reverse();
+            format!("{head}[[step]]{}", steps.join("[[step]]"))
+        }),
+        // C15: a step is added: `ran = |U|` for it (one unit), 0 elsewhere.
+        "C15" => {
+            let (dir, ledger) = fixture("scenario-c15");
+            let first = lap(&dir, "C15");
+            assert!(first.status.success(), "{}", stderr(&first));
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            common::write(&dir, LATE_UNIT.file, "c.txt\n");
+            commit_file(
+                &dir,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+            );
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "C15");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if ran_now != [LATE_UNIT.step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // C6: a variable no step declares changes; nothing runs.
+        "C6" => {
+            let (dir, ledger) = fixture("scenario-c6");
+            let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let from = ran(&ledger, 0).len();
+            let out = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "two")]);
+            measure(&out, &ledger, from)
+        }
         "B16" => {
             let (dir, ledger) = fixture("scenario-b16");
             let first = lap(&dir, "B16");
@@ -859,6 +912,23 @@ fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
     measure(&lap(&dir, &case.id), &ledger, from)
 }
 
+/// [`after_change`] where the change is `edit` applied to the fixture's
+/// `batten.toml`, committed.
+fn after_config(case: &Case, edit: impl FnOnce(&str) -> String) -> Outcome {
+    after_change(case, |dir| {
+        let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+        commit_file(dir, "batten.toml", &edit(&config));
+    })
+}
+
+/// `outcome`, with `behaviour` broken unless exactly `units` units ran.
+fn ran_exactly(mut outcome: Outcome, units: usize) -> Outcome {
+    if outcome.counters.get("ran") != Some(&units.to_string()) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// `path` written with `text` in the repository at `dir` and committed.
 fn commit_file(dir: &Path, path: &str, text: &str) {
     common::write(dir, path, text);
@@ -873,7 +943,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 15;
+const BUILT: usize = 20;
 
 // --- the harness's own cases ---------------------------------------------
 

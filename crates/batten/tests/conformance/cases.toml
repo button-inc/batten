@@ -469,8 +469,6 @@ id = "C2"
 section = "C. Parts of the key that are not files"
 given = "change: a step's arguments"
 expect = "every unit of that step; 0 elsewhere"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C3"
@@ -485,8 +483,6 @@ id = "C4"
 section = "C. Parts of the key that are not files"
 given = "change: a configuration part the step does not read"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "C5"
@@ -501,8 +497,6 @@ id = "C6"
 section = "C. Parts of the key that are not files"
 given = "change: an environment variable no step declares"
 expect = "`ran=0`; units run with only declared variables set"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "C6b"
@@ -592,8 +586,8 @@ id = "C15"
 section = "C. Parts of the key that are not files"
 given = "change: a step is added"
 expect = "`ran=|U|` for that step; 0 elsewhere"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
+owed_by = "CLOUD-3033"
+owed_for = "behaviour"
 
 [[case]]
 id = "C16"
