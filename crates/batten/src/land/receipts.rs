@@ -52,6 +52,7 @@
 //! it. `receipt` gains only the validity arm and never an edge to `lease`.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
@@ -1418,6 +1419,9 @@ pub fn pull_rows(
         // TREES FIRST, NO BLOB (CLOUD-1544): a key's presence in the listing
         // answers "receipted"; a value is fetched only for a key this store
         // does not already hold.
+        // ONE EXCHANGE FOR THE SLOT'S MISSING BLOBS (CLOUD-3050): a request per
+        // blob measured 2.2 a second, hours for a fresh clone, silently.
+        let mut missing: BTreeMap<String, String> = BTreeMap::new();
         for (path, id) in slot_listing(remote, repo, &name)? {
             let Some((table, key)) = row_of(&path) else {
                 continue;
@@ -1425,8 +1429,21 @@ pub fn pull_rows(
             if units.row(table, &key).ok().flatten().is_some() {
                 continue;
             }
-            let object = lease::fetch_object(remote, &id)?;
-            if units.import(table, &object.body).is_ok() {
+            missing.insert(id, table.to_owned());
+        }
+        if missing.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            std::io::stderr(),
+            "receipt pull: {name} fetching {} rows",
+            missing.len()
+        );
+        let ids: Vec<String> = missing.keys().cloned().collect();
+        for object in lease::fetch_objects(remote, &ids)? {
+            if let Some(table) = missing.get(&object.id)
+                && units.import(table, &object.body).is_ok()
+            {
                 count += 1;
             }
         }
