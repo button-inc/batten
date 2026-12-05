@@ -19922,19 +19922,211 @@ run = [
 # agree the verdict is the one this tree's build would have given. UNTRACED: a
 # cargo-dist build writes and reads outside the tree; the lines key what it reads.
 [[step]]
-id = "dist:lap"
+id = "dist:lap:build"
 group = "dist"
 depends_on = ["tree-clean"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
 # ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
 # each reading the last one's output, so a hit answers the check with no binary.
-run = [
-  "sh",
-  "-c",
-  "env CARGO_PROFILE_DIST_LTO=false CARGO_PROFILE_DIST_CODEGEN_UNITS=256 CARGO_PROFILE_DIST_OPT_LEVEL=0 CARGO_PROFILE_DIST_INCREMENTAL=true mise run dist \"$1\" --build-tool cargo-dist && mise run sbom-binary \"${CARGO_TARGET_DIR:-target}/$1/dist/batten\" \"$1\" && mise run sbom-binary-check",
-  "sh",
-  "${DIST_HOST}",
+run = ["env", "CARGO_PROFILE_DIST_LTO=false", "CARGO_PROFILE_DIST_CODEGEN_UNITS=256", "CARGO_PROFILE_DIST_OPT_LEVEL=0", "CARGO_PROFILE_DIST_INCREMENTAL=true", "mise", "run", "dist", "${DIST_HOST}", "--build-tool", "cargo-dist"]
+inputs = [
+  ".batten",
+  ".cargo",
+  ".claude",
+  ".codex",
+  ".config",
+  ".cursor",
+  ".gemini",
+  ".github",
+  ".gitignore",
+  ".regal",
+  ".schema",
+  ".serena",
+  "CHANGELOG.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "LICENSE-APACHE",
+  "README.md",
+  "bench",
+  "completions",
+  "contracts",
+  "crates",
+  "dist-workspace.toml",
+  "fuzz",
+  "man",
+  "mise-tasks",
+  "mise.agent.lock",
+  "mise.agent.toml",
+  "mise.lock",
+  "mise.toml",
+  "packaging",
+  "policy",
+  "rules",
+  "schema",
+  "skills",
+  "tests",
+  "tools",
 ]
+tools = [
+  ["batten", "step", "config", "--", "forge"],
+  ["rustc", "--version"],
+  ["cargo", "--version"],
+  ["dist", "--version"],
+  [
+    "batten",
+    "step",
+    "env",
+    "--exclude",
+    "BATTEN_TASK_PID",
+    "--exclude",
+    "BATTEN_GATE_PID",
+    "--exclude",
+    "BATTEN_LAND_LAP",
+    "--exclude",
+    "BATTEN_LAND_GATE",
+    "--exclude",
+    "BATTEN_BOOT_TIME",
+    "--exclude",
+    "BATTEN_SESSION",
+    "--exclude",
+    "BATTEN_SESSION_PARENT",
+    "--exclude",
+    "BATTEN_SPEC_BASE",
+    "--exclude",
+    "BATTEN_LAP_BASE",
+    "--exclude",
+    "BATTEN_CLAIM_CHECK_BYPASS",
+    "--exclude",
+    "BATTEN_GH_GUARD_BYPASS",
+    "--exclude",
+    "BATTEN_STEP_RECEIPT_BYPASS",
+    "--",
+    "BATTEN_*",
+    "RUST*",
+    "CARGO_*",
+    "CI",
+    "HOME",
+  ],
+]
+
+# THE TREE HALF OF `batten-check` (step 13a): `enforce --half tree` judges only
+# rows whose verdict is a function of the index, so the key is the index plus
+# what those rows read beside it — the toolchain that builds the engine, the
+# merge base a `--keyed-base origin/main` ratchet counts against, the tree, the
+# UTC date a waiver lapses on, and `--inputs-digest`: the engine's own digest of
+# the out-of-tree state the half still reads (the store baseline, admissions and
+# HEAD's admission blocks, the secret-identity key, `batten.local.toml`, the
+# settings' environment). That line is spelled `batten enforce --half tree
+# --inputs-digest` because the step cache answers exactly that argv in-process
+# (step 17): spawned as a `cargo run`, it cost a build check and a policy load
+# every lap. Every live row runs in `enforce --half live`, unreceipted.
+[[step]]
+id = "dist:lap:sbom"
+group = "dist"
+depends_on = ["tree-clean", "dist:lap:build"]
+# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
+# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
+# each reading the last one's output, so a hit answers the check with no binary.
+run = ["mise", "run", "sbom-binary", "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/batten", "${DIST_HOST}"]
+inputs = [
+  ".batten",
+  ".cargo",
+  ".claude",
+  ".codex",
+  ".config",
+  ".cursor",
+  ".gemini",
+  ".github",
+  ".gitignore",
+  ".regal",
+  ".schema",
+  ".serena",
+  "CHANGELOG.md",
+  "Cargo.lock",
+  "Cargo.toml",
+  "LICENSE-APACHE",
+  "README.md",
+  "bench",
+  "completions",
+  "contracts",
+  "crates",
+  "dist-workspace.toml",
+  "fuzz",
+  "man",
+  "mise-tasks",
+  "mise.agent.lock",
+  "mise.agent.toml",
+  "mise.lock",
+  "mise.toml",
+  "packaging",
+  "policy",
+  "rules",
+  "schema",
+  "skills",
+  "tests",
+  "tools",
+]
+tools = [
+  ["batten", "step", "config", "--", "forge"],
+  ["rustc", "--version"],
+  ["cargo", "--version"],
+  ["dist", "--version"],
+  [
+    "batten",
+    "step",
+    "env",
+    "--exclude",
+    "BATTEN_TASK_PID",
+    "--exclude",
+    "BATTEN_GATE_PID",
+    "--exclude",
+    "BATTEN_LAND_LAP",
+    "--exclude",
+    "BATTEN_LAND_GATE",
+    "--exclude",
+    "BATTEN_BOOT_TIME",
+    "--exclude",
+    "BATTEN_SESSION",
+    "--exclude",
+    "BATTEN_SESSION_PARENT",
+    "--exclude",
+    "BATTEN_SPEC_BASE",
+    "--exclude",
+    "BATTEN_LAP_BASE",
+    "--exclude",
+    "BATTEN_CLAIM_CHECK_BYPASS",
+    "--exclude",
+    "BATTEN_GH_GUARD_BYPASS",
+    "--exclude",
+    "BATTEN_STEP_RECEIPT_BYPASS",
+    "--",
+    "BATTEN_*",
+    "RUST*",
+    "CARGO_*",
+    "CI",
+    "HOME",
+  ],
+]
+
+# THE TREE HALF OF `batten-check` (step 13a): `enforce --half tree` judges only
+# rows whose verdict is a function of the index, so the key is the index plus
+# what those rows read beside it — the toolchain that builds the engine, the
+# merge base a `--keyed-base origin/main` ratchet counts against, the tree, the
+# UTC date a waiver lapses on, and `--inputs-digest`: the engine's own digest of
+# the out-of-tree state the half still reads (the store baseline, admissions and
+# HEAD's admission blocks, the secret-identity key, `batten.local.toml`, the
+# settings' environment). That line is spelled `batten enforce --half tree
+# --inputs-digest` because the step cache answers exactly that argv in-process
+# (step 17): spawned as a `cargo run`, it cost a build check and a policy load
+# every lap. Every live row runs in `enforce --half live`, unreceipted.
+[[step]]
+id = "dist:lap"
+group = "dist"
+depends_on = ["tree-clean", "dist:lap:sbom"]
+# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
+# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
+# each reading the last one's output, so a hit answers the check with no binary.
+run = ["mise", "run", "sbom-binary-check"]
 inputs = [
   ".batten",
   ".cargo",
@@ -21300,17 +21492,161 @@ tools = [
 # here, a line that answers nothing keys nothing, and the engine that judges is
 # built from the tree the first input already keys.
 [[step]]
-id = "mutant-changed"
+id = "mutant-pkl"
 group = "mutant"
 depends_on = ["tree-clean"]
 # THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
 # with its task's env, and the row is red if either is. Bare `$NAME` in the
 # script, because `run` expands every `${NAME}` before the shell sees it.
-run = [
-  "sh",
-  "-c",
-  "mise run pkl-package || exit $?; env MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY MUTANT_OVERLAY_FEATURES=preset-overlay MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library batten mutate sweep; declared=$?; env NEXTEST_PROFILE=mutants MUTANT_JOB_DISK_MB=6200 MUTANT_JOB_MEMORY_MB=4000 MUTANT_JUDGE_MEMORY_MB=3500 batten mutate cargo; rust=$?; [ \"$declared\" -eq 0 ] && [ \"$rust\" -eq 0 ]",
+run = ["mise", "run", "pkl-package"]
+inputs = ["."]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  [
+    "batten",
+    "step",
+    "untraced",
+  ],
+  [
+    "batten",
+    "step",
+    "env",
+    "--",
+    "MUTANT_WHOLE_TREE",
+    "MUTANT_SHARD",
+  ],
+  [
+    "rustc",
+    "--version",
+  ],
+  [
+    "cargo",
+    "--version",
+  ],
+  [
+    "cargo",
+    "nextest",
+    "--version",
+  ],
+  [
+    "batten",
+    "step",
+    "base",
+    "--",
+    ".",
+  ],
 ]
+
+# THE LAP'S FIRST TWO TIERS, AS A GRAPH (CLOUD-2785). `verify:gated` runs
+# `step graph run verify-1 verify-2=2`, verify-2 two at a time; these rows
+# are their nodes. Each is SCHEDULE-ONLY (no `inputs`, no `tools`): it always
+# runs and keys nothing itself, because the task it starts runs its own keyed
+# `step run` where one exists (`deny`, `policy-test`, `semver`, ...), whose row
+# above is untouched, so no receipt moves. The ids carry `gate:` so a node never
+# shares an id with the keyed row its task runs.
+#
+# verify-1: the clean-tree check, the three record writes and the validator in
+# their old order, then every tier-1 gate after them, each independent of the
+# others, so one failure skips nothing beside it.
+# EVERY hk STEP NOT TAGGED `slow`, in seconds, at the front of the lap
+# (CLOUD-2789): they ran only inside `ci` in the third tier, so a formatter or a
+# drift check that fails in seconds was reported an hour in.
+# hk's minutes-long checks before the third tier's suite (CLOUD-2789); see
+# `[tasks."ci:checks"]`.
+# EVERY FILESYSTEM READ GOES THROUGH `crate::fsio` (CLOUD-2692, CLOUD-2384). The
+# fsio codemod moved 374 direct `std::fs` reads in `crates/batten/src` onto the
+# `batten-fsio` crate, so a read can batch on a completion queue where the
+# platform has one, and nothing before that run held the shape. These two rows
+# are the regrowth gate the migration owes: the count can only fall, and since
+# both are judged at the call, the write that would add a direct read is refused
+# before it lands, not at `verify`.
+#
+# Two LITERAL substrings rather than `fs::read`, because `ratchet` counts with
+# `str::matches`: the bare prefix would also count `fs::read_dir(` and
+# `fs::read_link(`, which `fsio` does not cover. The three survivors today are
+# prose naming the retired form, a doc comment and two codemod comments.
+[[step]]
+id = "mutant-sweep"
+group = "mutant"
+depends_on = ["tree-clean", "mutant-pkl"]
+# THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
+# with its task's env, and the row is red if either is. Bare `$NAME` in the
+# script, because `run` expands every `${NAME}` before the shell sees it.
+run = ["env", "MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY", "MUTANT_OVERLAY_FEATURES=preset-overlay", "MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library", "batten", "mutate", "sweep"]
+inputs = ["."]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  [
+    "batten",
+    "step",
+    "untraced",
+  ],
+  [
+    "batten",
+    "step",
+    "env",
+    "--",
+    "MUTANT_WHOLE_TREE",
+    "MUTANT_SHARD",
+  ],
+  [
+    "rustc",
+    "--version",
+  ],
+  [
+    "cargo",
+    "--version",
+  ],
+  [
+    "cargo",
+    "nextest",
+    "--version",
+  ],
+  [
+    "batten",
+    "step",
+    "base",
+    "--",
+    ".",
+  ],
+]
+
+# THE LAP'S FIRST TWO TIERS, AS A GRAPH (CLOUD-2785). `verify:gated` runs
+# `step graph run verify-1 verify-2=2`, verify-2 two at a time; these rows
+# are their nodes. Each is SCHEDULE-ONLY (no `inputs`, no `tools`): it always
+# runs and keys nothing itself, because the task it starts runs its own keyed
+# `step run` where one exists (`deny`, `policy-test`, `semver`, ...), whose row
+# above is untouched, so no receipt moves. The ids carry `gate:` so a node never
+# shares an id with the keyed row its task runs.
+#
+# verify-1: the clean-tree check, the three record writes and the validator in
+# their old order, then every tier-1 gate after them, each independent of the
+# others, so one failure skips nothing beside it.
+# EVERY hk STEP NOT TAGGED `slow`, in seconds, at the front of the lap
+# (CLOUD-2789): they ran only inside `ci` in the third tier, so a formatter or a
+# drift check that fails in seconds was reported an hour in.
+# hk's minutes-long checks before the third tier's suite (CLOUD-2789); see
+# `[tasks."ci:checks"]`.
+# EVERY FILESYSTEM READ GOES THROUGH `crate::fsio` (CLOUD-2692, CLOUD-2384). The
+# fsio codemod moved 374 direct `std::fs` reads in `crates/batten/src` onto the
+# `batten-fsio` crate, so a read can batch on a completion queue where the
+# platform has one, and nothing before that run held the shape. These two rows
+# are the regrowth gate the migration owes: the count can only fall, and since
+# both are judged at the call, the write that would add a direct read is refused
+# before it lands, not at `verify`.
+#
+# Two LITERAL substrings rather than `fs::read`, because `ratchet` counts with
+# `str::matches`: the bare prefix would also count `fs::read_dir(` and
+# `fs::read_link(`, which `fsio` does not cover. The three survivors today are
+# prose naming the retired form, a doc comment and two codemod comments.
+[[step]]
+id = "mutant-changed"
+group = "mutant"
+depends_on = ["tree-clean", "mutant-sweep"]
+# THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
+# with its task's env, and the row is red if either is. Bare `$NAME` in the
+# script, because `run` expands every `${NAME}` before the shell sees it.
+run = ["env", "NEXTEST_PROFILE=mutants", "MUTANT_JOB_DISK_MB=6200", "MUTANT_JOB_MEMORY_MB=4000", "MUTANT_JUDGE_MEMORY_MB=3500", "batten", "mutate", "cargo"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
@@ -21804,10 +22140,25 @@ inputs = [".claude/rules", ".serena/memories", ".claude/settings.json", "mise-ta
 tools = [["batten", "step", "config"]]
 
 [[step]]
-id = "hooks-wiring-check"
+id = "hooks-doctor"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["sh", "-c", "batten doctor hooks && batten check --rule 'hook wire missing'"]
+run = ["batten", "doctor", "hooks"]
+inputs = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/surface.rs",
+  ".claude/settings.json",
+  "batten.toml",
+  "policy/harness-wiring.rego",
+]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "hooks-wiring-check"
+group = "ci"
+depends_on = ["tree-clean", "hooks-doctor"]
+run = ["batten", "check", "--rule", "hook wire missing"]
 inputs = [
   "crates/batten/src/hook.rs",
   "crates/batten/src/doctor.rs",
@@ -21868,26 +22219,58 @@ inputs = ["mise.lock", "mise.toml", ".github/workflows"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
-id = "macos-link-check"
+id = "macos-link-derive"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "sh",
-  "-c",
-  "batten record derive macos-link --input framework=sdk-framework-crate --input vendored=vendored-links-crate --input resolve=aarch64-apple-darwin && batten check --rule 'workspace carry unsafe'",
-]
+run = ["batten", "record", "derive", "macos-link", "--input", "framework=sdk-framework-crate", "--input", "vendored=vendored-links-crate", "--input", "resolve=aarch64-apple-darwin"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "macos-link-check"
+group = "ci"
+depends_on = ["tree-clean", "macos-link-derive"]
+run = ["batten", "check", "--rule", "workspace carry unsafe"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "ntia-sbom"
+group = "ci"
+depends_on = ["tree-clean"]
+run = ["batten", "sbom", "--conformance"]
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "crates/*/Cargo.toml",
+  "mise.toml",
+  "batten.toml",
+  "crates/batten/src/sbom.rs",
+  "policy/ntia.rego",
+]
+tools = [["batten", "step", "config"]]
+
+[[step]]
+id = "ntia-cover"
+group = "ci"
+depends_on = ["tree-clean", "ntia-sbom"]
+run = ["batten", "check", "--rule", "manifest cover other"]
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "crates/*/Cargo.toml",
+  "mise.toml",
+  "batten.toml",
+  "crates/batten/src/sbom.rs",
+  "policy/ntia.rego",
+]
 tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "ntia-check"
 group = "ci"
-depends_on = ["tree-clean"]
-run = [
-  "sh",
-  "-c",
-  "batten sbom --conformance && batten check --rule 'manifest cover other' && batten receipt record sbom-ntia",
-]
+depends_on = ["tree-clean", "ntia-cover"]
+run = ["batten", "receipt", "record", "sbom-ntia"]
 inputs = [
   "Cargo.toml",
   "Cargo.lock",
@@ -21953,16 +22336,18 @@ inputs = ["*.json", "*.jsonc", "*.yaml", "*.yml"]
 tools = [["deno", "--version"], ["batten", "step", "config"]]
 
 [[step]]
-id = "lint:rego"
+id = "lint:rego:fmt"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "env",
-  "MISE_LOCKED_SCOPES=project",
-  "sh",
-  "-c",
-  "batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l && batten exec --tee --tracked '*.rego' -- mise exec -- opa fmt -l --fail && mise exec -- opa check -s schema/ policy/ crates/batten/src/policy/presets/shell-hygiene/ crates/batten/src/policy/library/",
-]
+run = ["env", "MISE_LOCKED_SCOPES=project", "batten", "exec", "--tee", "--tracked", "*.rego", "--", "mise", "exec", "--", "opa", "fmt", "-l", "--fail"]
+inputs = ["*.rego", "schema"]
+tools = [["opa", "version"], ["batten", "step", "config"]]
+
+[[step]]
+id = "lint:rego"
+group = "ci"
+depends_on = ["tree-clean", "lint:rego:fmt"]
+run = ["env", "MISE_LOCKED_SCOPES=project", "mise", "exec", "--", "opa", "check", "-s", "schema/", "policy/", "crates/batten/src/policy/presets/shell-hygiene/", "crates/batten/src/policy/library/"]
 inputs = ["*.rego", "schema"]
 tools = [["opa", "version"], ["batten", "step", "config"]]
 
@@ -22068,11 +22453,12 @@ run = [
 
 # `commit-lint`'s third check, which its task ran beside the two range rows.
 [[step]]
-id = "signing-posture-check"
+id = "signing-posture-derive"
 group = "commit-lint"
 depends_on = ["tree-clean"]
-run = [
-  "sh",
-  "-c",
-  "batten record derive signing-posture && batten check --rule 'commit grade unsafe'",
-]
+run = ["batten", "record", "derive", "signing-posture"]
+[[step]]
+id = "signing-posture-check"
+group = "commit-lint"
+depends_on = ["tree-clean", "signing-posture-derive"]
+run = ["batten", "check", "--rule", "commit grade unsafe"]
