@@ -209,6 +209,35 @@ fn a_failing_hook_commands_output_reaches_the_caller() {
     assert!(said.contains("hook-command-failed"), "{said}");
 }
 
+/// Fails by: an undeclared hook refusing because the config will not resolve.
+/// Measured 5 Dec: a rebase across a pin bump checked out a tree pinning the
+/// engine being replaced, and `reference-transaction` aborted every ref update.
+/// A declared hook keeps the refusal.
+#[test]
+fn an_unloadable_config_refuses_only_a_declared_hook() {
+    let fixture = Dispatch::new("unloadable", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\nunknown_top_level_key = 1\n\n[hook.git]\npre-commit = [\"true\"]\n",
+    );
+    let undeclared = fixture.run("reference-transaction", &["prepared"], "", None);
+    assert_eq!(
+        undeclared.status.code(),
+        Some(0),
+        "{}",
+        common::stderr(&undeclared)
+    );
+    let declared = fixture.run("pre-commit", &[], "", None);
+    assert_eq!(
+        declared.status.code(),
+        Some(1),
+        "{}",
+        common::stderr(&declared)
+    );
+    assert!(common::stderr(&declared).contains("hook-config-unloadable"));
+}
+
 /// Fails by: the in-process run parsing the PROCESS's argv (`pre-push origin
 /// x`, git's) instead of the declared one, which refused `origin` as a verb.
 #[test]
