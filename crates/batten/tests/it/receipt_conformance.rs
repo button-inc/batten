@@ -539,11 +539,11 @@ fn scenario(case: &Case) -> Outcome {
             let first = lap_with(&dir, "A1", Some(&shim));
             assert!(first.status.success(), "{}", stderr(&first));
             let from = ran(&ledger, 0).len();
-            let compiled = shim_lines(&compiles);
+            let compiled_before = shim_lines(&compiles);
             let mut outcome = measure(&lap_with(&dir, "A1", Some(&shim)), &ledger, from);
             outcome.counters.insert(
                 String::from("compiles"),
-                (shim_lines(&compiles) - compiled).to_string(),
+                (shim_lines(&compiles) - compiled_before).to_string(),
             );
             outcome
         }
@@ -608,9 +608,7 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
 
 /// How many invocations the `rustc` shim's ledger holds.
 fn shim_lines(ledger: &Path) -> usize {
-    std::fs::read_to_string(ledger)
-        .map(|text| text.lines().count())
-        .unwrap_or(0)
+    std::fs::read_to_string(ledger).map_or(0, |text| text.lines().count())
 }
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]

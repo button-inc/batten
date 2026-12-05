@@ -33,12 +33,11 @@
 // ported: "git-hook.bats::the gate's exit status is the hook's" crates/batten/tests/it/git_hook.rs subject:.claude/hooks/git-hook.sh
 
 use crate::common;
-use batten::capture::Streamed as _;
 use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Output;
 
 /// A pid that is certainly not live: the process that owned it has exited and
