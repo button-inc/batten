@@ -1280,6 +1280,7 @@ fn scenario_t(case: &Case) -> Outcome {
         // the first lap released, the same command again proceeds.
         #[cfg(target_os = "linux")]
         "T9" => lock_held(case),
+        "D3" | "D4" => rebased_onto_lapped_target(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -1525,6 +1526,59 @@ fn lock_held(case: &Case) -> Outcome {
     // a stalled output pipe are not yet held by any scenario, so T9
     // stays owed for `behaviour` until each is.
     outcome.broken.insert(String::from("behaviour"));
+    outcome
+}
+
+/// D3 and D4: `topic` (off `main`) changes `b.txt` and laps; `main` moves
+/// by changing `a.txt` and laps; `topic` rebases onto it, no conflict, and
+/// laps. D3 compares to the pre-rebase record (`diff_base=record`), keys at
+/// most the one unit the target's move reaches, and runs none. D4 first
+/// prunes the pre-rebase commit, so its record's tree cannot be read and the
+/// lap compares to the target (`diff_base=target`), running the same.
+fn rebased_onto_lapped_target(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(
+        &dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    commit_file(&dir, "b.txt", "topic\n");
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    commit_file(&dir, "a.txt", "moved\n");
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let target = lap(&dir, &case.id);
+    assert!(target.status.success(), "{}", stderr(&target));
+    common::git_in(&dir, &["checkout", "-q", "topic"]);
+    common::git_in(&dir, &["rebase", "-q", "main"]);
+    let want = if case.id == "D4" {
+        common::git_in(&dir, &["update-ref", "-d", "ORIG_HEAD"]);
+        common::git_in(&dir, &["reflog", "expire", "--expire=now", "--all"]);
+        common::git_in(&dir, &["gc", "-q", "--prune=now"]);
+        "target"
+    } else {
+        "record"
+    };
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    let keys = outcome
+        .counters
+        .get("keys")
+        .and_then(|keys| keys.parse::<usize>().ok());
+    if !out.status.success()
+        || outcome.counters.get("diff_base").map(String::as_str) != Some(want)
+        || keys.is_none_or(|keys| keys > 1)
+        || !ran(&ledger, from).is_empty()
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
     outcome
 }
 
@@ -2504,7 +2558,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 46;
+const BUILT: usize = 48;
 
 // --- the harness's own cases ---------------------------------------------
 
