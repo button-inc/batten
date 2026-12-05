@@ -447,7 +447,15 @@ fn material_with(
     // `tools`, answered in-process by `tool_said`: a row without one keys byte
     // for byte as before, and one that will not parse is no key.
     for tool in tools {
-        let (code, said) = tool_said(root, tool)?;
+        // A BARE CONFIG LINE KEYS THE PARTS ITS LAST PASSING RUN READ
+        // (CLOUD-2784), when a set is kept; every part otherwise.
+        let observed = command
+            .filter(|_| after(tool, &CONFIG).is_some_and(<[String]>::is_empty))
+            .and_then(|command| observed_config_said(root, &row.id, command));
+        let (code, said) = match observed {
+            Some(said) => (0, said),
+            None => tool_said(root, tool)?,
+        };
         let said = said.trim();
         if code != 0 || said.is_empty() {
             return None;
@@ -2168,6 +2176,9 @@ pub fn run_step(
         );
         let _ = err.write_all(&recorded);
         let _ = err.write_all(&refused);
+        // AFTER `record`, which recomputes the key against the pending one:
+        // kept first, the narrowed set would refuse this run's own record.
+        keep_config_reads(step, command);
         // NOT A JOURNALED RUN: its reads are made in part outside
         // the trace (the per-case journal), so what the trace saw is not all
         // the verdict read. A WATCHED run still keeps one: the watcher only
@@ -2311,7 +2322,86 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
     let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
     published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
     published.push((crate::lap_counts::SHARD.to_owned(), shard));
+    // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
+    // batten process it runs. Emptied first, so the file names this run only.
+    if let Some(path) = config_reads_path(step) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&path, "").is_ok() {
+            published.push((
+                crate::config_reads::VAR.to_owned(),
+                path.to_string_lossy().into_owned(),
+            ));
+        }
+    }
     published
+}
+
+/// The record family holding each step's last passing run's config reads.
+const CONFIG_READS_FAMILY: &str = "step-config-reads";
+
+/// Where `step`'s running command appends the config parts it reads.
+fn config_reads_path(step: &str) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+    Some(
+        git_dir
+            .join("batten-config-reads")
+            .join(key_of(step).get(..SHOWN)?),
+    )
+}
+
+/// The record key of `step`'s config reads under `command`: a different
+/// command may read different parts, so it keys its own set.
+fn config_reads_key(step: &str, command: &[String]) -> String {
+    key_of(&format!(
+        "{step}\n{}",
+        serde_json::to_string(command).unwrap_or_default()
+    ))
+}
+
+/// Keep the config parts a passing run of `step` recorded reading, so the
+/// next key digests those parts alone. An economy: any failure keeps none,
+/// and the step then keys on every part.
+fn keep_config_reads(step: &str, command: &[String]) {
+    let (Some(path), Ok(git_dir)) = (
+        config_reads_path(step),
+        crate::git::store_git_dir(Path::new(".")),
+    ) else {
+        return;
+    };
+    let Some(parts) = crate::config_reads::read(&path) else {
+        return;
+    };
+    let body: Vec<String> = parts.into_iter().collect();
+    let _ = crate::record::keyed_write(
+        &git_dir,
+        CONFIG_READS_FAMILY,
+        &config_reads_key(step, command),
+        &body.join("\n"),
+    );
+}
+
+/// The bare `batten step config` line's answer for `step` under `command`,
+/// narrowed to the parts its last passing run read, plus whether the whole
+/// config loads (a part no run reads still fails every verb when invalid).
+/// `None` where no set is kept: the caller keys on every part.
+fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<String> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let body = crate::record::keyed_read(
+        &git_dir,
+        CONFIG_READS_FAMILY,
+        &config_reads_key(step, command),
+    )?;
+    let parts: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let said = config_said(root, &ConfigAsk::Parts(&parts))?;
+    let loads = crate::resolve::committed(root, &Overrides::default()).is_ok();
+    Some(format!("{said}\nconfig loads {loads}"))
 }
 
 /// A hit: the stage line for the run it stands for, then a pass.
