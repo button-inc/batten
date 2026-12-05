@@ -1048,6 +1048,18 @@ fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
         .flatten()
         .filter_map(|row| row.get("id")?.as_str().map(str::to_owned))
         .collect();
+    // A VERDICT ID IS NOT A STEP NAME: `step run unseen` and its route
+    // `step run first` are declared phrases whose words begin as a step run does.
+    let verdicts = parsed.get("verdict").and_then(toml::Value::as_array);
+    let phrases: std::collections::BTreeSet<&str> = verdicts
+        .into_iter()
+        .flatten()
+        .flat_map(|verdict| {
+            let routes = verdict.get("route").and_then(toml::Value::as_array);
+            std::iter::once(verdict).chain(routes.into_iter().flatten())
+        })
+        .filter_map(|row| row.get("id")?.as_str())
+        .collect();
     let quoted = regex::Regex::new(r#"[`"](?:batten )?step run ([a-z][a-z0-9:_-]*)"#).unwrap();
     let mut sources = vec![(String::from("batten.toml"), config.clone())];
     for entry in std::fs::read_dir(root.join("policy")).unwrap().flatten() {
@@ -1068,7 +1080,9 @@ fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
                     .collect::<Vec<_>>()
             })
         })
-        .filter(|(_, id)| !declared.contains(id))
+        .filter(|(_, id)| {
+            !declared.contains(id) && !phrases.contains(format!("step run {id}").as_str())
+        })
         .map(|(at, id)| format!("{at} {id}"))
         .collect();
     assert!(
