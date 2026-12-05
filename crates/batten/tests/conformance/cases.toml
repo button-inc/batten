@@ -627,8 +627,6 @@ section = "D. The merge target and rewritten history"
 real = true
 given = "action: rebase onto a moved target whose new tip was lapped; no conflict; same container"
 expect = "`diff_base=record` (the pre-rebase record); `keys ≤ |reach(target's move)|`; `ran` = units reading both a branch-changed and a target-moved path"
-owed_by = "CLOUD-3044"
-owed_for = "diff_base"
 
 [[case]]
 id = "D3b"
@@ -643,8 +641,6 @@ id = "D4"
 section = "D. The merge target and rewritten history"
 given = "action: D3 in a fresh container where the pre-rebase commit cannot be fetched"
 expect = "`diff_base=target`; `keys ≤ |reach(merge-target diff)|`; `ran` as D3"
-owed_by = "CLOUD-3044"
-owed_for = "diff_base"
 
 [[case]]
 id = "D5"
