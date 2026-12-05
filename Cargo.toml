@@ -1096,10 +1096,12 @@ codegen-units = 256
 # The profile a CPU profiler reads (`skills/profile`). `release` strips, so
 # callgrind on `target/release/batten` attributes every instruction to a bare
 # address and the run names nothing; `program measure unread` refuses that call.
-# This keeps `release`'s code generation (thin LTO, what `perf-assert` measures)
-# and adds only line tables and symbols, so the profile is of the shipped code.
+# It LOCATES cost, so it builds like `perf-arm`: no LTO, incremental, 256 units.
+# Release's thin LTO with no incremental reuse re-optimised the whole crate on
+# every edit, minutes per profile-patch-profile turn (5 Dec). The shipped code's
+# numbers are taken where the skill says: hyperfine and cachegrind on `release`.
 [profile.profiling]
-inherits = "release"
+inherits = "perf-arm"
 strip = false
 debug = "line-tables-only"
 
