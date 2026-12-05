@@ -78,8 +78,8 @@ fn root() -> PathBuf {
 /// read was `None` regardless. A fidelity replay whose subject is not the shipped
 /// configuration is not a fidelity replay, and it passes for that reason.
 fn grammar() -> batten::ready::Grammar {
-    let config =
-        batten::config::load(&root().join("batten.toml")).expect("the committed config loads");
+    let config = batten::loader::config::load(&root().join("batten.toml"))
+        .expect("the committed config loads");
     batten::ready::Grammar::resolve(config.patterns())
         .expect("the committed config declares the whole Ready grammar")
         .with_prose_threshold(

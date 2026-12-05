@@ -340,3 +340,50 @@ fn a_helper_ending_without_the_lock_is_an_error() {
     assert_eq!(parks, 1, "the wait ended on the first helper's exit");
     drop(holder);
 }
+
+/// Whether the waiter had named its wait when the helper below was asked.
+static NAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What [`named_first`] saw when it was asked: `NAMED` at that moment.
+static ASKED_AFTER_NAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The foreign holder [`named_first`] releases once it has been asked.
+static HOLDER: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
+
+/// [`helper`], recording whether the wait was named before this was asked,
+/// then releasing the holder so the helper it starts takes the lock.
+fn named_first(path: &Path, mode: Mode) -> std::io::Result<std::process::Child> {
+    ASKED_AFTER_NAMED.store(
+        NAMED.load(std::sync::atomic::Ordering::SeqCst),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    drop(HOLDER.lock().expect("the holder slot").take());
+    helper(path, mode)
+}
+
+/// THE WAIT IS NAMED BEFORE THE HELPER IS ASKED (the T-group rule: every wait
+/// is named before it starts). The waiter's `parked` is its `wait` line, and
+/// the helper's lock call blocks by design, so the line must come first.
+///
+/// Fails by: `parked` called only once a helper is already spawned and
+/// blocked, so a wait that never ends was never named.
+#[test]
+fn the_wait_is_named_before_the_helper_is_asked() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    drop(batten_facts::lock_wait::install(named_first));
+    let (path, file) = lock_file("lock-named-first");
+    let holder = reopen(&path);
+    holder.try_lock().expect("the holder takes the lock first");
+    *HOLDER.lock().expect("the holder slot") = Some(holder);
+    let taken =
+        batten_facts::lock_wait::acquire_announced(file, &path, Mode::Exclusive, None, &mut || {
+            NAMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .expect("the wait ends");
+    assert!(matches!(taken, batten_facts::lock_wait::Taken::Held(_)));
+    assert!(
+        ASKED_AFTER_NAMED.load(std::sync::atomic::Ordering::SeqCst),
+        "the helper was asked before the wait was named"
+    );
+}

@@ -1622,8 +1622,8 @@ fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
         .count();
     assert_eq!(written, PLAN_CLOSURE.len(), "the closure and nothing more");
 
-    let (config, _) =
-        batten::config::load_authority(&dir.join("batten.toml")).expect("the edited config");
+    let (config, _) = batten::loader::config::load_authority(&dir.join("batten.toml"))
+        .expect("the edited config");
     let cloud = config
         .rules()
         .iter()

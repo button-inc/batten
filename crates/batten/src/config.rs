@@ -45,10 +45,6 @@
 //! no fallback to a built-in grammar and no directory walk. A named directory
 //! with no `batten.toml` is could-not-look, for exactly `--config-from`'s reason.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the config loader reads every part unrecorded, as `rules_raw` here does; recording them would mark every part read for every verb (CLOUD-2784)"
-)]
 use crate::attribution::AttributionExt as _;
 use crate::census::ShellCensusExt as _;
 use crate::commit::CommitExt as _;

@@ -83,7 +83,7 @@ fn check_in(dir: &std::path::Path) -> Output {
 }
 
 /// The build's own identity, which the gate compares against (CLOUD-2903).
-const VERSION: &str = batten::config::VERSION;
+const VERSION: &str = batten::loader::config::VERSION;
 
 // --- the schema is derived, published, and agrees with the binary ------------
 
@@ -1110,10 +1110,10 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
 
 /// The cap the census declares for `path`, else the ceiling.
 fn census_cap(path: &str) -> u64 {
-    let cap = batten::config::TEXT_CENSUS
+    let cap = batten::loader::config::TEXT_CENSUS
         .iter()
         .find(|column| column.path == path)
-        .map_or(batten::config::TEXT_MAX, |column| column.cap);
+        .map_or(batten::loader::config::TEXT_MAX, |column| column.cap);
     u64::try_from(cap).expect("a cap fits in u64")
 }
 
@@ -1136,7 +1136,7 @@ fn every_text_leaf_in_both_schemas_carries_its_census_cap() {
             }
         }
     }
-    for column in batten::config::TEXT_CENSUS {
+    for column in batten::loader::config::TEXT_CENSUS {
         if !config_leaves.iter().any(|(path, _)| path == column.path) {
             problems.push(format!("census {} names no text leaf", column.path));
         }

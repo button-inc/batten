@@ -32,7 +32,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use batten::config;
+use batten::loader::config;
 use common::{Fixture, run, stderr, stdout};
 
 /// A line no default rule fires on, so a fixture's clean case is clean because

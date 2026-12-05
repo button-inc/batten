@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     // THE COMMITTED AUTHORITY, not a fixture: a bench that vendored its own
     // registry would price a class nobody is ever refused under, and the report's
     // baseline is the crate version plus these declared class ids.
-    let config = batten::config::load(Path::new("batten.toml"))?;
+    let config = batten::loader::config::load(Path::new("batten.toml"))?;
     let registry = batten::policy::registry_for(config.verdicts())?;
     // No ceiling travels: no renderer takes one (CLOUD-2075), so the shipped
     // rendering is the whole arm.

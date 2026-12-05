@@ -343,7 +343,7 @@ fn the_space_form_is_the_cheapest_spelling_of_a_name() {
 /// the committed `[[verdict]]` rows.
 fn live_classes() -> Vec<batten::config_model::DeclaredVerdict> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = batten::config::load(&root.join("batten.toml"))
+    let config = batten::loader::config::load(&root.join("batten.toml"))
         .expect("this repository's committed config loads");
     batten::policy::registry_for(config.verdicts())
         .expect("the committed registry resolves")

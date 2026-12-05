@@ -22,7 +22,7 @@ use crate::common;
 
 /// The `toolchain-is-provisioned` row's repair argv, as the engine loads it.
 fn repair() -> Vec<String> {
-    let config = batten::config::load(&common::committed_config_file("lock_installable"))
+    let config = batten::loader::config::load(&common::committed_config_file("lock_installable"))
         .expect("the committed config loads");
     config
         .startup()
