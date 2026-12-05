@@ -4704,6 +4704,31 @@ fn share_of(id: &str, of: u64) -> u64 {
     u64::from_le_bytes(head) % of
 }
 
+/// The rows `group` names by id, comma-joined, or none where any id names no
+/// row; each named row's dependency the list leaves out goes to `unnamed`.
+fn rows_by_id<'steps>(
+    steps: &'steps [Step],
+    group: &str,
+    unnamed: &mut Vec<String>,
+) -> Vec<&'steps Step> {
+    let named: Vec<&str> = group.split(',').collect();
+    let rows: Vec<&Step> = steps
+        .iter()
+        .filter(|row| named.contains(&row.id.as_str()))
+        .collect();
+    if rows.len() != named.len() {
+        return Vec::new();
+    }
+    for row in &rows {
+        for dependency in &row.depends_on {
+            if !named.contains(&dependency.as_str()) {
+                unnamed.push(dependency.clone());
+            }
+        }
+    }
+    rows
+}
+
 /// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
 /// commits differ in (CLOUD-2974).
 fn run_graph_over(
@@ -4758,21 +4783,7 @@ fn run_graph_over(
         // checks a commit runs are a few of the `ci` group's rows. Ids joined
         // by commas are ONE phase, run together as a group's rows are.
         if rows.is_empty() {
-            let named: Vec<&str> = group.split(',').collect();
-            rows = steps
-                .iter()
-                .filter(|row| named.contains(&row.id.as_str()))
-                .collect();
-            if rows.len() != named.len() {
-                rows.clear();
-            }
-            for row in &rows {
-                for dependency in &row.depends_on {
-                    if !named.contains(&dependency.as_str()) {
-                        unnamed.push(dependency.clone());
-                    }
-                }
-            }
+            rows = rows_by_id(&steps, group, &mut unnamed);
         }
         if rows.is_empty() {
             writeln!(
