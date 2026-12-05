@@ -1138,8 +1138,6 @@ id = "P1c"
 section = "Concurrency cases"
 given = "setup: P1"
 expect = "whichever shard's record a reader finds, the reader's counters are the same"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P2"
