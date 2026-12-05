@@ -1281,36 +1281,105 @@ pub fn publish_rows(
     seconds: i64,
 ) -> Result<Moved> {
     let (entries, marks) = unexported_entries(units)?;
+    let refused = match publish_entries(remote, repo, &entries, seconds)? {
+        Ok(moved) => {
+            for (table, key) in &marks {
+                let _ = units.mark_exported(table, &[key.as_slice()]);
+            }
+            return Ok(moved);
+        }
+        Err(last) => last,
+    };
+    // EVERY SLOT REFUSED THE BATCH (conformance X13): a row the store rejects
+    // every time would hold every later batch with it, and the lap would end
+    // not green for an operator to clear. Each row is pushed alone. A row
+    // refused alone on every slot, while another row of this process was
+    // accepted, is the row the store rejects: it is dropped and counted.
+    // Dropping loses only reuse: its unit runs again, so no skip goes
+    // unjustified (I8). Where no row is accepted the store itself is refusing
+    // (a token without write access), so nothing is dropped and every row
+    // waits, unexported, for the next attempt.
+    let mut moved = Moved {
+        reference: String::new(),
+        commit: ZERO.to_owned(),
+        count: 0,
+    };
+    let mut rejected = Vec::new();
+    for (table, key) in &marks {
+        let hex = batten_facts::digest::hex(key);
+        let shard = hex.get(..2).unwrap_or("00");
+        let path = format!("{table}/{shard}/{hex}");
+        let Some(bytes) = entries.get(&path) else {
+            continue;
+        };
+        let alone = BTreeMap::from([(path, bytes.clone())]);
+        match publish_entries(remote, repo, &alone, seconds)? {
+            Ok(pushed) => {
+                moved.count += pushed.count;
+                moved.reference = pushed.reference;
+                moved.commit = pushed.commit;
+                let _ = units.mark_exported(table, &[key.as_slice()]);
+            }
+            Err(_) => rejected.push((table, key)),
+        }
+    }
+    // THIS PROCESS'S EARLIER PUSHES COUNT TOO: a last pass holding only the
+    // refused rows has no row of its own accepted, yet the store took this
+    // process's writes before it.
+    if moved.count == 0 && PUSHED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return Err(anyhow::anyhow!(
+            "receipt publish: every one of {SLOTS} slots refused the swap (last: {refused}); run it again"
+        ));
+    }
+    for (table, key) in rejected {
+        DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = units.mark_exported(table, &[key.as_slice()]);
+    }
+    Ok(moved)
+}
+
+/// `entries` into one slot: starting at [`first_slot`], a lost swap takes the
+/// next slot and never retries the same one, so no writer makes more than
+/// [`SLOTS`] attempts. The inner `Err` carries a refusal the store reported
+/// when no slot took the entries.
+///
+/// # Errors
+///
+/// A transport failure on every slot: a store that could not be reached.
+fn publish_entries(
+    remote: &str,
+    repo: &Path,
+    entries: &BTreeMap<String, Vec<u8>>,
+    seconds: i64,
+) -> Result<std::result::Result<Moved, String>> {
     let start = first_slot();
-    let mut last = String::new();
+    let mut refused = None;
+    let mut failed = None;
     for offset in 0..SLOTS {
         let name = slot_ref(start.wrapping_add(offset));
         if entries.is_empty() {
-            return Ok(Moved {
+            return Ok(Ok(Moved {
                 reference: name,
                 commit: ZERO.to_owned(),
                 count: 0,
-            });
+            }));
         }
         // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
         // P4): the next slot is tried, within the same bound.
-        let attempted = match publish_slot((remote, repo, &name), &entries, seconds) {
-            Ok(attempted) => attempted,
-            Err(error) => Err(format!("{error:#}")),
-        };
-        match attempted {
-            Ok(moved) => {
-                for (table, key) in &marks {
-                    let _ = units.mark_exported(table, &[key.as_slice()]);
-                }
-                return Ok(moved);
-            }
-            Err(reason) => last = reason,
+        match publish_slot((remote, repo, &name), entries, seconds) {
+            Ok(Ok(moved)) => return Ok(Ok(moved)),
+            Ok(Err(reason)) => refused = Some(reason),
+            Err(error) => failed = Some(error),
         }
     }
-    Err(anyhow::anyhow!(
-        "receipt publish: every one of {SLOTS} slots refused the swap (last: {last}); run it again"
-    ))
+    // A REFUSAL THE STORE REPORTED IS AN ANSWER; a transport failure on every
+    // slot is not, and is never read as one: nothing is dropped for a store
+    // that could not be reached.
+    match (refused, failed) {
+        (Some(reason), _) => Ok(Err(reason)),
+        (None, Some(error)) => Err(error),
+        (None, None) => Ok(Err(String::new())),
+    }
 }
 
 /// What the drainer publishes from and to, set once per process by [`arm`].
@@ -1432,6 +1501,10 @@ pub fn refresh() -> usize {
 /// Rows this process's drainer pushed (CLOUD-3043's `pushed` counter).
 static PUSHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Rows the store refused alone on every slot, dropped rather than held
+/// (conformance X13's `dropped` counter).
+static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The `pushed` counter line, where the drainer was armed: a process with no
 /// state repository prints none.
 #[must_use]
@@ -1441,9 +1514,10 @@ pub fn pushed_line() -> Option<String> {
         // last drain, so a lap whose store never answered says how many of
         // its receipts wait in the local store for the next start.
         format!(
-            "step counters pushed={} unpushed={}",
+            "step counters pushed={} unpushed={} dropped={}",
             PUSHED.load(std::sync::atomic::Ordering::Relaxed),
-            unexported_receipts()
+            unexported_receipts(),
+            DROPPED.load(std::sync::atomic::Ordering::Relaxed)
         )
     })
 }
