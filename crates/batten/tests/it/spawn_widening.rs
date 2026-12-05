@@ -312,8 +312,8 @@ fn the_test_module_idiom_is_not_an_escape() {
 }
 
 /// **AND THE EXEMPTION IS THREE NAMED LINTS RATHER THAN A SHAPE.** Without this
-/// the case above is satisfied by an exemption that waives every `#[allow]`,
-/// which would take the rule with it.
+/// the case above is satisfied by an exemption that waives every `#[allow]`:
+/// a test lint listed beside the spawn lint must not carry it through.
 #[test]
 fn another_lints_allow_is_still_an_escape() {
     let root = repo(
@@ -325,7 +325,7 @@ fn another_lints_allow_is_still_an_escape() {
         &Head {
             written: &[(
                 "crates/batten/src/thing.rs",
-                "fn ordinary() {}\n#[expect(clippy::too_many_arguments)]\nfn wide() {}\n",
+                "fn ordinary() {}\n#[allow(clippy::expect_used, clippy::disallowed_types)]\nfn spawner() {}\n",
             )],
             removed: &[],
         },
@@ -333,7 +333,34 @@ fn another_lints_allow_is_still_an_escape() {
     assert_eq!(
         verdicts(&root),
         vec![String::from("spawn add other")],
-        "`too_many_arguments` is a claim about the code, not about how a test reports failure"
+        "a test lint beside the spawn lint does not carry the spawn through"
+    );
+}
+
+/// **AN ALLOW THAT SPAWNS NOTHING IS NOT A SPAWN ESCAPE** (5 Dec). The pattern
+/// read every `clippy::<lint>`, so the config loader's `disallowed_methods`
+/// allows refused seven modules while adding no spawn.
+///
+/// Fails by: a pattern wider than the spawn lint.
+#[test]
+fn a_non_spawn_lint_allow_is_not_an_escape() {
+    let root = repo(
+        "non-spawn-lint",
+        &[
+            ("crates/batten/src/thing.rs", CLEAN_MODULE),
+            ("policy/spawn-adapters.rego", ADAPTERS),
+        ],
+        &Head {
+            written: &[(
+                "crates/batten/src/thing.rs",
+                "#![allow(\n    clippy::disallowed_methods,\n    reason = \"unrecorded reads\"\n)]\nfn ordinary() {}\n#[expect(clippy::ref_option)]\nfn wide() {}\n",
+            )],
+            removed: &[],
+        },
+    );
+    assert!(
+        verdicts(&root).is_empty(),
+        "`disallowed_methods` and `ref_option` spawn nothing"
     );
 }
 
