@@ -1933,7 +1933,10 @@ fn scenario_p4() -> Outcome {
             .collect();
         let outputs: Vec<Output> = children
             .into_iter()
-            .map(|child| child.wait_with_output().expect("reap a writer"))
+            .map(|child| {
+                use batten::capture::StreamedChild as _;
+                child.streamed_wait().expect("reap a writer")
+            })
             .collect();
         let green = outputs.iter().filter(|out| out.status.success()).count();
         // A WRITER'S DECLARED BOUND: a slot per attempt for its rows, and
