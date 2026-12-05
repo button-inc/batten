@@ -910,8 +910,16 @@ pub fn run(
                 // and the binary joins it before exiting.
                 run_step_watched(&step, (&args, shards), &command, err)
             }
-            cli::StepCommand::Graph { groups, jobs } => {
-                crate::step::run_graph(&groups, jobs.as_deref(), err)
+            cli::StepCommand::Graph {
+                groups,
+                jobs,
+                staged,
+            } => {
+                if staged {
+                    crate::step::run_graph_staged(&groups, jobs.as_deref(), err)
+                } else {
+                    crate::step::run_graph(&groups, jobs.as_deref(), err)
+                }
             }
             cli::StepCommand::Cover => crate::step::run_cover(out, err),
             cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),

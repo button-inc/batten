@@ -545,6 +545,99 @@ fn a_row_named_by_id_runs_alone() {
     assert!(!graph.started("a"), "its group's other row did not");
 }
 
+/// IDS JOINED BY COMMAS ARE ONE PHASE (CLOUD-2974): a git hook names the few
+/// rows it runs, and they run together; a row outside the list does not run.
+#[test]
+fn comma_joined_ids_run_as_one_phase() {
+    let rows = format!(
+        "{}{}{}",
+        node("a", 0, &[]),
+        node("b", 0, &[]),
+        node("c", 0, &[])
+    );
+    let graph = Graph::new("by-ids", &rows);
+    let output = graph.run(&["a,c"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        graph.started("a") && graph.started("c"),
+        "both named rows ran"
+    );
+    assert!(!graph.started("b"), "the unnamed row did not");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("step graph: a,c peak"),
+        "one phase: {stderr}"
+    );
+}
+
+/// A ROW NAMED BY ID RUNS WITHOUT ITS UNNAMED DEPENDENCY (CLOUD-2974): the
+/// hook's list is the whole run, so a lap's ordering row neither runs nor
+/// holds the named row back.
+#[test]
+fn a_row_named_by_id_runs_without_its_unnamed_dependency() {
+    let rows = format!("{}{}", node("gate", 1, &[]), node("check", 0, &["gate"]));
+    let graph = Graph::new("by-id-dep", &rows);
+    assert_eq!(graph.run(&["check"]).status.code(), Some(0));
+    assert!(graph.started("check"));
+    assert!(!graph.started("gate"));
+}
+
+/// A misspelt id in a comma list is a usage error before anything runs.
+#[test]
+fn a_comma_list_naming_a_missing_row_runs_nothing() {
+    let rows = node("a", 0, &[]);
+    let graph = Graph::new("by-ids-missing", &rows);
+    assert_eq!(
+        graph.run(&["a,nope"]).status.code(),
+        Some(1),
+        "a usage error"
+    );
+    assert!(!graph.started("a"));
+}
+
+/// `--staged` JUDGES THE INDEX, NEVER THE WORKING TREE (CLOUD-2974): an
+/// unstaged byte can neither redden a staged-green check nor green a
+/// staged-red one, and the checkout's unstaged bytes survive the run.
+#[test]
+fn staged_runs_judge_the_index_not_the_working_tree() {
+    let rows = "[[step]]\nid = \"probe\"\ngroup = \"hook\"\n\
+        run = [\"sh\", \"-c\", \"grep -q good probe.txt\"]\n\n";
+    let graph = Graph::new("staged", rows);
+    common::write(&graph.dir, "probe.txt", "good\n");
+    common::git_in(&graph.dir, &["add", "probe.txt"]);
+    common::git_in(&graph.dir, &["commit", "-qm", "probe"]);
+    // Staged good, working tree bad.
+    common::write(&graph.dir, "probe.txt", "bad\n");
+    assert_ne!(
+        graph.run(&["probe"]).status.code(),
+        Some(0),
+        "unstaged run reads the tree"
+    );
+    assert_eq!(
+        graph.run(&["--staged", "probe"]).status.code(),
+        Some(0),
+        "staged run reads the index"
+    );
+    assert_eq!(
+        std::fs::read_to_string(graph.dir.join("probe.txt")).expect("read"),
+        "bad\n",
+        "the unstaged byte survived"
+    );
+    // Staged bad, working tree good.
+    common::git_in(&graph.dir, &["add", "probe.txt"]);
+    common::write(&graph.dir, "probe.txt", "good\n");
+    assert_ne!(
+        graph.run(&["--staged", "probe"]).status.code(),
+        Some(0),
+        "the staged red stands"
+    );
+    // An untracked file the index lacks is not read either.
+    common::git_in(&graph.dir, &["add", "probe.txt"]);
+    let rows_extra = "untracked.txt";
+    common::write(&graph.dir, rows_extra, "x\n");
+    assert_eq!(graph.run(&["--staged", "probe"]).status.code(), Some(0));
+}
+
 // ---- a lap whose starter is killed ends with it (CLOUD-2955) ---------------
 //
 // The lap is an inner `step graph run g` under a `sh -c` that an OUTER graph

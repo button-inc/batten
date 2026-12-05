@@ -60,7 +60,7 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
         }
     };
     let declared = config.hook.as_ref().map_or_default(|hook| hook.git.clone());
-    let Some(argv) = declared.get(name) else {
+    let Some(run) = declared.get(name) else {
         return ExitCode::Success;
     };
     let marker = std::env::var(GATE_PID).ok();
@@ -72,8 +72,6 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
         );
         return ExitCode::Violation;
     }
-    let mut command = argv.clone();
-    command.extend(rest.iter().cloned());
     let published = [(GATE_PID.to_owned(), std::process::id().to_string())];
     // TEED, AS `step run` IS (CLOUD-2091, CLOUD-2284): stored alone, a failing
     // command's words reached nobody — this line names no handle, and git shows
@@ -82,20 +80,26 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
         tee: true,
         ..crate::config_model::ExecConfig::DEFAULT
     };
-    match exec::classify_in_env(&root, &command, &[], &settings, &published) {
-        Ok((0, ..)) => ExitCode::Success,
-        Ok(_) => {
-            let _ = writeln!(err, "batten deny hook-command-failed at {name}");
-            ExitCode::Violation
-        }
-        Err(error) => {
-            let _ = writeln!(
-                err,
-                "batten: the {name} hook's command could not run: {error}"
-            );
-            ExitCode::Internal
+    // EACH ARGV IN ORDER, THE FIRST FAILURE DENYING (CLOUD-2974).
+    for argv in run.argvs() {
+        let mut command = argv.to_vec();
+        command.extend(rest.iter().cloned());
+        match exec::classify_in_env(&root, &command, &[], &settings, &published) {
+            Ok((0, ..)) => {}
+            Ok(_) => {
+                let _ = writeln!(err, "batten deny hook-command-failed at {name}");
+                return ExitCode::Violation;
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    err,
+                    "batten: the {name} hook's command could not run: {error}"
+                );
+                return ExitCode::Internal;
+            }
         }
     }
+    ExitCode::Success
 }
 
 /// The re-entry marker a git hook publishes to the command it runs.
