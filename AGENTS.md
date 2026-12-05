@@ -132,9 +132,9 @@ to green — a red run means verify was skipped.
 **EVERY `mise` call is backgrounded** (`run_in_background`), **and so is anything
 else past ~2 minutes**. Gated — `sleep` is blocked, `task run blocked` the rest, and
 a foreground command is _killed_ at ~2 min. **No fast list, `alive` included.**
-**The exit notification IS the wake-up** (523/524, failures too); never
-wait on it: **it holds the slow command, never your work**; only a second
-build, test or lap waits (CLOUD-3031). **"idle" is NOTHING backgrounded**; only
+**A running command is never a reason to end a turn** (CLOUD-3031): end one only
+to answer the operator or when no bundle work is left that you can start. Its
+exit notification interrupts work in progress; it never resumes a stopped agent. **"idle" is NOTHING backgrounded**; only
 committed-and-pushed survives a reclaim. Manufacturing your own wake-ups with a
 backgrounded `sleep N; tail log` duplicates it (490 in a session, 2 mattered); **A LOOP IS NO EXEMPTION** (CLOUD-1337) — EVERY sleep is refused, either posture. Live task? `mise run alive`.
 
