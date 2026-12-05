@@ -21624,13 +21624,9 @@ tools = [["batten", "step", "config"]]
 id = "shfmt"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "sh",
-  "-c",
-  "f=$(shfmt -l --apply-ignore \"$@\"); [ -z \"$f\" ] || { echo \"$f\"; exit 1; }",
-  "sh",
-  "${FILES}",
-]
+# ONE ARGV, NO SHELL: `shfmt -l` exits non-zero with the list when a file
+# differs (v3.15.0), which the wrapper's echo-and-exit re-did by hand.
+run = ["shfmt", "-l", "--apply-ignore", "${FILES}"]
 inputs = ["*.sh"]
 exclude = ["completions/"]
 tools = [["shfmt", "--version"], ["batten", "step", "untraced"]]
