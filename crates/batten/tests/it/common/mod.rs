@@ -4148,3 +4148,16 @@ pub(crate) fn await_gone_fd(pidfd: &std::os::fd::OwnedFd) {
     )];
     while let Err(rustix::io::Errno::INTR) = rustix::event::poll(&mut fds, None) {}
 }
+
+/// A repository policy module's text, read when the case runs, never compiled in.
+///
+/// `batten mutate sweep` mutates `policy/*.rego` in place and reruns the
+/// already-built suite; an `include_str!` froze the unmutated text into the
+/// binary, so every row whose suite embedded its module SURVIVED in 0 s without
+/// the module being read at all.
+pub(crate) fn policy_module(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../policy")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}

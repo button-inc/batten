@@ -12,7 +12,8 @@ use crate::common;
 const AT: u64 = 1_764_000_000;
 const ANSWER: &str = "Yes, override";
 
-const MODULE: &str = include_str!("../../../../policy/owner-quote.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("owner-quote.rego"));
 
 /// This rule alone, so no other deny on the same call (a brief lint, a
 /// dispatch tier, a read receipt) can mask its verdict.
@@ -47,7 +48,7 @@ fn root() -> PathBuf {
         // every case building one directory at once ("already a repository").
         let root = common::Fixture::new(&format!("owner-quote-{}", std::process::id()))
             .config(CONFIG)
-            .file("policy/owner-quote.rego", MODULE)
+            .file("policy/owner-quote.rego", MODULE.as_str())
             .git()
             .build();
         let line = serde_json::json!({

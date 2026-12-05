@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use common::{Fixture, run_with_stdin};
 
-const MODULE: &str = include_str!("../../../../policy/dispatch-tier.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("dispatch-tier.rego"));
 
 const CONFIG: &str = r#"
 version = 1
@@ -53,7 +54,7 @@ const CREATE: &str = "mcp__x__create_session";
 fn repo(name: &str) -> PathBuf {
     Fixture::new(name)
         .config(CONFIG)
-        .file("policy/dispatch-tier.rego", MODULE)
+        .file("policy/dispatch-tier.rego", MODULE.as_str())
         .git()
         .build()
 }

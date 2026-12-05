@@ -69,7 +69,7 @@ violation contains {
 # (`state-repo-is-attached.rego`), written out because a consumer may enable
 # this preset without that one.
 state_attach if {
-	input.facts["state-repo"].state == "unattached"
+	object.get(input, ["facts", "state-repo", "state"], "") == "unattached"
 	regex.match(`^mcp__[^_].*__add_repo$`, input.call.tool)
 }
 
@@ -84,8 +84,8 @@ state_attach if {
 # install gate reads, so no command text is matched here. Only while setup has
 # not said `ok`: after that the dispatch is a plan-mode write like any other.
 setup_dispatch if {
-	input.facts["install-pending"].dispatching == true
-	input.facts["install-pending"].state != "ok"
+	object.get(input, ["facts", "install-pending", "dispatching"], false) == true
+	object.get(input, ["facts", "install-pending", "state"], "ok") != "ok"
 }
 
 # What a plan-mode refusal names: the first program of a shell call that is not a

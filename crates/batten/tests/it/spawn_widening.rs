@@ -390,3 +390,34 @@ fn a_doc_comment_naming_a_lint_is_not_an_escape() {
         "explaining the lint is not escaping it"
     );
 }
+
+/// INDENTATION IS NOT IDENTITY (#1276): an escape moved from a closure to the
+/// module level changes its leading space and nothing else, and is no widening.
+///
+/// Fails by: `escape-indent-is-identity`, which compares the base side's lines
+/// untrimmed, so the reindented line counts as added.
+#[test]
+fn an_escape_reindented_in_place_is_clean() {
+    let root = repo(
+        "escape-reindented",
+        &[
+            (
+                "crates/batten/src/thing.rs",
+                "fn ordinary() {\n    #[expect(clippy::disallowed_types)]\n    fn spawner() {}\n}\n",
+            ),
+            ("policy/spawn-adapters.rego", ADAPTERS),
+        ],
+        &Head {
+            written: &[(
+                "crates/batten/src/thing.rs",
+                "fn ordinary() {}\n#[expect(clippy::disallowed_types)]\nfn spawner() {}\n",
+            )],
+            removed: &[],
+        },
+    );
+    assert!(
+        verdicts(&root).is_empty(),
+        "a reindented escape is the same escape: {:?}",
+        verdicts(&root)
+    );
+}
