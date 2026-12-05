@@ -58,6 +58,14 @@ pub const STEP_ENV: &str = "BATTEN_STEP";
 /// digest, the head binary's digest and the path's id; value the pair's
 /// records. A path whose two binaries and id match is not measured again.
 pub const PERF: &str = "perf";
+/// A branch's claim receipt (CLOUD-1544): key its receipt file's name, value
+/// the receipt's text. A row, so the claim crosses containers as every unit
+/// does, with no branch-keyed ref to carry it.
+pub const CLAIM: &str = "claim";
+/// A spent override record (CLOUD-1544): key `<admission>.json`, value the
+/// record's JSON. A row, so an override spent in one container reads spent in
+/// the next and cannot be spent twice.
+pub const OVERRIDE: &str = "override";
 
 /// Every table. Export and import iterate this, so a listed table needs no
 /// other registration.
@@ -75,6 +83,8 @@ pub const TABLES: &[&str] = &[
     MUTATE_ROW,
     GROUP,
     PERF,
+    CLAIM,
+    OVERRIDE,
 ];
 
 /// The durability every write transaction commits with. redb already begins a

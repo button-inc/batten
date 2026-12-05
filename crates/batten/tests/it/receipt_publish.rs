@@ -195,6 +195,41 @@ fn a_published_receipt_pulled_into_a_second_clone_is_valid() {
     assert!(verified.status.success(), "{verified:?}");
 }
 
+/// A VERIFY RECEIPT CROSSES AS ITS SLOT ROW ALONE (CLOUD-1544): published and
+/// pulled through the shared store, with no branch ref, it answers `valid` in a
+/// second clone, judged under the published bound because its recorded git
+/// dir is the first clone's.
+///
+/// Fails by: the published arm reading only the branch ref's statement file,
+/// so the pulled `CHECK_SLOT` row is never judged and the clone reads `missing`.
+#[test]
+fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
+    let case = "receipt-slot-row-second-clone";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let (state_one, state_two) = (
+        scratch(&format!("{case}-state-1")).join("state-1"),
+        scratch(&format!("{case}-state-2")).join("state-2"),
+    );
+    record(&one, &state_one, "verify");
+    assert_eq!(status(&one, &state_one, "verify").0, Some(0));
+    {
+        let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
+            .expect("the first clone's store");
+        receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    }
+    {
+        let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
+            .expect("the second clone's store");
+        receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    }
+    let (code, line) = status(&two, &state_two, "verify");
+    assert_eq!(code, Some(0), "the pulled slot row answers: {line}");
+    assert!(line.ends_with(" valid\n"), "{line}");
+}
+
 /// Fails by: a publish setting the observed head as the new commit's parent
 /// (`publish-chains-parent`), so the ref grows a history.
 #[test]
@@ -786,12 +821,26 @@ fn a_second_container_hits_the_step_the_first_ran() {
     git_in(&one, &["add", "-A"]);
     git_in(&one, &["commit", "-qm", "a step"]);
     step_stubs(&one);
+    // MINTED AS THE ENGINE MINTS (CLOUD-1544): the claim is a `claim` row
+    // beside its file, and the row is what crosses to B.
     let claims = one.join(".git").join("batten-receipts");
-    std::fs::create_dir_all(&claims).unwrap();
-    let claim = batten::claim::receipt_name("work");
-    std::fs::write(claims.join(&claim), "CLOUD-1\nready-lint pass\n").unwrap();
+    let mint = |branch: &str, id: &str| {
+        let issue =
+            batten::claim::Issue::parse(&serde_json::json!({"id": id, "status": "Todo"})).unwrap();
+        batten::claim::mint(
+            &claims,
+            branch,
+            &[issue],
+            &batten::claim::Verdict::default(),
+            &batten::claim::Request::default(),
+            None,
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap();
+    };
+    mint("work", "CLOUD-1");
+    mint("elsewhere", "CLOUD-2");
     let other = batten::claim::receipt_name("elsewhere");
-    std::fs::write(claims.join(&other), "CLOUD-2\nready-lint pass\n").unwrap();
     let two = wired_second(case, &one, &host);
     step_stubs(&two);
     let (state_one, state_two) = (
@@ -843,8 +892,8 @@ fn a_second_container_hits_the_step_the_first_ran() {
     assert!(!two.join("bin/ran.log").exists(), "B never ran the command");
     let carried = two.join(".git").join("batten-receipts");
     assert_eq!(
-        std::fs::read(carried.join(&claim)).ok(),
-        std::fs::read(claims.join(&claim)).ok(),
+        batten::claim::claimed_token(&carried, "work").as_deref(),
+        Some("CLOUD-1"),
         "the branch's claim is honoured in B"
     );
     assert!(
@@ -1047,21 +1096,15 @@ fn no_publish_of_any_ref_reaches_origin() {
             Some(0),
             "the step's verdict stands: {spelling}"
         );
-        // A run that records carries, and is refused at origin; a receipt hit
-        // mints nothing and carries nothing at all (CLOUD-2974), which is the
-        // stronger answer to the same question.
+        // NOTHING A STEP RUN WRITES IS PUBLISHED AT ITS END (CLOUD-1544): rows
+        // go through the drainer, which is inert where the state repository
+        // is origin, so the run says nothing about publishing. `receipt
+        // publish` below still names the refusal, and origin holds nothing.
         let said = String::from_utf8_lossy(&ran.stderr);
-        if said.lines().any(|line| line.starts_with("hit ")) {
-            assert!(
-                !said.contains("receipt publish:"),
-                "{spelling}: a hit carried: {ran:?}"
-            );
-        } else {
-            assert!(
-                said.contains("receipt publish: state-repo-is-origin"),
-                "{spelling}: {ran:?}"
-            );
-        }
+        assert!(
+            !said.contains("receipt publish: published"),
+            "{spelling}: a run published: {ran:?}"
+        );
         let published =
             in_container_naming(&one, &state, &host, &spelling, &["receipt", "publish"]);
         assert_eq!(
