@@ -2088,6 +2088,15 @@ fn scenario_f(case: &Case) -> Outcome {
         "F1" => at_scale(case, "A1", |_| {}),
         // F2: F1 plus a one-path change: the counters are B2's.
         "F2" => at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n")),
+        // F5: a fresh container on the 2,000-commit branch: as A2, whose own
+        // expectation is A1's counters plus one record listing.
+        "F5" => {
+            let mut outcome = scenario_a2_over(case, &[], scale_into);
+            if !states_hold(&outcome, &["A1", "A2"]) {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2104,7 +2113,14 @@ const SCALE_COMMITS: usize = 2_000;
 /// history on top, written by one `git fast-import`.
 fn scaled_fixture(name: &str) -> (PathBuf, PathBuf) {
     let (dir, ledger) = fixture(name);
-    let template = unit_row(&UNITS[0], &ledger);
+    scale_into(&dir, &ledger);
+    (dir, ledger)
+}
+
+/// [`UNITS`]' rows at `dir` extended to [`SCALE_STEPS`], then
+/// [`SCALE_COMMITS`] commits of history, as [`scaled_fixture`] lays them.
+fn scale_into(dir: &Path, ledger: &Path) {
+    let template = unit_row(&UNITS[0], ledger);
     let inputs = format!("inputs = [\"{}\"]", input_of(UNITS[0].file));
     assert!(
         template.contains(&inputs),
@@ -2114,16 +2130,15 @@ fn scaled_fixture(name: &str) -> (PathBuf, PathBuf) {
     let mut rows = String::new();
     for index in 0..SCALE_STEPS - UNITS.len() {
         let file = format!("s/{index}.txt");
-        common::write(&dir, &file, &format!("{file}\n"));
+        common::write(dir, &file, &format!("{file}\n"));
         rows.push_str(
             &template
                 .replacen("id = \"f-a\"", &format!("id = \"s-{index}\""), 1)
                 .replacen(&inputs, &format!("inputs = [\"{}\"]", input_of(&file)), 1),
         );
     }
-    commit_file(&dir, "batten.toml", &format!("{config}{rows}"));
-    history(&dir, SCALE_COMMITS);
-    (dir, ledger)
+    commit_file(dir, "batten.toml", &format!("{config}{rows}"));
+    history(dir, SCALE_COMMITS);
 }
 
 /// `count` commits on the current branch, each touching only `history.txt`,
@@ -2179,18 +2194,21 @@ fn at_scale(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
         String::from("compiles"),
         (shim_lines(&compiles) - compiled_before).to_string(),
     );
-    let reference = cases()
-        .case
-        .into_iter()
-        .find(|other| other.id == like)
-        .unwrap_or_else(|| panic!("a `{like}` case"));
-    if stated(&reference)
-        .iter()
-        .any(|(name, want)| outcome.counters.get(name) != Some(want))
-    {
+    if !states_hold(&outcome, &[like]) {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// Whether every counter each of `like`'s expectations states holds in
+/// `outcome`: an F case's "every counter equals A1's".
+fn states_hold(outcome: &Outcome, like: &[&str]) -> bool {
+    cases()
+        .case
+        .iter()
+        .filter(|other| like.contains(&other.id.as_str()))
+        .flat_map(stated)
+        .all(|(name, want)| outcome.counters.get(&name) == Some(&want))
 }
 
 /// T2 and T3: `receipt publish` held at its push (T2) or `receipt pull` held
@@ -3612,6 +3630,16 @@ fn scenario_a2(case: &Case) -> Outcome {
 
 /// [`scenario_a2`], the fresh container's lap run with `envs` set.
 fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
+    scenario_a2_over(case, envs, |_, _| {})
+}
+
+/// [`scenario_a2_with`], with `extend` applied to the first container's
+/// checkout after its units are committed: F5's 2,000 commits and 79 steps.
+fn scenario_a2_over(
+    case: &Case,
+    envs: &[(&str, &str)],
+    extend: impl FnOnce(&Path, &Path),
+) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let origin = state_repo(&own(case, "-origin"));
@@ -3623,6 +3651,7 @@ fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
     let one = wired_clone(&own(case, ""), &host);
     let ledger = one.with_file_name("ledger-a2");
     units_into(&one, &ledger);
+    extend(&one, &ledger);
     let states = (
         common::scratch(&own(case, "-state-1")).join("state"),
         common::scratch(&own(case, "-state-2")).join("state"),
