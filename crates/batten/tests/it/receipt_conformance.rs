@@ -952,6 +952,67 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // X11: a running unit is killed (`f-b`, held at its start, gets
+        // SIGKILL; the lap itself lives). No receipt for it, the step fails,
+        // and the next lap runs that unit only.
+        #[cfg(target_os = "linux")]
+        "X11" => {
+            let (dir, ledger) = fixture("scenario-x11");
+            let root = dir.parent().expect("the fixture's root").to_path_buf();
+            let (report, go) = (root.join("report"), root.join("go"));
+            common::fifo(&report);
+            common::fifo(&go);
+            let case = format!("x11-{}", std::process::id());
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pid =
+                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
+            rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+                .expect("SIGKILL the running unit");
+            let killed = child.wait().expect("the lap ends on its own");
+            let from = ran(&ledger, 0).len();
+            let again = lap(&dir, &case);
+            let mut outcome = measure(&again, &ledger, from);
+            if killed.success() || !again.status.success() || ran(&ledger, from) != ["f-b"] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // X5 at K12: the lap is killed between two steps (`f-a` recorded,
+        // `f-b` held before it ran). The next run is the run an uninterrupted
+        // lap would have left: `f-b` alone, then a lap that runs nothing.
+        #[cfg(target_os = "linux")]
+        "X5" => {
+            let (dir, ledger) = fixture("scenario-x5");
+            let root = dir.parent().expect("the fixture's root").to_path_buf();
+            let (report, go) = (root.join("report"), root.join("go"));
+            common::fifo(&report);
+            common::fifo(&go);
+            let case = format!("x5-{}", std::process::id());
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pidfd = rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .expect("a pidfd on the held unit");
+            child.kill().expect("SIGKILL the lap");
+            child.wait().expect("reap the lap");
+            let from = ran(&ledger, 0).len();
+            let resumed = lap(&dir, &case);
+            common::await_gone_fd(&pidfd);
+            let resumed_ran = ran(&ledger, from);
+            let from = ran(&ledger, 0).len();
+            let mut outcome = measure(&lap(&dir, &case), &ledger, from);
+            // K11 IS NOT YET EXERCISED: the fixture has no hold after a
+            // receipt records, so only K12 is measured here. X5 stays owed
+            // until a hold at K11 exists.
+            outcome.broken.insert(String::from("behaviour"));
+            if !resumed.status.success() || resumed_ran != ["f-b"] || procs_left(&case) != 0 {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -1234,7 +1295,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 29;
+const BUILT: usize = 31;
 
 // --- the harness's own cases ---------------------------------------------
 
