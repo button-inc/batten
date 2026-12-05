@@ -1246,56 +1246,48 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
 /// Dec at about 60 ms for `taplo --version` through the mediator against an
 /// 80 ms hit. Keyed on the argv, the executable's path, size, mtime and inode,
 /// and the pin's own configuration, so a changed binary or pin is a miss; a
-/// miss spawns exactly as before, and only an exit-0 answer is kept. An entry
-/// that will not write is a miss next time.
+/// miss spawns exactly as before, and only an exit-0 answer is kept, through
+/// [`crate::cache`], whose read checks the entry's key and integrity.
 fn tool_line_kept(root: &Path, tool: &[String]) -> Option<(i32, String)> {
-    let entry = tool
+    let kept = tool
         .first()
-        .and_then(|program| executable_identity(program))
+        .map(String::as_str)
+        .and_then(executable_identity)
         .and_then(|identity| {
             let pin = crate::pinned::key(&crate::pinned::configs(root)).unwrap_or_default();
-            let mut inputs: Vec<&[u8]> = tool.iter().map(|word| word.as_bytes()).collect();
+            let mut inputs: Vec<&[u8]> = tool.iter().map(String::as_bytes).collect();
             inputs.push(identity.as_bytes());
             inputs.push(pin.as_bytes());
             let key = crate::cache::key("batten-tool-line-1", &inputs);
             let cache = crate::cache::root_under(&crate::state::state_root().ok()?)?;
-            Some(cache.join("tool-lines").join(key))
+            Some((cache.join("tool-lines").join(&key), key))
         });
-    if let Some(said) = entry
+    if let Some(body) = kept
         .as_ref()
-        .and_then(|path| crate::fsio::read_to_string(path).ok())
+        .and_then(|(path, key)| crate::cache::read(path, key))
     {
-        return Some((0, said));
+        return Some((0, String::from_utf8_lossy(&body).into_owned()));
     }
     let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[]);
-    if let (Some(path), Some((0, out))) = (&entry, &said)
-        && let Some(parent) = path.parent()
-    {
-        std::fs::create_dir_all(parent)
-            .and_then(|()| crate::durable::replace(path, out.as_bytes()))
-            .ok();
+    if let (Some((path, key)), Some((0, out))) = (&kept, &said) {
+        crate::cache::write(path, key, out.as_bytes());
     }
     said
 }
 
 /// The identity of the executable `program` names: the mediator's installed
-/// copy, else the first on `PATH`, as `path size mtime.nanos inode`. `None`
-/// where neither holds it, which keeps nothing.
+/// copy, else the first on `PATH`, as its path and [`crate::cache::stat_identity`].
+/// `None` where neither holds it, which keeps nothing.
 fn executable_identity(program: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt as _;
     let path = crate::pinned::installed_executable(program).or_else(|| {
         std::env::split_paths(&std::env::var_os("PATH")?)
             .map(|dir| dir.join(program))
             .find(|path| path.is_file())
     })?;
-    let meta = std::fs::metadata(&path).ok()?;
     Some(format!(
-        "{} {} {}.{} {}",
+        "{} {}",
         path.display(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ino()
+        crate::cache::stat_identity(&path)?
     ))
 }
 
