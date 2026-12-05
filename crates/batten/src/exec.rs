@@ -240,6 +240,41 @@ pub const TASK_PGID_MANAGED_ENV: &str = "MISE_TASK_PGID_MANAGED";
 /// published, so a publisher needs no edge to the step engine that reads it.
 pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
 
+/// Variables a git hook publishes to the `batten` argv it runs IN THIS PROCESS
+/// (5 Dec): the hook used to spawn that argv as a second engine, 2 of an
+/// all-hit pre-push's processes. The same pairs [`run_in_env`] hands a child,
+/// held for the process because the hook process IS that run and ends with
+/// it; [`run_in_env`]'s case against process-wide state is a long-lived
+/// process outliving the fact, which a hook process cannot. Read by
+/// [`crate::step::env_var`] and handed to the graph's children.
+static PUBLISHED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Publish `pairs` for the rest of this process ([`PUBLISHED`]).
+pub(crate) fn publish(pairs: Vec<(String, String)>) {
+    if let Ok(mut held) = PUBLISHED.lock() {
+        *held = pairs;
+    }
+}
+
+/// What [`publish`] holds, in order.
+#[must_use]
+pub(crate) fn published() -> Vec<(String, String)> {
+    PUBLISHED
+        .lock()
+        .map(|held| held.clone())
+        .unwrap_or_default()
+}
+
+/// The published value of `name`, if any.
+#[must_use]
+pub(crate) fn published_var(name: &str) -> Option<String> {
+    PUBLISHED.lock().ok().and_then(|held| {
+        held.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    })
+}
+
 /// `program` as the spawn ladder would launch it ([`crate::rules::spawn_resolving`])
 /// from `root`: the resolved executable and any operands it prepends, such as
 /// a runner's, asked without spawning. A program the ladder cannot resolve
