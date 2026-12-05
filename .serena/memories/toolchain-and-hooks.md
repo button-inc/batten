@@ -275,7 +275,7 @@ The route is `batten override request --rule <rule> --verdict "<verdict>"
 (`precondition`, `lost`, `rejected-route`), then `batten override spend
 --admission <address> …`, which prints the `Admits-*` block that goes in the
 commit message. `admission.rs` makes that block self-verifying, so the reasoning
-cannot be edited afterwards. `mise run policy-test` is the named checker for a
+cannot be edited afterwards. `batten step run policy-test` is the named checker for a
 module edit. Precedent: `6f998b01` (`policy/harness-wiring.rego`), `a3f98d8e`
 (`batten.toml`); CLOUD-1451 prices a `#MUTANT` comment repair at one admission
 per module and treats that as ordinary.

@@ -256,7 +256,7 @@ read_server = "serena"
 
 [[redirect]]
 glob = "policy/**"
-mutation = "change it in a pull request — a registered module is protected because enabling policy protects it, so an agent's context cannot influence the rules it is judged by; `mise run policy-test` is what checks the edit before it lands"
+mutation = "change it in a pull request — a registered module is protected because enabling policy protects it, so an agent's context cannot influence the rules it is judged by; the `policy-test` step is what checks the edit before it lands"
 
 # ---------------------------------------------------------------------------
 # The transcript substrate (CLOUD-95), and what it finally switches on: CLOUD-97's
