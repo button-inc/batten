@@ -2728,16 +2728,16 @@ impl Followed {
 /// only [`crate::enter`] makes one, carried in the entry it returns, so no
 /// caller outside this crate can parse argv under a stale pin without having
 /// followed it.
-pub fn try_parse(_followed: &Followed) -> Result<Cli, clap::Error> {
+pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
     // NARROWED TO THE VERB NAMED, when argv[1] is exactly one (CLOUD-2315); see
     // `surface::command_for` for why every other first argument builds it whole.
-    // `args_os`, never `args`: the latter panics on an argument that is not
-    // UTF-8, where clap's own read turns it into a usage error. A first argument
-    // that is not UTF-8 names no verb, so it builds the whole tree.
-    let verb = std::env::args_os().nth(1);
+    // OS strings, never `String`s: a first argument that is not UTF-8 names no
+    // verb, so it builds the whole tree, and clap turns it into a usage error.
+    // THE ARGV GIVEN, NEVER THE PROCESS'S (5 Dec): a git hook runs its declared
+    // `batten` argv in process, and reading `args_os` parsed git's arguments.
+    let verb = args.get(1);
     Ok(from_matches(
-        &surface::command_for(verb.as_deref().and_then(std::ffi::OsStr::to_str))
-            .try_get_matches()?,
+        &surface::command_for(verb.and_then(|verb| verb.to_str())).try_get_matches_from(args)?,
     ))
 }
 
