@@ -221,6 +221,38 @@ pub fn refresh(root: &Path, declared: &[TaskQuery]) -> TaskFacts {
         // defines no tasks.
         return Look::CouldNotLook;
     }
+    let (tasks, bodies, configs) = collect(root, declared);
+    if tasks.is_empty() {
+        // The manifests were declared and none of them yielded a task. That is
+        // could-not-look rather than an empty answer for the reason the header
+        // gives: a guard comparing against no tasks permits every substitution.
+        return Look::CouldNotLook;
+    }
+    let _recorded = write(root, &configs, &tasks, &bodies);
+    Look::Is(tasks)
+}
+
+/// The task bodies [`refresh`] would record, read and returned WITHOUT writing
+/// the record: for a reader that must not move the receipt of the tree it
+/// reads (a test over the live checkout, CLOUD-2253).
+#[must_use]
+pub fn bodies(root: &Path, declared: &[TaskQuery]) -> TaskBodies {
+    let (tasks, bodies, _) = collect(root, declared);
+    if declared.is_empty() || tasks.is_empty() {
+        return Look::CouldNotLook;
+    }
+    Look::Is(bodies)
+}
+
+/// The declared manifests' tasks, their bodies (with graph groups and keyed
+/// rows joined in) and the files the record is keyed on.
+type Collected = (
+    BTreeMap<String, Option<Vec<String>>>,
+    BTreeMap<String, Vec<String>>,
+    Vec<PathBuf>,
+);
+
+fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
     let mut tasks: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
     let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut configs: Vec<PathBuf> = Vec::new();
@@ -272,14 +304,7 @@ pub fn refresh(root: &Path, declared: &[TaskQuery]) -> TaskFacts {
         configs.push(authority);
     }
     bodies.extend(keyed);
-    if tasks.is_empty() {
-        // The manifests were declared and none of them yielded a task. That is
-        // could-not-look rather than an empty answer for the reason the header
-        // gives: a guard comparing against no tasks permits every substitution.
-        return Look::CouldNotLook;
-    }
-    let _recorded = write(root, &configs, &tasks, &bodies);
-    Look::Is(tasks)
+    (tasks, bodies, configs)
 }
 
 /// Each graph group's rows' `run` argvs, as shell lines, from the authority at
@@ -642,6 +667,43 @@ mod tests {
             },
             Look::IsNot | Look::CouldNotLook => panic!("the fixture must parse"),
         }
+    }
+
+    /// Fails by: an unkeyed row taken for a stage, a keyed script row left
+    /// out, or a row's argv respelled so the stage set no longer reads it.
+    #[test]
+    fn every_keyed_row_and_only_a_keyed_row_is_a_step_run_body() {
+        let dir = crate::scratch::scratch("taskset-keyed-rows");
+        let authority = dir.join("batten.toml");
+        std::fs::write(
+            &authority,
+            r#"
+[[step]]
+id = "lint"
+run = ["cargo", "clippy", "--all-targets"]
+inputs = ["crates"]
+tools = [["cargo", "--version"]]
+
+[[step]]
+id = "script"
+run = ["env", "X=1", "sh", "-c", "a && b"]
+inputs = ["."]
+tools = [["sh", "--version"]]
+
+[[step]]
+id = "loose"
+run = ["batten", "check"]
+"#,
+        )
+        .unwrap();
+        let rows = keyed_rows(&authority);
+        assert_eq!(
+            rows.get("[step] lint").map(Vec::as_slice),
+            Some(["batten step run lint -- cargo clippy --all-targets".to_owned()].as_slice())
+        );
+        assert!(rows.contains_key("[step] script"), "{rows:?}");
+        assert!(!rows.contains_key("[step] loose"), "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
     }
 
     /// Fails by: the group list read past the first flag, or past a quoted
