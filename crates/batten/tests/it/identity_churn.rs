@@ -35,7 +35,7 @@ use batten::config_model::Rule;
 use batten::findings::Finding;
 use batten::identity::{self, CountChange, Fingerprint};
 use batten::rules;
-use batten::{Config, config};
+use batten::{Config, loader::config};
 
 use common::Fixture;
 

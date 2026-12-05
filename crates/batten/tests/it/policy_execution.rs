@@ -63,11 +63,12 @@ fn hold(found: &[String]) {
 }
 
 /// This repository's resolved config.
-fn resolved() -> (std::path::PathBuf, batten::resolve::Resolved) {
+fn resolved() -> (std::path::PathBuf, batten::loader::resolve::Resolved) {
     common::scratch_state_root();
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved = batten::resolve::resolve(&repo, &batten::resolve::Overrides::default())
-        .expect("this repository's config resolves");
+    let resolved =
+        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
+            .expect("this repository's config resolves");
     (repo, resolved)
 }
 

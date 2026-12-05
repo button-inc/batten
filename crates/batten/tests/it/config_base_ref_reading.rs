@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use batten::resolve::{self, Origin, Overrides};
+use batten::loader::resolve::{self, Origin, Overrides};
 
 use common::Fixture;
 

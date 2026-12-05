@@ -1,4 +1,4 @@
-//! What `batten::config::load` costs over this repository's own committed
+//! What `batten::loader::config::load` costs over this repository's own committed
 //! authority (CLOUD-1291).
 //!
 //! # The question, and the measurement that could not answer it

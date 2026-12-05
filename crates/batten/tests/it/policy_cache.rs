@@ -354,8 +354,9 @@ fn bytecode_answers_as_the_interpreter_does() {
 fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
     common::scratch_state_root();
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved = batten::resolve::resolve(&repo, &batten::resolve::Overrides::default())
-        .expect("this repository's config resolves");
+    let resolved =
+        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
+            .expect("this repository's config resolves");
     let rows: Vec<Rule> = resolved
         .rules
         .iter()

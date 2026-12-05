@@ -59,10 +59,6 @@
 //! Every comparison is key-local and order-independent, so the report is a
 //! deterministic function of the two configs and nothing else.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the config loader reads every part unrecorded, as `facts_mut` here does; recording them would mark every part read for every verb (CLOUD-2784)"
-)]
 use crate::rules::RuleExt as _;
 use std::collections::BTreeSet;
 

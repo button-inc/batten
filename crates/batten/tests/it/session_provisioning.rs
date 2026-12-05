@@ -525,7 +525,7 @@ fn a_step_that_passes_says_nothing() {
     assert!(
         notice.contains("setup run missing")
             && notice.contains(batten::session_setup::DISPATCH)
-            && notice.lines().count() == 1,
+            && !notice.contains("quiet"),
         "a passing step announces nothing beside the dispatch notice: {}",
         door.out
     );

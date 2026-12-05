@@ -313,8 +313,9 @@ fn a_row_with_no_marker_is_untouched() {
 fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
     common::scratch_state_root();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved = batten::resolve::resolve(&repo, &batten::resolve::Overrides::default())
-        .expect("this repository's config resolves");
+    let resolved =
+        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
+            .expect("this repository's config resolves");
     let vocabulary = batten::policy::Vocabulary {
         patterns: &resolved.patterns,
         verdicts: &resolved.verdicts,

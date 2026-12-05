@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     );
     // THE COMMITTED AUTHORITY, for `refusal-render-bench`'s reason: a route a
     // refusal is followed by is one this repository actually declares.
-    let config = batten::config::load(Path::new("batten.toml"))?;
+    let config = batten::loader::config::load(Path::new("batten.toml"))?;
     let registry = batten::policy::registry_for(config.verdicts())?;
     let routes: BTreeMap<String, Vec<String>> = registry
         .iter()

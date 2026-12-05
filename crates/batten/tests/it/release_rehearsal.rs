@@ -108,7 +108,7 @@ fn the_release_rules_are_clean_one_release_ahead() {
     let root = common::at_root(".")
         .canonicalize()
         .expect("this checkout is where the manifest says it is");
-    let config = batten::config::load(&common::committed_config_file("release-rehearsal"))
+    let config = batten::loader::config::load(&common::committed_config_file("release-rehearsal"))
         .expect("the committed config loads");
     let selected: Vec<batten::config_model::Rule> = config
         .rules()

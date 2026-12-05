@@ -58,8 +58,8 @@ fn a_rule_declaring_bypass_env_is_refused_at_load() {
     // THE ROW IS REFUSED, NOT THE FILE: the loader drops a row it cannot read
     // and records it as unresolvable by id, so a row a variable could have
     // switched off never reaches the policy.
-    let config =
-        batten::config::load(&root.join("batten.toml")).expect("the file itself still reads");
+    let config = batten::loader::config::load(&root.join("batten.toml"))
+        .expect("the file itself still reads");
     assert!(config.rules().is_empty(), "the hatched row is not loaded");
     assert!(
         format!("{:?}", config.unresolvable()).contains("no-touching"),

@@ -59,9 +59,9 @@ fn check(dir: &Path) -> Output {
 #[test]
 fn a_ratchet_counting_tokens_and_a_literal_is_refused() {
     let alone = ratchet_config("#[test]", "non_decreasing", "deny");
-    batten::config::parse(&alone, "test").expect("the premise: a literal ratchet loads");
+    batten::loader::config::parse(&alone, "test").expect("the premise: a literal ratchet loads");
     let both = format!("{alone}counts = \"tokens\"\n");
-    let err = batten::config::parse(&both, "test").expect_err("two measures are refused");
+    let err = batten::loader::config::parse(&both, "test").expect_err("two measures are refused");
     assert!(
         format!("{err:#}").contains("are alternatives; a ratchet"),
         "{err:#}"

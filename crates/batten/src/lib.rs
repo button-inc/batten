@@ -67,9 +67,23 @@ pub use batten_stream as stream;
 pub mod collect;
 pub mod commit;
 pub mod completion;
-pub mod config;
 pub mod config_check;
 pub mod config_model;
+/// THE CONFIG LOADER, ONE HOME (CLOUD-2784): `config`, `resolve` and `trust`
+/// read a config part without recording it, through `Config::*_raw`/`*_mut`,
+/// which `clippy.toml` bans everywhere else. One module holds all three, so the
+/// exclusion is stated once, here, rather than once per file.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
+)]
+#[path = "."]
+pub mod loader {
+    pub mod config;
+    pub mod resolve;
+    pub mod trust;
+}
+use loader::{config, resolve, trust};
 pub mod config_reads;
 pub use batten_base::config_edit;
 pub mod contract;
@@ -192,7 +206,6 @@ pub use batten_base::remedy;
 pub mod render;
 pub mod repair;
 pub mod replay;
-pub mod resolve;
 pub use batten_base::rest;
 pub mod review;
 pub use batten_base::ripcord;
@@ -258,7 +271,6 @@ pub use batten_core::testing;
 pub mod tracker_reading;
 pub mod transcript;
 pub use batten_base::traversal;
-pub mod trust;
 pub mod trust_pin;
 pub use batten_base::turn;
 pub mod unsubscribe;

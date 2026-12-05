@@ -401,7 +401,13 @@ fn wait(
     // whose holders are its own `Held`s) waits on close events, and only on
     // Linux: elsewhere there is none to wait on, so it is the named refusal.
     match installed() {
-        Ok(spawn) => wait_with_helper(file, path, mode, stop, &spawn, &mut |_| parked()),
+        // THE WAIT IS NAMED BEFORE THE HELPER IS ASKED: `parked` is the
+        // caller's `wait` line, said once before the first helper starts,
+        // never after a helper is already blocked on the lock.
+        Ok(spawn) => {
+            parked();
+            wait_with_helper(file, path, mode, stop, &spawn, &mut |_| {})
+        }
         #[cfg(target_os = "linux")]
         Err(_) => wait_on_close(file, path, mode, stop, parked),
         #[cfg(not(target_os = "linux"))]
@@ -559,8 +565,10 @@ pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::Exit
     }));
     #[expect(
         clippy::disallowed_methods,
-        reason = "the helper's whole job, and its wait is bounded by an event: the holder's \
-                  release, or `stdin` closing, which is its waiter's `Stop`, return or death"
+        reason = "blocks by design: this one-purpose helper's whole job is to block in the \
+                  lock call, ended by an event and never by time: the holder's release, or its \
+                  waiter closing `stdin` on its `Stop`, return or death; the waiter names the \
+                  wait before it asks the helper"
     )]
     let locked = match mode {
         Mode::Exclusive => file.lock(),
