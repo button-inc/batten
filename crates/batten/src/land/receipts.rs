@@ -1441,19 +1441,7 @@ pub fn pull_rows(
                 by_table.entry(table.to_owned()).or_default().push(body);
             }
         }
-        let mut imported = 0_usize;
-        for (table, bodies) in &by_table {
-            if units.import(table, &bodies.concat()).is_ok() {
-                imported += bodies.len();
-                continue;
-            }
-            // A batch that will not import is retried a row at a time, so one
-            // unreadable row costs itself rather than its whole table.
-            imported += bodies
-                .iter()
-                .filter(|body| units.import(table, body).is_ok())
-                .count();
-        }
+        let imported = import_by_table(units, &by_table);
         if missing > 0 {
             let _ = writeln!(
                 std::io::stderr(),
@@ -1463,6 +1451,30 @@ pub fn pull_rows(
         count += imported;
     }
     Ok(count)
+}
+
+/// Import each table's row chunks in one transaction, and how many rows
+/// landed (CLOUD-3050).
+///
+/// A chunk is concatenated records, so a table's chunks joined are one valid
+/// chunk and one durable commit. A batch that will not import is retried a row
+/// at a time, so one unreadable row costs itself rather than its whole table.
+fn import_by_table(
+    units: &batten_facts::unit_store::Units,
+    by_table: &BTreeMap<String, Vec<Vec<u8>>>,
+) -> usize {
+    let mut imported = 0;
+    for (table, bodies) in by_table {
+        if units.import(table, &bodies.concat()).is_ok() {
+            imported += bodies.len();
+            continue;
+        }
+        imported += bodies
+            .iter()
+            .filter(|body| units.import(table, body).is_ok())
+            .count();
+    }
+    imported
 }
 
 /// A slot entry's table and key: `<table>/<shard>/<key hex>`.
@@ -2564,6 +2576,73 @@ mod tests {
             body.extend_from_slice(&[*id; 20]);
         }
         body
+    }
+
+    /// **ONE BAD ROW COSTS ONLY ITSELF** (CLOUD-3050): a table's chunks import
+    /// in one transaction, and a batch that will not import falls back to one
+    /// row at a time.
+    ///
+    /// Fails by: the corrupt row taking its table's good rows with it (no
+    /// fallback), a corrupt row counted as imported, the batch's rows missing
+    /// from the store, or another table's batch touched by this one's failure.
+    #[test]
+    fn a_corrupt_row_costs_only_itself_in_a_batched_import() {
+        use batten_facts::unit_store::{Row, STEP, VERDICT, encode_row, open};
+        let row = |key: &[u8], value: &[u8]| {
+            encode_row(&Row {
+                key: key.to_vec(),
+                value: value.to_vec(),
+                commit: "c1".to_owned(),
+                sealed: false,
+                exported: false,
+                step: "lint".to_owned(),
+                branch: "feature/x".to_owned(),
+            })
+        };
+        // A record that claims more bytes than it carries: `decode_chunk`
+        // refuses it, and so refuses any batch it is joined into.
+        let torn = {
+            let mut bytes = 9_u32.to_le_bytes().to_vec();
+            bytes.extend_from_slice(b"k");
+            bytes
+        };
+        let mut by_table = std::collections::BTreeMap::new();
+        by_table.insert(
+            VERDICT.to_owned(),
+            vec![row(b"a", b"one"), torn, row(b"b", b"two")],
+        );
+        by_table.insert(
+            STEP.to_owned(),
+            vec![row(b"x", b"ten"), row(b"y", b"eleven")],
+        );
+        let units =
+            open(&crate::scratch::scratch("receipts-import-by-table").join("units.redb")).unwrap();
+
+        assert_eq!(super::import_by_table(&units, &by_table), 4);
+        let keys = |table: &str| {
+            units
+                .scan(table)
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.key, row.value, row.exported))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(VERDICT),
+            [
+                (b"a".to_vec(), b"one".to_vec(), true),
+                (b"b".to_vec(), b"two".to_vec(), true)
+            ],
+            "the good rows land around the corrupt one"
+        );
+        assert_eq!(
+            keys(STEP),
+            [
+                (b"x".to_vec(), b"ten".to_vec(), true),
+                (b"y".to_vec(), b"eleven".to_vec(), true)
+            ],
+            "the other table's batch lands whole"
+        );
     }
 
     /// **ONE UNREADABLE BLOB DROPS ONLY ITS ENTRY** (CLOUD-2970 part 7).

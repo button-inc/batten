@@ -1382,6 +1382,65 @@ mod tests {
         );
     }
 
+    /// Wakes counted by [`put_many_stores_rows_exactly_as_put_does`]; no
+    /// other case registers this hook.
+    static WAKES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn count_wake() {
+        WAKES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// CLOUD-3050: `put_many` is `put` for many rows in one transaction.
+    /// Fails by: a row stored with another encoding, commit or origin than
+    /// `put` gives it; the group stamped once per row; the publisher woken
+    /// once per row, or not at all; an empty batch that writes or wakes.
+    #[test]
+    fn put_many_stores_rows_exactly_as_put_does() {
+        let dir = crate::scratch::scratch("unit-store-put-many");
+        let rows: [(&[u8], &[u8]); 3] = [(b"a", b"one"), (b"b", b"two"), (b"c", b"three")];
+
+        let single = open(&dir.join("single.redb")).expect("open the put store");
+        single.set_origin("lint", "feature/x");
+        for (key, value) in rows {
+            single.put(VERDICT, key, value, "c1").expect("put");
+        }
+
+        let many = open(&dir.join("many.redb")).expect("open the put_many store");
+        many.set_origin("lint", "feature/x");
+        many.on_put(count_wake);
+        let before = WAKES.load(std::sync::atomic::Ordering::SeqCst);
+        many.put_many(VERDICT, &rows, "c1").expect("put_many");
+        assert_eq!(
+            WAKES.load(std::sync::atomic::Ordering::SeqCst) - before,
+            1,
+            "the publisher is woken once for the batch"
+        );
+
+        assert_eq!(
+            many.scan(VERDICT).expect("scan the batch"),
+            single.scan(VERDICT).expect("scan the singles"),
+            "each row stored exactly as put stores it"
+        );
+        let stamp = |units: &Units| {
+            units
+                .groups()
+                .expect("groups")
+                .get(&("lint".to_owned(), "feature/x".to_owned()))
+                .copied()
+        };
+        assert_eq!(stamp(&many), Some(1), "the group is stamped once");
+
+        let woken = WAKES.load(std::sync::atomic::Ordering::SeqCst);
+        many.put_many(STEP, &[], "c2").expect("an empty batch");
+        assert_eq!(
+            WAKES.load(std::sync::atomic::Ordering::SeqCst),
+            woken,
+            "an empty batch wakes no one"
+        );
+        assert!(many.scan(STEP).expect("scan").is_empty());
+        assert_eq!(stamp(&many), Some(1), "an empty batch stamps nothing");
+    }
+
     #[test]
     fn an_unwritten_table_reads_as_empty() {
         let dir = crate::scratch::scratch("unit-store-an_unwritten_table_reads_as_empty");
