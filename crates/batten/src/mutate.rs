@@ -2551,8 +2551,15 @@ fn wait_bounded(
 }
 
 /// How many more `SIGKILL`s [`sweep_group`] sends before it stops asking.
-#[cfg(unix)]
+///
+/// DARWIN ONLY PAYS FOR THE RACE IT HAS (CLOUD-2784): Linux restarts a `fork`
+/// that races a group signal, so [`kill_group`]'s one signal already reached
+/// every member, and 1024 more signal-and-yield passes after EVERY case cost a
+/// journaled run ~2050 syscalls a case, all wrappers spinning at once.
+#[cfg(all(unix, not(target_os = "linux")))]
 const SWEEPS: usize = 1024;
+#[cfg(target_os = "linux")]
+const SWEEPS: usize = 1;
 
 /// [`sweep_group`] where there are no process groups.
 #[cfg(all(not(unix), test))]
