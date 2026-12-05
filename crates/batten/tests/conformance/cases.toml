@@ -1026,8 +1026,6 @@ id = "X12"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K21, K22, K23"
 expect = "the retry adds no duplicate and loses nothing; I4"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X13"
