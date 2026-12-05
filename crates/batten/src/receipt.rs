@@ -689,7 +689,17 @@ fn head_validity(facts: &RepoFacts, check: &str) -> Result<Validity> {
     if local != Validity::Missing {
         return Ok(local);
     }
-    let Some(published) = load_statement(&published_path(&facts.repo_root, check)?) else {
+    // THE PULLED SLOT ROW FIRST (CLOUD-1544): a verify receipt minted in
+    // another container crosses as a `CHECK_SLOT` row, which the local arm
+    // never accepts (its `recorded_git_dir` is that container's), so it is
+    // judged here, under the bound, as the branch ref's statement file was.
+    let Some(published) =
+        load_slot(&facts.repo_root, check, &facts.head, &facts.main).or_else(|| {
+            published_path(&facts.repo_root, check)
+                .ok()
+                .and_then(|path| load_statement(&path))
+        })
+    else {
         return Ok(local);
     };
     Ok(published_validity(

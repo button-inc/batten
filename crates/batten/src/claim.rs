@@ -662,7 +662,7 @@ fn carried_ids(receipt: &Path, base: Option<&str>) -> Vec<String> {
 /// and two unresolvable bases are not evidence of the same branch.
 fn receipt_on_the_same_base(receipt: &Path, base: Option<&str>) -> Option<String> {
     let base = base?;
-    let existing = crate::fsio::read_to_string(receipt).ok()?;
+    let existing = claim_text(receipt)?;
     existing
         .lines()
         .filter_map(|line| line.strip_prefix("base "))
@@ -693,7 +693,7 @@ fn receipt_on_the_same_base(receipt: &Path, base: Option<&str>) -> Option<String
 /// partition, so a branch with no claim behaves exactly as it did before.
 #[must_use]
 pub fn claimed_token(receipts: &Path, branch: &str) -> Option<String> {
-    let body = crate::fsio::read_to_string(receipts.join(receipt_name(branch))).ok()?;
+    let body = claim_text(&receipts.join(receipt_name(branch)))?;
     // LINE 1 IS THE ID LIST and `mint` says so in as many words, so this reads the
     // documented position rather than scanning for a shape.
     let ids = body.lines().next()?.trim();
@@ -804,6 +804,23 @@ pub fn mint(
     // only record and it names something that no longer exists.
     writeln!(body, "branch {branch}")?;
 
+    // THE CLAIM IS A UNIT-STORE ROW TOO (CLOUD-1544): the store's publisher
+    // carries it to the next container, so no branch-keyed ref has to. No
+    // store (not a repository) writes the file alone; a store that refuses the
+    // row fails the claim, since a claim that cannot cross is one the next
+    // container cannot see.
+    if let Some(units) = receipts.parent().and_then(crate::record::open_units) {
+        units
+            .put(
+                batten_facts::unit_store::CLAIM,
+                receipt_name(branch).as_bytes(),
+                body.as_bytes(),
+                base.unwrap_or("-"),
+            )
+            .map_err(|error| {
+                UsageError::raise(format!("claim: the unit store refused the claim: {error}"))
+            })?;
+    }
     std::fs::create_dir_all(receipts)
         .and_then(|()| crate::durable::replace(&dest, body))
         .map_err(|_| {
@@ -813,6 +830,22 @@ pub fn mint(
             ))
         })?;
     Ok(dest)
+}
+
+/// The claim receipt at `receipt`: its file, else the unit-store row keyed by
+/// its file name (CLOUD-1544), which is how a claim minted in another
+/// container reads here after the store's rows are pulled.
+fn claim_text(receipt: &Path) -> Option<String> {
+    if let Ok(text) = crate::fsio::read_to_string(receipt) {
+        return Some(text);
+    }
+    let name = receipt.file_name()?.to_str()?;
+    let units = receipt.parent().and_then(crate::record::open_units)?;
+    let row = units
+        .get(batten_facts::unit_store::CLAIM, name.as_bytes())
+        .ok()
+        .flatten()?;
+    String::from_utf8(row).ok()
 }
 
 /// A stranded receipt this branch may adopt.
@@ -1050,6 +1083,25 @@ mod tests {
         )
         .unwrap();
         crate::fsio::read_to_string(dest).unwrap()
+    }
+
+    /// A CLAIM CROSSES CONTAINERS AS A UNIT-STORE ROW (CLOUD-1544): minted in a
+    /// repository, its file gone (a fresh container holds only the pulled
+    /// rows), the branch's claim still reads from the row.
+    ///
+    /// Fails by: `mint` writing the file alone, or `claimed_token` reading the
+    /// file alone.
+    #[test]
+    fn a_claim_reads_from_its_unit_row_when_the_file_is_gone() {
+        let repo = scratch("claim-row");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let receipts = repo.join(".git").join("batten-receipts");
+        mint_one(&receipts, "CLOUD-9", Some("abc123"));
+        std::fs::remove_file(receipts.join(receipt_name("user/branch"))).unwrap();
+        assert_eq!(
+            claimed_token(&receipts, "user/branch").as_deref(),
+            Some("CLOUD-9")
+        );
     }
 
     /// ONE BRANCH, MANY ISSUES (CLOUD-472). The receipt's first line has always

@@ -273,6 +273,34 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     assert_eq!(refusal(&root, &again, &situation), Refused::Spent);
 }
 
+/// A SPEND CROSSES CONTAINERS AS A UNIT-STORE ROW (CLOUD-1544): with the
+/// record's file gone, as in a container that pulled only the store's rows,
+/// the address still reads spent, and re-issuing it does not mint it fresh.
+///
+/// Fails by: the spend writing the file alone, or `load` reading the file
+/// alone, either of which makes an override spent elsewhere spendable here.
+#[test]
+fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
+    let root = fixture("spent-row");
+    let situation = situation("a.rs", "call:head1", "epoch1");
+    let issued = admission::issue(
+        &root,
+        binding("a.rs", "head1", "epoch1", "the row carries it"),
+    )
+    .expect("issued");
+    admission::consume(&root, &issued, &situation)
+        .expect("the store answered")
+        .expect("the first consume wins");
+    std::fs::remove_file(admission::record_path(&root, &issued).expect("path")).expect("drop");
+    assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
+    let again = admission::issue(
+        &root,
+        binding("a.rs", "head1", "epoch1", "the row carries it"),
+    )
+    .expect("issued");
+    assert_eq!(refusal(&root, &again, &situation), Refused::Spent);
+}
+
 #[test]
 fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     // The discriminating half of the case above. Without this, a scheme that
