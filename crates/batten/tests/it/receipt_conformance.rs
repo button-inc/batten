@@ -612,12 +612,20 @@ fn await_gone(_watched: &Watch) {}
 /// `command`, started in a process group of its own, so the child leaves the
 /// test's group. Off Linux the command is returned as it is.
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: it spawns nothing, it only sets the process group on a command its caller spawns"
+)]
 fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
     use std::os::unix::process::CommandExt as _;
     command.process_group(0)
 }
 
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: it spawns nothing, it returns its caller's command unchanged"
+)]
 fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
     command
 }
@@ -3208,6 +3216,8 @@ fn version_tool(root: &Path, version: &Path) -> PathBuf {
 /// The shim's source: append to `ledger`, drop its own directory from `PATH`,
 /// and hand every argument to the next `rustc`, exiting with its code.
 fn shim_source(ledger: &Path) -> String {
+    // A Rust string literal of the path: `String`'s `Debug` quotes and escapes.
+    let ledger = ledger.display().to_string();
     format!(
         r#"use std::io::Write as _;
 fn main() {{
