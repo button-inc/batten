@@ -69,6 +69,8 @@ pub(crate) struct Host {
     pub(crate) base: String,
     pub(crate) ca: PathBuf,
     log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Every request path whose effect the host has applied, in order.
+    applied: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     arrived: std::sync::Arc<std::sync::Condvar>,
     traffic: std::sync::Arc<std::sync::Mutex<Traffic>>,
     faults: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Fault)>>>,
@@ -109,6 +111,30 @@ impl Host {
     pub(crate) fn await_request(&self, suffix: &str) {
         let mut log = self.log.lock().unwrap();
         while !log.iter().any(|target| target.ends_with(suffix)) {
+            log = self.arrived.wait(log).unwrap();
+        }
+    }
+
+    /// Block until `count` requests whose target ends with `suffix` have been
+    /// applied (their effect is in the repository, answered or not): an
+    /// event, never a clock.
+    pub(crate) fn await_applied(&self, suffix: &str, count: usize) {
+        let mut applied = self.applied.lock().unwrap();
+        while applied
+            .iter()
+            .filter(|target| target.ends_with(suffix))
+            .count()
+            < count
+        {
+            applied = self.arrived.wait(applied).unwrap();
+        }
+    }
+
+    /// Block until `count` requests whose target ends with `suffix` have
+    /// arrived: an event, never a clock.
+    pub(crate) fn await_request_count(&self, suffix: &str, count: usize) {
+        let mut log = self.log.lock().unwrap();
+        while log.iter().filter(|target| target.ends_with(suffix)).count() < count {
             log = self.arrived.wait(log).unwrap();
         }
     }
@@ -201,6 +227,8 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     );
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&log);
+    let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let done = std::sync::Arc::clone(&applied);
     let arrived = std::sync::Arc::new(std::sync::Condvar::new());
     let signal = std::sync::Arc::clone(&arrived);
     let traffic = std::sync::Arc::new(std::sync::Mutex::new(Traffic::default()));
@@ -250,6 +278,10 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
                     .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body)),
             };
+            if fault != Some(Fault::Fail) {
+                done.lock().unwrap().push(target.clone());
+                signal.notify_all();
+            }
             if fault == Some(Fault::ApplyDropReply) {
                 continue;
             }
@@ -281,6 +313,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         base,
         ca: tls.join("ca.pem"),
         log,
+        applied,
         arrived,
         traffic,
         faults,
