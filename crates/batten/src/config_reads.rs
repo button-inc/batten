@@ -39,7 +39,7 @@ pub fn mark(part: &'static str) {
     }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .append(true) // stream: committed by the step's recorded key, read after exit
         .open(path)
     {
         // One line per part, written in one call so concurrent appenders
