@@ -4728,9 +4728,10 @@ run = [
 # TIERS 1 AND 2, as the lap fan's first node (CLOUD-2904).
 [tasks."verify:tiers"]
 description = "The step graph's first two tiers — invoked through `verify`'s one fan"
-# THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
-# and the others, and this env reaches every process the graph starts.
-env = { BASE_SHA = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", DIST_HOST = "{{vars.dist_host}}" }
+# THE BASE IS THE ENGINE'S (CLOUD-2974): a row's `run` spells `${BATTEN_LAP_BASE}`,
+# which `step::env_var` computes where it is read when nothing set it, so no
+# alias of it is set here.
+env = { DIST_HOST = "{{vars.dist_host}}" }
 run = "{{vars.batten}} step graph run ci=3 suite=1 commit-lint zizmor batten-check cross=2 darwin-link=2 semver dist=1 mutant=1 perf=1"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).
@@ -4759,12 +4760,11 @@ run = [
   "mise run sbom-binary-check",
 ]
 
-# THE TRUSTED BASE, AS DATA (CLOUD-236, CLOUD-1702): the same base as the range
-# above, for `config-lint`'s `--config-from`.
+# THE TRUSTED BASE, AS DATA (CLOUD-236, CLOUD-1702): the `config-lint:base`
+# row, whose `--config-from` is the engine's lap base (CLOUD-2974).
 [tasks."verify:config-lint"]
 description = "`config-lint` against the verify lap's trusted base — invoked through `verify:gated`"
-env = { CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}" }
-run = "mise run config-lint"
+run = "{{vars.batten}} step run config-lint:base"
 
 [tasks.commit-msg]
 description = "Gate: one pending commit message's subject follows the convention (policy: [commit] in batten.toml)"

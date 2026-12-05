@@ -234,7 +234,8 @@ mod tests {
                 cases: 2,
                 mutants: 5,
                 answered: 1,
-                red: 1
+                red: 1,
+                ..Counts::default()
             }
         );
         assert_eq!(Counts::sum([]), None);
@@ -256,6 +257,7 @@ mod tests {
             mutants: 7,
             answered: 0,
             red: 0,
+            ..Counts::default()
         };
         assert_eq!(
             counts.line(),

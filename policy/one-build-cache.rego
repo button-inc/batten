@@ -1,22 +1,23 @@
 # METADATA
 # description: |
-#   Every cargo build in a checkout lands in ONE target directory: the lap's,
-#   which `mise.toml`'s `[env]` sets from `batten step lap-target` (CLOUD-2904).
+#   Every cargo build in a checkout lands in ONE target directory, the
+#   checkout's own `target/`, which a lap builds in too (`lap_tree::build_root`,
+#   CLOUD-2904).
 #
 #   Measured 4 Dec on #1276: the checkout's own `target/` held 4.1 GB and
 #   compiled every dependency from nothing for a two-case filtered run, beside
 #   a warm 24 GB `lap-target`, on a disk with 20 GB free. A second cache is not
 #   only slow; it spends the container's scarcest resource twice.
 #
-#   A bare `cargo` outside `mise exec` / `mise run` never sees that value; it
-#   is refused by the `pinned-toolchain` preset (`pin table other`, deny),
+#   A bare `cargo` outside `mise exec` / `mise run` misses the pinned
+#   toolchain; it is rewritten or refused by the `pinned-toolchain` preset (`pin table other`, deny),
 #   which covers every program the pin provides, not cargo alone. What is left
 #   for this module is the one call the preset cannot see: a written
 #   `CARGO_TARGET_DIR=` assignment, which overrides the cache even under mise.
 #
 #   THIS BLOCK IS YAML AND MUST STAY THE LAST COMMENT BLOCK BEFORE `package`.
 # schemas:
-#   - input: schema["policy-input.schema"]
+#   - input: schema["policy-call.schema"]
 package batten.one_build_cache
 
 import rego.v1
