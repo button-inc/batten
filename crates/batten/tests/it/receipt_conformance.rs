@@ -1151,6 +1151,13 @@ fn scenario_d(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_t(case),
+    }
+}
+
+/// [`scenario`], continued: a store that fails or never answers.
+fn scenario_t(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // T2, T3: a store call the host never answers. Before it starts the
         // verb names the wait, so the record's last line is that `wait` line;
         // killed there, the same command again completes.
@@ -1743,7 +1750,7 @@ fn aged_a_year(case: &Case) -> Outcome {
         let out = common::git_command(&dir, args)
             .env("GIT_AUTHOR_DATE", YEAR_AGO)
             .env("GIT_COMMITTER_DATE", YEAR_AGO)
-            .output()
+            .streamed_output()
             .expect("run git");
         assert!(
             out.status.success(),
@@ -1772,7 +1779,7 @@ fn aged_a_year(case: &Case) -> Outcome {
 /// Every file under `root` given modification and access times a year back.
 fn backdate(root: &Path) {
     // 2025-12-05T00:00:00Z, a fixed instant: the harness reads no clock.
-    let year_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_764_892_800);
+    let year_ago = std::time::UNIX_EPOCH + std::time::Duration::from_hours(490_248);
     let times = std::fs::FileTimes::new()
         .set_accessed(year_ago)
         .set_modified(year_ago);
@@ -1794,9 +1801,12 @@ fn backdate(root: &Path) {
     }
 }
 
+/// A store's rows by table: each row's key and value.
+type TableRows = BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>;
+
 /// Every row of every table but the recency stamps, by table: what a lap
 /// wrote, beyond the groups it used.
-fn rows_but_stamps(store: &Path) -> BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>> {
+fn rows_but_stamps(store: &Path) -> TableRows {
     use batten_facts::unit_store::{GROUP, TABLES, open};
     let units = open(store).expect("open the lap's store");
     TABLES
