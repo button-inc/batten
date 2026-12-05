@@ -2801,6 +2801,18 @@ fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
         .map(str::to_owned)
         .to_vec();
     argv.push(archive.to_string_lossy().into_owned());
+    // THE MANIFEST THE RUN NAMES (CLOUD-2784): not build scope, so the run over
+    // the archive keeps it too, but the archive's own `cargo metadata` needs
+    // it, or a crate off the repository root exits 102.
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        if word == "--manifest-path" {
+            argv.push(word.clone());
+            argv.extend(words.next().cloned());
+        } else if word.starts_with("--manifest-path=") {
+            argv.push(word.clone());
+        }
+    }
     argv.extend(split_scope(options).0);
     Some(argv)
 }
@@ -6413,6 +6425,33 @@ mod tests {
             None,
             "only a nextest run shards"
         );
+    }
+
+    /// Fails by: the archive built without the row's `--manifest-path`, so
+    /// nextest's `cargo metadata` looks for `Cargo.toml` at the repository
+    /// root and a crate anywhere else exits 102 (CLOUD-2784).
+    #[test]
+    fn the_archive_reads_the_manifest_the_run_names() {
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        let archive = std::path::Path::new("/s/a.tar.zst");
+        for (command, kept) in [
+            (
+                "cargo nextest run --manifest-path units/Cargo.toml --no-fail-fast",
+                "--manifest-path units/Cargo.toml",
+            ),
+            (
+                "cargo nextest run --manifest-path=units/Cargo.toml",
+                "--manifest-path=units/Cargo.toml",
+            ),
+        ] {
+            assert_eq!(
+                super::archive_argv(&words(command), archive),
+                Some(words(&format!(
+                    "cargo nextest archive --archive-file /s/a.tar.zst {kept}"
+                ))),
+                "{command}"
+            );
+        }
     }
 
     #[test]
