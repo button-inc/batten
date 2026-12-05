@@ -338,7 +338,25 @@ fn keyed_rows(path: &Path) -> BTreeMap<String, Vec<String>> {
             continue;
         };
         let words: Vec<String> = run.iter().filter_map(Node::scalar).collect();
-        let Some(program) = words.first() else {
+        // THE PROGRAM PAST AN `env` PREFIX: `env X=1 sh -c …` is a script as
+        // much as `sh -c …` is, and its `sh` matched `sh some-file.sh`.
+        let mut rest = words.iter().map(String::as_str);
+        let mut program = rest.next();
+        if program.is_some_and(|word| word.rsplit('/').next() == Some("env")) {
+            program = None;
+            let mut unset = false;
+            for word in rest.by_ref() {
+                if unset {
+                    unset = false;
+                } else if word == "-u" {
+                    unset = true;
+                } else if !(word.starts_with('-') || word.contains('=')) {
+                    program = Some(word);
+                    break;
+                }
+            }
+        }
+        let Some(program) = program else {
             continue;
         };
         if matches!(

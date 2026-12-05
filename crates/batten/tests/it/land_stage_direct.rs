@@ -214,26 +214,25 @@ fn every_spelling_of_a_lap_verb_is_refused() {
 /// `enforce` and `test:cargo`'s unfiltered suite, `land` reaches the lap.
 #[test]
 fn every_spelling_of_a_stage_task_is_refused() {
+    // `test:cargo` and `batten-check` are not tasks since CLOUD-2974
+    // (a24a4cf21): their steps are `[[step]]` rows, judged by program below.
     all_refused(&[
         ("mise run verify", true),
         ("mise run verify", false),
         ("mise r verify", true),
         ("mise run -- verify", true),
         ("mise run verify:gated", true),
-        ("mise run batten-check", true),
-        ("mise run test:cargo", true),
         ("mise tasks run verify", true),
-        ("mise run lint:clippy ::: batten-check", true),
         ("mise -C . run verify", true),
         ("mise verify", true),
         ("mise run land", false),
         ("bash -c 'mise run verify'", true),
         ("cd /tmp && mise run verify", true),
         ("mise run verify && git push", true),
-        ("eval mise run batten-check", true),
         ("mise watch verify", true),
         ("mise watch -t verify", true),
-        ("mise watch --task=batten-check", true),
+        ("mise watch --task=verify", true),
+        ("eval mise run verify", true),
     ]);
 }
 
@@ -354,7 +353,10 @@ fn a_single_package_clippy_is_not_a_stage() {
             "mise exec -- cargo clippy -p batten-codemods --all-targets",
             true,
         ),
-        ("cargo clippy --package=batten-base", true),
+        // Not `batten-base`: `lint:clippy:base` receipts that package's clippy,
+        // so a one-package run of it IS that stage. `batten-fsio` has no row of
+        // its own; the workspace row reaches it without selecting it.
+        ("cargo clippy --package=batten-fsio", true),
     ]);
 }
 
