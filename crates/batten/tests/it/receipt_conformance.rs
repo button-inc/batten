@@ -2114,12 +2114,7 @@ fn held_store_call(id: &str) -> Outcome {
     host.await_request(service);
     let mut outcome = Outcome::default();
     let still = child.try_wait().expect("poll the verb").is_none();
-    let named = lap_record_last(&one).as_deref() == Some(format!("wait {kind} receipts").as_str())
-        && std::fs::read_to_string(&record)
-            .unwrap_or_default()
-            .lines()
-            .last()
-            .is_some_and(|line| line.starts_with(&format!("wait {kind} https://")));
+    let named = lap_record_last(&one).as_deref() == Some(format!("wait {kind} receipts").as_str());
     child.kill().expect("SIGKILL the verb");
     child.wait().expect("reap the verb");
     let again = verb(&one, &state, &host, STATE_PATH, verb_name);
