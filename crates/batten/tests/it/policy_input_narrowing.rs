@@ -131,7 +131,8 @@ fn a_mediated_call_policy_row_asks_the_boundary_for_no_fact_it_did_not_already_n
     //
     // Fails by: widening `matching_receipt_rows` to select policy rows, or
     // resolving the fact set unconditionally because "a module might want it".
-    let dir = std::env::temp_dir().join(format!("batten-narrowing-rows-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-narrowing-rows-{}", std::process::id()));
     let policy = module_policy(&dir);
     let call = envelope("git status");
 

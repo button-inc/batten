@@ -28,10 +28,14 @@ use common::{Fixture, StateHome, batten};
 
 /// A scratch repository containing `batten.toml` plus any extra files.
 fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
-    Fixture::at(std::env::temp_dir().join("batten-epoch-e2e").join(name))
-        .config(config)
-        .files(files)
-        .build()
+    Fixture::at(
+        crate::common::outside_tmp()
+            .join("batten-epoch-e2e")
+            .join(name),
+    )
+    .config(config)
+    .files(files)
+    .build()
 }
 
 fn epoch(dir: &Path) -> Output {
@@ -199,7 +203,7 @@ fn an_absolute_tracked_path_is_a_usage_error() {
 
 #[test]
 fn a_missing_config_is_a_usage_error() {
-    let dir = std::env::temp_dir()
+    let dir = crate::common::outside_tmp()
         .join("batten-epoch-e2e")
         .join("no-config");
     let _ = fs::remove_dir_all(&dir);
@@ -308,7 +312,7 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
     // over an unknown surface, the exact thing the epoch exists to prevent.
     // `doctor` still exits 1 rather than 3 — it stays the config-or-usage-only
     // verb §7 needs it to be, and its `config` check already names the cause.
-    let dir = std::env::temp_dir()
+    let dir = crate::common::outside_tmp()
         .join("batten-epoch-e2e")
         .join("doctor-no-epoch");
     let _ = fs::remove_dir_all(&dir);
@@ -372,7 +376,9 @@ fn epoch_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
 
 /// A scratch state root, wiped so each test starts with no cache.
 fn cache_home(name: &str) -> PathBuf {
-    let home = std::env::temp_dir().join("batten-epoch-cache").join(name);
+    let home = crate::common::outside_tmp()
+        .join("batten-epoch-cache")
+        .join(name);
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).expect("create cache home");
     home

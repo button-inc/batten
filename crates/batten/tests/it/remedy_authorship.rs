@@ -52,7 +52,8 @@ fn row(line_sources: &[&str], documents: &[&str]) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-remedy-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-remedy-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     fs::create_dir_all(dir.join("mise-tasks")).expect("scratch tasks");

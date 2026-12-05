@@ -736,7 +736,7 @@ fn held_on(dir: &std::path::Path, path: &str, lap: Option<&str>, event: &str) ->
 fn a_write_into_the_checkout_is_held_while_a_lap_is_live() {
     let dir = lap_tree_bench("land-lap-tree-held");
     let inside = dir.join("src/a.rs").to_string_lossy().into_owned();
-    let outside = std::env::temp_dir()
+    let outside = crate::common::outside_tmp()
         .join("land-lap-tree-held-outside.md")
         .to_string_lossy()
         .into_owned();

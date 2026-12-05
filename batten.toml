@@ -13186,6 +13186,22 @@ owner = "CLOUD-312"
 # refusal be read as `<class> <pointer...>` with nothing separating them. A
 # maximum instead of an exact count puts a delimiter back and dissolves the
 # grammar into the free text it replaced.
+# THE CONFORMANCE HARNESS DISPATCHES BY TABLE (CLOUD-3043). Its cases were arms
+# of shared `scenario_*` match chunks, and five sessions adding arms broke the
+# chunks' line cap five times in one day; the `conformance-dispatch` codemod
+# recipe split them into one `case_<id>` function per case and a `SCENARIOS`
+# row. A chunk regrowing is the shape that collided, so its spelling is counted.
+[[rule]]
+id = "test table refused"
+kind = "ratchet"
+glob = "crates/batten/tests/it/receipt_conformance.rs"
+pattern = 'match case.id.as_str()'
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 2 (a shape, not a site): add the case as its own `fn case_<id>(case: &Case) -> Outcome` and a `RUNS` row, never an arm of a shared match"
+
 [vocabulary]
 tokenizer = "o200k_base"
 tokenizer_source = "https://github.com/openai/tiktoken"

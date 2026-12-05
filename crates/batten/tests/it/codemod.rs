@@ -430,3 +430,104 @@ fn a_lint_attribute_names_the_line_it_opens_on() {
         .collect();
     assert_eq!(lines, [3]);
 }
+
+const DISPATCH: &str = "\
+/// The chain's head.
+fn scenario(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // A0: the first case.
+        \"A0\" => first(case),
+        \"D3\" | \"D4\" => {
+            let inner = match case.id.as_str() {
+                \"D3\" => 3,
+                _ => 4,
+            };
+            measure(inner)
+        }
+        _ => scenario_b(case),
+    }
+}
+
+fn scenario_b(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        \"B1\" => second(case), // a trailing note
+        \"E1\" => fixed(),
+        _ => unbuilt(),
+    }
+}
+
+/// Not a chunk: a guard makes its arms judgements, not ids.
+fn scenario_guarded(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        id if id.starts_with('Z') => zed(),
+        _ => unbuilt(),
+    }
+}
+
+fn helper() -> &'static str {
+    \"\\\"A0\\\" => first(case),\"
+}
+";
+
+/// Fails by: an arm left behind, a nested match split, a guarded chunk
+/// rewritten, or the text inside a string literal taken for an arm.
+#[test]
+fn a_dispatch_match_becomes_one_function_per_case_and_a_table() {
+    let edited =
+        codemod::split_dispatch(DISPATCH, Edition::E2024, "scenario", "case_", "CASES").unwrap();
+    assert!(
+        !edited.contains("fn scenario(case"),
+        "the head chunk is gone"
+    );
+    assert!(!edited.contains("fn scenario_b("), "every chunk is gone");
+    assert!(edited.contains(
+        "// A0: the first case.\nfn case_a0(case: &Case) -> Outcome {\n    first(case)\n}"
+    ));
+    assert!(
+        edited.contains("fn case_d3(case: &Case) -> Outcome {"),
+        "an or-pattern arm takes its first id"
+    );
+    assert!(
+        edited.contains("\"D3\" => 3,"),
+        "the nested match is the arm's body, kept whole"
+    );
+    assert!(edited.contains("fn case_b1(case: &Case) -> Outcome {\n    second(case)\n}"));
+    assert!(
+        edited.contains("fn case_e1(_case: &Case) -> Outcome {\n    fixed()\n}"),
+        "a case that ignores its argument takes it as `_case`"
+    );
+    assert!(
+        edited.contains(
+            "const CASES: &[(&str, fn(&Case) -> Outcome)] = &[\n    (\"A0\", case_a0),\n    (\"D3\", case_d3),\n    (\"D4\", case_d3),\n    (\"B1\", case_b1),\n    (\"E1\", case_e1),\n];"
+        ),
+        "{edited}"
+    );
+    assert!(
+        edited.contains("fn scenario_guarded("),
+        "a guarded match is not a chunk"
+    );
+    assert!(
+        edited.contains("\"\\\"A0\\\" => first(case),\""),
+        "a string is a string"
+    );
+    assert_eq!(
+        codemod::split_dispatch(&edited, Edition::E2024, "scenario", "case_", "CASES").unwrap(),
+        edited,
+        "a second run rewrites nothing"
+    );
+}
+
+/// Fails by: a source that does not parse rewritten anyway.
+#[test]
+fn a_dispatch_split_over_a_broken_source_could_not_look() {
+    assert!(matches!(
+        codemod::split_dispatch(
+            "fn scenario( {",
+            Edition::E2024,
+            "scenario",
+            "case_",
+            "CASES"
+        ),
+        Err(CouldNotLook { .. })
+    ));
+}

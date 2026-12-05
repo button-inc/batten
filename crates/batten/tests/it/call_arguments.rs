@@ -675,7 +675,8 @@ reason = "unreachable"
 /// returns `"excluded-base"`.
 #[test]
 fn a_keyed_row_excluded_by_its_modifier_does_not_supply_the_base() {
-    let dir = std::env::temp_dir().join(format!("batten-keyed-base-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-keyed-base-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
     // TWO keyed rows over one command, declaration order significant. The first
