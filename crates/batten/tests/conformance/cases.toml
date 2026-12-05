@@ -914,8 +914,6 @@ id = "R4"
 section = "R. Red"
 given = "setup: a unit is killed, by the kernel or with its lap — action: lap again"
 expect = "no receipt was minted for it; `ran=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "V1"
