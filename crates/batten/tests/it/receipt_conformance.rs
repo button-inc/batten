@@ -122,6 +122,13 @@ fn failures(case: &Case, outcome: &Outcome) -> BTreeSet<String> {
         .into_iter()
         .filter(|name| !outcome.counters.contains_key(name))
         .collect();
+    // `pushed` IS READ FROM A STORE: a case that asserts it and measured none
+    // ran with no store, so nothing it could say about the store was
+    // measured. That is an unbuilt scenario, never a counter an owed line
+    // covers.
+    if failed.contains("pushed") {
+        failed.insert(String::from("scenario"));
+    }
     // A STATED VALUE IS COMPARED, NOT ONLY MEASURED: `ran=0` in `expect` with
     // `ran=2` measured fails on `ran`. Measured-and-wrong was a pass before.
     for (name, want) in stated(case) {
@@ -902,22 +909,10 @@ fn scenario(case: &Case) -> Outcome {
             let (dir, ledger) = fixture(&own(case, ""));
             measure(&lap(&dir, "A0"), &ledger, 0)
         }
-        // A1: a green lap at H, then the same container laps again.
-        "A1" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let compiles = ledger.with_file_name("compiles");
-            let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
-            let first = lap_with(&dir, "A1", Some(&shim));
-            assert!(first.status.success(), "{}", stderr(&first));
-            let from = ran(&ledger, 0).len();
-            let compiled_before = shim_lines(&compiles);
-            let mut outcome = measure(&lap_with(&dir, "A1", Some(&shim)), &ledger, from);
-            outcome.counters.insert(
-                String::from("compiles"),
-                (shim_lines(&compiles) - compiled_before).to_string(),
-            );
-            outcome
-        }
+        // A1: a green lap at H, then the same container laps again, wired
+        // to a store: `pushed=0` is read from the store's refs, so a
+        // zero-change lap is shown to add nothing to it.
+        "A1" => same_head_again(),
         // A2: a green lap at H in one container, published; a second
         // container, its own clone and state, pulls and laps at H: nothing runs.
         "A2" => scenario_a2(case),
@@ -4366,6 +4361,21 @@ fn an_owed_case_that_passes_is_red() {
     assert!(judge(&case, &measured(&[("ran", "0")])).is_ok());
 }
 
+/// Fails by: a case that asserts `pushed` and ran with no store (so no
+/// `pushed` was read) judged `Ok` by an owed line for `pushed`: nothing it
+/// claims about the store was measured, so it is an unbuilt scenario.
+#[test]
+fn a_case_asserting_pushed_with_no_store_is_unbuilt() {
+    let case = owed("pushed", "`ran=0 pushed=0`");
+    let unwired = measured(&[("ran", "0")]);
+    assert!(failures(&case, &unwired).contains("scenario"));
+    assert!(judge(&case, &unwired).is_err());
+    assert!(
+        !failures(&case, &measured(&[("ran", "0"), ("pushed", "0")])).contains("scenario"),
+        "a measured `pushed` is a scenario built"
+    );
+}
+
 /// Fails by: an owed case judged `Ok` while a counter other than the one it
 /// is owed for went unmeasured, or a behaviour it checks was found broken.
 #[test]
@@ -5323,4 +5333,45 @@ fn store_rows(state_git: &Path) -> BTreeSet<String> {
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// A1: a green lap at H in a pooled container wired to a store, then the
+/// same container laps again. `compiles` from the shim's ledger, `pushed`
+/// from what the store gained during the second lap.
+fn same_head_again() -> Outcome {
+    let pool = Pool::new("a1");
+    let (dir, state) = pool.container();
+    let compiles = pool.ledger.with_file_name("compiles-a1");
+    let shim = rustc_shim(&pool.ledger.with_file_name("shim-root-a1"), &compiles);
+    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        [shim, bin]
+            .into_iter()
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let path = path.to_string_lossy().into_owned();
+    let envs = [("PATH", path.as_str())];
+    let tag = format!("a1-{}", std::process::id());
+    let verify = ["land", "verify"];
+    let first = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let from = ran(&pool.ledger, 0).len();
+    let compiled_before = shim_lines(&compiles);
+    let before = store_rows(&pool.state_git);
+    let again = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
+    let mut outcome = measure(&again, &pool.ledger, from);
+    outcome.counters.insert(
+        String::from("compiles"),
+        (shim_lines(&compiles) - compiled_before).to_string(),
+    );
+    let gained = store_rows(&pool.state_git).difference(&before).count();
+    outcome
+        .counters
+        .insert(String::from("pushed"), gained.to_string());
+    outcome
 }
