@@ -69,9 +69,10 @@ use anyhow::Result;
 use clap::ValueEnum;
 use serde::{Serialize, Serializer};
 
-use crate::config::{self, Strictness};
+use crate::config;
+use crate::config_model::Strictness;
+use crate::config_model::{Rule, RuleKind};
 use crate::error::UsageError;
-use crate::rules::{Rule, RuleKind};
 
 /// The git-ignored local override file, read from the same directory as the
 /// committed authority. Optional: absent simply means "no local override".
@@ -124,7 +125,7 @@ impl Serialize for Source {
 /// sixth `Source` variant would have to be ordered somewhere in a chain whose
 /// order is the specification, and there is no honest place to put it.
 ///
-/// `#[non_exhaustive]` from birth, exactly as [`crate::trust::Provenance`] is:
+/// `#[non_exhaustive]` from birth, exactly as [`crate::trust_pin::Provenance`] is:
 /// CLOUD-128's ingesting adapters and CLOUD-720's pin token are then additive
 /// forever, which is the break `Source` — public, exhaustive, and named in every
 /// `config show` document — cannot take.
@@ -475,7 +476,7 @@ pub struct Resolved {
     /// a key of the configuration. Putting it in the document would attribute it
     /// to a layer, and no layer set it.
     #[serde(skip)]
-    pub unresolvable: Vec<config::Unresolvable>,
+    pub unresolvable: Vec<crate::config_model::Unresolvable>,
     /// The schema version of the committed authority.
     pub version: u32,
     /// The minimum Batten version the authority permits (enforcement: CLOUD-33).
@@ -494,7 +495,7 @@ pub struct Resolved {
     pub fail_on_warning: bool,
     /// The effective rule set: the committed rules plus any the local file adds.
     #[serde(rename = "rule")]
-    pub rules: Vec<Rule>,
+    pub rules: crate::config_model::Shared<Rule>,
     /// The scope path set: the authority's list, plus any `!` excludes the
     /// local file added. Raise-only — see [`merge_local_scope`] for why a local
     /// include is refused rather than appended.
@@ -505,7 +506,7 @@ pub struct Resolved {
     pub protected: Vec<String>,
     /// The refinement gate's thresholds (CLOUD-472), from the committed
     /// authority alone. `None` is could-not-look and asks for no ratchet.
-    pub ready: Option<crate::config::Ready>,
+    pub ready: Option<crate::config_model::Ready>,
     /// This board's column vocabulary (CLOUD-1623), from the **committed
     /// authority alone**.
     ///
@@ -518,7 +519,7 @@ pub struct Resolved {
     /// **committed authority alone**. `None` accepts nothing, which is the only
     /// safe reading: a local layer that could add an exemption would be a
     /// weakening, and §8 admits raise-only overrides.
-    pub perf: Option<crate::config::Perf>,
+    pub perf: Option<crate::config_model::Perf>,
     /// Programs that only read their operands, so naming a protected path is not
     /// a mutation (CLOUD-1141).
     ///
@@ -530,12 +531,12 @@ pub struct Resolved {
     /// The unlanded path set, layered exactly as [`Resolved::protected`] is.
     pub unlanded: Vec<String>,
     /// The governing config surface hashed into `config epoch` (CLOUD-32).
-    pub epoch: Option<config::Epoch>,
+    pub epoch: Option<crate::config_model::Epoch>,
     /// The contract surface a running session is told about when it moves
     /// (CLOUD-461). Authority-only, like [`Resolved::epoch`]: what a session
     /// must re-read is the committed authority's claim, and a local file that
     /// could narrow it would be a way to switch the reminder off quietly.
-    pub contract: Option<config::Contract>,
+    pub contract: Option<crate::config_model::Contract>,
     /// The mutating-verb table, consumer data the authority supplies.
     #[serde(rename = "verb")]
     pub verbs: Vec<crate::verbs::MutatingVerb>,
@@ -561,7 +562,7 @@ pub struct Resolved {
     /// what it MEANS changes. House style §8 admits raise-only overrides, and
     /// redefining a refusal is not one.
     #[serde(rename = "verdict")]
-    pub verdicts: Vec<crate::verdict::DeclaredVerdict>,
+    pub verdicts: crate::config_model::Shared<crate::config_model::DeclaredVerdict>,
     /// The `[vocabulary]` word lists (CLOUD-1638), carried for
     /// [`Resolved::verdicts`]' reason and layered the same way.
     ///
@@ -569,13 +570,13 @@ pub struct Resolved {
     /// actually loads modules — `check` and `enforce` resolve before they load,
     /// so a gate reading only `Config` would be one no real run reaches.
     #[serde(default)]
-    pub vocabulary: crate::verdict::Vocabulary,
+    pub vocabulary: crate::config_model::Vocabulary,
     /// The per-path-class redirect table (CLOUD-280), authority rows plus any a
     /// local file **added**. Local rows append after committed ones, and the
     /// lookup takes the first match, so an uncommitted file can add a class the
     /// authority never named and can never change what a committed row says.
     #[serde(rename = "redirect")]
-    pub redirects: Vec<crate::redirect::Redirect>,
+    pub redirects: Vec<crate::config_model::Redirect>,
     /// The agent-sourced facts the authority declares (CLOUD-776).
     ///
     /// **Authority-only**, and that is a security property rather than a
@@ -597,7 +598,7 @@ pub struct Resolved {
     /// through [`Tables`], which is what makes the restriction structural rather
     /// than a rule someone has to remember.
     #[serde(rename = "mint")]
-    pub mints: Vec<crate::mint::Declared>,
+    pub mints: Vec<crate::config_model::MintDeclared>,
     /// The records the authority writes from a tool result (CLOUD-1051).
     ///
     /// **Authority-only, on the strongest form of the reason `mints` above is.**
@@ -609,7 +610,7 @@ pub struct Resolved {
     /// authority rather than through [`Tables`], so the restriction is structural
     /// rather than a rule someone has to remember.
     #[serde(rename = "recorder")]
-    pub recorders: Vec<crate::recorder::Declared>,
+    pub recorders: Vec<crate::config_model::RecorderDeclared>,
     /// The verb-written record families (CLOUD-1810), from the **committed
     /// authority alone**.
     ///
@@ -618,68 +619,66 @@ pub struct Resolved {
     /// lost by refusing an override here — while a layer that could REMOVE one
     /// would disarm every rule reading that store, which is the weakening §8
     /// admits no route for. `board`'s structural guarantee, for `epoch`'s reason.
-    pub records: Vec<crate::record::Declared>,
+    pub records: Vec<crate::config_model::RecordDeclared>,
     /// The programs a recorder may run, authority-only for the same reason and
     /// separately, because the indirection is the sharper half: repointing an id
     /// here changes what every column reading it records while the recorder rows
     /// stay byte-identical.
     #[serde(rename = "program")]
-    pub programs: std::collections::BTreeMap<String, crate::recorder::Program>,
+    pub programs: std::collections::BTreeMap<String, crate::config_model::Program>,
     /// The suppression-marker table, consumer data the authority supplies.
     #[serde(rename = "marker")]
-    pub markers: Vec<crate::markers::Marker>,
+    pub markers: Vec<crate::config_model::Marker>,
     /// The `exec` output predicates (CLOUD-117), authority rows plus any a local
     /// file **added**. Raise-only by construction: a local file can only append,
     /// and a row reusing a committed id is refused rather than merged.
     #[serde(rename = "exec_pattern")]
-    pub exec_patterns: Vec<crate::outputs::OutputPattern>,
-    /// The waiver table (CLOUD-208), authority rows plus any a local file
-    /// **added for a rule the authority does not declare**. A local waiver over a
-    /// committed rule is refused rather than merged — see [`merge_local_waivers`].
-    #[serde(rename = "waiver")]
-    pub waivers: Vec<crate::waiver::Waiver>,
+    pub exec_patterns: Vec<crate::config_model::OutputPattern>,
     /// How `batten exec` owns what it dispatched (CLOUD-427), as the authority
     /// states it. Not layered: an uncommitted file may not change the shape of a
     /// process tree an orchestrator two levels up is built against.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exec: Option<crate::exec::ExecConfig>,
+    pub exec: Option<crate::config_model::ExecConfig>,
     /// The declared thresholds (CLOUD-50), as the authority states them. Not
     /// layered: a budget is a bar this repository sets for itself, and there is
     /// no raise-only reading of "tighten a threshold" that a local file could
     /// be trusted with — lowering it is the weakening, and `trust.rs` compares
     /// the committed bytes for that.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub budget: Option<crate::budget::Budget>,
+    pub budget: Option<crate::config_model::Budget>,
     /// What one emission of the advisory channel may cost (CLOUD-896), as the
     /// authority states it. Not layered, for `budget`'s reason exactly: a
     /// ceiling is a bar this repository sets for itself, and `trust.rs` compares
     /// the committed bytes for the direction.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub advisory: Option<crate::advisory::Channel>,
+    pub advisory: Option<crate::config_model::Channel>,
     /// What ONE emitted mediated refusal line may cost, as the authority states
     /// it. Not layered, for `budget`'s reason exactly.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<crate::refusal::Ceiling>,
+    pub refusal: Option<crate::config_model::Ceiling>,
     /// What this repository's hooks may cost one session (CLOUD-417), as the
     /// authority states it. Not layered, for the two ceilings above's reason.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook_output: Option<crate::hookcost::Ceiling>,
+    pub hook_output: Option<crate::config_model::HookCeiling>,
     /// The ref work must land on (CLOUD-51), as the authority states it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub must_land_on: Option<String>,
+    /// Who takes the last step (CLOUD-2656), as the authority states it, else
+    /// the agent.
+    pub landed_by: crate::config_model::LandedBy,
     /// The hook actions (CLOUD-91), as the authority states it. Not layered,
     /// and the one key where that is a security property rather than a
     /// consistency one: an action is a command, so a local file able to add one
     /// could run anything under the agent's own hook.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook: Option<crate::action::HookConfig>,
+    pub hook: Option<crate::config_model::HookConfig>,
     /// The container preconditions (CLOUD-1324), as the authority states them.
     /// Not layered, and for `hook`'s reason rather than a consistency one: a
     /// startup row is a command, and a repair row is a command run WITHOUT a
     /// flag at session start, so a local file able to add one could run anything
     /// under the agent's own session start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub startup: Vec<crate::startup::Startup>,
+    pub startup: Vec<crate::config_model::Startup>,
     /// The launcher-provisioned scripts to disarm (CLOUD-1704), as the authority
     /// states them. **Not layered**, and for `hook`'s and `startup`'s security
     /// reason rather than a consistency one: every row names a file the engine
@@ -688,13 +687,13 @@ pub struct Resolved {
     /// ssh config, a credential helper. The committed authority is the only
     /// place a disarm target may be declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wiring: Option<crate::wiring::Wiring>,
+    pub wiring: Option<crate::config_model::Wiring>,
     /// The judge payload boundary (CLOUD-135), as the authority states it. Not
     /// layered: every field is refusing by default and widening it is the
     /// weakening, so there is no raise-only reading a local file could be
     /// trusted with — `trust.rs` compares the committed bytes instead.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub judge: Option<crate::judge::Judge>,
+    pub judge: Option<crate::config_model::Judge>,
     /// The design-evidence audit's per-capture ceiling (CLOUD-53), as the
     /// authority states it. Not layered: for a budget, smaller is stricter, so a
     /// local file could only ever *raise* the ceiling through the ordinary
@@ -702,7 +701,7 @@ pub struct Resolved {
     /// effective_cap`] is the tighten-only clamp waiting for a layer that
     /// tightens; until one exists the authority's value stands alone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub design: Option<crate::design::Design>,
+    pub design: Option<crate::config_model::Design>,
     /// The derived merge contract (CLOUD-54), as the authority states it. Not
     /// layered: a local file cannot change what the host requires, and a copy
     /// that disagreed with the committed one would be a third answer to a
@@ -722,7 +721,7 @@ pub struct Resolved {
     /// numbers are measurements of this repository's own build, carrying the date
     /// they were taken, so there is one place to re-measure and no second answer.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prune: Option<crate::prune::Prune>,
+    pub prune: Option<crate::config_model::Prune>,
     /// The `[task]` table (CLOUD-2370), from the committed authority alone, for
     /// `prune`'s reason: a local layer lowering the floor or naming a task to
     /// relaunch would decide a Stop refusal the committed file never stated.
@@ -738,23 +737,28 @@ pub struct Resolved {
     /// widen a reduction back to the payload. Neither has a raise-only reading:
     /// both are the weakening `trust.rs` compares committed bytes for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<crate::mcp::McpConfig>,
+    pub mcp: Option<crate::config_model::McpConfig>,
     /// The defect ledger's declaration (CLOUD-52), as the authority states it.
     /// Not layered: where the ledger lives and what may be in it is a property
     /// of the repository, and a local file that could redirect it would be able
     /// to point the append-only gate at a different file than the one committed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub defects: Option<crate::defects::Defects>,
+    pub defects: Option<crate::config_model::Defects>,
     /// The provisioning manifest (CLOUD-90), as the authority states it.
     #[serde(rename = "provision", skip_serializing_if = "Vec::is_empty")]
-    pub provisions: Vec<crate::provision::Provision>,
+    pub provisions: Vec<crate::config_model::Provision>,
     /// The transcript the optional `check` input reads (CLOUD-95), as the
     /// authority states it. Not layered: pointing the capability at a different
     /// file changes which evidence the run judges, and there is no raise-only
     /// reading of that — a local file redirecting it would be choosing the
     /// evidence, which is the weakening `trust.rs` compares committed bytes for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<crate::transcript::TranscriptConfig>,
+    pub transcript: Option<crate::config_model::TranscriptConfig>,
+    /// The filed-row review's switch and brief (CLOUD-3003), as the authority
+    /// states it. Not layered: which brief the reviewer reads is evidence the
+    /// verdict rests on, so a local file redirecting it would be choosing it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filed_rows: Option<crate::config_model::FiledRowsConfig>,
     /// The advisory drain's pacing (CLOUD-79), as the authority states it. Not
     /// layered, and for a reason unlike its neighbours': theirs is that lowering
     /// a bar is the weakening, where **an interval has no direction at all** — a
@@ -762,7 +766,7 @@ pub struct Resolved {
     /// weakening of anything the raise-only clamp could measure. A key with no
     /// monotone reading does not belong in a monotone layer.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub drain: Option<crate::drain::DrainConfig>,
+    pub drain: Option<crate::config_model::DrainConfig>,
     /// The attribution policy (CLOUD-274), as the authority states it. Not
     /// layered, for the same reason `transcript` is not: every value in it is a
     /// deny pattern or the identity commits are accountable to, and a local file
@@ -770,26 +774,37 @@ pub struct Resolved {
     /// `trust.rs` compares committed bytes for. There is no raise-only reading of
     /// "match fewer things".
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub attribution: Option<crate::attribution::Attribution>,
+    pub attribution: Option<crate::config_model::Attribution>,
     /// The commit-subject convention (CLOUD-701), as the authority states it.
     /// Not layered, for the reason the neighbours above are not: the value is the
     /// predicate itself, and a local file editing it would be *loosening* the
     /// convention — there is no raise-only reading of "match more things".
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub commit: Option<crate::commit::Commit>,
+    pub commit: Option<crate::config_model::Commit>,
+    /// `[receipt] state_repo_optional` (CLOUD-2939), as the authority states it.
+    /// Not layered: it lets a session proceed without the shared store, a
+    /// lowering, which house style §8's raise-only rule does not admit from a
+    /// local file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub state_repo_optional: bool,
+    /// `[receipt] runner_config` (CLOUD-2789), as the authority states it. Not
+    /// layered: each entry lifts the trace lint's refusal of a read, a
+    /// lowering a local file may not make.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runner_config: Vec<String>,
     /// The bot lane (CLOUD-1295), as the authority states it. Not layered, for
     /// the reason the neighbours above are not: a local file able to reach this
     /// table could add a login to `bots` or a path to `owned_manifests`, and
     /// either one turns a refusal into a filed row — a weakening dressed as an
     /// addition, which house style §8's raise-only rule does not admit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bot_lane: Option<crate::bot::BotLane>,
+    pub bot_lane: Option<crate::config_model::BotLane>,
     /// The census declarations (CLOUD-843), as the authority states them. Not
     /// layered, for the reason the neighbours above are not: a local file able to
     /// add an exempt glob or drop a manifest would make the count SMALLER, and a
     /// census reading lower is exactly the claim a retirement wave has to earn.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub census: Option<crate::census::Census>,
+    pub census: Option<crate::config_model::Census>,
     /// Which layers set each **emitted** key.
     ///
     /// Keyed by the serialized key name, and total over the document rather
@@ -820,7 +835,7 @@ pub struct Resolved {
     /// document is the config, and this is a fact about where the config came
     /// from.
     #[serde(skip_serializing)]
-    pub base: Option<crate::trust::Loaded>,
+    pub base: Option<crate::trust_pin::Loaded>,
 }
 
 /// One emitted key: its value, the layer that won it, and every layer that set
@@ -920,7 +935,7 @@ impl Resolved {
 /// same one authority, not a third place configuration may live. Telling the two
 /// apart is CLOUD-720's, and it stays free because [`Origin`] is
 /// `#[non_exhaustive]`.
-fn authority_origin(base: Option<&crate::trust::Loaded>) -> Origin {
+fn authority_origin(base: Option<&crate::trust_pin::Loaded>) -> Origin {
     match base {
         None => Origin::Committed,
         Some(_) => Origin::BaseRef,
@@ -990,7 +1005,7 @@ pub fn authority_violations(
 /// [`Layered::raise`] refuses an **invocation**, which is exit `1`, where this
 /// refuses what the **repository** resolved to — the statement exit `2` is for.
 ///
-/// [`Denial`]: crate::error::Denial
+/// [`Denial`]: crate::refusal::Denial
 #[must_use]
 pub fn authority_refusal(violations: &[AuthorityViolation]) -> Option<anyhow::Error> {
     let first = violations.first()?;
@@ -1005,11 +1020,11 @@ pub fn authority_refusal(violations: &[AuthorityViolation]) -> Option<anyhow::Er
         crate::verdict::artifact(&format!("{} key(s)", violations.len())),
     ];
     let refusal = crate::refusal::Refusal::engine(
-        crate::verdict::Native::LayerCarryRefused,
+        crate::error::Native::LayerCarryRefused,
         &subjects,
         crate::refusal::Fix::None,
     );
-    Some(crate::error::Denial::raise(
+    Some(crate::refusal::Denial::raise(
         &refusal,
         crate::refusal::Arm::Full,
     ))
@@ -1173,9 +1188,9 @@ fn authority(
     config_from: Option<&str>,
     config_in: Option<&str>,
 ) -> Result<(
-    config::Config,
+    std::sync::Arc<crate::config_model::Config>,
     config::Authority,
-    Option<crate::trust::Loaded>,
+    Option<crate::trust_pin::Loaded>,
 )> {
     // WHERE the authority lives is `config.rs`'s question, not this module's:
     // this module owns the §8 precedence chain, and the chain is unchanged —
@@ -1186,7 +1201,9 @@ fn authority(
     let named = config_in.map(Path::new);
     let Some(reference) = config_from else {
         let site = config::authority_site(dir, named);
-        let (config, present) = config::load_site(&site)?;
+        // SHARED, NOT CLONED: every read below borrows the authority, so the
+        // remembered parse serves it without a copy of the whole `Config`.
+        let (config, present) = config::load_site_shared(&site)?;
         return Ok((config, present, None));
     };
     // Under both flags the ref is resolved in the NAMED repository. A scratch
@@ -1196,29 +1213,34 @@ fn authority(
     let dir = named.unwrap_or(dir);
     // §4's lifecycle, and the one place in the engine that takes it: an
     // unreachable REFERENCE may be answered from the last validated config,
-    // where a ref that resolves and declares none may not. `trust::load` is
+    // where a ref that resolves and declares none may not. `trust_pin::load` is
     // where that asymmetry lives; here it is only consumed.
     //
-    // `Permitted` is the CALL SITE's answer, not the policy's — `trust::load`
+    // `Permitted` is the CALL SITE's answer, not the policy's — `trust_pin::load`
     // still requires a pin that verifies and a pinned config whose own
     // `[trust] offline_fallback` is on, so passing it here widens nothing.
-    match crate::trust::load(dir, reference, crate::trust::OfflineFallback::Permitted)? {
+    match crate::trust_pin::load(
+        dir,
+        reference,
+        crate::trust_pin::OfflineFallback::Permitted,
+        config::parse_base,
+    )? {
         // `Authority::Present` either way, and a pin does not weaken that: it is
         // a previously validated instance of the same one authority, so every
         // key it declares is attributed to `Source::RepoConfig` exactly as a ref
         // read would be. The provenance travels beside the config rather than in
         // the precedence ladder, whose `Ord` IS §8's order.
-        crate::trust::Load::Loaded(loaded) => Ok((
-            loaded.config.clone(),
+        crate::trust_pin::Load::Loaded(loaded) => Ok((
+            std::sync::Arc::new(loaded.config.clone()),
             config::Authority::Present,
             Some(*loaded),
         )),
-        crate::trust::Load::RefUnreachable { reference } => Err(UsageError::raise(format!(
+        crate::trust_pin::Load::RefUnreachable { reference } => Err(UsageError::raise(format!(
             "cannot resolve {reference} in this repository"
         ))),
-        crate::trust::Load::AbsentAtRef { reference } => Err(UsageError::raise(format!(
+        crate::trust_pin::Load::AbsentAtRef { reference } => Err(UsageError::raise(format!(
             "{} is absent at {reference}",
-            config::CONFIG_FILE
+            crate::config_model::CONFIG_FILE
         ))),
     }
 }
@@ -1237,13 +1259,54 @@ fn authority(
 /// # Errors
 ///
 /// As [`resolve`], for the authority layer.
-pub(crate) fn committed(dir: &Path, overrides: &Overrides) -> Result<config::Config> {
+pub(crate) fn committed(dir: &Path, overrides: &Overrides) -> Result<crate::config_model::Config> {
     authority(
         dir,
         overrides.config_from.as_deref(),
         overrides.config_in.as_deref(),
     )
-    .map(|(config, _, _)| config)
+    .map(|(config, _, _)| std::sync::Arc::unwrap_or_clone(config))
+}
+
+/// [`committed`] with no override, SHARED and remembered for the process
+/// (5 Dec): one all-hit pre-push read, hashed and cloned the ~22,000-line
+/// authority 15 times from one call site (callgrind: blake3 47%, the TOML
+/// parse 26% of instructions). Keyed by the file's canonical path, length and
+/// modification time, so an edited authority is read again; a file whose
+/// metadata cannot be read is never remembered.
+///
+/// # Errors
+///
+/// As [`committed`].
+pub(crate) fn committed_here(dir: &Path) -> Result<std::sync::Arc<crate::config_model::Config>> {
+    type Held = Option<(
+        std::path::PathBuf,
+        u64,
+        std::time::SystemTime,
+        std::sync::Arc<crate::config_model::Config>,
+    )>;
+    static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    let file = dir.join(crate::config_model::CONFIG_FILE);
+    let stamp = std::fs::canonicalize(&file).ok().and_then(|path| {
+        let meta = std::fs::metadata(&path).ok()?;
+        Some((path, meta.len(), meta.modified().ok()?))
+    });
+    if let Some((path, len, modified)) = &stamp
+        && let Ok(held) = HELD.lock()
+        && let Some((held_path, held_len, held_modified, config)) = held.as_ref()
+        && held_path == path
+        && held_len == len
+        && held_modified == modified
+    {
+        return Ok(std::sync::Arc::clone(config));
+    }
+    let (config, _, _) = authority(dir, None, None)?;
+    if let Some((path, len, modified)) = stamp
+        && let Ok(mut held) = HELD.lock()
+    {
+        *held = Some((path, len, modified, std::sync::Arc::clone(&config)));
+    }
+    Ok(config)
 }
 
 /// [`resolve`], with the env layer supplied by `env` so it is testable without
@@ -1276,11 +1339,11 @@ pub fn resolve_with_env(
         value: Strictness::default(),
         contributors: Contributors::unset(),
     };
-    if let Some(value) = repo.strictness {
+    if let Some(value) = repo.strictness_raw() {
         // The authority sets the floor; nothing below it can weaken it, so this
         // is an assignment rather than a clamped raise.
         strictness = Layered {
-            value,
+            value: *value,
             contributors: Contributors::set_by_origin(Source::RepoConfig, origin),
         };
     }
@@ -1291,9 +1354,9 @@ pub fn resolve_with_env(
         value: false,
         contributors: Contributors::unset(),
     };
-    if let Some(value) = repo.fail_on_warning {
+    if let Some(value) = repo.fail_on_warning_raw() {
         fail_on_warning = Layered {
-            value,
+            value: *value,
             contributors: Contributors::set_by_origin(Source::RepoConfig, origin),
         };
     }
@@ -1302,12 +1365,11 @@ pub fn resolve_with_env(
         // Presence, not emptiness: the default layer now carries a rule of its
         // own (CLOUD-70), so "the table is non-empty" no longer implies a
         // committed file said so.
-        rules_source: declared_by(present, !repo.rules.is_empty(), origin),
-        rules: repo.rules.clone(),
-        exec_patterns: repo.exec_patterns.clone(),
-        redirects: repo.redirects.clone(),
-        facts: repo.facts.clone(),
-        waivers: repo.waivers.clone(),
+        rules_source: declared_by(present, !repo.rules_raw().is_empty(), origin),
+        rules: repo.rules_raw().clone(),
+        exec_patterns: repo.exec_patterns_raw().clone(),
+        redirects: repo.redirects_raw().clone(),
+        facts: repo.facts_raw().clone(),
     };
 
     // The three policy-bearing path sets (CLOUD-37), seeded from the authority
@@ -1336,7 +1398,6 @@ pub fn resolve_with_env(
         local_unresolvable.clone_from(&local.unresolvable);
         apply_local(
             local,
-            &repo,
             &mut strictness,
             &mut fail_on_warning,
             &mut tables,
@@ -1387,6 +1448,10 @@ pub fn resolve_with_env(
     // — authority first, then the local layer — which also keeps the report
     // byte-stable for identical input (§6).
     resolved.unresolvable.extend(local_unresolvable);
+    // A preset row's argv, derived from the authority's own rule rows — never
+    // the layered set, for the reason `startup` itself is not layered
+    // (CLOUD-2633).
+    resolved.startup = crate::config_model::derive_startup(repo.startup_raw(), repo.rules_raw());
 
     // CLOUD-332's boundary, decided HERE rather than in `config show`: the
     // resolver is the one authority, and a reader that decided this itself would
@@ -1432,12 +1497,11 @@ fn declared_by(present: config::Authority, declared: bool, origin: Origin) -> Co
 /// `merge_local_*` helpers and the rule loop — and none may have a committed row
 /// redefined by the local layer.
 struct Tables {
-    rules: Vec<Rule>,
+    rules: crate::config_model::Shared<Rule>,
     rules_source: Contributors,
-    exec_patterns: Vec<crate::outputs::OutputPattern>,
-    redirects: Vec<crate::redirect::Redirect>,
+    exec_patterns: Vec<crate::config_model::OutputPattern>,
+    redirects: Vec<crate::config_model::Redirect>,
     facts: Vec<crate::facts::Declared>,
-    waivers: Vec<crate::waiver::Waiver>,
 }
 
 /// Apply the git-ignored local file over the authority's values, raise-only.
@@ -1454,7 +1518,6 @@ struct Tables {
 /// writes a `scope` entry that would widen rather than narrow.
 fn apply_local(
     local: config::OverrideConfig,
-    repo: &config::Config,
     strictness: &mut Layered<Strictness>,
     fail_on_warning: &mut Layered<bool>,
     tables: &mut Tables,
@@ -1464,14 +1527,14 @@ fn apply_local(
         return Err(UsageError::raise(format!(
             "{LOCAL_CONFIG_FILE}: `engine` is set by the committed authority ({}) \
              only; an override may not restate it",
-            config::CONFIG_FILE,
+            crate::config_model::CONFIG_FILE,
         )));
     }
     if local.min_batten_version.is_some() {
         return Err(UsageError::raise(format!(
             "{LOCAL_CONFIG_FILE}: `min_batten_version` is set by the committed authority ({}) \
              only; an override may not restate it",
-            config::CONFIG_FILE,
+            crate::config_model::CONFIG_FILE,
         )));
     }
     if let Some(value) = local.strictness {
@@ -1503,7 +1566,7 @@ fn apply_local(
                 "rule {}: a `native` row grades one of the engine's own gates, which {} \
                  does alone; {LOCAL_CONFIG_FILE} may not carry one",
                 rule.id,
-                config::CONFIG_FILE,
+                crate::config_model::CONFIG_FILE,
             )));
         }
         if tables.rules.iter().any(|committed| committed.id == rule.id) {
@@ -1515,7 +1578,7 @@ fn apply_local(
                 "rule {}: {LOCAL_CONFIG_FILE} may not redefine a rule from {}; an override may \
                  only add rules, never weaken a committed gate (§8)",
                 rule.id,
-                config::CONFIG_FILE,
+                crate::config_model::CONFIG_FILE,
             )));
         }
         tables.rules.push(rule);
@@ -1527,7 +1590,6 @@ fn apply_local(
     }
     merge_local_patterns(&mut tables.exec_patterns, local.exec_patterns)?;
     merge_local_redirects(&mut tables.redirects, local.redirects)?;
-    merge_local_waivers(&mut tables.waivers, local.waivers, &repo.rules)?;
     // §8's three policy-bearing path sets, raise-only. Before CLOUD-239 these
     // were parsed and discarded: an author who wrote `protected` here got no
     // complaint from the editor, none from `taplo lint`, none from `batten
@@ -1569,15 +1631,19 @@ impl Paths {
     /// Attribution follows the same present-means-`repo-config` rule every
     /// authority key gets, so a set the local layer never touches reads exactly
     /// as it did before these keys became layerable.
-    fn from_authority(repo: &config::Config, present: config::Authority, origin: Origin) -> Self {
+    fn from_authority(
+        repo: &crate::config_model::Config,
+        present: config::Authority,
+        origin: Origin,
+    ) -> Self {
         let authority_set = |declared: bool| declared_by(present, declared, origin);
         Paths {
-            scope_source: authority_set(!repo.scope.is_empty()),
-            protected_source: authority_set(!repo.protected.is_empty()),
-            unlanded_source: authority_set(!repo.unlanded.is_empty()),
-            scope: repo.scope.clone(),
-            protected: repo.protected.clone(),
-            unlanded: repo.unlanded.clone(),
+            scope_source: authority_set(!repo.scope_raw().is_empty()),
+            protected_source: authority_set(!repo.protected_raw().is_empty()),
+            unlanded_source: authority_set(!repo.unlanded_raw().is_empty()),
+            scope: repo.scope_raw().clone(),
+            protected: repo.protected_raw().clone(),
+            unlanded: repo.unlanded_raw().clone(),
         }
     }
 }
@@ -1633,8 +1699,8 @@ fn merge_local_scope(scope: &mut Vec<String>, local: Vec<String>) -> Result<bool
 ///
 /// Returns a [`UsageError`] when a local pattern reuses a committed id.
 fn merge_local_patterns(
-    committed: &mut Vec<crate::outputs::OutputPattern>,
-    local: Vec<crate::outputs::OutputPattern>,
+    committed: &mut Vec<crate::config_model::OutputPattern>,
+    local: Vec<crate::config_model::OutputPattern>,
 ) -> Result<()> {
     for pattern in local {
         if committed.iter().any(|row| row.id == pattern.id) {
@@ -1642,7 +1708,7 @@ fn merge_local_patterns(
                 "exec_pattern {}: {LOCAL_CONFIG_FILE} may not redefine a pattern from {}; an \
                  override may only add patterns, never weaken a committed gate (§8)",
                 pattern.id,
-                config::CONFIG_FILE,
+                crate::config_model::CONFIG_FILE,
             )));
         }
         committed.push(pattern);
@@ -1663,8 +1729,8 @@ fn merge_local_patterns(
 /// **first** matching row, so a local row can only ever answer for a class the
 /// authority left unclaimed.
 fn merge_local_redirects(
-    committed: &mut Vec<crate::redirect::Redirect>,
-    local: Vec<crate::redirect::Redirect>,
+    committed: &mut Vec<crate::config_model::Redirect>,
+    local: Vec<crate::config_model::Redirect>,
 ) -> Result<()> {
     for entry in local {
         if committed.iter().any(|row| row.glob == entry.glob) {
@@ -1672,7 +1738,7 @@ fn merge_local_redirects(
                 "redirect {}: {LOCAL_CONFIG_FILE} may not redefine a redirect from {}; an \
                  override may only add path classes the authority does not claim (§8)",
                 entry.glob,
-                config::CONFIG_FILE,
+                crate::config_model::CONFIG_FILE,
             )));
         }
         committed.push(entry);
@@ -1680,59 +1746,18 @@ fn merge_local_redirects(
     Ok(())
 }
 
-/// Add a local file's waivers to the committed ones, refusing any that touch a
-/// committed rule.
-///
-/// This is the one place where the local layer *lowers* a bar rather than raising
-/// one, so the clamp has to be strict. [`Layered::raise`] cannot express it — it
-/// is bounded `T: Ord + Copy` and a waiver has no ordering — so this copies the
-/// blunter rule local *rules* already get, on the same stated ground: Batten
-/// cannot tell tightening from weakening across arbitrary predicates, and a
-/// waiver over a committed gate is the case where guessing wrong switches that
-/// gate off from an uncommitted file.
-///
-/// A waiver for a rule the authority does not declare is accepted, because it
-/// suppresses nothing the committed policy asserts. That is what lets a local
-/// file waive a rule it also added, without a second mechanism.
-///
-/// # Errors
-///
-/// Returns a [`UsageError`] when a local waiver names a committed rule, or when
-/// two waivers end up sharing an identity.
-fn merge_local_waivers(
-    committed: &mut Vec<crate::waiver::Waiver>,
-    local: Vec<crate::waiver::Waiver>,
-    rules: &[Rule],
-) -> Result<()> {
-    for waiver in local {
-        if rules.iter().any(|rule| rule.id == waiver.rule) {
-            return Err(UsageError::raise(format!(
-                "waiver {}: {LOCAL_CONFIG_FILE} may not waive a rule declared in {}; a waiver \
-                 lowers the bar, so the durable tier is the committed authority alone (§8)",
-                waiver.rule,
-                config::CONFIG_FILE,
-            )));
-        }
-        committed.push(waiver);
-    }
-    // Re-validate the merged table: two layers can each be well formed and still
-    // duplicate an identity between them, and a duplicate that only exists after
-    // layering would otherwise never be refused.
-    crate::waiver::validate(committed)
-}
-
 /// Build the resolved configuration from the authority plus the layered values.
 ///
 /// Split out so the layering above reads as the §8 chain it is, rather than
 /// ending in a field-by-field copy of every key the authority carries.
 fn assemble(
-    repo: &config::Config,
+    repo: &crate::config_model::Config,
     present: config::Authority,
     strictness: Layered<Strictness>,
     fail_on_warning: Layered<bool>,
     tables: Tables,
     paths: Paths,
-    base: Option<crate::trust::Loaded>,
+    base: Option<crate::trust_pin::Loaded>,
 ) -> Resolved {
     // Re-read from `base` rather than taken as a parameter: `authority_origin` is
     // a pure function of the load's outcome, and this function is already at the
@@ -1754,10 +1779,10 @@ fn assemble(
         // is the only place that can know which rows it dropped, and a second
         // reading here would be a second authority over the same question
         // (CLOUD-1428).
-        unresolvable: repo.unresolvable.clone(),
+        unresolvable: repo.unresolvable_raw().clone(),
         authority: present,
-        version: repo.version,
-        min_batten_version: repo.min_batten_version.clone(),
+        version: *repo.version_raw(),
+        min_batten_version: repo.min_batten_version_raw().clone(),
         strictness: strictness.value,
         fail_on_warning: fail_on_warning.value,
         rules: tables.rules,
@@ -1768,59 +1793,68 @@ fn assemble(
         // can only narrow. This one is the mirror: a reader is an ALLOW, so a
         // local file adding one would weaken the protected gate, which is
         // exactly what house style §8's raise-only clause forbids.
-        protected_readers: repo.protected_readers.clone(),
+        protected_readers: repo.protected_readers_raw().clone(),
         // COMMITTED AUTHORITY ONLY, for `protected_readers`' reason one layer
         // over: the threshold is a RATCHET, so a local file setting it would be
         // setting it HIGHER — exempting rows the committed authority refuses —
         // and house style §8 admits only raises. Lowering it is a change to the
         // committed file, where a reviewer sees it.
-        ready: repo.ready.clone(),
-        board: repo.board.clone(),
-        perf: repo.perf.clone(),
+        ready: repo.ready_raw().clone(),
+        board: repo.board_raw().clone(),
+        perf: repo.perf_raw().clone(),
         unlanded: paths.unlanded,
-        epoch: repo.epoch.clone(),
-        contract: repo.contract.clone(),
-        verbs: repo.verbs.clone(),
-        patterns: repo.patterns.clone(),
-        traversals: repo.traversals.clone(),
-        registers: repo.registers.clone(),
-        verdicts: repo.verdicts.clone(),
-        vocabulary: repo.vocabulary.clone(),
+        epoch: repo.epoch_raw().clone(),
+        contract: repo.contract_raw().clone(),
+        verbs: repo.verbs_raw().clone(),
+        patterns: repo.patterns_raw().clone(),
+        traversals: repo.traversals_raw().clone(),
+        registers: repo.registers_raw().clone(),
+        verdicts: repo.verdicts_raw().clone(),
+        vocabulary: repo.vocabulary_raw().clone(),
         redirects: tables.redirects,
         facts: tables.facts,
         // Straight from the authority, never through `tables`: see the field's
         // own note for why the local layer may not reach this one.
-        mints: repo.mints.clone(),
-        recorders: repo.recorders.clone(),
-        records: repo.records.clone(),
-        programs: repo.programs.clone(),
-        markers: repo.markers.clone(),
-        exec: repo.exec,
+        mints: repo.mints_raw().clone(),
+        recorders: repo.recorders_raw().clone(),
+        records: repo.records_raw().clone(),
+        programs: repo.programs_raw().clone(),
+        markers: repo.markers_raw().clone(),
+        exec: *repo.exec_raw(),
         exec_patterns: tables.exec_patterns,
-        waivers: tables.waivers,
-        budget: repo.budget.clone(),
-        advisory: repo.advisory.clone(),
-        refusal: repo.refusal.clone(),
-        hook_output: repo.hook_output.clone(),
-        must_land_on: repo.must_land_on.clone(),
-        hook: repo.hook.clone(),
-        startup: repo.startup.clone(),
-        wiring: repo.wiring.clone(),
-        transcript: repo.transcript.clone(),
-        attribution: repo.attribution.clone(),
-        commit: repo.commit.clone(),
-        bot_lane: repo.bot_lane.clone(),
-        census: repo.census.clone(),
-        judge: repo.judge.clone(),
-        design: repo.design.clone(),
-        ci: repo.ci.clone(),
-        host: repo.host.clone(),
-        prune: repo.prune.clone(),
-        task: repo.task.clone(),
-        mcp: repo.mcp.clone(),
-        defects: repo.defects.clone(),
-        provisions: repo.provisions.clone(),
-        drain: repo.drain.clone(),
+        budget: repo.budget_raw().clone(),
+        advisory: repo.advisory_raw().clone(),
+        refusal: repo.refusal_raw().clone(),
+        hook_output: repo.hook_output_raw().clone(),
+        must_land_on: repo.must_land_on_raw().clone(),
+        landed_by: repo.landed_by_raw().unwrap_or_default(),
+        hook: repo.hook_raw().clone(),
+        startup: repo.startup_raw().clone(),
+        wiring: repo.wiring_raw().clone(),
+        transcript: repo.transcript_raw().clone(),
+        filed_rows: repo.filed_rows_raw().clone(),
+        attribution: repo.attribution_raw().clone(),
+        commit: repo.commit_raw().clone(),
+        state_repo_optional: repo
+            .receipt_raw()
+            .as_ref()
+            .is_some_and(|receipt| receipt.state_repo_optional),
+        runner_config: repo
+            .receipt_raw()
+            .as_ref()
+            .map_or_default(|receipt| receipt.runner_config.clone()),
+        bot_lane: repo.bot_lane_raw().clone(),
+        census: repo.census_raw().clone(),
+        judge: repo.judge_raw().clone(),
+        design: repo.design_raw().clone(),
+        ci: repo.ci_raw().clone(),
+        host: repo.host_raw().clone(),
+        prune: repo.prune_raw().clone(),
+        task: repo.task_raw().clone(),
+        mcp: repo.mcp_raw().clone(),
+        defects: repo.defects_raw().clone(),
+        provisions: repo.provisions_raw().clone(),
+        drain: repo.drain_raw().clone(),
         sources,
         base,
     }
@@ -1834,7 +1868,7 @@ fn assemble(
 /// a key can never be contested: there is exactly one layer able to speak to it,
 /// which is why `declared_by` answers with a set of at most one.
 fn attribution(
-    repo: &config::Config,
+    repo: &crate::config_model::Config,
     present: config::Authority,
     strictness: Contributors,
     fail_on_warning: Contributors,
@@ -1842,6 +1876,7 @@ fn attribution(
     paths: &Paths,
     origin: Origin,
 ) -> BTreeMap<&'static str, Contributors> {
+    let receipt = repo.receipt_raw().as_ref();
     let authority_set = |declared: bool| declared_by(present, declared, origin);
     BTreeMap::from([
         // `version` comes from the authority whenever there is one: the key is
@@ -1851,7 +1886,7 @@ fn attribution(
         ("version", authority_set(true)),
         (
             "min_batten_version",
-            authority_set(repo.min_batten_version.is_some()),
+            authority_set(repo.min_batten_version_raw().is_some()),
         ),
         ("strictness", strictness),
         ("fail_on_warning", fail_on_warning),
@@ -1870,128 +1905,159 @@ fn attribution(
         // addition, which is the same shape `verdict`'s note describes.
         (
             "protected_readers",
-            authority_set(!repo.protected_readers.is_empty()),
+            authority_set(!repo.protected_readers_raw().is_empty()),
         ),
         // AUTHORITY-ONLY for `protected_readers`' reason (CLOUD-472): the
         // prose-dialect cutover is a ratchet, so a local file could only move it
         // LATER — exempting rows the committed authority refuses — which is a
         // weakening dressed as a setting, and §8 admits only raises.
-        ("ready", authority_set(repo.ready.is_some())),
-        ("board", authority_set(repo.board.is_some())),
+        ("ready", authority_set(repo.ready_raw().is_some())),
+        ("board", authority_set(repo.board_raw().is_some())),
         // AUTHORITY-ONLY, and the direction is why: a declared family arms a gate,
         // so the dangerous edit is the REMOVAL a local layer must not be able to
         // make (CLOUD-1810).
-        ("records", authority_set(!repo.records.is_empty())),
+        ("records", authority_set(!repo.records_raw().is_empty())),
         // AUTHORITY-ONLY for the same reason, one table over: every row RAISES a
         // path's threshold, so a local layer that could add one would be the
         // weakening §8 refuses.
-        ("perf", authority_set(repo.perf.is_some())),
+        ("perf", authority_set(repo.perf_raw().is_some())),
         // AUTHORITY-ONLY (CLOUD-2010): the enforced set's raise-only channel is
         // `$MUTANT_GATES`, so a local layer has nothing to add, and one that
         // could replace the table could drop a gate from the sweep.
-        ("mutate", authority_set(repo.mutate.is_some())),
+        ("mutate", authority_set(repo.mutate_raw().is_some())),
         ("unlanded", paths.unlanded_source.clone()),
-        ("epoch", authority_set(repo.epoch.is_some())),
-        ("contract", authority_set(repo.contract.is_some())),
-        ("verb", authority_set(!repo.verbs.is_empty())),
-        ("pattern", authority_set(!repo.patterns.is_empty())),
-        ("traversal", authority_set(!repo.traversals.is_empty())),
-        ("register", authority_set(!repo.registers.is_empty())),
+        ("epoch", authority_set(repo.epoch_raw().is_some())),
+        ("contract", authority_set(repo.contract_raw().is_some())),
+        ("verb", authority_set(!repo.verbs_raw().is_empty())),
+        ("pattern", authority_set(!repo.patterns_raw().is_empty())),
+        (
+            "traversal",
+            authority_set(!repo.traversals_raw().is_empty()),
+        ),
+        ("register", authority_set(!repo.registers_raw().is_empty())),
         // Authority-only, like `fact` below and for a related reason (CLOUD-1050):
         // a local row here would not point a gate at chosen output, it would
         // supply the WORDS a committed gate refuses in — the token stays the same
         // and what it means changes, which is a weakening dressed as an addition.
-        ("verdict", authority_set(!repo.verdicts.is_empty())),
+        ("verdict", authority_set(!repo.verdicts_raw().is_empty())),
         // AUTHORITY-ONLY for `verdict`'s own reason, one level sharper
         // (CLOUD-1638): these are the WORDS every class token and every rule id
         // is spelled from, so a local row would not add a name — it would
         // change which names are sayable, and therefore what a committed gate
         // can be renamed to. That is the weakening-dressed-as-an-addition the
         // row above refuses.
-        ("vocabulary", authority_set(!repo.vocabulary.is_empty())),
-        ("marker", authority_set(!repo.markers.is_empty())),
+        (
+            "vocabulary",
+            authority_set(!repo.vocabulary_raw().is_empty()),
+        ),
+        ("marker", authority_set(!repo.markers_raw().is_empty())),
         (
             "exec_pattern",
-            authority_set(!repo.exec_patterns.is_empty()),
+            authority_set(!repo.exec_patterns_raw().is_empty()),
         ),
-        ("exec", authority_set(repo.exec.is_some())),
-        ("redirect", authority_set(!repo.redirects.is_empty())),
+        ("exec", authority_set(repo.exec_raw().is_some())),
+        ("redirect", authority_set(!repo.redirects_raw().is_empty())),
         // Authority-only, like `hook.action` and for the same security reason: a
         // declared command is what a deny asks the agent to run AND what the
         // record is verified against, so a local file able to add a row could
         // point a gate at output it chooses (CLOUD-776).
-        ("fact", authority_set(!repo.facts.is_empty())),
+        ("fact", authority_set(!repo.facts_raw().is_empty())),
         // Authority-only for a stronger form of `fact`'s reason: a local row
         // here would not point a gate at chosen output, it would write the
         // receipt the gate honours (CLOUD-1024).
-        ("mint", authority_set(!repo.mints.is_empty())),
+        ("mint", authority_set(!repo.mints_raw().is_empty())),
         // Authority-only for the STRONGEST form of that reason: a recorder row
         // writes what a gate reads AND names the program whose verdict a column
         // carries, so a local row here could hand a gate an answer of its own
         // choosing while every rule and severity stayed as the authority wrote
         // them (CLOUD-1051).
-        ("recorder", authority_set(!repo.recorders.is_empty())),
+        ("recorder", authority_set(!repo.recorders_raw().is_empty())),
         // Separately, because the indirection is the sharper half: repointing an
         // id here changes what every column reading it records while the recorder
         // rows stay byte-identical.
-        ("program", authority_set(!repo.programs.is_empty())),
-        ("waiver", authority_set(!repo.waivers.is_empty())),
-        ("budget", authority_set(repo.budget.is_some())),
+        ("program", authority_set(!repo.programs_raw().is_empty())),
+        ("budget", authority_set(repo.budget_raw().is_some())),
         // The channel ceiling beside the instruction budget, and authority-only
         // for the same reason (CLOUD-896): a ceiling is a bar this repository
         // sets for itself, so a local file raising one would be the weakening
         // `trust.rs` compares the committed bytes to catch.
-        ("advisory", authority_set(repo.advisory.is_some())),
+        ("advisory", authority_set(repo.advisory_raw().is_some())),
         // The mediated refusal line's own ceiling (CLOUD-1050), authority-only for
         // the two above's reason exactly: a local file raising it would be the
         // weakening `trust.rs` compares the committed bytes to catch, and
         // `refusal-ceiling-raised` is the gate that names it.
-        ("refusal", authority_set(repo.refusal.is_some())),
+        ("refusal", authority_set(repo.refusal_raw().is_some())),
         // And the session ceiling beside the per-emission one (CLOUD-417),
         // authority-only for the same reason: a local file raising it would be
         // the weakening the committed-bytes comparison exists to catch.
-        ("hook_output", authority_set(repo.hook_output.is_some())),
-        ("must_land_on", authority_set(repo.must_land_on.is_some())),
-        ("hook", authority_set(repo.hook.is_some())),
-        ("transcript", authority_set(repo.transcript.is_some())),
-        ("attribution", authority_set(repo.attribution.is_some())),
-        ("commit", authority_set(repo.commit.is_some())),
-        ("bot_lane", authority_set(repo.bot_lane.is_some())),
-        ("judge", authority_set(repo.judge.is_some())),
-        ("design", authority_set(repo.design.is_some())),
-        ("ci", authority_set(repo.ci.is_some())),
-        ("host", authority_set(repo.host.is_some())),
-        ("prune", authority_set(repo.prune.is_some())),
-        ("task", authority_set(repo.task.is_some())),
-        ("mcp", authority_set(repo.mcp.is_some())),
-        ("defects", authority_set(repo.defects.is_some())),
-        ("provision", authority_set(!repo.provisions.is_empty())),
+        (
+            "hook_output",
+            authority_set(repo.hook_output_raw().is_some()),
+        ),
+        (
+            "must_land_on",
+            authority_set(repo.must_land_on_raw().is_some()),
+        ),
+        ("landed_by", authority_set(repo.landed_by_raw().is_some())),
+        ("hook", authority_set(repo.hook_raw().is_some())),
+        ("transcript", authority_set(repo.transcript_raw().is_some())),
+        ("filed_rows", authority_set(repo.filed_rows_raw().is_some())),
+        (
+            "attribution",
+            authority_set(repo.attribution_raw().is_some()),
+        ),
+        ("commit", authority_set(repo.commit_raw().is_some())),
+        ("bot_lane", authority_set(repo.bot_lane_raw().is_some())),
+        // `[receipt]`'s two emitted keys (CLOUD-2939, CLOUD-2789): each is
+        // emitted only when set, so a fixture without them never asked for a
+        // source, and a config that set `runner_config` failed every read.
+        (
+            "state_repo_optional",
+            authority_set(receipt.is_some_and(|receipt| receipt.state_repo_optional)),
+        ),
+        (
+            "runner_config",
+            authority_set(receipt.is_some_and(|receipt| !receipt.runner_config.is_empty())),
+        ),
+        ("judge", authority_set(repo.judge_raw().is_some())),
+        ("design", authority_set(repo.design_raw().is_some())),
+        ("ci", authority_set(repo.ci_raw().is_some())),
+        ("host", authority_set(repo.host_raw().is_some())),
+        ("prune", authority_set(repo.prune_raw().is_some())),
+        ("task", authority_set(repo.task_raw().is_some())),
+        ("mcp", authority_set(repo.mcp_raw().is_some())),
+        ("defects", authority_set(repo.defects_raw().is_some())),
+        (
+            "provision",
+            authority_set(!repo.provisions_raw().is_empty()),
+        ),
         // The container's declared preconditions (CLOUD-1324). `authority_set`
         // like every sibling above: `[[startup]]` is read from the committed
         // authority alone — a repair is a command run without a flag at session
         // start, so a local file able to add one could run anything under the
         // agent's own session start — and this row is what says so in the
         // provenance the `config show` reader sees.
-        ("startup", authority_set(!repo.startup.is_empty())),
-        ("drain", authority_set(repo.drain.is_some())),
+        ("startup", authority_set(!repo.startup_raw().is_empty())),
+        ("drain", authority_set(repo.drain_raw().is_some())),
         // The launcher scripts to disarm (CLOUD-1704). `authority_set` for
         // `startup`'s reason, one notch sharper: every row names a file this
         // engine REWRITES under the caller's home directory, so a local file
         // able to add one could blank a shell profile or a credential helper.
         // The committed authority is the only place a disarm target may be
         // declared, and this row is what says so in the provenance.
-        ("wiring", authority_set(repo.wiring.is_some())),
+        ("wiring", authority_set(repo.wiring_raw().is_some())),
         // The census declarations (CLOUD-843). `authority_set` for `wiring`'s
         // reason turned the other way: nothing here is written, but every row
         // decides what gets COUNTED, and a local file able to add an exempt glob
         // could make a retirement wave read as progress it never made.
-        ("census", authority_set(repo.census.is_some())),
+        ("census", authority_set(repo.census_raw().is_some())),
     ])
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[cfg(test)]
     use std::fs;
 
     use super::*;
@@ -2002,7 +2068,7 @@ mod tests {
         // test takes its scratch space from the system temp dir instead.
         let dir = std::env::temp_dir().join("batten-resolve-tests").join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(config::CONFIG_FILE), repo_toml).unwrap();
+        fs::write(dir.join(crate::config_model::CONFIG_FILE), repo_toml).unwrap();
         let local = dir.join(LOCAL_CONFIG_FILE);
         match local_toml {
             Some(contents) => fs::write(&local, contents).unwrap(),
@@ -2227,7 +2293,6 @@ mod tests {
             "mint",
             "recorder",
             "program",
-            "waiver",
             "provision",
             "startup",
         ] {
@@ -2280,6 +2345,24 @@ mod tests {
                 spec.key
             );
         }
+    }
+
+    /// Fails by: a `[receipt]` key emitted only when set, with no source
+    /// registered, so the config that sets it fails every resolved read
+    /// (`emitted key runner_config carries no source`, CLOUD-2789).
+    #[test]
+    fn a_set_receipt_key_carries_a_source() {
+        let dir = repo(
+            "emitted-receipt-keys",
+            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"mise.toml\"]\n",
+            None,
+        );
+        let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
+        let document = resolved
+            .attributed()
+            .expect("every emitted key is attributed");
+        assert!(document.contains_key("runner_config"));
+        assert!(document.contains_key("state_repo_optional"));
     }
 
     #[test]
@@ -2508,73 +2591,6 @@ mod tests {
         let err = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(err.to_string().contains("may not redefine"), "got: {err}");
-    }
-
-    /// `batten.toml` text declaring rule `a`, plus whatever else the case needs.
-    fn with_rule_a(extra: &str) -> String {
-        format!(
-            "version = 1\n\n[[rule]]\nid = \"a\"\nkind = \"forbid\"\nglob = \"**\"\n\
-             pattern = \"x\"\nseverity = \"deny\"\n{extra}"
-        )
-    }
-
-    fn waiver_row(rule: &str) -> String {
-        format!("\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n")
-    }
-
-    #[test]
-    fn a_local_waiver_over_a_committed_rule_is_refused() {
-        // The one direction where the local layer would LOWER the bar, so the
-        // clamp is a flat refusal: `Layered::raise` needs `Ord` and a waiver has
-        // none, so there is no "clamp to the tighter one" to fall back on.
-        let dir = repo(
-            "resolve-local-waiver-committed",
-            &with_rule_a(""),
-            Some(&format!("version = 1\n{}", waiver_row("a"))),
-        );
-        let err = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap_err();
-        assert!(is_usage_error(&err));
-        assert!(err.to_string().contains("may not waive"), "got: {err}");
-    }
-
-    #[test]
-    fn a_local_file_may_add_a_waiver_for_an_undeclared_rule() {
-        // It suppresses nothing the committed policy asserts, so refusing it would
-        // buy no safety and would stop a local file waiving a rule it also added.
-        let dir = repo(
-            "resolve-local-waiver-unknown",
-            &with_rule_a(""),
-            Some(&format!("version = 1\n{}", waiver_row("elsewhere"))),
-        );
-        let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
-        let rules: Vec<&str> = resolved.waivers.iter().map(|w| w.rule.as_str()).collect();
-        assert_eq!(rules, vec!["elsewhere"]);
-    }
-
-    #[test]
-    fn a_committed_waiver_resolves_and_is_attributed_to_the_authority() {
-        let dir = repo(
-            "resolve-committed-waiver",
-            &with_rule_a(&waiver_row("a")),
-            None,
-        );
-        let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
-        assert_eq!(resolved.waivers.len(), 1);
-        assert_eq!(resolved.sources["waiver"].winner(), Source::RepoConfig);
-    }
-
-    #[test]
-    fn a_layered_duplicate_waiver_is_refused_even_though_each_layer_is_clean() {
-        // Both files are individually well formed; the duplicate exists only after
-        // merging, which is the one case a per-file validator cannot see.
-        let dir = repo(
-            "resolve-layered-duplicate-waiver",
-            &with_rule_a(&waiver_row("elsewhere")),
-            Some(&format!("version = 1\n{}", waiver_row("elsewhere"))),
-        );
-        let err = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap_err();
-        assert!(is_usage_error(&err));
-        assert!(err.to_string().contains("declared twice"), "got: {err}");
     }
 
     #[test]
@@ -2889,10 +2905,10 @@ mod tests {
     fn an_unconfigured_repository_resolves_to_the_default_layer() {
         // CLOUD-70: absence of the authority IS layer 0, never an error.
         let dir = repo("resolve-zero-config", "version = 1\n", None);
-        fs::remove_file(dir.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.authority, config::Authority::Absent);
-        assert_eq!(resolved.version, config::SUPPORTED_VERSION);
+        assert_eq!(resolved.version, crate::config_model::SUPPORTED_VERSION);
         assert_eq!(resolved.strictness, Strictness::Standard);
         assert!(!resolved.fail_on_warning);
     }
@@ -2904,7 +2920,7 @@ mod tests {
         // which used to be hard-coded `repo-config` because the file was
         // required — is the one this would most easily get wrong.
         let dir = repo("resolve-zero-config-sources", "version = 1\n", None);
-        fs::remove_file(dir.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         let document = resolved
             .attributed()
@@ -2925,9 +2941,9 @@ mod tests {
         // The defaults are only worth having if they reach the runner: a rule
         // that loads and is dropped by the layering gates nothing.
         let dir = repo("resolve-zero-config-rules", "version = 1\n", None);
-        fs::remove_file(dir.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
-        assert_eq!(resolved.rules, config::defaults().rules);
+        assert_eq!(resolved.rules, config::defaults().rules_raw().clone());
         assert!(!resolved.rules.is_empty());
         assert_eq!(resolved.sources["rule"].winner(), Source::Default);
     }
@@ -2954,7 +2970,7 @@ mod tests {
             "version = 1\n",
             Some("version = 1\nstrictness = \"strict\"\n"),
         );
-        fs::remove_file(dir.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(resolved.strictness, Strictness::Strict);
         assert_eq!(resolved.sources["strictness"].winner(), Source::LocalFile);
@@ -2969,7 +2985,7 @@ mod tests {
                  glob = \"nothing/**\"\npattern = \"x\"\nseverity = \"deny\"\n",
             ),
         );
-        fs::remove_file(redefining.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(redefining.join(crate::config_model::CONFIG_FILE)).unwrap();
         let err = resolve_with_env(&redefining, &Overrides::default(), &no_env).unwrap_err();
         assert!(is_usage_error(&err));
         assert!(err.to_string().contains("may not redefine"), "got: {err}");
@@ -2996,7 +3012,7 @@ mod tests {
         // §6, over the layer CLOUD-70 adds: the defaults are a compiled-in
         // constant, so two runs must not differ.
         let dir = repo("resolve-zero-config-stable", "version = 1\n", None);
-        fs::remove_file(dir.join(config::CONFIG_FILE)).unwrap();
+        fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let first = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         let second = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(

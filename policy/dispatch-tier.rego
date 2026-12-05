@@ -19,6 +19,8 @@
 #MUTANT model-unread|s@^\tnot allowed_model$@\tfalse@|a_dispatch_on_another_model_or_none_is_refused
 #MUTANT effort-unread|s@^\tnot allowed_effort$@\tfalse@|a_dispatch_at_another_effort_or_none_is_refused
 #MUTANT every-call-judged|s@^\tendswith(input.call.tool, "__create_session")$@\ttrue@|a_call_that_opens_no_session_is_not_judged
+#MUTANT revision-unread|s@^\tnot full_commit$@\tfalse@|a_dispatch_at_a_short_or_named_revision_is_refused
+#MUTANT revision-unreached|s@^\tnot reached$@\tfalse@|a_dispatch_at_an_unknown_or_unpushed_commit_is_refused
 
 # METADATA
 # description: |
@@ -69,6 +71,51 @@ violation contains {
 	not allowed_effort
 }
 
+# A DISPATCH FROM A REPOSITORY NAMES ONE FULL COMMIT ID. A short id is accepted
+# by the call and fails at clone (`ref_not_found`, 2026-12-03); a branch name
+# restores a saved checkout judged at the commit it was saved at; no revision
+# at all is the default branch. A call that names no source is not a dispatch
+# from a repository and is left alone.
+revision := object.get(input.call.arguments, "source_revision", "")
+
+sourced if object.get(input.call.arguments, "source_url", "") != ""
+
+sourced if revision != ""
+
+# The id's shape is the `git-object-id` pattern row in `batten.toml`.
+full_commit if regex.match(data.batten.patterns["git-object-id"], revision)
+
+violation contains {
+	"rule": "call open wrong",
+	"verdict": "call open wrong",
+	"subjects": [{"artifact": "source_revision"}],
+} if {
+	opens
+	sourced
+	not full_commit
+}
+
+# A FULL ID MUST NAME A COMMIT A REMOTE CLONE CAN REACH. A well-formed id that
+# names nothing, or a commit never pushed, passes the shape check and fails at
+# clone. `dispatch-revision` answers from this clone with no network call:
+# `known` (the object is a commit here) and `pushed` (a remote-tracking ref
+# reaches it; implies `known`). A clone that could not answer leaves the fact
+# `null` or absent, and that refuses too: an unproven commit is not admitted.
+reached if {
+	input.facts["dispatch-revision"].known == true
+	input.facts["dispatch-revision"].pushed == true
+}
+
+violation contains {
+	"rule": "call open wrong",
+	"verdict": "call open wrong",
+	"subjects": [{"artifact": "source_revision"}],
+} if {
+	opens
+	full_commit
+	not reached
+}
+
 open(arguments) := {"call": {
 	"event": "pre-tool",
 	"tool": "mcp__x__create_session",
@@ -97,6 +144,61 @@ test_another_effort_is_refused_by_name if {
 test_no_effort_is_refused if {
 	some found in violation with input as open({"model": "opus"})
 	found.subjects == [{"artifact": "effort"}]
+}
+
+object_id := `^[0-9a-f]{40}$`
+
+full_dispatch := open({
+	"model": "opus",
+	"effort": "low",
+	"source_url": "https://example.test/r",
+	"source_revision": "b8766788336386e605f68eb7c0b2e0f82e6b06da",
+})
+
+revision_dispatch(fact) := object.union(full_dispatch, {"facts": {"dispatch-revision": fact}})
+
+refused_revision := {{"rule": "call open wrong", "verdict": "call open wrong", "subjects": [{"artifact": "source_revision"}]}}
+
+test_a_full_commit_id_raises_nothing if {
+	count(violation) == 0 with input as revision_dispatch({"known": true, "pushed": true})
+		with data.batten.patterns["git-object-id"] as object_id
+}
+
+test_an_unknown_or_unpushed_commit_is_refused if {
+	some fact in [{"known": false, "pushed": false}, {"known": true, "pushed": false}]
+	found := violation with input as revision_dispatch(fact)
+		with data.batten.patterns["git-object-id"] as object_id
+	found == refused_revision
+}
+
+test_a_revision_the_clone_could_not_answer_is_refused if {
+	found := violation with input as revision_dispatch(null)
+		with data.batten.patterns["git-object-id"] as object_id
+	found == refused_revision
+	absent := violation with input as full_dispatch
+		with data.batten.patterns["git-object-id"] as object_id
+	absent == refused_revision
+}
+
+test_a_short_or_named_revision_is_refused if {
+	some named in ["b87667883", "main", "B8766788336386E605F68EB7C0B2E0F82E6B06DA"]
+	found := violation with input as open({
+		"model": "opus",
+		"effort": "low",
+		"source_url": "https://example.test/r",
+		"source_revision": named,
+	})
+		with data.batten.patterns["git-object-id"] as object_id
+	found == {{"rule": "call open wrong", "verdict": "call open wrong", "subjects": [{"artifact": "source_revision"}]}}
+}
+
+test_a_source_with_no_revision_is_refused if {
+	some found in violation with input as open({
+		"model": "opus",
+		"effort": "low",
+		"source_url": "https://example.test/r",
+	})
+	found.subjects == [{"artifact": "source_revision"}]
 }
 
 test_a_call_that_opens_no_session_raises_nothing if {

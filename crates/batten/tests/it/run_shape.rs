@@ -938,3 +938,59 @@ fn a_backgrounded_input_redirect_is_untouched() {
     let root = fixture("background-stdin");
     allowed_background(&root, "cargo build < /tmp/answers", true);
 }
+
+// THE REFUSAL SAYS HOW TO FIND THE WAITS THAT ARE ALLOWED (CLOUD-3025). The
+// three rows that refuse a wait routed only to `run_in_background` and
+// `mise run alive`, the local process the harness already reports, and never
+// to a wait for a condition it cannot report (a head's check runs, a
+// dispatched workflow). An agent refused a sleep while waiting on a dev build
+// concluded no wait existed. The route states the DISCOVERY PROCEDURE, never
+// the set: the waits change, so a listed set goes stale. The procedure is
+// `batten spec` and the polling `interval` flag, so this asserts the routes
+// name both, that the flag still finds at least one surface row, and that no
+// route names a wait verb itself.
+#[test]
+fn every_wait_refusal_routes_to_the_procedure_that_finds_the_waits() {
+    let waits: Vec<&str> = batten::surface_table::SURFACE
+        .iter()
+        .filter(|row| row.flags.iter().any(|flag| flag.id == "interval"))
+        .map(|row| row.path)
+        .collect();
+    assert!(!waits.is_empty(), "the procedure finds no wait verb");
+    let config: toml::Value =
+        toml::from_str(&common::committed_config()).expect("the root batten.toml parses");
+    let verdicts = config
+        .get("verdict")
+        .and_then(toml::Value::as_array)
+        .expect("the root config declares verdicts");
+    for id in [
+        "sleep run blocked",
+        "timer run refused",
+        "task watch duplicate",
+    ] {
+        let verdict = verdicts
+            .iter()
+            .find(|v| v.get("id").and_then(toml::Value::as_str) == Some(id))
+            .unwrap_or_else(|| panic!("no `{id}` verdict"));
+        let targets: Vec<&str> = verdict
+            .get("route")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("target").and_then(toml::Value::as_str))
+            .collect();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.contains("`batten spec`") && t.contains("`interval`")),
+            "`{id}` routes to no discovery procedure: {targets:?}"
+        );
+        for wait in &waits {
+            let spelled = format!("batten {wait}");
+            assert!(
+                !targets.iter().any(|t| t.contains(&spelled)),
+                "`{id}` lists `{spelled}` instead of the procedure: {targets:?}"
+            );
+        }
+    }
+}

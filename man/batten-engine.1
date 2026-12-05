@@ -28,8 +28,14 @@ Set the config\*(Aqs engine pin, or refresh a declared source pin to this tree\*
 batten\-engine\-install(1)
 Install the engine the batten.toml pin names, from its release or from this tree
 .TP
+batten\-engine\-path(1)
+Print the release pin\*(Aqs cached binary, fetching and verifying it on a miss
+.TP
 batten\-engine\-outdated(1)
 Compare the config\*(Aqs release pin with the latest published release
+.TP
+batten\-engine\-tools\-outdated(1)
+Compare `[tools]` with each tool\*(Aqs latest release, through `mise outdated`
 .TP
 batten\-engine\-gate(1)
 Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call

@@ -18,13 +18,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `--config-from` reads the committed authority out of a git ref, so the fixtures are real repositories built by the reference implementation"
-)]
 use std::process::{Command, Output};
 
 use common::{Fixture, StateHome, batten};
@@ -235,7 +232,7 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run git");
         assert!(output.status.success(), "git {args:?} failed");
     }
@@ -254,7 +251,7 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
         .args(["config", "epoch", "--config-from", "origin/main"])
         .current_dir(&dir)
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config epoch --config-from");
     assert_eq!(from_ref.status.code(), Some(0));
     assert_eq!(
@@ -268,7 +265,10 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
 
 #[test]
 fn config_epoch_is_declared_read_in_the_spec() {
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = batten()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
     let config = spec["subcommands"]
         .as_array()
@@ -295,7 +295,7 @@ fn doctor_json_carries_the_same_epoch_the_verb_prints() {
     let output = batten()
         .args(["doctor", "--json"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten doctor");
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("the report is JSON");
@@ -316,7 +316,7 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
     let output = batten()
         .args(["doctor", "--json"])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten doctor");
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value =
@@ -328,11 +328,11 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
 fn this_repositorys_own_epoch_is_computable() {
     // Consumer #1: Batten's own `[epoch] tracked` list is a worked example of
     // the feature, in the config the feature reads — so it has to work.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::committed_repo().to_path_buf();
     let output = batten()
         .args(["config", "epoch"])
         .current_dir(&root)
-        .output()
+        .streamed_output()
         .expect("run batten config epoch");
     assert_eq!(
         output.status.code(),
@@ -366,7 +366,7 @@ fn epoch_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
     command
         .state_dir(home)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten config epoch")
 }
 
@@ -401,12 +401,7 @@ fn state_dir(home: &Path, dir: &Path) -> PathBuf {
 /// rather than derived: the one holding an entry, else a path nothing wrote.
 fn cache_file(home: &Path, dir: &Path) -> PathBuf {
     let cache = state_dir(home, dir).join("cache");
-    fs::read_dir(&cache)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path().join("epoch"))
-        .find(|path| path.exists())
+    batten_facts::cache::find(&cache, "epoch")
         .unwrap_or_else(|| cache.join("no-partition").join("epoch"))
 }
 
@@ -436,7 +431,10 @@ fn a_cache_hit_equals_the_cold_recompute() {
         cold.stdout, warm_read.stdout,
         "a cache HIT disagrees with the cold recompute"
     );
-    assert!(cache_file(&home, &dir).exists(), "nothing was cached");
+    assert!(
+        batten_facts::cache::held(&cache_file(&home, &dir)),
+        "nothing was cached"
+    );
 }
 
 /// The record the cache retired sat beside the state, as `epoch.json`; the
@@ -452,7 +450,10 @@ fn a_cache_write_removes_the_retired_record() {
 
     assert_eq!(epoch_in(&dir, &home, &[]).status.code(), Some(0));
 
-    assert!(cache_file(&home, &dir).exists(), "nothing was cached");
+    assert!(
+        batten_facts::cache::held(&cache_file(&home, &dir)),
+        "nothing was cached"
+    );
     assert!(
         !state.join("epoch.json").exists(),
         "the retired record outlived the write"
@@ -497,7 +498,7 @@ fn a_tracked_path_that_goes_unreadable_after_a_cache_write_is_refused() {
     let warm = epoch_in(&dir, &home, &[]);
     assert_eq!(warm.status.code(), Some(0), "setup: the cache must be warm");
     assert!(
-        cache_file(&home, &dir).exists(),
+        batten_facts::cache::held(&cache_file(&home, &dir)),
         "setup: nothing was cached"
     );
 
@@ -527,7 +528,7 @@ fn a_corrupt_cache_costs_the_run_nothing() {
 
     let expected = value(&epoch_in(&dir, &home, &["--no-cache"]));
     epoch_in(&dir, &home, &[]);
-    fs::write(cache_file(&home, &dir), "{ not json at all").expect("corrupt the cache");
+    batten_facts::cache::put_raw(&cache_file(&home, &dir), b"{ not json at all");
 
     let after = epoch_in(&dir, &home, &[]);
     assert_eq!(
@@ -549,9 +550,10 @@ fn a_future_cache_format_is_a_miss_rather_than_a_misread() {
     // An entry filed under ANOTHER key — another format, another binary — whose
     // body is otherwise whole and claims a different epoch (CLOUD-2315: the key
     // line replaced the JSON `schema` field this case used to forge).
-    let text = fs::read_to_string(&path).expect("read cache");
+    let text =
+        String::from_utf8(batten_facts::cache::raw(&path).expect("read cache")).expect("text");
     let (_, rest) = text.split_once('\n').expect("a key line");
-    fs::write(&path, format!("{}\n{rest}", "f".repeat(64))).expect("write cache");
+    batten_facts::cache::put_raw(&path, format!("{}\n{rest}", "f".repeat(64)).as_bytes());
 
     assert_eq!(
         value(&epoch_in(&dir, &home, &[])),
@@ -634,7 +636,7 @@ fn config_from_neither_reads_nor_writes_the_cache() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .expect("run git");
         assert!(output.status.success(), "git {args:?} failed");
     }
@@ -650,7 +652,7 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     let from_ref = epoch_in(&dir, &home, &["--config-from", "origin/main"]);
     assert_eq!(from_ref.status.code(), Some(0));
     assert!(
-        !cache_file(&home, &dir).exists(),
+        !batten_facts::cache::held(&cache_file(&home, &dir)),
         "the --config-from path wrote a cache entry keyed to the working tree"
     );
 

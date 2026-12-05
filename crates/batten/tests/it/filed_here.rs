@@ -101,11 +101,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule, RuleKind, RuleScope};
+use batten::config_model::{Rule, RuleKind};
+use batten::preset_catalog::RuleScope;
+use batten::rules;
 
 /// A fixture repository whose base is one commit back and whose record is on
 /// disk exactly where the recorder would have written it.
@@ -157,7 +160,7 @@ const BEFORE: &str = "2026-01-01T00:00:00Z";
 fn commit(root: &Path, message: &str, date: &str) {
     let output = common::git_command(root, &["commit", "--quiet", "-m", message, "--date", date])
         .env("GIT_COMMITTER_DATE", date)
-        .output()
+        .streamed_output()
         .expect("run git");
     assert!(output.status.success(), "commit the fixture base");
 }
@@ -184,24 +187,36 @@ fn write_blocked(root: &Path, branch: &str, lines: &[&str]) {
 }
 
 fn install_module(root: &Path) {
-    let source = common::at_root("policy/filed-here.rego")
-        .canonicalize()
-        .expect("the committed module is where the row says it is");
     fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/filed-here.rego")).expect("install committed module");
+    for module in ["policy/filed-here.rego", "policy/filed-unrefined.rego"] {
+        let source = common::at_root(module)
+            .canonicalize()
+            .expect("the committed module is where the row says it is");
+        fs::copy(source, root.join(module)).expect("install committed module");
+    }
 }
 
-fn row() -> Rule {
+fn rule(id: &str, module: &str) -> Rule {
     serde_json::from_value(serde_json::json!({
-        "id": "issue file other",
+        "id": id,
         "kind": "policy",
         "scope": "tree",
         "base": "origin/main",
         "delta_sources": ["**"],
-        "module": "policy/filed-here.rego",
+        "module": module,
         "severity": "deny",
     }))
     .expect("the loader accepts the committed row's shape")
+}
+
+/// The two committed rows: the unrefined arm the pre-edit guard runs alone, and
+/// the proximity and left-open arms `verify` and `land` run beside it
+/// (CLOUD-3003).
+fn rows() -> Vec<Rule> {
+    vec![
+        rule("issue file unclear", "policy/filed-unrefined.rego"),
+        rule("issue file other", "policy/filed-here.rego"),
+    ]
 }
 
 /// The recorder rows the engine needs in order to KNOW which records to read.
@@ -209,22 +224,22 @@ fn row() -> Rule {
 /// Minimal on purpose: `recorder_records` reads `record` and nothing else, so a
 /// full transcription of `batten.toml`'s columns here would be a second copy of
 /// a declaration this test does not exercise.
-fn recorders() -> Vec<batten::recorder::Declared> {
+fn recorders() -> Vec<batten::config_model::RecorderDeclared> {
     ["board-writes", "pr-closes"]
         .into_iter()
-        .map(|record| batten::recorder::Declared {
+        .map(|record| batten::config_model::RecorderDeclared {
             name: record.to_owned(),
             record: record.to_owned(),
             tool: "save_issue".to_owned(),
-            key: batten::recorder::RecordKey::Branch,
+            key: batten::config_model::RecordKey::Branch,
             requires: Vec::new(),
             refused_when_input: Vec::new(),
             refused_when_result: Vec::new(),
             requires_input_matching: std::collections::BTreeMap::new(),
             requires_recorded: None,
-            columns: vec![batten::recorder::Column {
+            columns: vec![batten::config_model::Column {
                 name: "kind".to_owned(),
-                value: batten::recorder::Value::Literal("issue".to_owned()),
+                value: batten::config_model::Value::Literal("issue".to_owned()),
                 minus: None,
                 without: None,
                 counted_with: None,
@@ -235,14 +250,34 @@ fn recorders() -> Vec<batten::recorder::Declared> {
 }
 
 fn scan(root: &Path) -> rules::Scan {
-    let verdicts = common::verdicts_in(root);
+    scan_rows(root, &rows())
+}
+
+/// The guard's question: the unrefined row alone, as `filed-here:guard` runs it.
+fn guard_verdicts(root: &Path) -> Vec<String> {
+    scan_rows(root, &rows()[..1])
+        .findings
+        .into_iter()
+        .map(|finding| finding.rule)
+        .collect()
+}
+
+fn scan_rows(root: &Path, rows: &[Rule]) -> rules::Scan {
+    // THE CLASSES OF THE MODULES THIS SCAN RUNS: the guard runs the unrefined
+    // arm alone, and declaring `filed-here.rego`'s classes beside it would be
+    // a registry nothing in the scan exhausts.
+    let modules: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.module.as_deref())
+        .collect();
+    let verdicts = common::verdicts_raised_by(root, &modules);
     let patterns = vec![batten::pattern::NamedPattern {
         id: "positive-count".to_owned(),
         regex: "^[1-9][0-9]*$".to_owned(),
     }];
     let declared = recorders();
     rules::run_static(
-        &[row()],
+        rows,
         &[],
         batten::policy::Vocabulary {
             patterns: &patterns,
@@ -955,14 +990,88 @@ fn a_record_with_no_sec1_column_is_outside_this_arm() {
 /// than leaving every case above passing over a module nothing runs.
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
-    let committed: Vec<Rule> = batten::config::load(&common::at_root("batten.toml"))
-        .expect("the committed config loads")
-        .rules;
-    let declared = committed
-        .iter()
-        .find(|rule| rule.id == "issue file other")
-        .expect("the committed config declares the row this suite exercises");
-    assert_eq!(declared.kind, RuleKind::Policy);
-    assert_eq!(declared.scope, RuleScope::Tree);
-    assert_eq!(declared.module.as_deref(), Some("policy/filed-here.rego"));
+    let committed: Vec<Rule> =
+        batten::loader::config::load(&common::committed_config_file("filed_here"))
+            .expect("the committed config loads")
+            .rules()
+            .to_vec();
+    for (id, module) in [
+        ("issue file unclear", "policy/filed-unrefined.rego"),
+        ("issue file other", "policy/filed-here.rego"),
+    ] {
+        let declared = committed
+            .iter()
+            .find(|rule| rule.id == id)
+            .expect("the committed config declares the row this suite exercises");
+        assert_eq!(declared.kind, RuleKind::Policy);
+        assert_eq!(declared.scope, RuleScope::Tree);
+        assert_eq!(declared.module.as_deref(), Some(module));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The pre-edit guard prices refinement only (CLOUD-3003).
+// ---------------------------------------------------------------------------
+
+/// A refined row whose overlap names the diff is the row the next Edit builds;
+/// the guard admits that Edit, while the lap still refuses the row.
+#[test]
+fn an_edit_is_admitted_while_a_filed_row_names_the_diff() {
+    let root = repo(
+        "guard-admits",
+        "work",
+        &["src/a.rs"],
+        &[&format!(
+            "issue CLOUD-1 {AFTER} ready 1,src/a.rs - 1,src/a.rs"
+        )],
+        &["closes 0"],
+    );
+    assert!(
+        guard_verdicts(&root).is_empty(),
+        "the guard prices refinement only"
+    );
+    assert_eq!(
+        verdicts(&root),
+        vec![OVER_DIFF.to_owned()],
+        "the lap still refuses it"
+    );
+}
+
+#[test]
+fn an_edit_is_refused_while_a_filed_row_is_unrefined() {
+    let root = repo(
+        "guard-refuses",
+        "work",
+        &["src/a.rs"],
+        &[&format!(
+            "issue CLOUD-1 {AFTER} unready 1,src/a.rs - 1,src/a.rs"
+        )],
+        &["closes 0"],
+    );
+    assert_eq!(guard_verdicts(&root), vec![UNREFINED.to_owned()]);
+}
+
+/// The task table is the wiring: the guard names the unrefined row alone, and
+/// the lap's check names both.
+#[test]
+fn the_guard_task_runs_the_unrefined_rule() {
+    let text = fs::read_to_string(common::at_root("mise.toml")).expect("read mise.toml");
+    let tasks: toml::Table = toml::from_str(&text).expect("mise.toml parses");
+    let run = |name: &str| -> String {
+        match &tasks["tasks"][name]["run"] {
+            toml::Value::String(line) => line.clone(),
+            toml::Value::Array(lines) => lines
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            other => panic!("{name}: run is {other:?}"),
+        }
+    };
+    let guard = run("filed-here:guard");
+    assert!(guard.contains("--rule 'issue file unclear'"), "{guard}");
+    assert!(!guard.contains("issue file other"), "{guard}");
+    let check = run("filed-here-check");
+    assert!(check.contains("--rule 'issue file unclear'"), "{check}");
+    assert!(check.contains("--rule 'issue file other'"), "{check}");
 }

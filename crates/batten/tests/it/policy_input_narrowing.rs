@@ -30,7 +30,8 @@
 
 use std::path::Path;
 
-use batten::hook::{Envelope, Harness, Policy};
+use batten::config_model::Harness;
+use batten::hook::{Envelope, Policy};
 
 /// A repository whose `batten.toml` registers one module and nothing else — no
 /// receipt row, no keyed shape row, no waiver.
@@ -66,9 +67,16 @@ fn module_policy(dir: &Path) -> Policy {
          severity = \"deny\"\n",
     )
     .expect("write config");
-    let resolved = batten::resolve::resolve(dir, &batten::resolve::Overrides::default())
-        .expect("the config resolves");
-    Policy::from_resolved(&resolved, Harness::ExitCode, dir, None).expect("the policy assembles")
+    let resolved =
+        batten::loader::resolve::resolve(dir, &batten::loader::resolve::Overrides::default())
+            .expect("the config resolves");
+    Policy::from_resolved(&resolved, Harness::ExitCode, dir, None, &|server| {
+        resolved
+            .mcp
+            .as_ref()
+            .is_some_and(|mcp| batten::mcp::answers(mcp, dir, server))
+    })
+    .expect("the policy assembles")
 }
 
 /// A pre-tool shell call, decoded from a real host payload.

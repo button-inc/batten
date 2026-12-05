@@ -1,0 +1,489 @@
+//! A land lap's own worktree: provisioned at the lap's start, detached at the
+//! commit the lap judges, and removed when anything goes wrong (CLOUD-2971).
+//!
+//! The owner's ruling: a lap speculates "from a frozen ref in a worktree so if
+//! anything goes wrong you simply abandon the worktree and remove it". So no
+//! stage runs in the agent's checkout and nothing there is written, reset or
+//! undone: a red gate, a lost bet or a kill is answered by
+//! [`gitwrite::remove_worktree`], and a kill by the next lap's start.
+//!
+//! One worktree per checkout, at a fixed id and path, so cargo's path-keyed
+//! fingerprints hold across laps and two checkouts of one repository never
+//! prune each other's. Its marker, `batten-lap-state` in the worktree's own git
+//! directory, says whether the last lap ended green (the worktree may be reused)
+//! and names the owner checkout, which [`crate::git::store_git_dir`] reads to keep every
+//! store the lap writes in that checkout.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::git::{MARKER, Marker};
+use crate::gitwrite;
+
+/// The variable naming the lap worktree a stage runs in; `exec` makes it the
+/// stage's working directory.
+pub const TREE_VAR: &str = "BATTEN_LAP_TREE";
+/// A marker state: the lap is running, or ended red, lost a bet or was killed.
+pub const RUNNING: &str = "running";
+/// A marker state: the lap's landing retired the branch.
+pub const GREEN: &str = "green";
+/// The file in a lap worktree's admin directory naming the branch it laps for
+/// (CLOUD-3013): the worktree is detached, because the branch is checked out in
+/// the owner, so its `HEAD` cannot say which branch a stage keys by.
+pub const BRANCH_FILE: &str = "batten-lap-branch";
+
+/// The lap worktree of one checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LapTree {
+    /// The worktree's directory, under the owner's state directory.
+    pub dir: PathBuf,
+    /// Its admin id, `batten-lap-<12 hex>`.
+    pub id: String,
+    /// The repository's common git directory.
+    pub common: PathBuf,
+    /// The checkout that started the lap.
+    pub owner: PathBuf,
+}
+
+/// What [`provision`] found at the lap's start, so the caller can say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provisioned {
+    /// A new worktree was linked.
+    Linked,
+    /// The last lap's green, clean worktree was moved to the new commit.
+    Reused,
+}
+
+/// The lap worktree `owner` would use, without touching the disk.
+///
+/// # Errors
+///
+/// An owner with no state directory or git common directory.
+pub fn of(owner: &Path) -> Result<LapTree> {
+    let owner = crate::git::canonical(owner);
+    let state = crate::state::repo_state_dir(&owner)?;
+    let key = crate::git::canonical(&state);
+    let digest = blake3::hash(key.as_os_str().as_encoded_bytes()).to_hex();
+    let id = format!("batten-lap-{}", &digest.as_str()[..12]);
+    let common = PathBuf::from(crate::git::common_dir(&owner)?);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        owner.join(common)
+    };
+    Ok(LapTree {
+        dir: state.join("lap-tree"),
+        id,
+        common: crate::git::canonical(&common),
+        owner,
+    })
+}
+
+impl LapTree {
+    /// The worktree's admin directory, which holds the marker.
+    #[must_use]
+    pub fn admin(&self) -> PathBuf {
+        self.common.join("worktrees").join(&self.id)
+    }
+
+    /// The marker as it reads now, if any.
+    #[must_use]
+    pub fn marker(&self) -> Option<Marker> {
+        crate::git::marker_in(&self.admin())
+    }
+
+    /// Write the marker: `state` at `commit`, owned by this checkout.
+    ///
+    /// # Errors
+    ///
+    /// A write the filesystem refuses.
+    pub fn mark(&self, state: &str, commit: &str) -> Result<()> {
+        let marker = Marker {
+            state: state.to_owned(),
+            commit: commit.to_owned(),
+            owner: self.owner.clone(),
+        };
+        crate::durable::replace(self.admin().join(MARKER), marker.line())
+            .with_context(|| format!("land: the lap marker for {} will not write", self.id))
+    }
+
+    /// Abandon the worktree: remove it and its admin entry.
+    ///
+    /// # Errors
+    ///
+    /// A removal the filesystem refuses.
+    pub fn remove(&self) -> Result<()> {
+        gitwrite::remove_worktree(&self.common, &self.id, &self.dir)
+    }
+}
+
+/// A worktree detached at `owner`'s index (CLOUD-2974), for a git hook whose
+/// checks must read staged bytes, under its own id beside the lap tree, never
+/// the lap tree, so a hook never moves a lap's worktree.
+///
+/// KEPT AND MOVED, NEVER RELINKED PER COMMIT: a fresh link checks out the
+/// whole tree, measured at 1.67 s a hook on 5 Dec, where [`gitwrite::move_detached`]
+/// writes only the files that differ from the last index it held. Crash-only:
+/// a kept tree that is missing, dirty or will not move is removed and linked
+/// fresh at `commit`, the caller's [`gitwrite::index_commit`].
+///
+/// # Errors
+///
+/// An index that will not write as a commit, or a worktree that will not
+/// prune, remove or link.
+pub fn staged(owner: &Path, commit: &str) -> Result<LapTree> {
+    let lap = of(owner)?;
+    let tree = LapTree {
+        dir: lap.dir.with_file_name("staged-tree"),
+        id: lap.id.replacen("batten-lap-", "batten-staged-", 1),
+        ..lap
+    };
+    gitwrite::prune_worktrees(&tree.common, &tree.id)?;
+    let kept = tree.dir.join(".git").is_file()
+        && crate::git::uncommitted(&tree.dir).is_ok_and(|dirty| dirty == 0);
+    if kept && gitwrite::move_detached(&tree.common, &tree.id, commit).is_ok() {
+        return Ok(tree);
+    }
+    tree.remove()?;
+    gitwrite::link_detached(&tree.common, &tree.dir, commit, &tree.id)?;
+    Ok(tree)
+}
+
+/// Provision `owner`'s lap worktree at `commit` (CLOUD-2971), in four steps:
+/// prune a dead admin entry; remove a worktree whose marker is missing or says
+/// [`RUNNING`] (the last lap was killed or ended red); remove a [`GREEN`] one
+/// that is dirty; then move a clean green one, or link a new one. The marker
+/// reads [`RUNNING`] at `commit` on return, so every store the lap writes
+/// resolves to `owner` from its first step.
+///
+/// # Errors
+///
+/// A worktree that will not prune, remove, move or link, or a marker that will
+/// not write.
+pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
+    let branch = crate::git::current_branch(owner).ok().flatten();
+    let provisioned = provision_detached(owner, commit)?;
+    if let Some(branch) = branch {
+        crate::durable::replace(
+            provisioned.0.admin().join(BRANCH_FILE),
+            format!("{branch}\n"),
+        )
+        .with_context(|| {
+            format!(
+                "land: the lap branch for {} will not write",
+                provisioned.0.id
+            )
+        })?;
+    }
+    Ok(provisioned)
+}
+
+/// The branch the lap worktree holding `root` laps for, or `None` outside one
+/// (CLOUD-3013).
+#[must_use]
+pub fn lap_branch(root: &Path) -> Option<String> {
+    let own = crate::git::git_dir(root).ok()?;
+    crate::git::marker_in(&own)?;
+    crate::fsio::read_to_string(own.join(BRANCH_FILE))
+        .ok()
+        .map(|line| line.trim().to_owned())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// The branch a store under `root` is keyed by (CLOUD-2971): `HEAD`'s branch,
+/// else, in a lap worktree detached by design, the branch it laps for.
+///
+/// # Errors
+///
+/// As [`crate::git::current_branch`].
+pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
+    Ok(crate::git::current_branch(root)?.or_else(|| lap_branch(root)))
+}
+
+fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
+    let tree = of(owner)?;
+    gitwrite::prune_worktrees(&tree.common, &tree.id)?;
+    let reusable = tree.marker().is_some_and(|marker| marker.state == GREEN)
+        && tree.dir.join(".git").is_file()
+        && crate::git::uncommitted(&tree.dir).is_ok_and(|dirty| dirty == 0);
+    let provisioned = if reusable {
+        gitwrite::move_detached(&tree.common, &tree.id, commit)?;
+        Provisioned::Reused
+    } else {
+        // The build outputs outlive the relink (CLOUD-3047): a red lap's tree is
+        // replaced, but its `target/` holds what a cold compile costs minutes to
+        // rebuild, and cargo's own fingerprints decide what in it is stale.
+        let kept = kept_target(&tree.dir);
+        let _ = std::fs::remove_dir_all(&kept);
+        let held = std::fs::rename(tree.dir.join("target"), &kept).is_ok();
+        tree.remove()?;
+        if let Some(parent) = tree.dir.parent() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "land: the lap tree's parent {} will not create",
+                    parent.display()
+                )
+            })?;
+        }
+        gitwrite::link_detached(&tree.common, &tree.dir, commit, &tree.id)?;
+        if held {
+            let _ = std::fs::rename(&kept, tree.dir.join("target"));
+        }
+        Provisioned::Linked
+    };
+    let at = crate::git::head_commit(&tree.dir)?;
+    tree.mark(RUNNING, &at)?;
+    Ok((tree, provisioned))
+}
+
+/// Where a lap tree's `target/` waits while the tree is removed and relinked:
+/// beside the tree, never inside it, so the removal cannot take it.
+fn kept_target(tree: &Path) -> std::path::PathBuf {
+    let mut name = tree.file_name().unwrap_or_default().to_os_string();
+    name.push(".target-kept");
+    tree.with_file_name(name)
+}
+
+/// Whether `root` is a lap worktree, by its marker.
+#[must_use]
+pub fn is_lap_tree(root: &Path) -> bool {
+    crate::git::git_dir(root)
+        .ok()
+        .and_then(|own| crate::git::marker_in(&own))
+        .is_some()
+}
+
+/// Whether a live lap holds the checkout `root` itself (CLOUD-2971), given that
+/// `root`'s store has a live `land` lock.
+///
+/// THE LAP HOLDS THE TREE ITS STAGES READ, AND NOTHING ELSE. Since the lap
+/// moved into its own worktree, the lock in the shared store says a lap is live
+/// but not where: a lap whose worktree reads [`RUNNING`] is reading that tree,
+/// so the owner checkout is free to write and the lap tree is not. A lap with
+/// no running worktree is the in-place lap, which reads `root`.
+#[must_use]
+pub fn holds(root: &Path) -> bool {
+    if is_lap_tree(root) {
+        return true;
+    }
+    !of(root).is_ok_and(|tree| {
+        tree.dir.is_dir() && tree.marker().is_some_and(|marker| marker.state == RUNNING)
+    })
+}
+
+/// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap
+/// worktree, `CARGO_TARGET_DIR` at [`lap_target`], so a removal
+/// never deletes the build and the fixed path keeps cargo's fingerprints, and
+/// `BATTEN_LAP_BRANCH`, because the worktree is detached and a claim is keyed
+/// by branch. Empty anywhere else.
+#[must_use]
+pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
+    let Some(marker) = crate::git::git_dir(root)
+        .ok()
+        .and_then(|own| crate::git::marker_in(&own))
+    else {
+        return Vec::new();
+    };
+    vec![
+        (
+            String::from("CARGO_TARGET_DIR"),
+            lap_target(&marker.owner).display().to_string(),
+        ),
+        (
+            String::from("BATTEN_TEST_TMPDIR"),
+            lap_scratch(&marker.owner).display().to_string(),
+        ),
+        (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
+        (String::from(TREE_VAR), root.display().to_string()),
+        (String::from(MISE_TRUSTED), trusted_paths(root)),
+    ]
+}
+
+/// The lap's cargo target directory for the checkout `owner` (CLOUD-2971):
+/// `lap-target` in the owner's state directory, beside the lap tree.
+///
+/// NEVER INSIDE A CHECKOUT: cases make their scratch under the target, and a
+/// fixture under the owner's `target/lap` discovered the owner's `.git`, so 99
+/// cases failed in the lap and passed in the checkout. The state directory is
+/// no repository. Only an owner with no state directory falls back to
+/// `target/lap`.
+///
+/// SUPERSEDED (CLOUD-2904): the lap builds in the owner's own `target/`, cargo's
+/// one directory per workspace, so every ad-hoc build of the checkout and the
+/// lap share one cache and the disk holds one copy (measured 4 Dec: 9.2 GB in
+/// the checkout beside 24 GB here). The fixture defect that moved it is fixed
+/// where it lives: [`stage_env`] points the suites' scratch
+/// (`BATTEN_TEST_TMPDIR`) at [`lap_scratch`], outside every checkout, so no
+/// fixture discovers the owner's `.git`.
+#[must_use]
+pub fn lap_target(owner: &Path) -> PathBuf {
+    owner.join("target")
+}
+
+/// Where a lap's test fixtures are made: the owner's state directory, which
+/// is no repository, so a fixture discovers no checkout above it.
+#[must_use]
+pub fn lap_scratch(owner: &Path) -> PathBuf {
+    crate::state::repo_state_dir(owner).map_or_else(
+        |_| std::env::temp_dir().join("batten-lap-scratch"),
+        |state| state.join("lap-scratch"),
+    )
+}
+
+/// The one directory every cargo build of `repo` keeps its intermediate units
+/// in (CLOUD-2904): the inherited `CARGO_TARGET_DIR` when it is absolute (the
+/// lap's stage environment, `mise.toml`'s `[env]`), else [`lap_target`] of the
+/// checkout that owns `repo`.
+///
+/// A build that must not share uplifted artifacts (the mutation sweep, the
+/// replay union) keeps its own `CARGO_TARGET_DIR` and points
+/// `CARGO_BUILD_BUILD_DIR` here, so the dependency graph is compiled once per
+/// container and the disk holds one copy of it.
+#[must_use]
+pub fn build_root(repo: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| lap_target(&owner_of(repo)))
+}
+
+/// The checkout that owns `repo`: the marker's owner for a lap tree, `repo`
+/// itself for anything else (CLOUD-3018).
+#[must_use]
+pub fn owner_of(repo: &Path) -> PathBuf {
+    crate::git::git_dir(repo)
+        .ok()
+        .and_then(|own| crate::git::marker_in(&own))
+        .map_or_else(|| repo.to_path_buf(), |marker| marker.owner)
+}
+
+/// The cargo target a running lap is building into, from the checkout `repo`
+/// or from the lap tree itself (CLOUD-3018): [`lap_target`] of the checkout
+/// that owns the lap, while that lap's worktree reads [`RUNNING`]; `None`
+/// otherwise.
+#[must_use]
+pub fn live_target(repo: &Path) -> Option<PathBuf> {
+    let owner = owner_of(repo);
+    of(&owner)
+        .ok()
+        .filter(|tree| tree.marker().is_some_and(|marker| marker.state == RUNNING))
+        .map(|_| lap_target(&owner))
+}
+
+/// The variable mise reads trusted config paths from, besides its own store.
+pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
+
+/// `MISE_TRUSTED_CONFIG_PATHS` with the lap worktree `root` added (CLOUD-2971).
+///
+/// A LAP TREE IS A PATH MISE HAS NEVER TRUSTED: trust is recorded per path, so
+/// a worktree linked at a new path read no config and its stages fell through
+/// to the system rustc (CLOUD-3001: `lint:clippy` on rustc 1.97 where the tree
+/// declares 1.100.1). The tree is the owner's own commit, so the owner's trust
+/// carries; whatever the variable already held is kept.
+fn trusted_paths(root: &Path) -> String {
+    let tree = root.display().to_string();
+    match std::env::var(MISE_TRUSTED) {
+        Ok(held) if !held.is_empty() => format!("{held}:{tree}"),
+        _ => tree,
+    }
+}
+
+/// A lap's worktree, abandoned when the lap leaves it by any route but
+/// [`Abandon::green`] (CLOUD-2971). A return, a `?` and a `continue` all drop
+/// it, so no path removes the worktree only on a clean exit; a kill drops
+/// nothing and is answered by the next [`provision`].
+#[derive(Debug)]
+pub struct Abandon {
+    tree: LapTree,
+    green: std::cell::Cell<bool>,
+}
+
+impl Abandon {
+    /// Hold `tree` for one lap.
+    #[must_use]
+    pub const fn new(tree: LapTree) -> Self {
+        Self {
+            tree,
+            green: std::cell::Cell::new(false),
+        }
+    }
+
+    /// The worktree this lap runs in.
+    #[must_use]
+    pub const fn tree(&self) -> &LapTree {
+        &self.tree
+    }
+
+    /// Mark the lap green at `commit` and keep the worktree for the next lap.
+    ///
+    /// # Errors
+    ///
+    /// A marker that will not write; the worktree is then abandoned.
+    pub fn green(&self, commit: &str) -> Result<()> {
+        self.tree.mark(GREEN, commit)?;
+        self.green.set(true);
+        Ok(())
+    }
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if !self.green.get() {
+            let _ = self.tree.remove();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails by: a lap worktree, detached by design, naming no branch, so
+    /// `land` in it dies at "a detached HEAD has no branch to key" (CLOUD-3013).
+    #[test]
+    fn a_lap_worktree_names_the_branch_it_laps_for() {
+        let top = crate::scratch::scratch("lap-branch");
+        gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let lap = top.with_extension("lap");
+        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let admin = common.join("worktrees").join("batten-lap-0");
+        assert_eq!(lap_branch(&lap), None);
+        let marker = Marker {
+            state: RUNNING.to_owned(),
+            commit: head,
+            owner: top.clone(),
+        };
+        crate::durable::replace(admin.join(MARKER), marker.line())
+            .unwrap_or_else(|err| panic!("{err}"));
+        crate::durable::replace(admin.join(BRANCH_FILE), "main\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(crate::git::current_branch(&lap).ok().flatten(), None);
+        assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
+        assert_eq!(lap_branch(&top), None);
+        // Fails by: a lap tree's stages left to a mise that does not trust its
+        // path, so they run the system toolchain (CLOUD-2971, CLOUD-3001).
+        let env = stage_env(&lap, "main");
+        let trusted = env
+            .iter()
+            .find(|(name, _)| name == MISE_TRUSTED)
+            .map_or_default(|(_, value)| value.clone());
+        assert!(
+            trusted
+                .split(':')
+                .any(|path| path == lap.display().to_string()),
+            "{trusted}"
+        );
+        assert!(stage_env(&top, "main").is_empty());
+        // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
+        // which a detached lap cannot answer (CLOUD-2971).
+        assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
+        assert_eq!(keyed_branch(&top).ok().flatten().as_deref(), Some("main"));
+    }
+}

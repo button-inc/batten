@@ -16,11 +16,18 @@
 # as unanswered and the count climbed on every retry until a text-only turn. A
 # deny that erases its own remedy blocks the work the operator asked for.
 #
-# ONE CALL OF SLACK. The call being adjudicated is itself counted, so a count of
-# 1 is "the first action after the message, with nothing said". That is the
-# refusal: answer first, then act.
+# TWO CALLS, NOT ONE. The call being adjudicated is itself counted, and the
+# host writes a message's text block to the transcript AFTER its PreToolUse
+# hook runs (measured 2026-12-05: at hook time the tail read `thinking,
+# tool_use`; read after the call, the same message read `thinking, text,
+# tool_use`). At a threshold of 1 the call carrying the answer is refused
+# before its answer is on disk, every first call after the operator speaks
+# warns, and the only discharge left is a text-only message, which ends the
+# turn: the warn manufactured the stall it exists to prevent. By the second
+# call the first message's text is written, so 2 is "acted twice, said
+# nothing".
 #MUTANT-SUITE crates/batten/tests/it/answer_operator.rs
-#MUTANT operator-may-be-ignored|s@^	input.facts.extracted\["unanswered-human-calls"\] >= 1$@	false@|a_mid_turn_message_answered_by_tools_alone_is_refused
+#MUTANT operator-may-be-ignored|s@^	input.facts.extracted\["unanswered-human-calls"\] >= 2$@	false@|a_mid_turn_message_answered_by_tools_alone_is_refused
 
 # METADATA
 # description: |
@@ -41,13 +48,13 @@ violation contains {
 	"subjects": [{"count": input.facts.extracted["unanswered-human-calls"]}],
 } if {
 	is_object(input.facts.extracted)
-	input.facts.extracted["unanswered-human-calls"] >= 1
+	input.facts.extracted["unanswered-human-calls"] >= 2
 }
 
 session(extracted) := {"call": {"command": "", "run-in-background": null}, "facts": {"extracted": extracted}}
 
-test_a_tool_call_after_an_unanswered_message_is_refused if {
-	some v in violation with input as session({"unanswered-human-calls": 1})
+test_a_second_tool_call_after_an_unanswered_message_is_refused if {
+	some v in violation with input as session({"unanswered-human-calls": 2})
 	v.verdict == "turn answer missing"
 }
 
@@ -57,6 +64,11 @@ test_the_finding_carries_a_count_and_nothing_else if {
 }
 
 # ANSWERED IS CLEAN: text after the message zeroes the count.
+# THE CALL CARRYING THE ANSWER: its text is not on disk when its hook runs.
+test_the_first_call_after_a_message_is_clean if {
+	count(violation) == 0 with input as session({"unanswered-human-calls": 1})
+}
+
 test_an_answered_message_is_clean if {
 	count(violation) == 0 with input as session({"unanswered-human-calls": 0})
 }

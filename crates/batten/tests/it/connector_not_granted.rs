@@ -42,7 +42,8 @@ use std::process::Output;
 use common::{batten, git_in, scratch, stderr, stdout, write};
 
 /// The shipped predicate, never a copy of it.
-const MODULE: &str = include_str!("../../../../policy/connector-not-granted.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("connector-not-granted.rego"));
 
 /// Registers the shipped module over the dotfile, with the class it raises.
 ///
@@ -77,7 +78,7 @@ target = "connector-not-granted.rego"
 fn fixture(name: &str, allow: Option<&str>) -> PathBuf {
     let repo = scratch(&format!("connector-not-granted-{name}"));
     write(&repo, "batten.toml", CONFIG);
-    write(&repo, "connector-not-granted.rego", MODULE);
+    write(&repo, "connector-not-granted.rego", MODULE.as_str());
     if let Some(entries) = allow {
         write(
             &repo,
@@ -96,7 +97,7 @@ fn fixture(name: &str, allow: Option<&str>) -> PathBuf {
 fn check(repo: &Path) -> Output {
     let mut command = batten();
     command.current_dir(repo).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

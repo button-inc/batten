@@ -33,10 +33,44 @@ fn main() -> ExitCode {
     if let Some(code) = batten::rustc_wrapped(std::env::args_os()) {
         return code;
     }
+    // AS A LOCK-WAIT HELPER (CLOUD-2789): a waiter off Linux re-enters this
+    // binary to block on a lock it can end; the argv is the mode and the path.
+    if let Some(code) = batten_facts::lock_wait::helped(std::env::args_os()) {
+        return code;
+    }
+    // AND AS ITS WAITER: a held lock off Linux is waited on through such a
+    // helper, started by `exec`'s placed spawn. Installed once, here, because
+    // only this binary has the helper entry above; a library or a test harness
+    // installs none and is refused by name instead of spawning itself.
+    let _installed = batten_facts::lock_wait::install(batten::exec::spawn_lock_helper);
+    // A SCHEMA SWEEP OVER A LISTING FILE (CLOUD-2253), and AS NEXTEST'S
+    // `run-wrapper` while the sweep records reach: everything after the marker
+    // is the listing, or the case's argv.
+    if let Some(code) = batten::mutate::schema::ran(std::env::args_os()) {
+        return code;
+    }
+    if let Some(code) = batten::mutate::schema::recorded(std::env::args_os()) {
+        return code;
+    }
+    // THE WRAPPER EACH CASE OF A JOURNALED STEP RUNS UNDER (CLOUD-2772): the
+    // argv is the journal's directory, then the case's.
+    if let Some(code) = batten::mutate::resume::wrapped(std::env::args_os()) {
+        return code;
+    }
+    // AS A GIT HOOK (CLOUD-2339): every git hook links to this binary, and
+    // everything after a hook name in argv[0] is git's.
+    // A HOOK EITHER ANSWERS OR NAMES THIS ENGINE'S OWN ARGV, which then runs
+    // here in place of this process's argv (5 Dec): no second engine start.
+    let (args, hooked): (Vec<std::ffi::OsString>, Option<String>) =
+        match batten::githook::dispatched(std::env::args_os()) {
+            Some(batten::githook::Hooked::Exit(code)) => return code.into(),
+            Some(batten::githook::Hooked::Run { name, argv }) => (argv, Some(name)),
+            None => (std::env::args_os().collect(), None),
+        };
     // Resolved before parsing, and from the raw argument list, because a *usage*
     // error must still be reported — and at that point `clap` has refused to
     // produce any parsed value to read the mode from.
-    let flags = output::Presentation::from_argv(std::env::args_os().skip(1));
+    let flags = output::Presentation::from_argv(args.iter().skip(1).cloned());
     // NOT `.lock()`. A held `StderrLock` is not reentrant, and `batten exec` tees a
     // child's streams from worker threads — so holding either lock across the run
     // deadlocks the moment a wrapped command actually writes something. Measured:
@@ -53,7 +87,33 @@ fn main() -> ExitCode {
     if let Err(failure) = resolution {
         return report(&failure, mode, &mut err);
     }
-    match real_main(mode, &mut err) {
+    // PUBLISH ON WRITE, NEVER ON EXIT (CLOUD-1544, CLOUD-2974): every open of
+    // the unit store arms the drainer, which pushes in the background while
+    // the run works. No exit waits on it: measured 5 Dec, joining cost a
+    // receipt hit 2,619 ms against 157 ms with no state repository, on every
+    // process, hooks included. A push cut off at exit either landed or did
+    // not (a compare-and-swap; a row is marked exported only after it lands),
+    // the next start pushes what is left, and the land lap joins at its end
+    // and refuses green while anything is unexported.
+    let _armed = batten::record::ON_OPEN.set(batten::land::receipts::arm);
+    let outcome = real_main(mode, &args, &mut err);
+    if let Some(line) = batten::land::receipts::pushed_line() {
+        batten::step::counters(&mut err, &line);
+    }
+    // THE HOOK'S CONTRACT, NOT THE VERB'S: `0`, or `2` (`hook-command-failed`)
+    // for a run that decided anything else, as a spawned command's exit was
+    // mapped. An internal failure keeps its report and its code.
+    if let Some(name) = hooked {
+        let ran = match &outcome {
+            Ok(_) => true,
+            Err(failure) => failure.downcast_ref::<batten::Passthrough>().is_some(),
+        };
+        if ran {
+            let succeeded = matches!(outcome, Ok(batten::ExitCode::Success));
+            return batten::githook::answer(&name, succeeded, &mut err).into();
+        }
+    }
+    match outcome {
         Ok(code) => code.into(),
         Err(failure) => report(&failure, mode, &mut err),
     }
@@ -141,7 +201,7 @@ fn report_usage(rendered: &str, mode: Mode, err: &mut dyn Write) {
         .to_owned();
     let subjects = [batten::verdict::artifact(&head)];
     let refusal = batten::refusal::Refusal::engine(
-        batten::verdict::Native::UsageRefused,
+        batten::error::Native::UsageRefused,
         &subjects,
         batten::refusal::Fix::None,
     );
@@ -154,7 +214,11 @@ fn report_usage(rendered: &str, mode: Mode, err: &mut dyn Write) {
     let _ = output::error(mode, err, &text);
 }
 
-fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
+fn real_main(
+    mode: Mode,
+    args: &[std::ffi::OsString],
+    err: &mut dyn Write,
+) -> Result<batten::ExitCode> {
     // Not `parse()`: clap's own exit path uses code 2, which under this contract
     // is the policy verdict. Render the message clap already composed, then map
     // the outcome onto the one table — help and version are a successful answer
@@ -163,9 +227,22 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
     // Clap's render is *not* ladder-gated, and cannot be: the flags may not have
     // parsed, so suppressing the usage message would leave a bare `1` explaining
     // nothing (`an_unknown_flag_is_a_usage_error_even_under_silent`).
-    let cli = match batten::cli::try_parse() {
+    //
+    // THE PIN IS FOLLOWED FIRST, OVER THE RAW ARGV (CLOUD-2840): a stale binary
+    // that parsed first refused what only the pinned engine knows. `try_parse`
+    // and `run` both take the entry, so neither is reachable without it.
+    let entry = match batten::enter(args, err)? {
+        batten::Entered::Answered(code) => return Ok(code),
+        batten::Entered::Parse(entry) => entry,
+    };
+    let cli = match batten::cli::try_parse(entry.followed(), args) {
         Ok(cli) => cli,
         Err(failure) => {
+            // A HOOK CALL THIS BUILD CANNOT PARSE still goes to the engine its
+            // pin resolved, which would have been handed the payload.
+            if let Some(code) = entry.unparsed() {
+                return code;
+            }
             // `--help` and `--version` are an answer on stdout, untouched; a
             // usage error is a classed finding like every other refusal.
             if !failure.use_stderr() {
@@ -189,7 +266,7 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
     // the stderr handle above; flushed explicitly before exit so buffered output is
     // never dropped.
     let mut out = io::stdout();
-    let code = batten::run(cli, mode, &mut out, err)?;
+    let code = batten::run(cli, entry, mode, &mut out, err)?;
     out.flush()?;
     Ok(code)
 }

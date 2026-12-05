@@ -24,15 +24,6 @@
 //! binary; what is untested until here is the join between what a lap RECORDS and
 //! what a module READS.
 
-/*
-#MUTANT-SUITE crates/batten/tests/it/land.rs
-#MUTANT a-truncated-reading-reads-as-closed|s@        "repos/{}/commits/{}/check-runs?per_page={PER_PAGE}&page={number}",@        "repos/{}/commits/{}/check-runs?per_page={PER_PAGE}",@|a_truncated_reading_is_not_read_as_closed
-#MUTANT dead-end-believed-before-the-ready-registers|s@^    before_ready.is_none_or(|seen| {$@    true || before_ready.is_none_or(|seen| {@|a_dead_end_after_a_fresh_ready_waits_for_the_ready_s_own_runs
-#MUTANT dead-end-confirmed-by-a-sibling|s@run\.name == finding\.check \&\& @@|a_sibling_s_new_run_does_not_confirm_a_dead_end_on_the_fan_in
-#MUTANT dead-end-confirmed-by-one-masked-name|s@masked\.iter()\.all(@masked.iter().any(@|a_sibling_s_new_run_does_not_confirm_a_dead_end_on_the_fan_in
-#MUTANT red-head-runs-cancelled|s@^    !matches!(seen, Some(TapVerdict::Red \| TapVerdict::Unread))$@    true@|a_red_head_s_other_runs_finish_and_every_other_stop_cancels
-*/
-
 #![cfg(unix)]
 
 use crate::common;
@@ -86,9 +77,8 @@ fn repo(name: &str) -> std::path::PathBuf {
 ///
 /// **The anti-vacuity mirror is the first assertion of (2)**, and it is not
 /// decoration: a fix that made every masked set wait would trade the wedge for an
-/// unbounded poll, which is the failure `LAND_ANSWER_MAX_UNKNOWNS` exists to
-/// bound and which this row's own Acceptance names. Page one alone must still be
-/// a dead end.
+/// wait that only a pushed fix or a fresh run can end, which this row's own
+/// Acceptance names. Page one alone must still be a dead end.
 ///
 /// **What it does not assert:** that `read` actually walks. Reaching that needs a
 /// forge serving two pages, which would make the case a test of the network — the
@@ -190,7 +180,7 @@ fn check(repo: &Path) -> (i32, String, String) {
     let output = batten()
         .args(["check"])
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     (
         output.status.code().expect("exit code"),
@@ -472,7 +462,7 @@ fn land_verify(repo: &Path, command: &str) -> (i32, String, String) {
         .args(["land", "verify"])
         .env("LAND_VERIFY", command)
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten land verify");
     (
         output.status.code().expect("exit code"),
@@ -550,6 +540,34 @@ fn an_unconfigured_gate_refuses_rather_than_guessing_and_writes_no_record() {
     );
 }
 
+/// CLOUD-3044: the committed `[land] verify` is the gate when `$LAND_VERIFY`
+/// is empty, so a bare `batten land lap` (the remedy hooks name) verifies the
+/// way the task runner's entry does.
+///
+/// Fails by: the config arm unread, which is the unconfigured refusal above
+/// (exit 1, no record) instead of a clean run.
+#[test]
+fn a_declared_land_verify_is_the_gate_when_the_variable_is_empty() {
+    let repo = repo("land-verify-declared");
+    let branch = branch_of(&repo);
+    let passes = gate(&repo, "passes.sh", 0);
+    let config = std::fs::read_to_string(repo.join("batten.toml")).expect("read the config");
+    std::fs::write(
+        repo.join("batten.toml"),
+        format!("{config}\n[land]\nverify = [{passes:?}]\n"),
+    )
+    .expect("write the config");
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-qm", "declare the verify gate"]);
+
+    let (code, out, err) = land_verify(&repo, "");
+    assert_eq!(code, 0, "the declared gate ran and passed: {err}{out}");
+    assert!(
+        lap_record(&repo, &branch).contains("verify clean "),
+        "the declared gate's answer reaches the record"
+    );
+}
+
 /// A gate program in the fixture with `body` as its script.
 fn script(repo: &Path, name: &str, body: &str) -> String {
     let path = repo.join(name);
@@ -562,13 +580,181 @@ fn script(repo: &Path, name: &str, body: &str) -> String {
     path.display().to_string()
 }
 
+/// Whether `pid` is a live process (a zombie is not).
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+        body.rfind(')')
+            .and_then(|end| body[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    })
+}
+
+/// **A SIGKILLED LAP LEAVES NOTHING RUNNING ONCE THE NEXT ONE STARTS**
+/// (CLOUD-2970 part 1). The gate starts a child in a session of its own
+/// (`setsid`), as nextest does for every test, so no signal to the lap's
+/// process group reaches it; the verify is then `SIGKILLed` with no chance to
+/// clean up, and the next start answers by the boundary it armed (CLOUD-2991).
+///
+/// ON `cgroup` the escaped child is dead once that start returns. ON `group`
+/// (no writable cgroup2, as on non-root CI) it is still alive: the arm's known
+/// gap, pinned rather than hidden, and the case ends the child itself. Every
+/// wait is an event — the FIFO's write, the pidfd's readiness — never a clock.
+///
+/// Fails by: the lap's children reachable only through its process group on
+/// a host that can make a leaf, so the escaped child outlives the next start;
+/// or a start that does not name its arm.
+#[test]
+fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let repo = repo("land-killed-verify");
+    let leak = scratch("land-killed-verify-fifo").join("leak");
+    let _ = std::fs::remove_file(&leak);
+    common::fifo(&leak);
+    let wedged = script(
+        &repo,
+        "wedged.sh",
+        &format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
+            leak.display()
+        ),
+    );
+    let mut first = batten();
+    first
+        .args(["land", "verify"])
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env("LAND_VERIFY", &wedged)
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = first.spawn().expect("spawn batten land verify");
+    // THE START IS AN EVENT: this read blocks until the escaped child writes.
+    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    let pid = pid.trim().to_owned();
+    let raw: i32 = pid.parse().expect("a pid");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(raw).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the escaped child");
+    child.kill().expect("SIGKILL the verify");
+    child.wait().expect("reap the verify");
+    assert!(
+        alive(&pid),
+        "THE PREMISE: the escaped child outlives the kill"
+    );
+    let (code, _, said) = land_verify(&repo, &gate(&repo, "ok.sh", 0));
+    assert_eq!(code, 0, "{said}");
+    if said.contains("land: boundary cgroup") {
+        common::await_gone_fd(&pidfd);
+        assert!(!alive(&pid), "the killed verify's child still runs: {pid}");
+    } else {
+        assert!(
+            said.contains("land: boundary group"),
+            "the start names no boundary: {said}"
+        );
+        assert!(
+            alive(&pid),
+            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches the escaped child"
+        );
+        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
+            .expect("end the escaped child");
+        common::await_gone_fd(&pidfd);
+    }
+}
+
+/// **A KILLED LAND LAP LEAVES NO PROCESS ONCE THE NEXT LAP STARTS**
+/// (CLOUD-2970 part 8). As the verify case above, but through `land lap`: the
+/// lap's gate starts a child outside any `step run`, in a session of its own,
+/// the lap is killed with `SIGKILL`, and the next lap's start ends it by the
+/// boundary it armed. On `group` the known gap is pinned, as above.
+///
+/// Fails by: a lap whose boundary is armed only after its gate, so the next
+/// start finds no leaf holding the escaped child.
+#[test]
+fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let clone = feature_clone_asserted("land-killed-lap", false);
+    let leak = scratch("land-killed-lap-fifo").join("leak");
+    let _ = std::fs::remove_file(&leak);
+    common::fifo(&leak);
+    let wedged = script(
+        &clone,
+        "wedged.sh",
+        &format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
+            leak.display()
+        ),
+    );
+    let mut first = batten();
+    first
+        .args(["land", "lap", "refs/heads/main"])
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("LAND_ENTRY_GATES")
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", &wedged)
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .current_dir(&clone)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = first.spawn().expect("spawn batten land lap");
+    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    let pid = pid.trim().to_owned();
+    let raw: i32 = pid.parse().expect("a pid");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(raw).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the escaped child");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    assert!(
+        alive(&pid),
+        "THE PREMISE: the escaped child outlives the kill"
+    );
+    let (_, out, err) = land_lap(&clone, "1", "/bin/false");
+    let said = format!("{out}{err}");
+    if said.contains("land: boundary cgroup") {
+        common::await_gone_fd(&pidfd);
+        assert!(!alive(&pid), "the killed lap's child still runs: {pid}");
+    } else {
+        assert!(
+            said.contains("land: boundary group"),
+            "the start names no boundary: {said}"
+        );
+        assert!(
+            alive(&pid),
+            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches it"
+        );
+        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
+            .expect("end the escaped child");
+        common::await_gone_fd(&pidfd);
+    }
+}
+
 /// `batten land verify` under a registered task, with the self-stall bound
 /// and a one-second beat (CLOUD-2369).
 fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (i32, String) {
+    land_verify_beating(repo, gate, task, beats, "1")
+}
+
+/// [`land_verify_supervised`] with the lease's beat set to `heartbeat` seconds.
+fn land_verify_beating(
+    repo: &Path,
+    gate: &str,
+    task: &str,
+    beats: &str,
+    heartbeat: &str,
+) -> (i32, String) {
     let registered = batten()
         .args(["task", "register", "land", task, "verify"])
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("register the supervising task");
     assert!(registered.status.success(), "{}", stderr(&registered));
     // NO INHERITED GROUP OWNER: under `verify` this suite runs inside a mise
@@ -580,18 +766,22 @@ fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (
         .env("LAND_VERIFY", gate)
         .env("BATTEN_TASK_PID", task)
         .env("LAND_SELF_STALL_BEATS", beats)
-        .env("LAND_LOCK_HEARTBEAT", "1")
+        .env("LAND_LOCK_HEARTBEAT", heartbeat)
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten land verify");
     (output.status.code().expect("exit code"), stdout(&output))
 }
 
 /// **A verify that stops advancing stops itself** (CLOUD-2369). The gate here
 /// reports one step at once — within the second its task was registered, which
-/// only the phase name tells apart — and then never exits, so its task stands still;
+/// only the phase name tells apart — and then wedges, so its task stands still;
 /// after two still beats the gate is cancelled and the verify answers exit 3,
 /// never a verdict about the tree, with the stall on the lap record.
+///
+/// The wedge is twelve seconds, not ten minutes: inside the mutation judge's
+/// twenty-second floor, so a stall arm that never fires ends as the gate's own
+/// exit 0, which this case refuses, rather than as a hang (CLOUD-2789).
 #[test]
 fn a_verify_that_never_advances_stops_itself() {
     let repo = repo("land-verify-stalls");
@@ -600,7 +790,7 @@ fn a_verify_that_never_advances_stops_itself() {
         &repo,
         "wedged.sh",
         &format!(
-            "\"$BATTEN_BIN\" task phase 424242 wedged\necho $$ > {}\nexec sleep 600\n",
+            "\"$BATTEN_BIN\" task phase 424242 wedged\necho $$ > {}\nexec sleep 12\n",
             marker.display()
         ),
     );
@@ -656,6 +846,116 @@ fn a_verify_that_never_reports_is_never_stalled() {
     assert!(!out.contains("verify stalled"), "{out}");
 }
 
+/// A KNOWN-RED TREE COSTS A LAP SECONDS, NOT THE FAN (CLOUD-2253). A gate step
+/// answered from a failure receipt cancels the whole gate at once, though a
+/// sibling of it is still running: the gate here runs the red step, then
+/// wedges, standing for the rest of a fan that would run to completion.
+///
+/// Fails by: the receipt-answered failure not reaching the lap (the gate runs
+/// on until something else ends it), the lap reading it as a stall or a lap
+/// rather than a refusal of the tree, or the cancel not reclaiming the gate.
+#[test]
+fn a_gate_step_answered_from_a_failure_receipt_fails_the_lap_at_once() {
+    known_red_gate_stops("land-verify-red", "424245", "600", "1");
+}
+
+/// THE RED READER IS NOT THE STALL BOUND (CLOUD-2253 C12): `0` beats switches
+/// off the stall and nothing else, so a known-red gate still stops at once.
+///
+/// Fails by: `LAND_SELF_STALL_BEATS=0` dropping the red reader with the stall,
+/// so the gate runs its wedge out and passes.
+#[test]
+fn a_zero_stall_bound_still_reads_the_red_slot() {
+    known_red_gate_stops("land-verify-red-unbounded", "424246", "0", "1");
+}
+
+/// THE RED SLOT IS READ ON ITS OWN CADENCE, NOT THE LEASE'S BEAT (CLOUD-2253
+/// C12). Under a thirty-second beat the arm's first reading precedes the red
+/// step, and the wedge ends before a second beat would read it.
+///
+/// Fails by: red read once a beat, so the gate outlives its red step by up to
+/// a beat and here runs its wedge out and passes.
+#[test]
+fn a_red_step_is_read_well_inside_a_long_beat() {
+    known_red_gate_stops("land-verify-red-long-beat", "424247", "600", "30");
+}
+
+/// A gate whose first step is answered red from a failure receipt and which then
+/// wedges, run under `beats` and a `heartbeat`-second beat: the lap refuses the
+/// tree and reclaims the gate rather than outliving the red step.
+fn known_red_gate_stops(name: &str, task: &str, beats: &str, heartbeat: &str) {
+    let repo = Fixture::at(scratch(name).join("repo"))
+        .config(
+            "version = 1\n\n\
+             [[rule]]\n\
+             id = \"landing\"\n\
+             kind = \"policy\"\n\
+             scope = \"tree\"\n\
+             preset = \"landing-loop\"\n\
+             severity = \"deny\"\n\n\
+             [[step]]\n\
+             id = \"red\"\n\
+             inputs = [\"lib.rs\"]\n\
+             tools = [[\"git\", \"--version\"]]\n",
+        )
+        .file("lib.rs", "fine\n")
+        .git()
+        .base_commit()
+        .build();
+    let failing = repo
+        .parent()
+        .expect("the fixture's scratch")
+        .join("fail.sh");
+    std::fs::write(&failing, "#!/bin/sh\nexit 5\n").expect("write the step");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))
+            .expect("make the step executable");
+    }
+    let engine = env!("CARGO_BIN_EXE_batten");
+    let step = format!("{engine} step run red -- {}", failing.display());
+    let seeded = batten()
+        .args(["step", "run", "red", "--", &failing.display().to_string()])
+        .current_dir(&repo)
+        .env_remove("CI")
+        .env_remove("BATTEN_STEP_RECEIPT_BYPASS")
+        .env_remove("BATTEN_TASK_PID")
+        .streamed_output()
+        .expect("seed the failure");
+    assert_eq!(seeded.status.code(), Some(5), "{}", stderr(&seeded));
+    let marker = repo.join("gate.pid");
+    // THE WEDGE IS BOUNDED (CLOUD-2789): the cancel ends it within a beat of the
+    // red step, long before 12 s. A red never read then ends the gate green on
+    // its own, which the exit and record below refuse, instead of holding the
+    // case for ten minutes until the suite's timeout.
+    let gate = script(
+        &repo,
+        "red.sh",
+        &format!(
+            "unset CI BATTEN_STEP_RECEIPT_BYPASS\n{step}\necho $$ > {}\nexec sleep 12\n",
+            marker.display()
+        ),
+    );
+    let (code, out) = land_verify_beating(&repo, &gate, task, beats, heartbeat);
+    assert_eq!(code, 2, "a known-red tree is refused: {out}");
+    assert!(!out.contains("verify stalled"), "{out}");
+    let record = lap_record(&repo, &branch_of(&repo));
+    assert!(record.contains("verify refused "), "{record}");
+    // ENDED AT ONCE, NOT OUTLIVED: the record says the cancel reclaimed the
+    // gate's group, and the wedge it stands for is gone — not run out on its own.
+    assert!(
+        record.contains("gate-red red true"),
+        "the receipt's failure cancelled and reclaimed the gate: {record}"
+    );
+    let gate_pid = std::fs::read_to_string(&marker).expect("the gate reached its wedge");
+    if cfg!(target_os = "linux") {
+        assert!(
+            !Path::new(&format!("/proc/{}", gate_pid.trim())).exists(),
+            "the wedged gate was cancelled, not left running"
+        );
+    }
+}
+
 /// `batten land verify` with a receipt name declared, over a gate that REFUSES —
 /// so an exit `0` can only have come from the receipt.
 fn land_verify_receipted(repo: &Path, gate: &str) -> (i32, String, String) {
@@ -664,7 +964,7 @@ fn land_verify_receipted(repo: &Path, gate: &str) -> (i32, String, String) {
         .env("LAND_VERIFY", gate)
         .env("LAND_VERIFY_RECEIPT", "verify")
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten land verify");
     (
         output.status.code().expect("exit code"),
@@ -678,7 +978,7 @@ fn record_verify_receipt(repo: &Path) {
     let output = batten()
         .args(["receipt", "record", "verify"])
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten receipt record");
     assert!(
         output.status.success(),
@@ -736,7 +1036,7 @@ fn a_receipt_for_an_earlier_head_runs_the_gate() {
 /// a two-lap budget, two passes lost to another branch's lease, every one green,
 /// and the landing ended telling the agent to run it again.
 ///
-/// MUTANT `lease-loss-charges-a-lap`: counting lease waits against the budget
+/// MUTANT: counting lease waits against the budget
 /// exhausts it after the second loss, so the first assertion goes red.
 #[test]
 fn a_lap_lost_to_the_lease_leaves_the_lap_budget_unchanged() {
@@ -774,14 +1074,101 @@ fn land_lap(repo: &Path, laps: &str, gate: &str) -> (i32, String, String) {
         .env("LAND_MAX_LAPS", laps)
         .env("LAND_VERIFY", gate)
         .env("LAND_WORKFLOW", "fast-forward.yml")
+        // NO ENTRY GATES. `mise.toml`'s `[env]` declares this repository's own,
+        // and a `mise`-run suite inherits them, so the lap would read the forge
+        // for a pull request before its first lap (CLOUD-2589). The fixture is
+        // not that consumer.
+        .env_remove("LAND_ENTRY_GATES")
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten land lap");
     (
         output.status.code().expect("exit code"),
         stdout(&output),
         stderr(&output),
     )
+}
+
+/// A `feature` clone of [`common::feature_origin`], shallow or full, with its
+/// premise asserted before any case reads a conclusion from it
+/// (`rules/rust.md`): `git rev-parse --is-shallow-repository` says which.
+fn feature_clone_asserted(name: &str, shallow: bool) -> std::path::PathBuf {
+    let dir = scratch(name);
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "clone", shallow);
+    assert_eq!(
+        common::git_in(&clone, &["rev-parse", "--is-shallow-repository"]),
+        if shallow { "true" } else { "false" },
+        "the premise: the clone's depth is the one this case names"
+    );
+    clone
+}
+
+/// `batten land replay main` under a `[prune]` band no volume meets, so
+/// `disk_admits` refuses anything that reaches it (CLOUD-2589).
+fn replay_under_a_refusing_disk(clone: &Path) -> (i32, String) {
+    std::fs::write(
+        clone.join("batten.toml"),
+        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 100\nmax_free_mb = 200\n",
+    )
+    .expect("write batten.toml");
+    let output = batten()
+        .args(["land", "replay", "main"])
+        .env("TARGET_PRUNE_FREE_MB", "5")
+        .current_dir(clone)
+        .streamed_output()
+        .expect("run batten land replay");
+    (output.status.code().expect("exit code"), stderr(&output))
+}
+
+/// **A shallow clone is refused before the replay admits or fetches**
+/// (CLOUD-2589): exit 3 naming the remedy, and `disk_admits` never ran, so a
+/// guard placed after it, or none, reddens here on `disk-collected`.
+#[test]
+fn a_shallow_clone_is_refused_before_the_replay_admits_or_fetches() {
+    let clone = feature_clone_asserted("land-replay-shallow", true);
+    let (code, err) = replay_under_a_refusing_disk(&clone);
+    assert_eq!(code, batten::exit::ExitCode::Internal.code(), "{err}");
+    assert!(err.contains("land replay: this clone is shallow"), "{err}");
+    assert!(err.contains("git fetch --unshallow"), "{err}");
+    assert!(
+        !err.contains("disk-collected"),
+        "nothing after the guard runs: {err}"
+    );
+}
+
+/// The mirror: a full clone reaches the replay's disk admission, so a guard that
+/// refuses every clone reddens here.
+#[test]
+fn a_full_clone_reaches_the_replay_disk_admission() {
+    let clone = feature_clone_asserted("land-replay-full", false);
+    let (code, err) = replay_under_a_refusing_disk(&clone);
+    assert_eq!(code, batten::exit::ExitCode::Violation.code(), "{err}");
+    assert!(err.contains("min_free_mb 100"), "{err}");
+    assert!(!err.contains("--unshallow"), "{err}");
+}
+
+/// **A shallow lap is refused at its entry, before its first lap**
+/// (CLOUD-2589): the bet precheck runs before the replay, so a guard in
+/// `run_land_replay` alone prints `land: lap 1` first and reddens here.
+#[test]
+fn a_shallow_lap_is_refused_before_its_first_lap() {
+    let clone = feature_clone_asserted("land-lap-shallow", true);
+    let (code, out, err) = land_lap(&clone, "3", "/bin/true");
+    assert_eq!(code, batten::exit::ExitCode::Internal.code(), "{out}{err}");
+    assert!(err.contains("land lap: this clone is shallow"), "{err}");
+    assert!(err.contains("git fetch --unshallow"), "{err}");
+    assert!(!out.contains("land: lap "), "no lap opens: {out}");
+}
+
+/// The mirror: a full clone opens its first lap.
+#[test]
+fn a_full_clone_opens_its_first_lap() {
+    let clone = feature_clone_asserted("land-lap-full", false);
+    let (code, out, err) = land_lap(&clone, "3", "/bin/true");
+    assert!(out.contains("land: lap 1"), "{out}{err}");
+    assert!(!err.contains("--unshallow"), "{err}");
+    assert_ne!(code, batten::exit::ExitCode::Internal.code(), "{out}{err}");
 }
 
 /// **The loop reaches a clone it cannot read and stops carrying that step's own
@@ -819,6 +1206,35 @@ fn a_lap_over_a_clone_with_no_remote_stops_rather_than_lapping_toward_nothing() 
     );
 }
 
+/// A lap over a dirty checkout runs, and leaves the edit exactly as it was
+/// (CLOUD-2971): the lap judges a committed head in its own worktree, so an
+/// edit in the checkout reaches no stage and is no reason to stop.
+///
+/// Fails by: the retired dirty-tree refusal back in front of the lap, or a lap
+/// that writes over the checkout's uncommitted edit.
+#[test]
+fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
+    let repo = repo("land-lap-dirty");
+    // A REMOTE TO RESOLVE, since the lap names its base before it opens.
+    let url = repo.display().to_string();
+    common::git_in(&repo, &["remote", "add", "origin", &url]);
+    std::fs::write(repo.join("lib.rs"), "edited\n").unwrap();
+    let (code, out, err) = land_lap(&repo, "3", "true");
+    assert!(out.contains("land: lap 1"), "the lap opens: {out} {err}");
+    assert!(
+        !err.contains("differs from HEAD"),
+        "no dirty-tree refusal: {err}"
+    );
+    // The fixture has no forge, so the lap spends its count at Ready; that
+    // stop is about the fixture, not about the dirty tree.
+    let _ = code;
+    assert_eq!(
+        std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+        "edited\n",
+        "the checkout's edit survives the lap"
+    );
+}
+
 /// `batten land fast-forward`, with the workflow named in the environment.
 fn land_fast_forward(repo: &Path, workflow: &str) -> (i32, String, String) {
     let output = batten()
@@ -829,7 +1245,7 @@ fn land_fast_forward(repo: &Path, workflow: &str) -> (i32, String, String) {
         // live pull request would be a test of the forge's availability.
         .env("PATH", "/nonexistent")
         .current_dir(repo)
-        .output()
+        .streamed_output()
         .expect("run batten land fast-forward");
     (
         output.status.code().expect("exit code"),
@@ -938,7 +1354,7 @@ fn the_conflict_stop_and_its_gate_name_a_route_that_exists() {
         "the refusal must say why there is nothing to continue, or its absence reads as a defect"
     );
 
-    let config = std::fs::read_to_string(common::at_root("batten.toml"))
+    let config = std::fs::read_to_string(common::committed_config_file("land"))
         .expect("the committed authority is readable");
     let row = config
         .split_once("id = \"patch run loose\"")
@@ -1279,4 +1695,85 @@ fn an_unpushed_commit_on_top_still_lands() {
     )
     .expect("record the replay");
     assert!(land::admitted(&repo, &branch, &pushed, &after));
+}
+
+/// A full `feature` clone whose COMMITTED `batten.toml` declares `stages` and
+/// whose committed gate passes, with origin's `main` one commit ahead of it
+/// (CLOUD-2998). Returns the clone and the head it starts at.
+fn staged_clone(name: &str, stages: &str) -> (std::path::PathBuf, String) {
+    let clone = feature_clone_asserted(name, false);
+    std::fs::write(
+        clone.join("batten.toml"),
+        format!("version = 1\n\n{stages}"),
+    )
+    .expect("write batten.toml");
+    let _gate = gate(&clone, "pass", 0);
+    common::git_in(&clone, &["add", "batten.toml", "pass"]);
+    common::git_in(&clone, &["commit", "-q", "-m", "stages"]);
+    let head = common::git_in(&clone, &["rev-parse", "HEAD"]);
+    let seed = clone.parent().expect("the scratch dir").join("seed");
+    let origin = clone.parent().expect("the scratch dir").join("origin");
+    let url = format!("file://{}", origin.display());
+    common::git_in(&seed, &["checkout", "-q", "main"]);
+    common::git_in(&seed, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    common::git_in(&seed, &["push", "-q", &url, "main"]);
+    (clone, head)
+}
+
+/// `batten land lap --hold`, with no entry gates and the committed gate.
+fn held_lap(clone: &Path) -> (i32, String, String) {
+    let output = batten()
+        .args(["land", "lap", "refs/heads/main", "--hold"])
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", clone.join("pass").display().to_string())
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(clone)
+        .streamed_output()
+        .expect("run batten land lap");
+    (
+        output.status.code().expect("exit code"),
+        stdout(&output),
+        stderr(&output),
+    )
+}
+
+/// **A SECOND REPOSITORY LAPS WITH ITS OWN TABLE** (CLOUD-2998): its
+/// `[[stage]]` rows `verify` then `fast-forward` replace the shipped list, so
+/// the held lap verifies and never replays onto origin's moved `main`.
+#[test]
+fn a_second_repository_laps_with_its_own_table() {
+    let (clone, head) = staged_clone(
+        "land-own-stages",
+        "[[stage]]\nstep = \"verify\"\neffectful = false\n\n[[stage]]\nstep = \"fast-forward\"\neffectful = true\n",
+    );
+    let (code, out, err) = held_lap(&clone);
+    assert_eq!(code, 0, "{out}{err}");
+    let record = lap_record(&clone, "feature");
+    let held_line = record
+        .lines()
+        .find(|line| line.starts_with(&format!("held {head}")))
+        .unwrap_or_else(|| panic!("a held line for {head}: {record}"));
+    assert!(held_line.contains("verify-ms="), "{held_line}");
+    assert!(
+        !held_line.contains("replay-ms="),
+        "no replay ran: {held_line}"
+    );
+    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
+}
+
+/// **AN INVALID COMPOSITION REFUSES BEFORE ANY STAGE**: `verify` then `push`
+/// has no commit point, so the lap exits `Usage` naming it, records nothing and
+/// moves nothing.
+#[test]
+fn an_invalid_composition_refuses_before_any_stage() {
+    let (clone, head) = staged_clone(
+        "land-bad-stages",
+        "[[stage]]\nstep = \"verify\"\neffectful = false\n\n[[stage]]\nstep = \"push\"\neffectful = true\n",
+    );
+    let (code, out, err) = held_lap(&clone);
+    assert_eq!(code, batten::exit::ExitCode::Usage.code(), "{out}{err}");
+    assert!(err.contains("NoCommitPoint"), "{err}");
+    assert_eq!(lap_record(&clone, "feature"), "");
+    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
 }

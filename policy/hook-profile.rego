@@ -3,8 +3,8 @@
 #   The successor for `hook-profile-check` (CLOUD-509, retired under CLOUD-1199).
 #
 #   Six steps dominate the hk gate, so they declare `profiles = List("slow")`,
-#   `hk.pkl` enables `slow` at the config layer, and `.claude/hooks/git-hook.sh`
-#   disables it with `--profile '!slow'` for the one path paid per commit. That
+#   `hk.pkl` enables `slow` at the config layer, and `batten.toml`'s `[hook.git]`
+#   rows disable it with `--profile '!slow'` for the one path paid per commit. That
 #   split can fail two ways and THEY ARE NOT SYMMETRIC:
 #
 #     * the slow tier stops being skipped at pre-commit — commits get slow again.
@@ -47,7 +47,10 @@ rules contains "hook declare other"
 included := "included"
 
 # The hook file whose invocation line decides what a commit pays.
-hook := ".claude/hooks/git-hook.sh"
+# THE `[hook.git]` ROWS (CLOUD-2701): every git hook links to the batten binary,
+# which dispatches through this table, so the hk invocation is an argv here
+# and the authored shell launcher that once carried it is retired.
+hook := "batten.toml"
 
 # The status a step the fast plan skips for its missing profile carries, and the
 # runner's KIND token for that reason — never its prose.
@@ -64,7 +67,7 @@ profile_exclude := "profile_exclude"
 # whole module silent.
 plan(id) := found if {
 	is_object(input.tree.plan)
-	found := input.tree.plan[id]
+	found = input.tree.plan[id]
 	is_object(found)
 }
 
@@ -142,7 +145,7 @@ violation contains {
 # because the explanatory comment above it still spelled it.
 invocations contains line if {
 	some line in input.tree.lines[hook]
-	contains(line, "hk run")
+	contains(line, `"hk", "run"`)
 	not startswith(trim_space(line), "#")
 }
 
@@ -191,7 +194,7 @@ planned(slow) := {"tree": {
 			[step("fmt", "included", null)],
 		)},
 	},
-	"lines": {".claude/hooks/git-hook.sh": ["hk run pre-commit --profile '!slow'"]},
+	"lines": {"batten.toml": [`pre-commit = ["hk", "run", "pre-commit", "--profile", "!slow"]`]},
 }}
 
 test_every_slow_step_selected_by_check_is_clean if {
@@ -211,7 +214,7 @@ test_a_step_skipped_for_a_glob_miss_is_not_in_the_tier if {
 			"gate": {"steps": [step("docs", "skipped", "no_files")]},
 			"gate-fast": {"steps": [step("docs", "skipped", "no_files"), step("test", "skipped", "profile_exclude")]},
 		},
-		"lines": {".claude/hooks/git-hook.sh": ["hk run pre-commit --profile '!slow'"]},
+		"lines": {"batten.toml": [`pre-commit = ["hk", "run", "pre-commit", "--profile", "!slow"]`]},
 	}}
 	violation == {{"rule": "hook declare other", "verdict": "step declare missing", "subjects": [{"count": 1}]}} with input as glob
 }
@@ -225,7 +228,7 @@ test_a_step_whose_profile_is_not_its_first_reason_is_in_the_tier if {
 			"gate": {"steps": [step("late", "skipped", "no_files")]},
 			"gate-fast": {"steps": [late]},
 		},
-		"lines": {".claude/hooks/git-hook.sh": ["hk run pre-commit --profile '!slow'"]},
+		"lines": {"batten.toml": [`pre-commit = ["hk", "run", "pre-commit", "--profile", "!slow"]`]},
 	}}
 	violation == {{"rule": "hook declare other", "verdict": "step declare missing", "subjects": [{"count": 1}]}} with input as listed
 }
@@ -241,18 +244,18 @@ test_an_empty_plan_is_refused if {
 test_no_plan_is_not_refused if {
 	count(violation) == 0 with input as {"tree": {
 		"plan": {"gate": null},
-		"lines": {".claude/hooks/git-hook.sh": ["hk run pre-commit --profile '!slow'"]},
+		"lines": {"batten.toml": [`pre-commit = ["hk", "run", "pre-commit", "--profile", "!slow"]`]},
 	}}
 }
 
 test_could_not_look_does_not_fault if {
-	count(violation) == 0 with input as {"tree": {"plan": null, "lines": {".claude/hooks/git-hook.sh": []}}}
+	count(violation) == 0 with input as {"tree": {"plan": null, "lines": {"batten.toml": []}}}
 }
 
 test_a_hook_that_stopped_passing_the_flag_is_refused if {
 	some v in violation with input as {"tree": {
 		"plan": null,
-		"lines": {".claude/hooks/git-hook.sh": ["hk run pre-commit"]},
+		"lines": {"batten.toml": [`pre-commit = ["hk", "run", "pre-commit"]`]},
 	}}
 	v.verdict == "hook declare missing"
 }
@@ -262,7 +265,7 @@ test_a_hook_that_stopped_passing_the_flag_is_refused if {
 test_the_flag_in_a_comment_alone_does_not_satisfy_it if {
 	some v in violation with input as {"tree": {
 		"plan": null,
-		"lines": {".claude/hooks/git-hook.sh": ["# we pass --profile '!slow' here", "hk run pre-commit"]},
+		"lines": {"batten.toml": ["# we pass --profile '!slow' here", `pre-commit = ["hk", "run", "pre-commit"]`]},
 	}}
 	v.verdict == "hook declare missing"
 }

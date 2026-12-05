@@ -114,7 +114,9 @@ fn fixture(name: &str, workflow: &str) -> PathBuf {
 fn run(repo: &Path) -> Output {
     let mut command = batten();
     command.current_dir(repo).args(["release", "install"]);
-    command.output().expect("run batten release install")
+    command
+        .streamed_output()
+        .expect("run batten release install")
 }
 
 #[test]
@@ -258,8 +260,18 @@ fn the_retired_program_is_gone_and_its_task_name_survives() {
         "and it calls the successor"
     );
     let gate = std::fs::read_to_string(root.join("hk.pkl")).expect("hk.pkl");
+    // CLOUD-2974: hk runs the `install-check` row, which runs the successor.
     assert!(
-        gate.contains("mise run install-check"),
+        gate.contains("mise run install-check") || gate.contains("step run install-check"),
         "hk's gate still names a task that exists"
+    );
+    assert!(
+        crate::common::task_commands("install-check")
+            .iter()
+            .any(|command| command.contains("release install"))
+            || std::fs::read_to_string(root.join("batten.toml"))
+                .expect("batten.toml")
+                .contains(r#"run = ["batten", "release", "install"]"#),
+        "the gate's install-check calls the successor"
     );
 }

@@ -1,36 +1,25 @@
-//! The installed git hook body (CLOUD-476), driven from Rust — ported from
-//! `tests/git-hook.bats` under CLOUD-843.
+//! Batten as every git hook (CLOUD-2339), driven from Rust.
 //!
-//! `.claude/hooks/git-hook.sh` stays bash, and nothing else can do its job: it
-//! runs where mise's shims are off `PATH`, before any batten is resolvable. It is
-//! checked in precisely so it can be asserted here rather than only through an
-//! installation, and this tier runs the committed file itself.
-//!
-//! Two properties carry the whole design, and each has a measured failure behind
-//! it: `hk` is resolved through mise (bare `hk` is not on `PATH` in a cloud
-//! container, and that is why no hook was installed at all for months), and the
-//! gate refuses to re-enter itself (`doctor` runs inside the gate, so a hook run
-//! from in there recurses — measured as a hung `git commit`, 2026-08-12).
-//!
-//! # A stub runner, never the real gate
-//!
-//! Each case puts a `mise` on `PATH` that records the argv it was called with AND
-//! the marker the hook exported, so the re-entrancy assertions observe behaviour
-//! rather than grep the source. The marker's liveness is read FROM INSIDE the
-//! call the hook made, because it is only meaningful while the gate runs.
+//! The authored shell body that once stood between git and the gate
+//! (`.claude/hooks/git-hook.sh`, CLOUD-476) is retired (CLOUD-2701): every
+//! githooks(5) name links to the batten binary, which dispatches on argv[0]
+//! through `[hook.git]`. The properties its suite held are held here, on the
+//! binary: the gate refuses to re-enter itself (measured as a hung `git
+//! commit`, 2026-08-12), a dead marker does not disarm a commit, the link's name
+//! picks the row, and the command's exit and output reach git.
 //!
 //! # Unix only
 //!
-//! The subject is a bash program dispatched by the name of the symlink it is
-//! invoked through, and its re-entrancy guard is `kill -0` over a pid. None of
-//! that exists on Windows, where the retired suite never ran either.
+//! The dispatch is by the name of the symlink git invokes, and the re-entry
+//! guard is a pid's liveness. Neither exists on Windows.
 
 #![cfg(unix)]
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-// CLOUD-1268's fifth arm: the hook body is one of the four files that stay bash,
-// so every arm names it as the survivor it still accounts for.
+// CLOUD-1268's fifth arm. The records below are history: their subject, the
+// shell body, is deleted, and each property they name is held by a dispatch
+// case below on the binary itself.
 //
 // ported: tests/git-hook.bats subject:.claude/hooks/git-hook.sh crates/batten/tests/it/git_hook.rs
 // ported: "git-hook.bats::the hook body is executable and checked in" crates/batten/tests/it/git_hook.rs subject:.claude/hooks/git-hook.sh
@@ -44,99 +33,12 @@
 // ported: "git-hook.bats::the gate's exit status is the hook's" crates/batten/tests/it/git_hook.rs subject:.claude/hooks/git-hook.sh
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Output;
-
-/// The committed hook body.
-fn hook_body() -> PathBuf {
-    common::at_root(".claude/hooks/git-hook.sh")
-        .canonicalize()
-        .expect("the hook body is checked in where the installation links to")
-}
-
-/// A case's scratch: a `bin/` carrying the recording `mise` stub, and the path its
-/// calls are logged to.
-struct Fixture {
-    dir: PathBuf,
-    calls: PathBuf,
-}
-
-impl Fixture {
-    fn new(case: &str) -> Self {
-        let dir = common::scratch(&format!("git-hook-{case}"));
-        let calls = dir.join("mise-calls");
-        let stub = format!(
-            "#!/usr/bin/env bash\n\
-             if [ -n \"${{BATTEN_GATE_PID:-}}\" ] && kill -0 \"$BATTEN_GATE_PID\" 2>/dev/null; then\n\
-             \tmarker=\"$BATTEN_GATE_PID alive\"\n\
-             else\n\
-             \tmarker=\"${{BATTEN_GATE_PID:-none}} not-alive\"\n\
-             fi\n\
-             printf '%s | marker=%s\\n' \"$*\" \"$marker\" >>'{}'\n",
-            calls.display()
-        );
-        stub_runner(&dir, &stub);
-        Self { dir, calls }
-    }
-
-    /// Replace the recording stub with one that only exits `code`.
-    fn runner_exits(&self, code: i32) {
-        stub_runner(&self.dir, &format!("#!/usr/bin/env bash\nexit {code}\n"));
-    }
-
-    /// A link to the hook body named `hook`, which is how git invokes it: the
-    /// body dispatches on `${0##*/}`, so every case goes through a link named
-    /// like the real installation rather than through the file's own path.
-    fn link(&self, hook: &str) -> PathBuf {
-        let link = self.dir.join(hook);
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(hook_body(), &link).expect("link the hook body");
-        link
-    }
-
-    /// Run `hook` through its link with `args`, the stub first on `PATH` and no
-    /// inherited marker, plus `env`.
-    fn run(&self, hook: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let link = self.link(hook);
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(
-            std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
-        )
-        .expect("a PATH entry carries no separator");
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays — CLOUD-843: the subject IS the checked-in hook program, so exercising it means running it; the retired suite made this same spawn"
-        )]
-        let mut command = std::process::Command::new(link);
-        command
-            .args(args)
-            .current_dir(&self.dir)
-            .env("PATH", path)
-            .env_remove("BATTEN_GATE_PID")
-            .env_remove("BATTEN_HOOK_PROBE");
-        for (name, value) in env {
-            command.env(name, value);
-        }
-        command.output().expect("the hook runs")
-    }
-
-    /// Every call the stub recorded, one per line; empty when it was never run.
-    fn calls(&self) -> String {
-        fs::read_to_string(&self.calls).unwrap_or_default()
-    }
-}
-
-/// Write `body` as the executable `mise` in `dir/bin`.
-fn stub_runner(dir: &Path, body: &str) {
-    let bin = dir.join("bin");
-    fs::create_dir_all(&bin).expect("create the stub dir");
-    let stub = bin.join("mise");
-    fs::write(&stub, body).expect("write the stub runner");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("make the stub runnable");
-}
 
 /// A pid that is certainly not live: the process that owned it has exited and
 /// been reaped.
@@ -153,137 +55,243 @@ fn dead_pid() -> String {
     pid.to_string()
 }
 
-#[test]
-fn the_hook_body_is_executable_and_checked_in() {
-    let mode = fs::metadata(hook_body())
-        .expect("the hook body exists")
-        .permissions()
-        .mode();
-    assert_ne!(mode & 0o111, 0, "the hook body is not executable");
-    let tracked = common::git_in(
-        &common::at_root("."),
-        &["ls-files", "--", ".claude/hooks/git-hook.sh"],
-    );
-    assert_eq!(
-        tracked, ".claude/hooks/git-hook.sh",
-        "the hook body is not checked in"
-    );
+// ---------------------------------------------------------------------------
+// The binary as the hook (CLOUD-2339)
+// ---------------------------------------------------------------------------
+//
+// `batten wiring gate` with no body links every githooks(5) name to the
+// binary, which dispatches on argv[0] through `[hook.git]`. These cases run
+// the built binary through a link named like the hook, exactly as git does,
+// against a recorder the row names: what it logs is what git's hook received.
+
+/// A repository whose `[hook.git]` rows run a recorder, which logs its
+/// arguments, whether the exported marker is a live pid, and its stdin.
+struct Dispatch {
+    dir: PathBuf,
+    log: PathBuf,
+}
+
+impl Dispatch {
+    fn new(case: &str, rows: &[(&str, &str)]) -> Self {
+        let dir = common::scratch(&format!("git-dispatch-{case}"));
+        let log = dir.join("recorded");
+        let recorder = dir.join("record");
+        fs::write(
+            &recorder,
+            format!(
+                "#!/bin/sh\n\
+                 if [ -n \"${{BATTEN_GATE_PID:-}}\" ] && kill -0 \"$BATTEN_GATE_PID\" 2>/dev/null; then m=alive; else m=dead; fi\n\
+                 printf '%s|%s|%s\\n' \"$*\" \"$m\" \"$(cat)\" >>'{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = serde_json::to_string(recorder.to_str().unwrap()).unwrap();
+        let mut declared = String::new();
+        for (name, tag) in rows {
+            use std::fmt::Write as _;
+            writeln!(declared, "{name} = [{program}, \"{tag}\"]").unwrap();
+        }
+        common::write(
+            &dir,
+            "batten.toml",
+            &format!("version = 1\n\n[hook.git]\n{declared}"),
+        );
+        common::init_repo(&dir);
+        Self { dir, log }
+    }
+
+    /// Run the binary through a link named `hook`, with `args`, `stdin`, and
+    /// `marker` as the inherited `BATTEN_GATE_PID`.
+    fn run(&self, hook: &str, args: &[&str], stdin: &str, marker: Option<&str>) -> Output {
+        use std::io::Write as _;
+        let links = self.dir.join("links");
+        fs::create_dir_all(&links).unwrap();
+        let link = links.join(hook);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_batten"), &link).unwrap();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "stays — CLOUD-2339: git runs a hook as a program named for it, so the dispatch is only observable through a spawn of the link"
+        )]
+        let mut command = std::process::Command::new(&link);
+        command
+            .args(args)
+            .current_dir(&self.dir)
+            .env_remove("BATTEN_GATE_PID")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(marker) = marker {
+            command.env("BATTEN_GATE_PID", marker);
+        }
+        let mut child = command.spawn().expect("the link runs");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.streamed_wait().expect("the link exits")
+    }
+
+    fn recorded(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
 }
 
 #[test]
-fn hk_is_resolved_through_mise_never_bare() {
-    let fixture = Fixture::new("through-mise");
-    let output = fixture.run("pre-commit", &[], &[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert!(
-        fixture
-            .calls()
-            .lines()
-            .any(|line| line.starts_with("exec -- hk run pre-commit")),
-        "the gate was not run through mise: {}",
-        fixture.calls()
-    );
-}
-
-#[test]
-fn probe_mode_asks_the_runner_and_does_not_run_the_gate() {
-    // The narrow question doctor needs answered from inside the gate. Running the
-    // gate to answer it is the recursion this exists to avoid.
-    let fixture = Fixture::new("probe");
-    let output = fixture.run("pre-commit", &[], &[("BATTEN_HOOK_PROBE", "1")]);
-    assert_eq!(output.status.code(), Some(0));
-    let calls = fixture.calls();
-    assert!(
-        calls
-            .lines()
-            .any(|line| line.starts_with("exec -- hk --version")),
-        "probe mode did not ask the runner: {calls}"
-    );
-    assert!(
-        !calls.contains("hk run"),
-        "probe mode ran the gate: {calls}"
-    );
-}
-
-#[test]
-fn a_live_gate_marker_is_refused_with_exit_9_and_spends_nothing() {
-    let fixture = Fixture::new("live-marker");
+fn a_live_gate_marker_is_refused_as_hook_reentry() {
+    let fixture = Dispatch::new("live", &[("pre-commit", "pc")]);
     let live = std::process::id().to_string();
-    let output = fixture.run("pre-commit", &[], &[("BATTEN_GATE_PID", live.as_str())]);
-    assert_eq!(output.status.code(), Some(9));
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(said.contains("gate is already running"), "{said}");
+    let output = fixture.run("pre-commit", &[], "", Some(&live));
+    assert_ne!(output.status.code(), Some(0));
     assert!(
-        said.contains(&live),
-        "the refusal does not name the pid: {said}"
+        common::stderr(&output).contains("hook-reentry-refused"),
+        "{}",
+        common::stderr(&output)
     );
+    assert_eq!(fixture.recorded(), "", "a refused re-entry spends nothing");
+}
+
+#[test]
+fn a_dead_gate_marker_does_not_refuse_the_binary() {
+    let fixture = Dispatch::new("dead", &[("pre-commit", "pc")]);
+    let output = fixture.run("pre-commit", &[], "", Some(&dead_pid()));
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
+    assert_eq!(
+        fixture.recorded(),
+        "pc|alive|\n",
+        "the gate ran, exporting a LIVE marker"
+    );
+}
+
+#[test]
+fn the_link_invoked_as_commit_msg_runs_the_commit_msg_row() {
+    let fixture = Dispatch::new("commit-msg", &[("pre-commit", "pc"), ("commit-msg", "cm")]);
+    let output = fixture.run("commit-msg", &[".git/COMMIT_EDITMSG"], "", None);
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
+    assert_eq!(fixture.recorded(), "cm .git/COMMIT_EDITMSG|alive|\n");
+}
+
+#[test]
+fn a_declared_pre_push_receives_gits_arguments_and_stdin() {
+    let fixture = Dispatch::new("pre-push", &[("pre-push", "pp")]);
+    let refs = "refs/heads/main 1111 refs/heads/main 0000";
+    let output = fixture.run(
+        "pre-push",
+        &["origin", "https://example.invalid/r"],
+        refs,
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
+    assert_eq!(
+        fixture.recorded(),
+        format!("pp origin https://example.invalid/r|alive|{refs}\n")
+    );
+}
+
+/// Fails by: a failing hook command's own words stored and never shown, so
+/// the person committing sees only that it failed, not why (CLOUD-2284).
+#[test]
+fn a_failing_hook_commands_output_reaches_the_caller() {
+    let fixture = Dispatch::new("failing", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-commit = [\"sh\", \"-c\", \"echo why-it-failed >&2; exit 3\"]\n",
+    );
+    let output = fixture.run("pre-commit", &[], "", None);
+    assert_ne!(output.status.code(), Some(0));
+    let said = common::stderr(&output);
+    assert!(said.contains("why-it-failed"), "{said}");
+    assert!(said.contains("hook-command-failed"), "{said}");
+}
+
+/// Fails by: an undeclared hook refusing because the config will not resolve.
+/// Measured 5 Dec: a rebase across a pin bump checked out a tree pinning the
+/// engine being replaced, and `reference-transaction` aborted every ref update.
+/// A declared hook keeps the refusal.
+#[test]
+fn an_unloadable_config_refuses_only_a_declared_hook() {
+    let fixture = Dispatch::new("unloadable", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\nunknown_top_level_key = 1\n\n[hook.git]\npre-commit = [\"true\"]\n",
+    );
+    let undeclared = fixture.run("reference-transaction", &["prepared"], "", None);
+    assert_eq!(
+        undeclared.status.code(),
+        Some(0),
+        "{}",
+        common::stderr(&undeclared)
+    );
+    let declared = fixture.run("pre-commit", &[], "", None);
+    assert_eq!(
+        declared.status.code(),
+        Some(1),
+        "{}",
+        common::stderr(&declared)
+    );
+    assert!(common::stderr(&declared).contains("hook-config-unloadable"));
+}
+
+/// Fails by: the in-process run parsing the PROCESS's argv (`pre-push origin
+/// x`, git's) instead of the declared one, which refused `origin` as a verb.
+#[test]
+fn a_declared_batten_argv_runs_in_process_and_parses_its_own_words() {
+    let fixture = Dispatch::new("in-process", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-push = [\"batten\", \"--version\"]\n",
+    );
+    let output = fixture.run("pre-push", &["origin", "x"], "", None);
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     assert!(
-        !fixture.calls.exists(),
-        "a refused hook still reached the runner"
+        common::stdout(&output).starts_with("batten "),
+        "{}",
+        common::stdout(&output)
     );
 }
 
+/// Fails by: an in-process run's refusal reaching git as the verb's own code
+/// rather than the hook contract's `2` and its `hook-command-failed` line.
 #[test]
-fn a_dead_gate_marker_does_not_refuse() {
-    // The reason the marker is a pid rather than a boolean: a gate run that died
-    // leaves its variable behind in every orphan, and refusing there would block
-    // ordinary commits with no way to tell why.
-    let fixture = Fixture::new("dead-marker");
-    let dead = dead_pid();
-    let output = fixture.run("pre-commit", &[], &[("BATTEN_GATE_PID", dead.as_str())]);
-    assert_eq!(output.status.code(), Some(0));
-    assert!(fixture.calls().contains("hk run pre-commit"));
-}
-
-#[test]
-fn the_gate_run_exports_a_live_pid_as_the_marker() {
-    // Read by the stub AS THE GATE RAN: the marker names a process that is alive
-    // for the whole run, which is what makes the refusal above trustworthy.
-    let fixture = Fixture::new("exports-marker");
-    let output = fixture.run("pre-commit", &[], &[]);
-    assert_eq!(output.status.code(), Some(0));
-    let live = regex::Regex::new(r"marker=[0-9]+ alive").expect("a valid expression");
-    assert!(
-        live.is_match(&fixture.calls()),
-        "the gate ran without a live marker: {}",
-        fixture.calls()
+fn an_in_process_batten_argv_that_refuses_is_hook_command_failed() {
+    let fixture = Dispatch::new("in-process-refused", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-commit = [\"batten\", \"no-such-verb\"]\n",
     );
+    let output = fixture.run("pre-commit", &[], "", None);
+    assert_eq!(output.status.code(), Some(2), "{}", common::stderr(&output));
+    assert!(common::stderr(&output).contains("hook-command-failed"));
 }
 
 #[test]
-fn the_hook_dispatches_on_the_name_it_is_invoked_as() {
-    // One body, two hooks: hk.pkl defines pre-commit and commit-msg, and the
-    // installation links both to this file. The hook's own arguments still reach
-    // hk after the profile flag — asserted as two facts rather than one literal
-    // argv, so adding a flag does not red a case about dispatch.
-    let fixture = Fixture::new("dispatch");
-    let output = fixture.run("commit-msg", &[".git/COMMIT_EDITMSG"], &[]);
-    assert_eq!(output.status.code(), Some(0));
-    let calls = fixture.calls();
-    assert!(calls.contains("hk run commit-msg"), "{calls}");
-    assert!(calls.contains(".git/COMMIT_EDITMSG"), "{calls}");
+fn an_undeclared_hook_name_exits_zero_and_runs_nothing() {
+    let fixture = Dispatch::new("undeclared", &[("pre-commit", "pc")]);
+    let output = fixture.run("post-checkout", &["a", "b", "1"], "", None);
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
+    assert_eq!(fixture.recorded(), "");
 }
 
 #[test]
-fn the_hook_disables_the_slow_profile_which_is_what_makes_a_commit_fast() {
-    // The other half of CLOUD-509's split, at its only switch-off point. If this
-    // flag stops being passed, every commit pays the whole slow tier again.
-    let fixture = Fixture::new("fast-profile");
-    let output = fixture.run("pre-commit", &[], &[]);
-    assert_eq!(output.status.code(), Some(0));
-    let calls = fixture.calls();
-    assert!(calls.contains("--profile"), "{calls}");
-    assert!(calls.contains("!slow"), "{calls}");
-}
-
-#[test]
-fn the_gates_exit_status_is_the_hooks() {
-    let fixture = Fixture::new("exit-status");
-    fixture.runner_exits(1);
-    let output = fixture.run("pre-commit", &[], &[]);
+fn an_unknown_hook_git_key_refuses_the_config() {
+    let fixture = Dispatch::new("unknown-key", &[("pre-comit", "typo")]);
+    let output = common::batten()
+        .current_dir(&fixture.dir)
+        .arg("check")
+        .streamed_output()
+        .expect("the binary runs");
     assert_eq!(output.status.code(), Some(1));
+    assert!(
+        common::stderr(&output).contains("pre-comit"),
+        "{}",
+        common::stderr(&output)
+    );
 }

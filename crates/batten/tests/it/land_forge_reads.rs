@@ -21,6 +21,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 /// The repository a case names. Two segments, and deliberately not this
 /// repository's own: a placeholder that leaked through would be a literal
@@ -53,7 +54,7 @@ fn fast_forward(dir: &std::path::Path) -> std::process::Output {
         .env("LAND_WORKFLOW", "land.yml")
         .env("BATTEN_REST_FIXTURE", dir)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -107,4 +108,187 @@ fn the_head_filter_is_owner_qualified_rather_than_a_bare_branch() {
         !asked.contains("head=topic"),
         "a bare branch is silently ignored by the forge: {asked}"
     );
+}
+
+/// Every line under `dir`'s git dir that starts `wait fast-forward `: the lap
+/// record's poll entries, read wherever the record keeps them.
+fn poll_entries(dir: &std::path::Path) -> usize {
+    entry_lines(dir, "wait fast-forward ")
+}
+
+/// Every line under `dir`'s git dir that starts with `prefix`.
+fn entry_lines(dir: &std::path::Path, prefix: &str) -> usize {
+    fn walk(path: &std::path::Path, prefix: &str, found: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                *found += text.lines().filter(|line| line.starts_with(prefix)).count();
+            }
+            return;
+        };
+        for entry in entries.flatten() {
+            walk(&entry.path(), prefix, found);
+        }
+    }
+    let mut found = 0;
+    walk(&dir.join(".git"), prefix, &mut found);
+    found
+}
+
+/// **A LAP KILLED IN THE FAST-FORWARD POLL RESUMES THE POLL** (CLOUD-2970
+/// part 9). The poll is entered, its entry line written, and the process
+/// killed with `SIGKILL` while the bot has no answer; the next start writes
+/// the same entry again and polls again, nothing torn between.
+///
+/// Fails by: a poll with no entry line, or a killed poll leaving state that
+/// stops the next one before it asks.
+#[test]
+fn a_lap_killed_in_the_fast_forward_poll_resumes_the_poll() {
+    use std::io::BufRead as _;
+    let dir = fixture("land-ff-killed-poll");
+    common::git_in(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "a head to grade"],
+    );
+    let json = |body: &str| format!("HTTP/2 200\ncontent-type: application/json\n\n{body}\n");
+    std::fs::write(dir.join("pulls"), json(r#"[{"number":7}]"#)).unwrap();
+    std::fs::write(dir.join("comment"), json(r#"{"id":1001}"#)).unwrap();
+    std::fs::write(
+        dir.join("runs"),
+        json(r#"{"total_count":0,"workflow_runs":[]}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("routes"),
+        "pulls?head=\tpulls\nPOST \tcomment\nactions/\truns\n",
+    )
+    .unwrap();
+    let poll = || {
+        common::batten()
+            .args(["land", "fast-forward"])
+            .env("GH_REPO", REPO)
+            .env("LAND_WORKFLOW", "land.yml")
+            .env("BATTEN_REST_FIXTURE", &dir)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn land fast-forward")
+    };
+    for round in 1..=2 {
+        let mut child = poll();
+        let asked = std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("to fast-forward as comment 1001"));
+        if !asked {
+            let _ = child.wait();
+            let mut said = String::new();
+            let _ =
+                std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut said);
+            panic!(
+                "round {round}: the poll was never entered\n{said}\n{}",
+                requests(&dir)
+            );
+        }
+        child.kill().expect("SIGKILL the poll");
+        let _ = child.wait();
+        assert_eq!(
+            poll_entries(&dir),
+            round,
+            "round {round}: one entry per start"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// Wait, on inotify and never a clock, until the fixture at `dir` has
+/// recorded a request containing `needle`; `false` if `child` exits first.
+fn await_request(dir: &std::path::Path, needle: &str, child: &mut std::process::Child) -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
+    inotify::add_watch(
+        &watch,
+        dir,
+        inotify::WatchFlags::CREATE
+            | inotify::WatchFlags::MODIFY
+            | inotify::WatchFlags::CLOSE_WRITE,
+    )
+    .expect("watch the fixture");
+    let mut events = [0_u8; 4096];
+    loop {
+        if requests(dir).contains(needle) {
+            return true;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            return requests(dir).contains(needle);
+        }
+        let mut fds = [rustix::event::PollFd::new(
+            &watch,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, None);
+        let _ = rustix::io::read(&watch, &mut events);
+    }
+}
+
+/// **A LAP KILLED IN THE CI WAIT RESUMES THE WAIT** (CLOUD-2970 part 9).
+/// The wait is entered, its check-runs read while the required check is
+/// still running, and the process killed with `SIGKILL`; the next start
+/// writes the same entry line and reads the checks again.
+///
+/// Fails by: a wait with no entry line, or a killed wait leaving state that
+/// stops the next one before it reads.
+#[test]
+fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = fixture("land-ci-killed-wait");
+    common::git_in(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "a head to wait on"],
+    );
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let json = |body: &str| format!("HTTP/2 200\ncontent-type: application/json\n\n{body}\n");
+    std::fs::write(
+        dir.join("checks"),
+        json(r#"{"total_count":1,"check_runs":[{"name":"build","status":"in_progress","conclusion":null}]}"#),
+    )
+    .unwrap();
+    std::fs::write(dir.join("routes"), "check-runs\tchecks\n").unwrap();
+    for round in 1..=2 {
+        let _ = std::fs::remove_file(dir.join("args"));
+        let mut child = common::batten()
+            .args(["land", "wait", "refs/heads/main"])
+            .env("GH_REPO", REPO)
+            .env("CI_REQUIRED_CHECKS", "build")
+            .env("BATTEN_REST_FIXTURE", &dir)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn land wait");
+        if !await_request(&dir, "check-runs", &mut child) {
+            let out = child.streamed_wait().expect("its output");
+            panic!(
+                "round {round}: the wait never read the checks\n{}\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                requests(&dir)
+            );
+        }
+        child.kill().expect("SIGKILL the wait");
+        let _ = child.wait();
+        assert_eq!(
+            entry_lines(&dir, "wait ci "),
+            round,
+            "round {round}: one entry per start"
+        );
+    }
+}
+
+/// Off Linux there is no inotify; the case that calls this returns first.
+#[cfg(not(target_os = "linux"))]
+fn await_request(_: &std::path::Path, _: &str, _: &mut std::process::Child) -> bool {
+    unreachable!("a Linux-only case calls this")
 }

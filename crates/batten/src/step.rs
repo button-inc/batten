@@ -42,6 +42,15 @@
 //! cache and must not be declared; `--arg` is the one door for a value outside
 //! the tree, and only where the caller can compute the whole of it.
 //!
+//! ONE TOOL LINE IS THE ENGINE'S OWN, AND ANSWERED IN-PROCESS (step 17):
+//! [`INPUTS_DIGEST`], the digest of the out-of-tree state `enforce --half tree`
+//! reads. Spawned, it cost a `cargo run` build check and a policy load on every
+//! lap, for a value this binary computes directly. A tool line rather than a
+//! new row key, because the released engine reads this authority too and a
+//! row it does not know would refuse the whole file; an engine without the
+//! in-process answer spawns the line, and one that cannot answer it has no key
+//! and runs the step.
+//!
 //! # Fail closed, everywhere
 //!
 //! A key that cannot be computed — an authority that will not load, an
@@ -62,8 +71,26 @@
 //!
 //! `run` is the pair composed so a caller writes no shell around it: check, run
 //! the command on a miss through [`crate::exec::run`] (the child's code is the
-//! verb's, passed through unchanged), and record only on a zero exit. A record
-//! that refuses after a passing run is an economy lost, never the step's verdict.
+//! verb's, passed through unchanged), and record the verdict. A record that
+//! refuses after a run is an economy lost, never the step's verdict.
+//!
+//! # A failure is a verdict too (CLOUD-2253)
+//!
+//! A receipt written only on a pass left a failed step with no record of its
+//! inputs, so a lap on a known-red tree re-ran the whole fan to say red again
+//! (measured on #1276: three failures known, a held lap still ran ~35 minutes).
+//! So `run` records a FAILURE receipt under exactly the key a pass would use,
+//! carrying the child's code and a pointer to its stored log, and a later `run`
+//! at that key answers `red` with that code without running anything. A pass
+//! at the key replaces it, and [`BYPASS`] still forces a run.
+//!
+//! Red is reused only where the change could have caused it: a journaled run
+//! whose every failing case is flaky-suspect (its sealed reach misses the
+//! change, CLOUD-2786) is recorded as such and re-runs. A code past 125 is a
+//! signal or a shell that could not start the command, never a verdict over
+//! the inputs, and is not recorded. The failure's first line keeps the key off
+//! its last field, so an engine released before this reads it as no receipt
+//! and runs the step — never as a pass.
 //!
 //! # Local only
 //!
@@ -94,17 +121,92 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sha2::Digest as _;
 
+use crate::config_model::CONFIG_FILE;
 use crate::exit::ExitCode;
 use crate::resolve::Overrides;
 use crate::step_table::Step;
 
-/// The keyed family a passed step's receipt lives in: one record per step.
-pub const RECEIPTS: &str = "steps";
+/// The grouped family a passed step's receipts live in: one record per (step,
+/// key), so a return to a tree the step already judged is a hit (CLOUD-2784).
+pub const RECEIPTS: &str = "step-receipts";
+
+/// The family that held ONE receipt per step before CLOUD-2784. A step's first
+/// write under [`RECEIPTS`] removes its record here, so none is left unread.
+const SUPERSEDED_RECEIPTS: &str = "steps";
+
+/// A step's receipt for content key `key`, from the unit store's `step` table
+/// (CLOUD-2979): one row per key the step passed or failed under, kept through
+/// landing and evicted only least-recently-used per (step, branch), never by
+/// count. `None` where there is none or the store will not open.
+fn receipt_read(step: &str, key: &str) -> Option<String> {
+    let units = crate::record::open_units(Path::new("."))?;
+    let table = batten_facts::unit_store::STEP;
+    let read = |row_key: &[u8]| {
+        let row = units.row(table, row_key).ok()??;
+        // A READ IS A USE (CLOUD-2979): the group that wrote the row is stamped
+        // recent, so retention never evicts a record a lap still hits.
+        let _ = units.used(&row.step, &row.branch);
+        String::from_utf8(row.value).ok()
+    };
+    let pass = read(&crate::record::receipt_key_verdict(step, key, "pass"));
+    let fail = read(&crate::record::receipt_key_verdict(step, key, "fail"));
+    match (pass, fail) {
+        // BOTH VERDICTS AT ONE KEY IS A FLAKY UNIT (conformance A7): the failure
+        // answers as flaky-suspect, so the unit runs, and the step is held not
+        // green whatever that run returns ([`CONFLICTED`]).
+        (Some(_), Some(fail)) => {
+            CONFLICTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(flagged_flaky(&fail))
+        }
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        // A ROW WRITTEN BEFORE THE VERDICT JOINED THE ADDRESS still answers.
+        (None, None) => read(&crate::record::receipt_key(step, key)),
+    }
+}
+
+/// Set when a receipt read found a pass and a failure at one key (A7).
+static CONFLICTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `body`, a failure receipt, with ` flaky` on its first line if absent.
+fn flagged_flaky(body: &str) -> String {
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    if first.ends_with(" flaky") {
+        return body.to_owned();
+    }
+    format!("{first} flaky\n{rest}")
+}
+
+/// The verdict half of a receipt's address: `fail` for a failure body (its
+/// first line carries ` exit <code>`), `pass` otherwise.
+pub(crate) fn verdict_of(receipt: &str) -> &'static str {
+    let first = receipt.lines().next().unwrap_or_default();
+    if first.split_whitespace().any(|word| word == "exit") {
+        "fail"
+    } else {
+        "pass"
+    }
+}
+
+/// Store `receipt` as the step's receipt for `key`, at the commit checked out,
+/// in one durable transaction. `None` where the store will not open or take it.
+fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
+    let here = Path::new(".");
+    let units = crate::record::open_units(here)?;
+    let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+    units
+        .put(
+            batten_facts::unit_store::STEP,
+            &crate::record::receipt_key_verdict(step, key, verdict_of(receipt)),
+            receipt.as_bytes(),
+            &commit,
+        )
+        .ok()
+}
 
 /// The keyed family `check` files the key under that a `record` must match.
 pub const PENDING: &str = "step-pending";
@@ -122,23 +224,8 @@ const SHOWN: usize = 12;
 // The cache's mutation rows, carried from the retired task's six and widened by
 // the three the composed `run` arm adds. Each breaks one clause a receipt's
 // soundness rests on, and each is caught by the compiled-binary case it names.
-//MUTANT-SUITE crates/batten/tests/it/step_receipt.rs
-//MUTANT hit-without-key-match|s@^    if stored.as_deref() == Some(key.as_str()) {$@    if true {@|a_changed_input_file_misses
-//MUTANT args-not-keyed|s@^    lines.extend(args.iter().map(.arg. format!("arg {}", quoted(arg))));$@    let _ = args;@|a_changed_argument_misses
-//MUTANT command-not-keyed|s@^        lines.push(format!("command {}", serde_json::to_string(command).ok()?));$@        let _ = command;@|a_changed_command_misses
-//MUTANT tools-not-keyed|s@^            quoted(said)$@            quoted("")@|a_changed_tool_version_misses
-//MUTANT dirty-index-trusted|s@^        if !clean {$@        if clean == !clean {@|unstaged_divergence_is_no_key
-//MUTANT weld-unchecked|s@^    if key.as_deref() != Some(expected.as_str()) {$@    if key.is_none() {@|inputs_changing_while_the_step_ran_refuse_the_record
-//MUTANT ci-caches|s@^    if bypassed() {$@    if false {@|under_ci_the_cache_neither_hits_nor_records
-//MUTANT failure-recorded|s@^    let passed = matches!(ran, Ok(ExitCode::Success));$@    let passed = true;@|a_failing_command_passes_its_code_through_and_records_nothing
-//MUTANT hit-runs-anyway|s@^    if answer.is_hit() {$@    if false {@|a_hit_does_not_run_the_command
 // And the three the review added: the row as key material, the table read from
 // the keyed tree alone, and no key running the step rather than skipping it.
-//MUTANT row-not-keyed|s@^    lines.push(format!("row {}", serde_json::to_string(row).ok()?));$@    let _ = row;@|an_edited_row_is_a_miss
-//MUTANT config-source-honoured|s@&Overrides::default()).ok()?;$@\&{ let mut o = Overrides::default(); o.config_in = std::env::var("BATTEN_CONFIG_IN").ok(); o }).ok()?;@|a_config_source_override_does_not_reach_the_step_table
-//MUTANT no-key-skips|s@^    if answer.is_hit() {$@    if !matches!(answer, Answer::Miss(_)) {@|an_authority_that_will_not_load_still_runs_the_step
-//MUTANT step-run-drops-child-stderr|s@^    settings.tee = true;$@    settings.tee = false;@|a_failing_step_shows_the_commands_own_output
-//MUTANT record-refusal-fails-step|s@^        let _ = record(step, args, Some(command), &mut recorded, &mut refused);$@        if !matches!(record(step, args, Some(command), \&mut recorded, \&mut refused), Ok(ExitCode::Success)) { return Ok(ExitCode::Violation); }@|a_passing_step_whose_record_refuses_stays_green
 
 /// What a check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +238,22 @@ enum Answer {
     Hit(String),
     /// A key, and no receipt for it.
     Miss(String),
+    /// A failure receipt covers this exact key (CLOUD-2253): not re-run.
+    Red(String, Failure),
+    /// A failure receipt covers this key, but every failing case was a flaky
+    /// suspect: run again, like a miss.
+    Suspect(String),
+}
+
+/// What a failure receipt recorded: the child's code and its pointers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    /// The code the failed run exited with.
+    code: i32,
+    /// The stored streams' capture handles, space-separated.
+    log: Option<String>,
+    /// The failing cases and the command that confirms a fix, as said.
+    cases: Option<String>,
 }
 
 impl Answer {
@@ -174,10 +277,29 @@ impl Answer {
                     shown(key)
                 )
             }
+            Answer::Red(key, failure) => format!(
+                "red {} — {step}: a failure receipt (exit {}) already covers these exact \
+                 inputs, command and tools; not re-running",
+                shown(key),
+                failure.code
+            ),
+            Answer::Suspect(key) => format!(
+                "miss — {step}: the failure recorded for {} is flaky-suspect; running the step",
+                shown(key)
+            ),
+        }
+    }
+
+    /// The key a run of this answer records under, where it may record.
+    fn recording(&self) -> Option<&str> {
+        match self {
+            Answer::Miss(key) | Answer::Suspect(key) => Some(key),
+            _ => None,
         }
     }
 
     /// Whether the step may be answered from its receipt.
+    #[cfg(test)]
     const fn is_hit(&self) -> bool {
         matches!(self, Answer::Hit(_))
     }
@@ -192,27 +314,46 @@ fn shown(key: &str) -> &str {
 /// [`BYPASS`]. Also the rule the mutation pass record follows
 /// (`mutate::ChangePass`), so every local-only answer is off in the same place.
 pub(crate) fn bypassed() -> bool {
-    ["CI", BYPASS]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    under_ci() || set(BYPASS)
+}
+
+/// Whether this is a forge runner's `$CI`: the half of [`bypassed`] under which
+/// no journal answers either (CLOUD-2850). [`BYPASS`] switches off the receipt
+/// alone and keeps the journals, which a fixture needs to drive them.
+pub(crate) fn under_ci() -> bool {
+    set("CI")
+}
+
+/// Whether `name` is set to something.
+fn set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 /// Say which step a supervising task is on (CLOUD-425). Best-effort:
 /// bookkeeping never changes a verdict, and a pid nothing registered is a no-op.
 fn announce(step: &str) {
+    push_to_supervisor(crate::task::Signal::Phase, step);
+}
+
+/// Say that a long step moved forward without changing which step it is
+/// (CLOUD-2369's other half): the `Sig` field, which the self-stall arm reads
+/// beside the phase. MEASURED ON #1276: the schema sweep judged 3,723 mutants
+/// in 8,193 s inside the one `mutant:changed` step, past the 240-beat bound,
+/// and the lap was cancelled as stalled while it was still advancing.
+pub(crate) fn advanced(what: &str) {
+    push_to_supervisor(crate::task::Signal::Sig, what);
+}
+
+/// One push to the record of the task exported in [`TASK_PID`]. Best-effort,
+/// like every bookkeeping write: no supervisor, or no repository, is a no-op.
+fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
     let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::git::git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
-    crate::task::push(
-        &git_dir,
-        &pid,
-        crate::task::Signal::Phase,
-        step,
-        crate::boundary_epoch(),
-    );
+    crate::task::push(&git_dir, &pid, signal, value, crate::clock::now_unix());
 }
 
 /// The row the keyed tree's own committed `batten.toml` declares for `step`.
@@ -223,31 +364,138 @@ fn announce(step: &str) {
 /// doc — so the default [`Overrides`] is passed deliberately, not for want of
 /// the run's own.
 fn declared(step: &str) -> Option<Step> {
-    let config = crate::resolve::committed(Path::new("."), &Overrides::default()).ok()?;
-    config.steps.into_iter().find(|row| row.id == step)
+    let config = crate::resolve::committed_here(Path::new(".")).ok()?;
+    config.steps().iter().find(|row| row.id == step).cloned()
+}
+
+/// `[receipt] runner_config`: the runner files a traced read of is not
+/// undeclared. Empty where the config does not resolve, which lifts nothing.
+fn runner_config() -> Vec<String> {
+    crate::resolve::committed_here(Path::new("."))
+        .ok()
+        .and_then(|config| config.receipt().clone())
+        .map_or_default(|receipt| receipt.runner_config)
+}
+
+/// The part of a row a key hashes: the three fields a row had before it could
+/// schedule (CLOUD-2785), serialized exactly as the whole row then was.
+#[derive(serde::Serialize)]
+struct KeyRow<'a> {
+    id: &'a str,
+    inputs: &'a [String],
+    tools: &'a [Vec<String>],
+}
+
+/// The key's `row` line: ONLY `id`, `inputs` and `tools` (CLOUD-2785), in the
+/// order and spelling the whole row serialized to before it could schedule, so
+/// no field added since moves a key. `None` for a schedule-only node.
+fn row_line(row: &Step) -> Option<String> {
+    let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
+        return None;
+    };
+    let projected = KeyRow {
+        id: &row.id,
+        inputs,
+        tools,
+    };
+    Some(format!("row {}", serde_json::to_string(&projected).ok()?))
 }
 
 /// Everything the key hashes, or `None` where any part cannot be read.
 ///
 /// Each component is a line of its own and every free-form value is JSON-quoted,
 /// so no tool's output can impersonate the lines that follow it.
+#[cfg(test)]
 fn material(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
+    material_on(root, row, args, command, HOST)
+}
+
+/// [`material`], keyed as the host `triple` keys it.
+#[cfg(test)]
+fn material_on(
+    root: &Path,
+    row: &Step,
+    args: &[String],
+    command: Option<&[String]>,
+    triple: &str,
+) -> Option<String> {
+    material_with(root, row, args, command, None, triple)
+}
+
+/// The target triple this engine was built for (`build.rs` exports cargo's
+/// `TARGET`). THE HOST IS KEY MATERIAL (CLOUD-2973): two containers of one
+/// triple share keys; two triples never do.
+pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
+
+/// The receipt scheme version (CLOUD-3033): the one part of every key that
+/// stands for how the engine selects units, builds a record, reads a verdict
+/// and judges. A LITERAL, never derived from a build: engines of one scheme
+/// share every receipt, and raising it misses everything. CLOUD-3042 owns the
+/// gate that refuses a judging change which leaves it alone.
+///
+/// 3 (A7, `bef5c42db`): a receipt's address became (key, verdict), read
+/// legacy only where neither verdict row exists. At one scheme, an older
+/// engine's failure at the legacy address beside a newer pass would answer a
+/// hit where A7 says flaky; a new scheme keeps the two from sharing a key.
+pub const SCHEME: u32 = 3;
+
+/// [`material`], with a line for each test binary in `artifacts`, keyed on
+/// the host `triple`.
+fn material_with(
+    root: &Path,
+    row: &Step,
+    args: &[String],
+    command: Option<&[String]>,
+    artifacts: Option<&Artifacts>,
+    triple: &str,
+) -> Option<String> {
+    // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
+    let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
+        return None;
+    };
     let mut lines: Vec<String> = vec![format!("step {}", serde_json::to_string(&row.id).ok()?)];
+    lines.push(format!("scheme {SCHEME}"));
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
-    lines.push(format!("row {}", serde_json::to_string(row).ok()?));
+    lines.push(row_line(row)?);
+    lines.push(format!("host {}", quoted(triple)));
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
-        lines.push(format!("command {}", serde_json::to_string(command).ok()?));
+        let var = |name: &str| env_var(name);
+        // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
+        // the pin is too: one authority keys the row and launches it.
+        let pinned = || {
+            crate::engine::pinned_path(root, &Overrides::default())
+                .ok()
+                .flatten()
+        };
+        let keyed = keyed_command(command, tools, &running_engine, &pinned, &var);
+        lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
     }
-    for tool in &row.tools {
-        let (code, said) =
-            crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])?;
+    // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
+    // binary by file name: a rebuilt binary misses, and a byte-identical one
+    // leaves the key where it was.
+    for (name, digest) in artifacts.into_iter().flatten() {
+        lines.push(format!("artifact {} {digest}", quoted(name)));
+    }
+    // THE DECLARED ENVIRONMENT (CLOUD-2786) is a `batten step env` entry of
+    // `tools`, answered in-process by `tool_said`: a row without one keys byte
+    // for byte as before, and one that will not parse is no key.
+    for tool in tools {
+        // A BARE CONFIG LINE KEYS THE PARTS ITS LAST PASSING RUN READ
+        // (CLOUD-2784), when a set is kept; every part otherwise.
+        let observed = command
+            .filter(|_| after(tool, &CONFIG).is_some_and(<[String]>::is_empty))
+            .and_then(|command| observed_config_said(root, &row.id, command));
+        let (code, said) = match observed {
+            Some(said) => (0, said),
+            None => tool_said(root, tool)?,
+        };
         let said = said.trim();
         if code != 0 || said.is_empty() {
             return None;
@@ -258,17 +506,29 @@ fn material(
             quoted(said)
         ));
     }
-    let facts = crate::git::index_facts(root, &row.inputs).ok()?;
+    let facts = crate::git::index_facts(root, inputs).ok()?;
     let mut entries: BTreeMap<(String, u32), String> = BTreeMap::new();
     for fact in facts.values() {
         // THE INDEX IS WHAT THE KEY HASHES, so the worktree must agree with it
         // over the set: a receipt over index bytes the run never saw is the one
         // thing this cache may not mint.
-        let clean = fact.diverged.is_empty() && fact.untracked.is_empty();
+        //
+        // THE CONFIG IS NEVER AN INPUT (CLOUD-2960): it reaches a key only
+        // through a `batten step config` line, as the parts a row reads, so
+        // its own state here neither keys nor refuses one.
+        let clean = !fact
+            .diverged
+            .iter()
+            .chain(&fact.untracked)
+            .any(|path| path != CONFIG_FILE);
         if !clean {
             return None;
         }
-        for entry in &fact.entries {
+        for entry in fact
+            .entries
+            .iter()
+            .filter(|entry| entry.path != CONFIG_FILE && !excluded(row, &entry.path))
+        {
             entries.insert(
                 (entry.path.clone(), entry.stage),
                 format!(
@@ -286,6 +546,1266 @@ fn material(
     lines.push(String::from("inputs"));
     lines.extend(entries.into_values());
     Some(lines.join("\n"))
+}
+
+/// The tool line prefix the cache answers in-process for what a step only
+/// PROBES (CLOUD-2835): `batten step exists -- <pathspec>...`, by the same
+/// function [`run_exists`] prints with ([`exists_said`]).
+///
+/// A TOOL LINE, NOT A FIELD, for `step env`'s reason (CLOUD-2786): the
+/// declaration is the row's own `tools` entry, so an engine that predates it
+/// still loads the row and keys nothing from the line it cannot answer, which
+/// runs the step rather than dropping its row.
+pub const EXISTS: [&str; 3] = ["batten", "step", "exists"];
+
+/// The tool line a row declares UNTRACED with (CLOUD-2789): `batten step
+/// untraced`, answered in-process as one fixed line, so it is key material
+/// like any other, and a miss of the row runs with no tracer attached. For a
+/// step whose command must itself see none: `test:traced`'s cases take their
+/// traced branch only where nothing traces them, and fail under
+/// `BATTEN_TEST_TRACED_REQUIRED` where something does. Its inputs are the
+/// row's declaration alone, since no trace lints them.
+///
+/// A TOOL LINE, NOT A FIELD, for [`EXISTS`]'s reason: the released engine
+/// refuses a row field it does not know (`deny_unknown_fields`), while it loads
+/// this line, cannot answer it, keys nothing, and runs the step.
+pub const UNTRACED: [&str; 3] = ["batten", "step", "untraced"];
+
+/// The tool line a row opts into the at-commit index with (CLOUD-2972):
+/// `batten step at-commit`, answered in-process as one fixed line. Declared only
+/// where every spawned tool is pinned and the command reads nothing outside the
+/// commit. A TOOL LINE, NOT A FIELD, for [`UNTRACED`]'s reason.
+pub const AT_COMMIT: [&str; 3] = ["batten", "step", "at-commit"];
+
+/// A tree clean at commit `head`, and the shard count of the run over it: the
+/// state a [`run_step`] reads and writes the at-commit index under (CLOUD-2972).
+struct AtCommit {
+    head: String,
+    shards: Option<u32>,
+}
+
+/// The [`AtCommit`] for `root`, or `None` where any change is staged, unstaged
+/// or untracked, or `HEAD` will not resolve.
+fn at_commit(root: &Path, shards: Option<u32>, step: Option<&str>) -> Option<AtCommit> {
+    // CLEAN WHERE THE STEP READS (2026-12-05): before a run, the row's declared
+    // inputs agree with the index and the index with `HEAD`, never a walk of the
+    // whole working tree (2,149 statx and 826 getdents on one hit, measured).
+    // After a run (`step` is `None`) the whole tree is read: a step that wrote
+    // anywhere is not a function of its commit.
+    let clean = match step.and_then(declared).and_then(|row| row.inputs) {
+        Some(inputs) => {
+            crate::git::staged_paths(root).ok()?.is_empty()
+                && crate::git::index_facts(root, &inputs)
+                    .ok()?
+                    .values()
+                    .all(|fact| fact.diverged.is_empty() && fact.untracked.is_empty())
+        }
+        None => crate::git::status_fact(root).ok()?.uncommitted == 0,
+    };
+    if clean {
+        let head = crate::git::head_commit(root).ok()?;
+        return Some(AtCommit { head, shards });
+    }
+    None
+}
+
+/// Whether `row` takes an at-commit entry: EVERY keyed row (both lists
+/// declared), except one carrying a line that reads the lap's base or the
+/// inputs digest, which are outside the commit.
+///
+/// NOT OPT-IN. Diff-level filtering is the cache's contract for every step,
+/// and its soundness is the key's: both answer only when no declared input
+/// differs. Gating it behind [`AT_COMMIT`] left 56 of 70 keyed rows matching
+/// whole keys alone (measured 5 Dec). The line is still accepted and now
+/// changes nothing.
+fn qualifies(row: &Step) -> bool {
+    let tools = row.tools();
+    let line = |tool: &Vec<String>, line: &[&str]| {
+        tool.iter().map(String::as_str).eq(line.iter().copied())
+    };
+    let excluded = tools
+        .iter()
+        .any(|tool| after(tool, &BASE).is_some() || line(tool, &INPUTS_DIGEST));
+    row.inputs.is_some() && row.tools.is_some() && !excluded
+}
+
+/// The run a step record is for (CLOUD-3044): its arguments, shards, the argv
+/// exactly as received and the host, digested. Not the commit: that is the
+/// record key's second field, so one prefix read lists a step's records.
+fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> String {
+    let mut lines = vec![String::from("run1")];
+    lines.extend(args.iter().cloned());
+    lines.push(shards.map_or_else(|| String::from("-"), |shards| shards.to_string()));
+    lines.push(serde_json::to_string(command).unwrap_or_default());
+    lines.push(HOST.to_owned());
+    crate::tools::digest(lines.join("\n").as_bytes())
+}
+
+/// A step record's key: `<step>\0<commit>\0<run>`.
+fn record_key(step: &str, commit: &str, run: &str) -> Vec<u8> {
+    format!("{step}\0{commit}\0{run}").into_bytes()
+}
+
+/// What a step record holds (CLOUD-3044): the commit's tree, the digest of
+/// the key's non-file parts, the branch and engine it was written under, the
+/// unit's content key once known, and whether the unit is still owed a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StepRecord {
+    tree: String,
+    nonfile: String,
+    branch: String,
+    engine: String,
+    key: Option<String>,
+    owed: bool,
+    /// The digest of the row's IN-PROCESS tool answers (`enforce_half`): read
+    /// with no spawn, so a same-head answer can compare them. `-` where a
+    /// record predates it or was written owed.
+    inproc: String,
+    /// Write order among the step's records: one more than the highest any
+    /// of them held when written. The only order base 3 reads; no clock.
+    seq: u64,
+}
+
+impl StepRecord {
+    fn encode(&self) -> String {
+        format!(
+            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\nseq {}\ninproc {}\n",
+            self.tree,
+            self.nonfile,
+            self.branch,
+            self.engine,
+            self.key.as_deref().unwrap_or("-"),
+            u8::from(self.owed),
+            self.seq,
+            self.inproc
+        )
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .map(str::to_owned)
+        };
+        Some(Self {
+            tree: field("tree")?,
+            nonfile: field("nonfile")?,
+            branch: field("branch")?,
+            engine: field("engine")?,
+            key: field("key").filter(|key| key != "-"),
+            owed: field("owed")? == "1",
+            seq: field("seq").and_then(|seq| seq.parse().ok()).unwrap_or(0),
+            inproc: field("inproc").unwrap_or_else(|| String::from("-")),
+        })
+    }
+}
+
+/// The non-file part of a key's material (CLOUD-3044): every line before the
+/// `inputs` section, less the archived test binaries, which follow from the
+/// files a tree comparison already reads.
+fn nonfile_of(material: &str) -> String {
+    let head = material.split("\ninputs\n").next().unwrap_or(material);
+    let kept: Vec<&str> = head
+        .lines()
+        .filter(|line| !line.starts_with("artifact "))
+        .collect();
+    crate::tools::digest(kept.join("\n").as_bytes())
+}
+
+/// The current non-file digest for `row`'s run: the row's tools asked once.
+fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String]) -> Option<String> {
+    material_with(root, row, args, Some(command), None, HOST).map(|material| nonfile_of(&material))
+}
+
+/// Write `record` for `step`'s run at `at`. Best-effort: a failed write only
+/// costs a later run its base.
+/// Whether a record was written: `false` for one that says what the store
+/// already holds, or where no store opens.
+fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) -> bool {
+    if let Some(units) = crate::record::open_units(root) {
+        // A RECORD THAT SAYS THE SAME IS NOT WRITTEN AGAIN (CLOUD-3044): a
+        // re-run at the same head writes 0 records, and so publishes nothing.
+        let same = units
+            .get(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &at.head, run),
+            )
+            .ok()
+            .flatten()
+            .and_then(|bytes| StepRecord::decode(&bytes))
+            .is_some_and(|held| {
+                StepRecord { seq: 0, ..held }
+                    == StepRecord {
+                        seq: 0,
+                        ..record.clone()
+                    }
+            });
+        if same {
+            return false;
+        }
+        // ONE RECORD COUNTS ONCE (CLOUD-1544 A6b): a run writes its record
+        // owed at its start and closed at its end under one key, and that is
+        // one record completed, not two.
+        if let Ok(mut written) = RECORDS_WRITTEN.lock() {
+            written.insert(record_key(step, &at.head, run));
+        }
+        let highest = units
+            .scan_prefix(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                format!("{step}\0").as_bytes(),
+            )
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| StepRecord::decode(&row.value))
+            .map(|held| held.seq)
+            .max()
+            .unwrap_or(0);
+        let record = StepRecord {
+            seq: highest + 1,
+            ..record.clone()
+        };
+        return units
+            .put(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &at.head, run),
+                record.encode().as_bytes(),
+                &at.head,
+            )
+            .is_ok();
+    }
+    false
+}
+
+/// Step records this process wrote (CLOUD-3043's `records` counter).
+static RECORDS_WRITTEN: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Write a `step counters …` line to `err`, and report each counter the lap
+/// sums to the lap supervising this step (CLOUD-3043).
+///
+/// THROUGH THE LAP'S OWN COUNTS CHANNEL ([`crate::lap_counts`]): a step's
+/// stderr reaches a lap only as a capture handle, and the gate's stderr only
+/// as another, so a count written to stderr alone was one no lap reader and
+/// no conformance case could see. The lap's closing lines carry the sums.
+pub fn counters(err: &mut dyn Write, line: &str) {
+    use crate::lap_counts::Field;
+    let _ = writeln!(err, "{line}");
+    let pairs = line
+        .trim()
+        .strip_prefix("step counters ")
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once('='));
+    for (name, value) in pairs {
+        let field = match name {
+            "diffs" => Field::Diffs,
+            "keys" => Field::Keys,
+            "records" => Field::Records,
+            "pushed" => Field::Pushed,
+            _ => continue,
+        };
+        if let Ok(n) = value.parse::<u64>() {
+            crate::lap_counts::to_supervisor(None, field, n);
+        }
+    }
+}
+
+/// The `records` counter line for this process's step run.
+fn records_line() -> String {
+    format!(
+        "step counters records={}",
+        RECORDS_WRITTEN.lock().map_or(0, |written| written.len())
+    )
+}
+
+/// The record at `at` for this run, if any.
+fn record_at(root: &Path, step: &str, run: &str, at: &AtCommit) -> Option<StepRecord> {
+    let units = crate::record::open_units(root)?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            &record_key(step, &at.head, run),
+        )
+        .ok()??;
+    StepRecord::decode(&bytes)
+}
+
+/// THE RECORD IS WRITTEN WHEN THE STEP STARTS (CLOUD-3044), owing its unit,
+/// so a step killed midway leaves the fact that it was owed. A record already
+/// closed at this commit is left as it is. Only off CI, for a qualifying row,
+/// over a clean tree.
+fn record_at_start(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    at: &AtCommit,
+) {
+    if bypassed() || !declared(step).as_ref().is_some_and(qualifies) {
+        return;
+    }
+    let run = run_digest(args, command, at.shards);
+    if record_at(root, step, &run, at).is_some_and(|held| !held.owed) {
+        return;
+    }
+    let Ok(tree) = crate::git::tree_of(root, &at.head) else {
+        return;
+    };
+    let record = StepRecord {
+        tree,
+        nonfile: String::from("-"),
+        branch: crate::record::origin(root).1,
+        engine: env!("CARGO_PKG_VERSION").to_owned(),
+        key: None,
+        owed: true,
+        inproc: String::from("-"),
+        seq: 0,
+    };
+    // PUSHED BEFORE ANY UNIT RUNS (conformance X6): a container killed at
+    // its first unit leaves the owed record in the shared store, not only in
+    // a local store the container takes with it. Only a record written now
+    // waits; a re-run at the same head writes none and starts at once.
+    if record_write(root, step, &run, at, &record) {
+        crate::land::receipts::join();
+    }
+}
+
+/// THE OWED LIST CLOSES ONCE (CLOUD-3044): the run that found its unit
+/// receipted at `key` writes the record with nothing owed. Only over a tree
+/// still clean at the commit the run began at.
+fn record_close(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: &AtCommit,
+    key: &str,
+) {
+    if bypassed() {
+        return;
+    }
+    let Some(row) = declared(step).filter(qualifies) else {
+        return;
+    };
+    if at_commit(root, start.shards, None).is_none_or(|end| end.head != start.head) {
+        return;
+    }
+    // A RECORD THIS HEAD ALREADY HOLDS IS NOT WRITTEN AGAIN (CLOUD-3044), and
+    // is checked before the non-file digest, which spawns the row's tool lines:
+    // a re-run at the same head answered from its record spawned them anyway.
+    let run = run_digest(args, command, start.shards);
+    // ONLY A CLOSED RECORD: a miss writes an owed one at its start
+    // (`before_the_build`), which this run closes.
+    let held = crate::record::open_units(root).is_some_and(|units| {
+        units
+            .get(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &start.head, &run),
+            )
+            .ok()
+            .flatten()
+            .and_then(|value| StepRecord::decode(&value))
+            .is_some_and(|record| !record.owed && record.key.as_deref() == Some(key))
+    });
+    if held {
+        return;
+    }
+    let Ok(tree) = crate::git::tree_of(root, &start.head) else {
+        return;
+    };
+    let Some(nonfile) = current_nonfile(root, &row, args, command) else {
+        return;
+    };
+    let inproc = inproc_of(root, &row, command).unwrap_or_else(|| String::from("-"));
+    let record = StepRecord {
+        tree,
+        nonfile,
+        inproc,
+        branch: crate::record::origin(root).1,
+        engine: env!("CARGO_PKG_VERSION").to_owned(),
+        key: Some(key.to_owned()),
+        owed: false,
+        seq: 0,
+    };
+    let _ = record_write(root, step, &run, start, &record);
+}
+
+/// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
+fn answer_for(step: &str, key: &str) -> Option<Answer> {
+    let body = receipt_read(step, key)?;
+    if stored_key(&body).as_deref() == Some(key) && replay_ready(step, Some(&body)) {
+        return Some(Answer::Hit(key.to_owned()));
+    }
+    match failure_of(&body, key) {
+        Some((failure, false)) => Some(Answer::Red(key.to_owned(), failure)),
+        _ => None,
+    }
+}
+
+/// Which base a run compared against (CLOUD-3044), for the counters line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffBase {
+    Record,
+    Target,
+}
+
+/// THE BASE, then ONE COMPARISON (CLOUD-3044): the closed record at this
+/// commit answers alone; else the newest closed record on a commit in
+/// `target..HEAD`, else at the merge base or its nearest ancestor on the
+/// target that has one. A base whose tree differs from this commit's in no
+/// path the step reads, and whose non-file digest is this run's, answers with
+/// its receipt and nothing runs. Anything else is `None`: the key decides.
+/// Any failure widens to `None`, never to a skip.
+fn base_answer(
+    root: &Path,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    at: &AtCommit,
+    err: &mut dyn Write,
+) -> Option<Answer> {
+    let row = declared(step).filter(qualifies)?;
+    let run = run_digest(args, command, at.shards);
+    let units = crate::record::open_units(root)?;
+    let records: BTreeMap<String, StepRecord> = units
+        .scan_prefix(
+            batten_facts::unit_store::STEP_AT_COMMIT,
+            format!("{step}\0").as_bytes(),
+        )
+        .ok()?
+        .into_iter()
+        .filter_map(|stored| {
+            let key = String::from_utf8(stored.key).ok()?;
+            let mut parts = key.split('\0');
+            let (_, commit, of_run) = (parts.next()?, parts.next()?, parts.next()?);
+            let record = StepRecord::decode(&stored.value)?;
+            (of_run == run && !record.owed && record.key.is_some())
+                .then(|| (commit.to_owned(), record))
+        })
+        .collect();
+    if let Some(here) = records.get(&at.head) {
+        // THE SAME COMMIT COMPARES NO FILE AND SPAWNS NO TOOL, but compares
+        // what is read in process (`enforce_half`): a baseline or an
+        // admission that moved at an unchanged commit can change the verdict,
+        // and reading it costs no spawn. A record that predates the digest
+        // (`-`) answers as before.
+        let moved = here.inproc != "-"
+            && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc);
+        BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
+        base_counters(
+            err,
+            &format!(
+                "step counters diffs=0 diff_base=record keys={}",
+                usize::from(moved)
+            ),
+        );
+        if moved {
+            return None;
+        }
+        return answer_for(step, here.key.as_deref()?);
+    }
+    let config = crate::resolve::committed_here(root).ok()?;
+    let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
+        .ok()
+        .flatten();
+    // THE BRANCH'S OWN COMMITS: `target..HEAD`, or with no target resolvable,
+    // `HEAD`'s own first-parent ancestry.
+    let branch_commits = match target.as_deref() {
+        Some(target) => crate::git::commits_in_range(root, target, &at.head).ok(),
+        None => crate::git::first_parents(root, &at.head, ANCESTOR_WINDOW).ok(),
+    };
+    let on_branch = branch_commits.and_then(|commits| {
+        commits.into_iter().find_map(|commit| {
+            records
+                .get(&commit)
+                .map(|record| (record, DiffBase::Record))
+        })
+    });
+    // BASE 3, A REBASE'S BASE: the record written last under this branch's
+    // name, by its write order. A rebase gives every commit a new id, so none
+    // of the branch's records is on `target..HEAD`, but its last one still
+    // holds the tree the branch was judged at.
+    let branch = crate::record::origin(root).1;
+    let named = || {
+        records
+            .values()
+            .filter(|record| record.branch == branch)
+            .max_by_key(|record| record.seq)
+            .map(|record| (record, DiffBase::Record))
+    };
+    let on_target = || {
+        let merge = crate::git::merge_base(root, target.as_deref()?).ok()??;
+        crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
+            .ok()?
+            .into_iter()
+            .find_map(|commit| {
+                records
+                    .get(&commit)
+                    .map(|record| (record, DiffBase::Target))
+            })
+    };
+    let inputs = row.inputs.clone()?;
+    let tree = crate::git::tree_of(root, &at.head).ok()?;
+    // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
+    // (its commit pruned, or never fetched) moves the lookup to the next base,
+    // never out of the lookup altogether.
+    let (record, kind, diffs) = std::iter::once(on_branch)
+        .chain(std::iter::once_with(named))
+        .chain(std::iter::once_with(on_target))
+        .flatten()
+        .find_map(|(record, kind)| {
+            crate::git::paths_changed_in(root, &record.tree, &tree, &inputs)
+                .ok()
+                .map(|diffs| (record, kind, diffs))
+        })?;
+    let nonfile = current_nonfile(root, &row, args, command)?;
+    let label = match kind {
+        DiffBase::Record => "record",
+        DiffBase::Target => "target",
+    };
+    let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
+    BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
+    base_counters(
+        err,
+        &format!("step counters diffs=1 diff_base={label} keys={candidates}"),
+    );
+    if candidates > 0 {
+        return None;
+    }
+    answer_for(step, record.key.as_deref()?)
+}
+
+/// A base comparison's counters, ONCE A PROCESS: a miss is compared before
+/// the build and again after it (`before_the_build`), and both are one
+/// comparison of one unit, so counting each doubled `diffs` and `keys`.
+fn base_counters(err: &mut dyn Write, line: &str) {
+    if !BASE_REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        counters(err, line);
+    }
+}
+
+/// Whether this process has reported its base comparison's counters.
+static BASE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's base comparison keyed its step: its counters line
+/// counted the key, so the miss that follows must not count it again.
+static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How far back a merge base's first-parent ancestry is searched for a record.
+const ANCESTOR_WINDOW: usize = 256;
+
+/// The tool line a row reads the config through (CLOUD-2960): `batten step
+/// config [-- <part>...]`, answered in-process as one `config <part> <digest>`
+/// line per part of the config's view ([`config_view`]), every part where none
+/// is named. The config file is never an `inputs` entry, so this line is the
+/// only way it reaches a key: a comment, the `engine` pin or a row's
+/// scheduling moves none, and an edit to one part moves only the rows that
+/// declare it.
+///
+/// A TOOL LINE, NOT A FIELD, for [`EXISTS`]'s reason.
+pub const CONFIG: [&str; 3] = ["batten", "step", "config"];
+
+/// The fields of a `[[step]]` row that only schedule it, in no part.
+const SCHEDULING: [&str; 4] = crate::config::STEP_SCHEDULING;
+
+/// What a `step config` line's words after [`CONFIG`] ask for.
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigAsk<'a> {
+    /// The named parts; every part where empty.
+    Parts(&'a [String]),
+    /// The file's bytes without the `engine` pin (CLOUD-2784).
+    Raw,
+}
+
+/// The ask a `step config` line's words after [`CONFIG`] make: no words for
+/// every part, `--` followed by names for those parts, exactly `--raw` for the
+/// raw file. `None` for any other shape (`--raw` with more words included) or
+/// an empty name, which keys nothing.
+fn config_ask(words: &[String]) -> Option<ConfigAsk<'_>> {
+    let Some((first, parts)) = words.split_first() else {
+        return Some(ConfigAsk::Parts(words));
+    };
+    if first == "--raw" {
+        return parts.is_empty().then_some(ConfigAsk::Raw);
+    }
+    (first == "--" && parts.iter().all(|part| !part.is_empty())).then_some(ConfigAsk::Parts(parts))
+}
+
+/// The config `text` as the key sees it (CLOUD-2960): parsed, without the
+/// `engine` pin, without each `[[step]]` row's scheduling fields
+/// ([`SCHEDULING`]), and without a row that declares nothing else. `None`
+/// where `text` is not TOML.
+#[must_use]
+pub fn config_table(text: &str) -> Option<toml::Table> {
+    let mut table: toml::Table = toml::from_str(text).ok()?;
+    table.remove("engine");
+    if let Some(toml::Value::Array(rows)) = table.get_mut("step") {
+        for row in rows.iter_mut() {
+            if let Some(row) = row.as_table_mut() {
+                for field in SCHEDULING {
+                    row.remove(field);
+                }
+            }
+        }
+        rows.retain(|row| {
+            row.as_table()
+                .is_none_or(|row| row.keys().any(|key| key != "id"))
+        });
+        if rows.is_empty() {
+            table.remove("step");
+        }
+    }
+    Some(table)
+}
+
+/// [`config_table`], remembered for the process against the text it parsed
+/// (5 Dec): two digests of one push parsed the whole authority twice, 113M of
+/// 626M instructions (callgrind). Equal text is compared, never hashed; a
+/// byte compare of the authority is a fraction of its parse.
+fn shared_config_table(text: &str) -> Option<std::sync::Arc<toml::Table>> {
+    type Held = Option<(String, std::sync::Arc<toml::Table>)>;
+    static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    if let Ok(held) = HELD.lock()
+        && let Some((held_text, table)) = held.as_ref()
+        && held_text == text
+    {
+        return Some(std::sync::Arc::clone(table));
+    }
+    let table = std::sync::Arc::new(config_table(text)?);
+    if let Ok(mut held) = HELD.lock() {
+        *held = Some((text.to_owned(), std::sync::Arc::clone(&table)));
+    }
+    Some(table)
+}
+
+/// The config `text` as a case reads it: [`crate::config::config_view`], the
+/// pin and the scheduling removed in place (CLOUD-2960).
+#[must_use]
+pub fn config_view(text: &str) -> Option<String> {
+    crate::config::config_view(text)
+}
+
+/// One value in a canonical spelling: every table's keys sorted, whatever
+/// order the file or the map wrote them in.
+fn canonical(value: &toml::Value) -> String {
+    match value {
+        toml::Value::Table(table) => {
+            let mut keys: Vec<&String> = table.keys().collect();
+            keys.sort();
+            let body: Vec<String> = keys
+                .into_iter()
+                .map(|key| format!("{}:{}", quoted(key), canonical(&table[key.as_str()])))
+                .collect();
+            format!("{{{}}}", body.join(","))
+        }
+        toml::Value::Array(items) => {
+            let body: Vec<String> = items.iter().map(canonical).collect();
+            format!("[{}]", body.join(","))
+        }
+        toml::Value::String(text) => quoted(text),
+        other => other.to_string(),
+    }
+}
+
+/// One `config "<part>" <digest>` line per part of `text`'s view, sorted, or
+/// `config "<part>" none` for a named part it does not carry: every part
+/// where `parts` is empty. `None` where `text` is not TOML. The digest of
+/// part 2 that a caller outside the step cache keys with (CLOUD-2959).
+#[must_use]
+pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
+    let table = shared_config_table(text)?;
+    let mut names: Vec<String> = if parts.is_empty() {
+        table.keys().cloned().collect()
+    } else {
+        parts.to_vec()
+    };
+    names.sort();
+    names.dedup();
+    let lines: Vec<String> = names
+        .iter()
+        .map(|name| match table.get(name) {
+            Some(value) => format!("config {} {}", quoted(name), key_of(&canonical(value))),
+            None => format!("config {} none", quoted(name)),
+        })
+        .collect();
+    if lines.is_empty() {
+        return Some(String::from("config none"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// [`config_digest`] over the config committed at `root`. The worktree must
+/// agree with the index over the file, as for `inputs`; `None` otherwise, or
+/// where the file is absent or unreadable.
+fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
+    let facts = crate::git::index_facts(root, &[String::from(CONFIG_FILE)]).ok()?;
+    let fact = facts.values().next()?;
+    if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
+    match ask {
+        ConfigAsk::Parts(parts) => config_digest(&text, parts),
+        ConfigAsk::Raw => {
+            crate::config::config_raw(&text).map(|raw| format!("config raw {}", key_of(&raw)))
+        }
+    }
+}
+
+/// `step config` (CLOUD-2960): print the part digests `parts` name, every part
+/// where none, the step cache's answer to the tool line; exit 0. 1 for an
+/// empty part name, 3 where the config is unread or disagrees with the index.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_config(parts: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    if parts.iter().any(String::is_empty) {
+        writeln!(err, "step config: a part name may not be empty")?;
+        return Ok(ExitCode::Usage);
+    }
+    let Some(lines) = config_said(Path::new("."), &ConfigAsk::Parts(parts)) else {
+        writeln!(
+            err,
+            "step config: the config is not committed, not TOML, or the worktree disagrees with \
+             the index over it"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{lines}")?;
+    Ok(ExitCode::Success)
+}
+
+/// Whether `row` reads the config through a [`CONFIG`] line.
+fn reads_config(row: &Step) -> bool {
+    row.tools()
+        .iter()
+        .any(|tool| after(tool, &CONFIG).is_some())
+}
+
+/// Whether `row` declares its misses untraced ([`UNTRACED`]).
+fn untraced(row: &Step) -> bool {
+    row.tools()
+        .iter()
+        .any(|tool| tool.iter().map(String::as_str).eq(UNTRACED))
+}
+
+/// The pathspecs a `step exists` line's words after [`EXISTS`] declare: every
+/// word after the leading `--`, or `None` for any other shape, an empty list
+/// or a pathspec this build does not read — which keys nothing.
+fn exists_ask(words: &[String]) -> Option<&[String]> {
+    let (first, specs) = words.split_first()?;
+    (first == "--"
+        && !specs.is_empty()
+        && specs
+            .iter()
+            .all(|spec| crate::git::pathspec_is_supported(spec)))
+    .then_some(specs)
+}
+
+/// The pathspecs `row` declares only probed: those of its `step exists` lines.
+fn exists_specs(row: &Step) -> Vec<String> {
+    row.tools()
+        .iter()
+        .filter_map(|tool| after(tool, &EXISTS).and_then(exists_ask))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// PRESENCE, NEVER BYTES (CLOUD-2835): one `exists <path>` line per index
+/// path `specs` select, without its mode or object id, so an edit to one keeps
+/// the answer and adding or removing one moves it; `exists none` where they
+/// select nothing. The worktree must agree over the set, as for `inputs`: a
+/// diverged or untracked path under a spec is `None`, no key.
+fn exists_said(root: &Path, specs: &[String]) -> Option<String> {
+    let facts = crate::git::index_facts(root, specs).ok()?;
+    let mut present = std::collections::BTreeSet::new();
+    for fact in facts.values() {
+        if !(fact.diverged.is_empty() && fact.untracked.is_empty()) {
+            return None;
+        }
+        present.extend(
+            fact.entries
+                .iter()
+                .map(|entry| format!("exists {}", quoted(&entry.path))),
+        );
+    }
+    if present.is_empty() {
+        return Some(String::from("exists none"));
+    }
+    Some(present.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// `step exists` (CLOUD-2835): print the presence lines `specs` select in this
+/// checkout, the step cache's answer to the tool line; exit 0. 1 for no
+/// pathspec or one this build does not read, 3 where the worktree disagrees
+/// with the index over the set or the index cannot be read.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_exists(specs: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let mut words = vec![String::from("--")];
+    words.extend_from_slice(specs);
+    let Some(specs) = exists_ask(&words) else {
+        writeln!(
+            err,
+            "step exists: at least one pathspec is required, and none may be empty or `:` magic"
+        )?;
+        return Ok(ExitCode::Usage);
+    };
+    let Some(lines) = exists_said(Path::new("."), specs) else {
+        writeln!(
+            err,
+            "step exists: the worktree disagrees with the index over these paths, or the index \
+             cannot be read"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{lines}")?;
+    Ok(ExitCode::Success)
+}
+
+/// The tool line the cache answers in-process rather than spawning: the
+/// digest `enforce --half tree --inputs-digest` prints, by the same function
+/// ([`tree_inputs_digest_in`]).
+pub const INPUTS_DIGEST: [&str; 5] = ["batten", "enforce", "--half", "tree", "--inputs-digest"];
+
+/// What `tool` says run in `root`, as its exit code and stdout: answered
+/// in-process for [`INPUTS_DIGEST`], a [`BASE`] line and an
+/// [`ENV`](crate::mutate::resume::ENV) line (one that cannot be answered is a
+/// non-zero code, so no key), spawned through the placed boundary for every
+/// other line. `None` where it could not be spawned.
+/// Whether `tool` is answered in this process (`tool_said`'s own arms), so
+/// reading it spawns nothing.
+fn in_process(tool: &[String]) -> bool {
+    let heads: [&[&str]; 5] = [&BASE, &EXISTS, &CONFIG, &UNTRACED, &AT_COMMIT];
+    inputs_digest(tool)
+        || heads.iter().any(|head| after(tool, head).is_some())
+        || after(tool, &crate::mutate::resume::ENV).is_some()
+}
+
+/// Whether `tool` asks for the tree half's inputs digest: `batten enforce
+/// --half tree --inputs-digest`, its program named by any path to a binary
+/// called `batten`, since a row may name the engine by its path.
+fn inputs_digest(tool: &[String]) -> bool {
+    tool.split_first().is_some_and(|(program, rest)| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "batten")
+            && rest
+                .iter()
+                .map(String::as_str)
+                .eq(INPUTS_DIGEST[1..].iter().copied())
+    })
+}
+
+/// The digest of `row`'s in-process tool answers (`enforce_half`), read
+/// with no spawn: `None` where one will not answer.
+fn inproc_of(root: &Path, row: &Step, command: &[String]) -> Option<String> {
+    let mut lines = Vec::new();
+    for tool in row.tools.iter().flatten().filter(|tool| in_process(tool)) {
+        let observed = after(tool, &CONFIG)
+            .is_some_and(<[String]>::is_empty)
+            .then(|| observed_config_said(root, &row.id, command))
+            .flatten();
+        let (code, said) = match observed {
+            Some(said) => (0, said),
+            None => tool_said(root, tool)?,
+        };
+        if code != 0 {
+            return None;
+        }
+        lines.push(format!(
+            "tool {} {}",
+            serde_json::to_string(tool).ok()?,
+            said.trim()
+        ));
+    }
+    Some(crate::tools::digest(lines.join("\n").as_bytes()))
+}
+
+fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
+    let answered =
+        |said: Option<String>| Some(said.map_or_else(|| (1, String::new()), |said| (0, said)));
+    if inputs_digest(tool) {
+        return answered(tree_inputs_digest_in(root).ok());
+    }
+    if tool.iter().map(String::as_str).eq(UNTRACED) {
+        return answered(Some(String::from("untraced")));
+    }
+    if tool.iter().map(String::as_str).eq(AT_COMMIT) {
+        return answered(Some(String::from("at-commit")));
+    }
+    if let Some(words) = after(tool, &BASE) {
+        let var = |name: &str| env_var(name);
+        return answered(base_ask(words).and_then(|ask| base_said(root, &ask, &var)));
+    }
+    if let Some(words) = after(tool, &EXISTS) {
+        return answered(exists_ask(words).and_then(|specs| exists_said(root, specs)));
+    }
+    if let Some(words) = after(tool, &CONFIG) {
+        return answered(config_ask(words).and_then(|ask| config_said(root, &ask)));
+    }
+    if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
+        return answered(
+            crate::mutate::resume::env_ask(words)
+                .and_then(|declared| env_lines(&declared, std::env::vars_os()))
+                .map(|lines| lines.join("\n")),
+        );
+    }
+    crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])
+}
+
+/// The words of `tool` after `head`, where it begins with `head`.
+fn after<'a>(tool: &'a [String], head: &[&str]) -> Option<&'a [String]> {
+    tool.get(..head.len())
+        .filter(|start| start.iter().map(String::as_str).eq(head.iter().copied()))
+        .and_then(|_| tool.get(head.len()..))
+}
+
+/// `step env` (CLOUD-2786): print the sorted `env "NAME=value"` and
+/// `env "PATTERN" none` lines the declaration keys in this process's
+/// environment, the lines the step cache answers the row's tool line with;
+/// exit 0. 1 for a declaration that names no pattern or a malformed name, 3
+/// for a keyed value that is not Unicode.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_env(
+    exclude: &[String],
+    patterns: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Some(declared) = crate::mutate::resume::declare(patterns.to_vec(), exclude.to_vec()) else {
+        writeln!(
+            err,
+            "step env: at least one NAME or PREFIX* pattern after `--`, and --exclude takes a NAME"
+        )?;
+        return Ok(ExitCode::Usage);
+    };
+    let Some(lines) = env_lines(&declared, std::env::vars_os()) else {
+        writeln!(err, "step env: a keyed variable's value is not Unicode")?;
+        return Ok(ExitCode::Internal);
+    };
+    for line in lines {
+        writeln!(out, "{line}")?;
+    }
+    Ok(ExitCode::Success)
+}
+
+/// The tool line prefix the cache answers in-process for a two-tree step's
+/// base half (CLOUD-2787): `batten step base -- <path>...` or `batten step base
+/// --log`, by the same function [`run_base`] prints with ([`base_said`]).
+///
+/// ONE BASE PER LAP (CLOUD-2973): every line reads [`LAP_BASE`], the commit the
+/// lap replayed the branch onto, never a ref of its own.
+pub const BASE: [&str; 3] = ["batten", "step", "base"];
+
+use crate::exec::LAP_BASE;
+
+/// A variable as this process sees it, and for [`LAP_BASE`] unset or blank,
+/// the lap's base computed here ([`computed_lap_base`]).
+///
+/// THE BASE IS ASKED WHERE IT IS READ, NEVER IN THE TASK RUNNER'S ENVIRONMENT
+/// (CLOUD-2633): `mise.toml`'s `[env]` spawned `step lap-base` on every `mise`
+/// call, 58-61 ms of every git hook, measured 4 Dec, for a value most calls
+/// never read. `land` and CI still set it, and a set value wins.
+#[must_use]
+pub fn env_var(name: &str) -> Option<String> {
+    let set = crate::exec::published_var(name).or_else(|| std::env::var(name).ok());
+    if name != LAP_BASE {
+        return set;
+    }
+    set.filter(|value| !value.trim().is_empty())
+        .or_else(|| computed_lap_base(Path::new(".")))
+}
+
+/// The merge base of `HEAD` with `BATTEN_SPEC_BASE` when set and non-empty,
+/// else with the declared trunk's tracking ref; `None` when none resolves.
+#[must_use]
+pub fn computed_lap_base(root: &Path) -> Option<String> {
+    let against = std::env::var("BATTEN_SPEC_BASE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            crate::worktree::declared_trunk(root)
+                .ok()
+                .flatten()
+                .map(|trunk| trunk.tracking)
+        })?;
+    batten_core::git::merge_base_of(root, "HEAD", &against)
+        .ok()
+        .flatten()
+}
+
+/// What a `step base` line asks: the content ids of pathspecs at the lap's
+/// base, or the commits over the lap's range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BaseAsk {
+    /// One `base <path> <id>` line per pathspec, read at the lap's base.
+    Paths(Vec<String>),
+    /// Each commit's author, committer and message over `base..HEAD`.
+    Log,
+}
+
+/// The lap's base under `var`: [`LAP_BASE`]'s value when it is a full 40-hex
+/// commit id, else `None`.
+fn lap_base(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    var(LAP_BASE).filter(|value| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The command as its key reads it (CLOUD-2904): by what it runs, never by how
+/// the lap spelled it.
+///
+/// Measured on #1276: an unchanged red `test-replay` ran again in full (596 s)
+/// because its key took the argv verbatim, and two laps over one tree spell it
+/// two ways. The engine is `$BATTEN_BIN` when the lap's build is current and
+/// `cargo run --quiet -p batten --` when it is not, and the base is
+/// `$BATTEN_SPEC_BASE` when a bet is out and `origin/main` when none is.
+///
+/// - **A launcher of an engine is one word, never the engine's identity**
+///   (CLOUD-3033): the release pin's cached binary is `batten-pin`; `cargo run`
+///   naming only `-p batten` and `--quiet`, or the running engine at whatever
+///   path (`running`), is `batten`. Any other launcher keys literally.
+/// - **A word spelling the ref a `step base` tool of the row resolves is
+///   `<base>`**: that tool already keys the base by its content, so its name
+///   adds only the spelling.
+fn keyed_command(
+    command: &[String],
+    tools: &[Vec<String>],
+    running: &dyn Fn(&Path) -> bool,
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    // NO ENGINE IDENTITY IN A KEY (CLOUD-3033): the step is responsible for
+    // its output, so the engine that dispatched it is one word, `batten` or
+    // `batten-pin`, whatever its build, version or path. Which build wrote a
+    // receipt is recorded in its body, outside the key.
+    if pinned_tag(command, pinned).is_some() {
+        let mut keyed = vec![String::from("batten-pin")];
+        keyed.extend(command.get(1..).unwrap_or_default().iter().cloned());
+        return keyed;
+    }
+    let rest = launched_rest(command).or_else(|| {
+        let first = Path::new(command.first()?);
+        running(first).then(|| command.get(1..).unwrap_or_default())
+    });
+    let mut keyed = match rest {
+        Some(rest) => {
+            let mut keyed = vec![String::from("batten")];
+            keyed.extend(rest.iter().cloned());
+            keyed
+        }
+        None => command.to_vec(),
+    };
+    let reads_base = tools
+        .iter()
+        .filter_map(|tool| after(tool, &BASE))
+        .any(|words| base_ask(words).is_some());
+    if let Some(base) = lap_base(var).filter(|_| reads_base) {
+        for word in &mut keyed {
+            if *word == base {
+                *word = String::from("<base>");
+            }
+        }
+    }
+    keyed
+}
+
+/// Whether `first` is the running engine: this process's own binary, or the
+/// `${BATTEN_BIN}` a row expands its first word to (`expand_run`). Either is
+/// keyed as `batten`, so one engine at two paths gives one key.
+fn running_engine(first: &Path) -> bool {
+    let same = |other: &Path| {
+        first == other
+            || first
+                .canonicalize()
+                .ok()
+                .zip(other.canonicalize().ok())
+                .is_some_and(|(a, b)| a == b)
+    };
+    std::env::current_exe().is_ok_and(|exe| same(&exe))
+        || std::env::var_os("BATTEN_BIN").is_some_and(|bin| same(Path::new(&bin)))
+}
+
+/// The release pin's tag when `command` launches exactly its cached binary
+/// (CLOUD-2983), or `None`. The pin is read only for a first word that sits in
+/// an engine cache (`…/engine/<tag>/<binary>`), so no other row reads it; any
+/// other path, or the cache path of a tag that is not the pin, keys literally.
+fn pinned_tag(
+    command: &[String],
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
+) -> Option<String> {
+    let first = Path::new(command.first()?);
+    let cache = first.parent()?.parent()?;
+    if cache.file_name()? != "engine" {
+        return None;
+    }
+    let (tag, path) = pinned()?;
+    (path == first).then_some(tag)
+}
+
+/// The words after `cargo run [--quiet|-q] -p batten [--quiet|-q] --`, or
+/// `None` for any other shape: another package, a feature, a profile or a
+/// target each builds something else, so each keys literally.
+fn launched_rest(command: &[String]) -> Option<&[String]> {
+    let words: Vec<&str> = command.iter().map(String::as_str).collect();
+    let ["cargo", "run", ..] = words.as_slice() else {
+        return None;
+    };
+    let dash = words.iter().position(|word| *word == "--")?;
+    let flags = words.get(2..dash)?;
+    let mut package = false;
+    let mut at = flags.iter();
+    while let Some(word) = at.next() {
+        match *word {
+            "--quiet" | "-q" => {}
+            "-p" | "--package" if at.next() == Some(&"batten") && !package => package = true,
+            _ => return None,
+        }
+    }
+    package.then(|| command.get(dash + 1..)).flatten()
+}
+
+/// The [`BaseAsk`] a tool line's words after [`BASE`] spell, or `None` for any
+/// other shape — which keys nothing, so the step runs: `--log` alone, or `--`
+/// then at least one path.
+fn base_ask(words: &[String]) -> Option<BaseAsk> {
+    match words.split_first()? {
+        (flag, []) if flag == "--log" => Some(BaseAsk::Log),
+        (dash, paths) if dash == "--" && !paths.is_empty() => Some(BaseAsk::Paths(paths.to_vec())),
+        _ => None,
+    }
+}
+
+/// The lines for `ask` at the lap's base ([`lap_base`]): `None` where it is
+/// unset or not a commit id, or the repository cannot be read — no key, so the
+/// step runs.
+///
+/// NO COMMIT ID ENTERS A PATHS ANSWER: a trunk that gains a commit touching
+/// none of the paths moves the base after a rebase, never these lines.
+fn base_said(root: &Path, ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let base = lap_base(var)?;
+    match ask {
+        BaseAsk::Paths(paths) => base_lines_at(root, &base, paths),
+        BaseAsk::Log => log_lines(root, &base),
+    }
+}
+
+/// One `commit` line per commit over `base..HEAD`, newest first: the author's
+/// and committer's names and emails and the full message, each JSON-quoted.
+/// The union of what the commit-message and attribution gates judge, and
+/// nothing they do not (no timestamps, no tree).
+fn log_lines(root: &Path, base: &str) -> Option<String> {
+    let identities = batten_core::git::log_identities(root, base).ok()??;
+    let messages = batten_core::git::log_messages(root, base).ok()??;
+    let lines: Vec<String> = identities
+        .iter()
+        .map(|(author, author_email, committer, committer_email)| {
+            format!(
+                "commit {} {} {} {}",
+                quoted(author),
+                quoted(author_email),
+                quoted(committer),
+                quoted(committer_email)
+            )
+        })
+        .chain(std::iter::once(format!("messages {}", quoted(&messages))))
+        .collect();
+    Some(lines.join("\n"))
+}
+
+/// One `base <path> <id>` line per path, `<id>` the object `commit:<path>`
+/// names (`.` naming the commit's root tree), `absent` where the path is
+/// missing there. `None` only when the repository cannot be read.
+pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Option<String> {
+    let mut lines = Vec::with_capacity(paths.len());
+    for path in paths {
+        let trimmed = path.trim_end_matches('/');
+        let rev = if trimmed.is_empty() || trimmed == "." {
+            format!("{commit}^{{tree}}")
+        } else {
+            format!("{commit}:{trimmed}")
+        };
+        let id = crate::git::resolve_ref(root, &rev)
+            .ok()?
+            .unwrap_or_else(|| String::from("absent"));
+        lines.push(format!("base {path} {id}"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// `step base` (CLOUD-2787, CLOUD-2973): print the lines for `paths` (or the
+/// commit log where `log`) at [`LAP_BASE`], exit 0. Exit 2 when the variable is
+/// unset or not a commit id, or when neither paths nor `--log` is asked; 3 when
+/// the repository cannot be read at that commit.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_base(
+    paths: &[String],
+    log: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let var = |name: &str| env_var(name);
+    base_verb(paths, log, &var, out, err)
+}
+
+/// [`run_base`], reading variables through `var`.
+fn base_verb(
+    paths: &[String],
+    log: bool,
+    var: &dyn Fn(&str) -> Option<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let ask = match (log, paths.is_empty()) {
+        (true, true) => BaseAsk::Log,
+        (false, false) => BaseAsk::Paths(paths.to_vec()),
+        _ => {
+            writeln!(err, "step base: either --log or at least one path after --")?;
+            return Ok(ExitCode::Usage);
+        }
+    };
+    if lap_base(var).is_none() {
+        writeln!(
+            err,
+            "step base: {LAP_BASE} is unset or not a 40-hex commit id"
+        )?;
+        return Ok(ExitCode::Usage);
+    }
+    let Some(lines) = base_said(Path::new("."), &ask, var) else {
+        writeln!(
+            err,
+            "step base: the repository cannot be read at {LAP_BASE}"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{lines}")?;
+    Ok(ExitCode::Success)
+}
+
+/// `step lap-base` (CLOUD-2973): print the merge base of `HEAD` with
+/// `BATTEN_SPEC_BASE` when set and non-empty, else with the declared trunk's
+/// tracking ref, exit 0; 3 when none resolves.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let Some(fork) = computed_lap_base(Path::new(".")) else {
+        writeln!(
+            err,
+            "step lap-base: no merge base of HEAD with the lap's trunk resolves"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    writeln!(out, "{fork}")?;
+    Ok(ExitCode::Success)
 }
 
 /// A free-form value as one JSON string, or the value itself where it cannot be
@@ -307,11 +1827,66 @@ fn key_of(material: &str) -> String {
     hex
 }
 
+/// Each test binary of a nextest archive by file name, with its
+/// [`artifact_digest`] (CLOUD-2995).
+pub type Artifacts = BTreeMap<String, String>;
+
+/// The digest of a built artifact's loaded bytes, as lowercase hex (CLOUD-2784).
+///
+/// For an ELF file: the name and contents of every `SHF_ALLOC` section except
+/// `.note.gnu.build-id`, in section-header order — never the whole file, whose
+/// offsets and debug sections move under an edit that reaches no code. A file
+/// that is not ELF is hashed whole, which can only miss, never wrongly hit.
+///
+/// # Errors
+///
+/// The file cannot be read.
+pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(loaded_digest(&bytes))
+}
+
+/// [`artifact_digest`] over bytes already read.
+fn loaded_digest(bytes: &[u8]) -> String {
+    use object::{Object as _, ObjectSection as _, SectionFlags};
+    const SHF_ALLOC: u64 = 0x2;
+    let mut hasher = sha2::Sha256::new();
+    match object::File::parse(bytes) {
+        Ok(file) if file.format() == object::BinaryFormat::Elf => {
+            hasher.update(b"elf\0");
+            for section in file.sections() {
+                let SectionFlags::Elf { sh_flags } = section.flags() else {
+                    continue;
+                };
+                let name = section.name_bytes().unwrap_or_default();
+                if sh_flags & SHF_ALLOC == 0 || name == b".note.gnu.build-id" {
+                    continue;
+                }
+                let data = section.data().unwrap_or_default();
+                hasher.update((name.len() as u64).to_le_bytes());
+                hasher.update(name);
+                hasher.update((data.len() as u64).to_le_bytes());
+                hasher.update(data);
+            }
+        }
+        _ => {
+            hasher.update(b"raw\0");
+            hasher.update(bytes);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in &hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// The key a stored value carries: the last field of its first line.
 ///
 /// A receipt is `<timestamp> <key>` and a pending value is `<key>`, so one
 /// reading serves both. A blank value reads as none.
-fn stored_key(value: &str) -> Option<String> {
+pub(crate) fn stored_key(value: &str) -> Option<String> {
     value
         .lines()
         .next()?
@@ -323,7 +1898,56 @@ fn stored_key(value: &str) -> Option<String> {
 /// The key one family holds for `step`, or `None` — absent, unreadable and
 /// malformed all read as nothing, which every caller treats as "run".
 fn read_key(git_dir: Option<&Path>, family: &str, step: &str) -> Option<String> {
-    stored_key(&crate::record::keyed_read(git_dir?, family, step)?)
+    stored_key(&slot_read(git_dir?, family, step)?)
+}
+
+/// A per-checkout slot's row key in the `step` table (CLOUD-2979): the step,
+/// then the family and the checkout's own git dir, so the pending key one
+/// checkout's `check` files is never the one another checkout's `record`
+/// meets, and no slot can collide with a content key, which is hex.
+fn slot_key(git_dir: &Path, family: &str, step: &str) -> Vec<u8> {
+    crate::record::receipt_key(step, &format!("{family}@{}", git_dir.display()))
+}
+
+/// What the `family` slot of `step` holds for the checkout at `git_dir`.
+///
+/// THE STORE OF THE CHECKOUT HANDED, never the working directory's guess
+/// (CLOUD-2904): `git_dir` reaches the common dir the store lives under.
+fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
+    let units = crate::record::open_units(git_dir)?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::STEP,
+            &slot_key(git_dir, family, step),
+        )
+        .ok()??;
+    String::from_utf8(bytes).ok()
+}
+
+/// Write `value` into the `family` slot of `step` for the checkout at
+/// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
+fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
+    if let Some(units) = crate::record::open_units(git_dir) {
+        let key = slot_key(git_dir, family, step);
+        // AN EQUAL VALUE IS ALREADY THE ANSWER (5 Dec): a hit re-recorded the
+        // pass it hit, and each put is a durable commit, 16 fdatasync on one
+        // all-hit pre-push (strace). A read decides it without a write.
+        if units
+            .get(batten_facts::unit_store::STEP, &key)
+            .ok()
+            .flatten()
+            .is_some_and(|held| held == value.as_bytes())
+        {
+            return;
+        }
+        let commit = crate::git::head_commit(git_dir).unwrap_or_else(|_| "-".to_owned());
+        let _ = units.put(
+            batten_facts::unit_store::STEP,
+            &key,
+            value.as_bytes(),
+            &commit,
+        );
+    }
 }
 
 /// Decide hit or miss, filing the pending key on a miss.
@@ -331,36 +1955,131 @@ fn read_key(git_dir: Option<&Path>, family: &str, step: &str) -> Option<String> 
 /// Infallible by construction: every way a key can fail to form — an authority
 /// that will not load included — is [`Answer::NoKey`], so no caller can be made
 /// to report an error where the step's own verdict belongs.
-fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
+fn check(
+    step: &str,
+    args: &[String],
+    command: Option<&[String]>,
+    (artifacts, at): (Option<&Artifacts>, Option<&AtCommit>),
+) -> Answer {
     announce(step);
     if bypassed() {
         return Answer::Off;
     }
     let row = declared(step);
-    let git_dir = crate::git::git_dir(Path::new(".")).ok();
-    let key = row
+    // THE AT-COMMIT INDEX ANSWERS FIRST (CLOUD-2972), before any key is
+    // computed or tool spawned, for a qualifying row over a clean tree.
+    if let (Some(at), Some(command)) = (at, command)
+        && row.as_ref().is_some_and(qualifies)
+        && let Some(answer) = base_answer(
+            Path::new("."),
+            (step, args),
+            command,
+            at,
+            &mut std::io::sink(),
+        )
+    {
+        return answer;
+    }
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
+    let material = row
         .as_ref()
-        .and_then(|row| material(Path::new("."), row, args, command))
-        .map(|material| key_of(&material));
-    let Some(key) = key else {
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST));
+    let Some(key) = material.as_deref().map(key_of) else {
         // Blank the pending slot so a later `record` has nothing to match.
         // Best-effort: a store that will not take it leaves a `record` that
         // recomputes and refuses anyway.
         if let Some(git_dir) = &git_dir {
-            let _ = crate::record::keyed_write(git_dir, PENDING, step, "\n");
+            slot_write(git_dir, PENDING, step, "\n");
         }
         return Answer::NoKey;
     };
-    let stored = read_key(git_dir.as_deref(), RECEIPTS, step);
-    if stored.as_deref() == Some(key.as_str()) {
+    // THE RECEIPT FOR THIS KEY, among the step's many (CLOUD-2784): one record
+    // per key it passed under, so the lookup is by the fresh key itself, and its
+    // last field still has to equal that key for a hit.
+    let body = receipt_read(step, &key);
+    let stored = body.as_deref().and_then(stored_key);
+    let ready = replay_ready(step, body.as_deref());
+    if stored.as_deref() == Some(key.as_str()) && ready {
         return Answer::Hit(key);
     }
+    // A FAILURE AT THIS KEY (CLOUD-2253), read only where `run` wrote it: a
+    // check's key carries no command, so it never meets one.
+    let failed = command
+        .and(body.as_deref())
+        .and_then(|body| failure_of(body, &key));
+    if let Some((failure, false)) = failed {
+        return Answer::Red(key, failure);
+    }
+    // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
+    // only where that run never looked, so its verdict stands for this one.
+    if ready
+        && let (Some(git_dir), Some(material)) = (&git_dir, &material)
+        && let Ok(root) = crate::git::repo_root(Path::new("."))
+        && observed_holds(git_dir, &crate::git::canonical(&root), material)
+    {
+        return Answer::Hit(key);
+    }
+    let suspect = failed.is_some();
     // The pending key is what a later `record` must match. A store that will not
     // take it costs the economy, never the verdict: `record` then refuses.
     if let Some(git_dir) = &git_dir {
-        let _ = crate::record::keyed_write(git_dir, PENDING, step, &format!("{key}\n"));
+        slot_write(git_dir, PENDING, step, &format!("{key}\n"));
+    }
+    if suspect {
+        return Answer::Suspect(key);
     }
     Answer::Miss(key)
+}
+
+/// The failure a receipt body records for `key`, and whether it was
+/// flaky-suspect: a first line `<stamp> <n>ms <key> exit <code>[ flaky]`, then
+/// optional `log <handles>` and `cases <said>` lines. `None` for a pass, or for
+/// anything malformed, which every caller treats as "run".
+fn failure_of(body: &str, key: &str) -> Option<(Failure, bool)> {
+    let mut lines = body.lines();
+    let first: Vec<&str> = lines.next()?.split_whitespace().collect();
+    let at = first.iter().position(|field| *field == key)?;
+    let (word, code) = (first.get(at + 1)?, first.get(at + 2)?);
+    if *word != "exit" {
+        return None;
+    }
+    let code = code.parse::<i32>().ok().filter(|code| *code != 0)?;
+    let flaky = match first.get(at + 3..)? {
+        [] => false,
+        ["flaky"] => true,
+        _ => return None,
+    };
+    let mut failure = Failure {
+        code,
+        log: None,
+        cases: None,
+    };
+    for line in lines {
+        if let Some(log) = line.strip_prefix("log ") {
+            failure.log = Some(log.to_owned());
+        } else if let Some(cases) = line.strip_prefix("cases ") {
+            failure.cases = Some(cases.to_owned());
+        }
+    }
+    Some((failure, flaky))
+}
+
+/// Whether a failed run's code is a verdict over its inputs: a child's own
+/// code, never a signal (`128 + N`) or a shell that could not run it.
+const fn recordable_failure(code: i32) -> bool {
+    1 <= code && code <= 125
+}
+
+/// Whether `command` runs the engine itself: its first word is `batten` or
+/// `batten-pin`, by name at any path. AN ENGINE'S `1` AND `3` ARE NOT VERDICTS
+/// (CLOUD-3033): `1` is a config it refused and `3` a run it could not complete
+/// (`batten_base::exit`), so only its `2` is a red to record. A row reaching
+/// the engine through `sh -c` names `sh` and keeps every code.
+fn engine_row(command: &[String]) -> bool {
+    command
+        .first()
+        .and_then(|first| Path::new(first).file_name())
+        .is_some_and(|name| name == "batten" || name == "batten-pin")
 }
 
 /// Record the step's receipt, refusing when the key moved since the check.
@@ -369,14 +2088,29 @@ fn check(step: &str, args: &[String], command: Option<&[String]>) -> Answer {
 fn record(
     step: &str,
     args: &[String],
-    command: Option<&[String]>,
+    (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
+    elapsed: Option<std::time::Duration>,
+    said: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    record_as(step, args, (command, artifacts), elapsed, None, said, err)
+}
+
+/// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
+/// the same refusals, the same slot, so a pass and a failure replace each other.
+fn record_as(
+    step: &str,
+    args: &[String],
+    (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
+    elapsed: Option<std::time::Duration>,
+    failed: Option<(&Failure, bool)>,
     said: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     if bypassed() {
         return Ok(ExitCode::Success);
     }
-    let git_dir = crate::git::git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let Some(expected) = read_key(git_dir.as_deref(), PENDING, step) else {
         writeln!(
             err,
@@ -386,9 +2120,10 @@ fn record(
     };
     // An authority that will not load is no key, and no key never matches: the
     // record refuses below rather than erroring in a passed step's place.
-    let key = declared(step)
+    let row = declared(step);
+    let key = row
         .as_ref()
-        .and_then(|row| material(Path::new("."), row, args, command))
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST))
         .map(|material| key_of(&material));
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
@@ -399,22 +2134,111 @@ fn record(
         )?;
         return Ok(ExitCode::Violation);
     }
-    let receipt = format!(
-        "{} {expected}\n",
-        crate::receipt::rfc3339_utc(crate::boundary_epoch())
+    // THE RUN'S WALL TIME RIDES THE RECEIPT (CLOUD-2776), between the stamp and
+    // the key, so a hit can say what the run it stands for cost. The key stays
+    // the last field, which is all `stored_key` reads.
+    let stamp = crate::clock::rfc3339_utc(crate::clock::now_unix());
+    let mut receipt = elapsed.map_or_else(
+        || format!("{stamp} {expected}\n"),
+        |elapsed| format!("{stamp} {}ms {expected}\n", elapsed.as_millis()),
     );
-    let written = git_dir
-        .as_deref()
-        .map(|git_dir| crate::record::keyed_write(git_dir, RECEIPTS, step, &receipt));
-    if !matches!(written, Some(Ok(()))) {
+    if let Some((failure, flaky)) = failed {
+        receipt = failure_body(&receipt, failure, flaky);
+    }
+    // THE ENGINE THAT WROTE IT, OUTSIDE THE KEY (CLOUD-3033): never line 1, which
+    // `stored_key` reads; every other reader ignores a line it does not know.
+    // A build later found wrong has its receipts revoked as a set by this line.
+    if !receipt.ends_with('\n') {
+        receipt.push('\n');
+    }
+    // A PASS CARRIES THE RECORD ITS COMMAND WROTE (CLOUD-2789), for a row that
+    // `replays` one: a hit stores the lines again ([`answer_hit`]), so a fresh
+    // clone that hits still has the record a policy reads.
+    if failed.is_none()
+        && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
+        && let Some(text) = crate::record::stored_derived(family)
+    {
+        receipt.push_str(&replay_lines(&text));
+    }
+    let _ = std::fmt::Write::write_fmt(
+        &mut receipt,
+        format_args!("engine {}\n", crate::engine::release()),
+    );
+    if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,
             "step record: {step} — could not write the receipt; the next run re-derives"
         )?;
         return Ok(ExitCode::Internal);
     }
-    writeln!(said, "step record: {step} — recorded {}", shown(&expected))?;
+    if let Some(git_dir) = git_dir.as_deref() {
+        // Housekeeping after the receipt is durable, so its failure costs disk,
+        // never the receipt just written.
+        let _ = crate::record::keyed_remove(git_dir, SUPERSEDED_RECEIPTS, step);
+    }
+    let what = if failed.is_some() { "failure " } else { "" };
+    writeln!(
+        said,
+        "step record: {step} — recorded {what}{}",
+        shown(&expected)
+    )?;
     Ok(ExitCode::Success)
+}
+
+/// The line kind a pass's receipt carries a replayed record in (CLOUD-2789).
+const REPLAY: &str = "replay ";
+
+/// Whether a receipt `body` can answer `step` as a hit as far as replay goes:
+/// always for a row that declares no `replays`; only when the body carries
+/// [`REPLAY`] lines for one that does (CLOUD-3033's condition for leaving
+/// `SCHEME` alone). A pass written before the line kind existed, or a read-set
+/// hit with no receipt at its key, is then a miss that re-runs, never a hit
+/// that restores nothing.
+fn replay_ready(step: &str, body: Option<&str>) -> bool {
+    let Some(row) = declared(step) else {
+        return true;
+    };
+    row.replays.is_none() || body.and_then(replayed).is_some()
+}
+
+/// `text`'s lines, each as a [`REPLAY`] line of a receipt.
+fn replay_lines(text: &str) -> String {
+    let mut lines = String::new();
+    for line in text.lines() {
+        lines.push_str(REPLAY);
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    lines
+}
+
+/// The record a receipt `body` carries in [`REPLAY`] lines, or `None` where it
+/// carries none.
+fn replayed(body: &str) -> Option<String> {
+    let mut lines = String::new();
+    for line in body.lines().filter_map(|line| line.strip_prefix(REPLAY)) {
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// A pass's receipt line made a failure's: the code after the key, so the key
+/// is no longer the line's last field, then the pointers.
+fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
+    use std::fmt::Write as _;
+    let mut body = format!(
+        "{} exit {}{}\n",
+        pass.trim_end(),
+        failure.code,
+        if flaky { " flaky" } else { "" }
+    );
+    for (tag, value) in [("log", &failure.log), ("cases", &failure.cases)] {
+        if let Some(value) = value {
+            let _ = writeln!(body, "{tag} {value}");
+        }
+    }
+    body
 }
 
 /// `batten step check <step> [--arg V]...`: `hit` or `miss`, in words, at exit 0.
@@ -426,7 +2250,7 @@ fn record(
 ///
 /// An I/O error when the answer cannot be written.
 pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
-    let answer = check(step, args, None);
+    let answer = check(step, args, None, (None, None));
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -448,7 +2272,7 @@ pub fn run_record(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record(step, args, None, out, err)
+    record(step, args, (None, None), None, out, err)
 }
 
 /// `batten step run <step> [--arg V]... -- <command...>`: the pair composed.
@@ -468,44 +2292,3714 @@ pub fn run_record(
 /// A [`crate::Passthrough`] carrying the command's non-zero code, and a
 /// [`crate::error::UsageError`] when the command cannot be started — each
 /// [`crate::exec::run`]'s own, passed through unchanged.
+///
+/// `shards` above one SHARDS A JOURNALED NEXTEST MISS (CLOUD-2843): the suite
+/// archived once and each `hash:k/n` partition run over it ([`run_sharded`]),
+/// recorded only where the shards' cases are exactly the archive's list. Never
+/// key material: a sharded pass covers the cases an unsharded one does. Any
+/// other command runs as declared.
 pub fn run_step(
     step: &str,
-    args: &[String],
+    (args, shards): (&[String], Option<u32>),
     command: &[String],
+    watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let answer = check(step, args, Some(command));
-    let _ = writeln!(err, "{}", answer.line(step));
-    if answer.is_hit() {
-        return Ok(ExitCode::Success);
+    let code = run_step_once(step, (args, shards), command, watched, err)?;
+    // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
+    // it ran, it is said flaky, and the step is not green whatever it returned.
+    if CONFLICTED.load(std::sync::atomic::Ordering::Relaxed) && code == ExitCode::Success {
+        let _ = writeln!(
+            err,
+            "step run {step}: flaky — a pass and a failure are recorded for this key"
+        );
+        return Ok(ExitCode::Violation);
     }
+    Ok(code)
+}
+
+/// [`run_step`]'s body: one check, run and record.
+fn run_step_once(
+    step: &str,
+    (args, shards): (&[String], Option<u32>),
+    command: &[String],
+    watched: Option<&Path>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    // ONE RUNNER PER STEP AT A TIME (CLOUD-2783). hk's hooks start the same
+    // step in parallel, each found no receipt, and each ran it: measured on lap
+    // 33, `lint:clippy` ran three times at once, ~20 minutes a lap. Held across
+    // check, run and record, so a second runner waits, then reads the first's
+    // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
+    // economy, and the step's verdict is its command's alone.
+    let held = step_lock(step);
     // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
     // child's bytes and prints none of them, which is right for `batten exec` and
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
     // capture store dies with the job. A failing `test:cargo` then said only
     // `ERROR task failed`, with no case named anywhere a person could read it.
-    let mut settings = crate::exec::ExecConfig::DEFAULT;
-    settings.tee = true;
-    let ran = crate::exec::run_with(command, &[], &settings, &mut std::io::sink());
+    let settings = crate::config_model::ExecConfig {
+        tee: true,
+        ..crate::config_model::ExecConfig::DEFAULT
+    };
+    let mut report = Vec::new();
+    let published = published_to(step, shards, watched);
+    let start = at_commit(Path::new("."), shards, Some(step));
+    if let Some(done) = before_the_build((step, args), command, start.as_ref(), err) {
+        return done;
+    }
+    // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
+    // keyed on the test binaries it executes, so they exist before the key is
+    // taken, and every run, sharded or not, executes this one archive.
+    let archived = match archive_suite(command, (&settings, &published, &mut report), err) {
+        Ok(archived) => archived,
+        Err(code) => return code,
+    };
+    let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
+    let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
+    let _ = writeln!(err, "{}", answer.line(step));
+    if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
+        return done;
+    }
+    let started = std::time::Instant::now();
+    // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
+    // nextest run (CLOUD-2772): a stopped run resumes rather than re-running
+    // every case it passed. Keyed by the command's own argv, never a config key,
+    // so the released engine reading the authority meets nothing new. The
+    // receipt's key stays the declared command's; a journal that cannot be set
+    // up runs the command as declared, because the journal is an economy and
+    // the step's verdict is the command's alone.
+    // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
+    // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
+    // journal would answer a case from an earlier run.
+    let journaled = journal_for(step, command, artifacts);
+    let declared_argv = journaled
+        .as_ref()
+        .map_or(command, |(argv, _)| argv.as_slice());
+    let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
+    let running = running_argv(declared_argv, archive);
+    // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
+    // declared inputs is seen before a receipt is minted over it. Where no
+    // tracer answers the step runs untraced and records as before, and so does
+    // a row that declares itself [`UNTRACED`] (CLOUD-2789).
+    let traced = answer
+        .recording()
+        .is_some()
+        .then(|| crate::mutate::trace::Host::here().tracer())
+        .flatten()
+        .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
+        .and_then(|strace| Some((strace, run_trace_file(step)?)));
+    let (ran, trace_files) = run_miss(
+        (step, &running),
+        (journaled.as_ref(), archive, shards),
+        traced.as_ref(),
+        (&settings, &published, &mut report, held.as_ref()),
+        err,
+    );
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
+    // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
+    // the whole of it; an economy either way, so its failure is swallowed.
+    if let Some((_, root)) = &journaled {
+        let _ = crate::mutate::resume::promote(root);
+    }
+    let elapsed = started.elapsed();
+    // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
+    // verdict is `ran`'s, save that a run whose own key moved under it fails.
+    let settled = journaled
+        .as_ref()
+        .and_then(|(_, root)| crate::mutate::resume::settle(step, root, err));
+    let ran = settled.map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
-    if passed && matches!(answer, Answer::Miss(_)) {
+    if !passed {
+        // A RUN THAT FAILED IS RED IN THE LAP'S COUNT, as a replayed red
+        // receipt is (`answer_red`): measured 4 Dec, a lap whose one step ran
+        // and failed closed with `0 red`.
+        crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
+        let run = Ran {
+            root: journaled.as_ref().map(|(_, root)| root.as_path()),
+            outcome: &ran,
+            elapsed,
+            report: &report,
+            artifacts,
+        };
+        after_failure(step, args, command, answer.recording().is_some(), &run, err);
+    }
+    // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
+    // hazard's own code, an unread trace leaves the step's verdict standing.
+    let (gravest, observed) = lint_traces(step, &trace_files, passed, err);
+    match gravest {
+        LintStop::Fail => return Ok(ExitCode::Violation),
+        LintStop::Unrecorded => return ran,
+        LintStop::Go => {}
+    }
+    if passed && answer.recording().is_some() {
         // A record that refuses or fails here — the inputs moved while the
         // command ran, the store would not take the write — costs the next run
         // a re-derive and says so on stderr. Its `Result` is discarded, never
         // `?`-propagated: a passing step stays a passing step.
         let mut recorded = Vec::new();
         let mut refused = Vec::new();
-        let _ = record(step, args, Some(command), &mut recorded, &mut refused);
+        let _ = record(
+            step,
+            args,
+            (Some(command), artifacts),
+            Some(elapsed),
+            &mut recorded,
+            &mut refused,
+        );
         let _ = err.write_all(&recorded);
         let _ = err.write_all(&refused);
+        // AFTER `record`, which recomputes the key against the pending one:
+        // kept first, the narrowed set would refuse this run's own record.
+        keep_config_reads(step, command);
+        // NOT A JOURNALED RUN: its reads are made in part outside
+        // the trace (the per-case journal), so what the trace saw is not all
+        // the verdict read. A WATCHED run still keeps one: the watcher only
+        // retires build outputs, which no verdict reads, and every step run
+        // is watched, so excluding it kept no set at all.
+        if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
+            && let Some(at) = observed_at(step, (args, command), artifacts)
+        {
+            keep_observed(&at, observed);
+        }
+    }
+    if passed {
+        record_pass(step);
+    }
+    let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
+    // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
+    // passing one, so the same commit answers red without running.
+    if let (Some(start), Some(value)) = (&start, answer.recording()) {
+        record_close(Path::new("."), (step, args), command, start, value);
+        counters(err, &records_line());
     }
     ran
+}
+
+/// What a run settles before its build (CLOUD-3036, CLOUD-3044).
+///
+/// THE BASE ANSWERS FIRST: it needs no key, so it needs no archive, and a lap
+/// re-run on a commit it already judged, or on a child that changes nothing
+/// the step reads, paid a whole suite build only to be told so. Otherwise A
+/// MISS OWES ITS UNIT FROM HERE ON: the record is written now, so a kill after
+/// this leaves a record saying so.
+fn before_the_build(
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: Option<&AtCommit>,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    if !bypassed()
+        && let Some(at) = start
+        && declared(step).as_ref().is_some_and(qualifies)
+        && let Some(answer) = base_answer(Path::new("."), (step, args), command, at, err)
+    {
+        announce(step);
+        let _ = writeln!(err, "{}", answer.line(step));
+        if let Some(done) = answered((step, args), command, start, &answer, err) {
+            return Some(done);
+        }
+    }
+    if let Some(at) = start {
+        record_at_start(Path::new("."), (step, args), command, at);
+    }
+    None
+}
+
+/// The exit of a run answered from a receipt, a hit or a red, after indexing it
+/// at the commit it began at; `None` for an answer that must run the step.
+/// A hit or a recorded red, answered before anything is armed (CLOUD-2974).
+///
+/// A HIT MINTS NOTHING, SO IT ARMS NO WATCHER AND PUBLISHES NOTHING: the disk
+/// watcher and the receipt carry cost 5.4 s around a 93 ms answer, and a hook
+/// step is held to 100 ms. `None` where the step must run, or where its key
+/// needs the suite archived first (a nextest command keys on the binaries it
+/// executes), so that path keeps [`run_step`]'s order.
+///
+/// # Errors
+///
+/// What [`answered`] returns for a red.
+pub fn answer_before_running(
+    step: &str,
+    args: &[String],
+    command: &[String],
+    shards: Option<u32>,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    if archive_argv(command, Path::new("")).is_some() {
+        return None;
+    }
+    let start = at_commit(Path::new("."), shards, Some(step));
+    // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
+    // through `check` its counters line went to a sink, so a step the base
+    // answered reported no `diff_base` and the lap measured nothing. `check`
+    // is then asked without `at`, so a miss is compared once.
+    let based = start.as_ref().filter(|_| !bypassed()).and_then(|at| {
+        declared(step)
+            .as_ref()
+            .is_some_and(qualifies)
+            .then(|| base_answer(Path::new("."), (step, args), command, at, err))
+            .flatten()
+    });
+    let answer = match based {
+        Some(answer) => {
+            announce(step);
+            answer
+        }
+        None => check(step, args, Some(command), (None, None)),
+    };
+    // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
+    // a shard pool beside this lap may have receipted the unit since the lap
+    // pulled, and a unit it receipted is not run twice.
+    let answer = if matches!(answer, Answer::Miss(_)) && crate::land::receipts::refresh() > 0 {
+        check(step, args, Some(command), (None, None))
+    } else {
+        answer
+    };
+    // A KEYED MISS IS A KEY (CLOUD-3043 P2): with no base to compare, the key
+    // decided this run, and `keys` counts what keys decide. A base that keyed
+    // the step already counted it on its own line.
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
+        && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        counters(err, "step counters keys=1");
+    }
+    if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
+        return None;
+    }
+    let _ = writeln!(err, "{}", answer.line(step));
+    answered((step, args), command, start.as_ref(), &answer, err)
+}
+
+fn answered(
+    (step, args): (&str, &[String]),
+    command: &[String],
+    start: Option<&AtCommit>,
+    answer: &Answer,
+    err: &mut dyn Write,
+) -> Option<Result<ExitCode>> {
+    let (Answer::Hit(key) | Answer::Red(key, _)) = answer else {
+        return None;
+    };
+    if let Some(start) = start {
+        record_close(Path::new("."), (step, args), command, start, key);
+        counters(err, &records_line());
+    }
+    match answer {
+        Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
+        _ => Some(Ok(answer_hit(step, key, err))),
+    }
+}
+
+/// The variables a step's command is handed.
+///
+/// A WATCHED STEP TELLS ITS COMMAND SO (CLOUD-2925): the watcher collects
+/// from this process, outside the trace, and a collection run inside the
+/// command — the rustc wrapper's — had its reads charged to the step.
+/// THE WORKTREE IT WATCHES, never a bare flag (CLOUD-2789): a command that
+/// reaches ANOTHER repository — a suite's fixture checkout above all — is
+/// not covered by this watcher, and told only "watched" it skipped its own
+/// collection and its own watcher, and every disk case under `test:cargo`
+/// went red or hung. THE STEP NAMES ITSELF TO ITS COMMAND (CLOUD-2982), so a
+/// child that counts cases or mutants writes under its own step and shard.
+fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<(String, String)> {
+    let mut published: Vec<(String, String)> = watched
+        .map(|root| (DISK_WATCHED.to_owned(), root.to_string_lossy().into_owned()))
+        .into_iter()
+        .collect();
+    let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
+    published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
+    published.push((crate::lap_counts::SHARD.to_owned(), shard));
+    // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
+    // batten process it runs. Emptied first, so the file names this run only.
+    if let Some(path) = config_reads_path(step) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let emptied = std::fs::write(&path, ""); // stream: the recorded key commits it
+        if emptied.is_ok() {
+            published.push((
+                crate::config_reads::VAR.to_owned(),
+                path.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+    published
+}
+
+/// The record family holding each step's last passing run's config reads.
+const CONFIG_READS_FAMILY: &str = "step-config-reads";
+
+/// Where `step`'s running command appends the config parts it reads.
+fn config_reads_path(step: &str) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+    Some(
+        git_dir
+            .join("batten-config-reads")
+            .join(key_of(step).get(..SHOWN)?),
+    )
+}
+
+/// The record key of `step`'s config reads under `command`: a different
+/// command may read different parts, so it keys its own set.
+fn config_reads_key(step: &str, command: &[String]) -> String {
+    key_of(&format!(
+        "{step}\n{}",
+        serde_json::to_string(command).unwrap_or_default()
+    ))
+}
+
+/// Keep the config parts a passing run of `step` recorded reading, so the
+/// next key digests those parts alone. An economy: any failure keeps none,
+/// and the step then keys on every part.
+fn keep_config_reads(step: &str, command: &[String]) {
+    let (Some(path), Ok(git_dir)) = (
+        config_reads_path(step),
+        crate::git::store_git_dir(Path::new(".")),
+    ) else {
+        return;
+    };
+    let Some(parts) = crate::config_reads::read(&path) else {
+        return;
+    };
+    let body: Vec<String> = parts.into_iter().collect();
+    let _ = crate::record::keyed_write(
+        &git_dir,
+        CONFIG_READS_FAMILY,
+        &config_reads_key(step, command),
+        &body.join("\n"),
+    );
+}
+
+/// The bare `batten step config` line's answer for `step` under `command`,
+/// narrowed to the parts its last passing run read, plus whether the whole
+/// config loads (a part no run reads still fails every verb when invalid).
+/// `None` where no set is kept: the caller keys on every part.
+fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<String> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let body = crate::record::keyed_read(
+        &git_dir,
+        CONFIG_READS_FAMILY,
+        &config_reads_key(step, command),
+    )?;
+    let parts: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let said = config_said(root, &ConfigAsk::Parts(&parts))?;
+    let loads = crate::resolve::committed_here(root).is_ok();
+    Some(format!("{said}\nconfig loads {loads}"))
+}
+
+/// A hit: the stage line for the run it stands for, then a pass.
+///
+/// A HIT REPORTS THE RUN IT STANDS FOR (CLOUD-2776), never its own few
+/// milliseconds: a resumed lap must not look faster than the work was. The
+/// matched record is the one for this key (CLOUD-2784).
+fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
+    let body = receipt_read(step, key);
+    let recorded = body.as_deref().and_then(recorded_millis);
+    // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
+    // nothing, so a row whose command writes a record leaves it only this way.
+    if let Some(family) = declared(step).and_then(|row| row.replays)
+        && let Some(text) = body.as_deref().and_then(replayed)
+        && crate::record::restore_derived(&family, &text).is_err()
+    {
+        let _ = writeln!(
+            err,
+            "step hit: {step} — the replayed `{family}` record could not be stored"
+        );
+    }
+    let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
+    // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
+    // keyed nothing new and ran nothing, and a zero-change lap says so.
+    counters(err, "step counters diffs=0 keys=0");
+    counters(err, &records_line());
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
+    record_pass(step);
+    ExitCode::Success
+}
+
+/// A nextest suite case as `JUnit` and `nextest list` name it: its name and
+/// its binary id.
+type SuiteCase = (String, String);
+
+/// The options of a `cargo nextest run` that choose what is BUILT (CLOUD-2843),
+/// each with whether it takes a value: the archive takes them once, and a run
+/// or a list over the archive is given none of them.
+const BUILD_SCOPE: [(&str, bool); 23] = [
+    ("--workspace", false),
+    ("--all", false),
+    ("-p", true),
+    ("--package", true),
+    ("--exclude", true),
+    ("-F", true),
+    ("--features", true),
+    ("--all-features", false),
+    ("--no-default-features", false),
+    ("--cargo-profile", true),
+    ("--release", false),
+    ("-r", false),
+    ("--target", true),
+    ("--lib", false),
+    ("--bins", false),
+    ("--tests", false),
+    ("--examples", false),
+    ("--benches", false),
+    ("--all-targets", false),
+    ("--bin", true),
+    ("--test", true),
+    ("--example", true),
+    ("--bench", true),
+];
+
+/// `options` split into the build scope ([`BUILD_SCOPE`]) and the rest, each
+/// in the order written, a `--flag=value` and a `--flag value` alike.
+fn split_scope(options: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut scope, mut rest) = (Vec::new(), Vec::new());
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        let head = word.split_once('=').map_or(word.as_str(), |(head, _)| head);
+        match BUILD_SCOPE.iter().find(|(flag, _)| *flag == head) {
+            Some((_, takes_value)) => {
+                scope.push(word.clone());
+                if *takes_value
+                    && !word.contains('=')
+                    && let Some(value) = words.next()
+                {
+                    scope.push(value.clone());
+                }
+            }
+            None => rest.push(word.clone()),
+        }
+    }
+    (scope, rest)
+}
+
+/// `argv` split at its first `--`: what nextest reads, and the rest with the
+/// `--`, which nextest hands to the test binaries.
+fn split_tail(argv: &[String]) -> (&[String], &[String]) {
+    argv.split_at(
+        argv.iter()
+            .position(|word| word == "--")
+            .unwrap_or(argv.len()),
+    )
+}
+
+/// The `cargo nextest archive` building what `command`, a `cargo nextest run`,
+/// would run, into `archive`; `None` for any other command.
+fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
+    let (head, _) = split_tail(command);
+    let options = head.get(3..)?;
+    if head.get(..3)? != ["cargo", "nextest", "run"] {
+        return None;
+    }
+    let mut argv: Vec<String> = ["cargo", "nextest", "archive", "--archive-file"]
+        .map(str::to_owned)
+        .to_vec();
+    argv.push(archive.to_string_lossy().into_owned());
+    argv.extend(split_scope(options).0);
+    Some(argv)
+}
+
+/// The journaled argv of `step`'s `command` and the checkout it runs in, where
+/// its row journals a nextest run and no CI runner is asking; `None` otherwise,
+/// or where the journal cannot be set up.
+fn journal_for(
+    step: &str,
+    command: &[String],
+    artifacts: Option<&Artifacts>,
+) -> Option<(Vec<String>, std::path::PathBuf)> {
+    let row = declared(step).filter(|_| !under_ci())?;
+    if row.journal != Some(crate::step_table::Journal::Nextest) {
+        return None;
+    }
+    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    let wrapped =
+        crate::mutate::resume::journaled(&root, command, artifacts, &row.whole_tree).ok()?;
+    Some((wrapped, root))
+}
+
+/// What a miss spawns: `declared_run` over `archive` where the suite was
+/// archived ([`archive_run_argv`]), else `declared_run` as it is.
+fn running_argv(declared_run: &[String], archive: Option<&Path>) -> Vec<String> {
+    archive.map_or_else(
+        || declared_run.to_vec(),
+        |archive| archive_run_argv(declared_run, archive),
+    )
+}
+
+/// The journaled run over `archive` (CLOUD-2995): its build scope dropped and
+/// `--archive-file` added ahead of any `--`, so it runs the archived binaries
+/// and builds none.
+fn archive_run_argv(journaled: &[String], archive: &Path) -> Vec<String> {
+    over_archive(journaled, archive, &[])
+}
+
+/// Shard `k` of `n` (CLOUD-2843): [`archive_run_argv`] with its `hash:k/n`
+/// partition added ahead of any `--`.
+fn shard_argv(journaled: &[String], archive: &Path, k: u32, n: u32) -> Vec<String> {
+    over_archive(
+        journaled,
+        archive,
+        &[String::from("--partition"), format!("hash:{k}/{n}")],
+    )
+}
+
+/// `journaled` over `archive`, with `extra` options ahead of any `--`.
+fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<String> {
+    let (head, tail) = split_tail(journaled);
+    let (program, options) = head.split_at(head.len().min(3));
+    let mut argv = program.to_vec();
+    argv.extend(split_scope(options).1);
+    argv.extend([
+        String::from("--archive-file"),
+        archive.to_string_lossy().into_owned(),
+    ]);
+    argv.extend(extra.iter().cloned());
+    argv.extend(tail.iter().cloned());
+    argv
+}
+
+/// An archived suite: the archive, and each binary in it by file name with
+/// its digest.
+type Archived = (std::path::PathBuf, Artifacts);
+
+/// Archive the suite `command`, a `cargo nextest run`, would run (CLOUD-2995),
+/// into the test-run state, and digest each binary it packs. `Ok(None)` for
+/// any other command; `Err` holds the step's answer without a run: the archive
+/// build's own failure, or could-not-look where it cannot be archived or read.
+fn archive_suite(
+    command: &[String],
+    (settings, published, report): (
+        &crate::config_model::ExecConfig,
+        &[(String, String)],
+        &mut Vec<u8>,
+    ),
+    err: &mut dyn Write,
+) -> Result<Option<Archived>, Result<ExitCode>> {
+    if archive_argv(command, Path::new("")).is_none() {
+        return Ok(None);
+    }
+    let planned = crate::git::repo_root(Path::new(".")).ok().and_then(|root| {
+        // ONE ARCHIVE PER COMMAND: two nextest steps a lap runs at once each
+        // wrote `test-run/suite.tar.zst`, so each could read the other's
+        // archive mid-write.
+        // BESIDE `test-run`, NEVER UNDER IT: the journal prunes every
+        // directory under `test-run` it does not own (`retire_legacy`), so an
+        // archive there was deleted between its build and its run, and every
+        // nextest row exited 3 with "the archive's binaries cannot be read".
+        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
+            .ok()?
+            .join("test-archive")
+            .join(crate::tools::digest(command.join("\0").as_bytes()));
+        let archive = dir.join("suite.tar.zst");
+        let archiving = archive_argv(command, &archive)?;
+        std::fs::create_dir_all(&dir).ok()?;
+        Some((root, archive, archiving))
+    });
+    let Some((root, archive, archiving)) = planned else {
+        let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
+        return Err(Ok(ExitCode::Internal));
+    };
+    let built = run_published(&archiving, settings, published, report);
+    if !matches!(built, Ok(ExitCode::Success)) {
+        return Err(built);
+    }
+    let artifacts = match archived_binaries(&root, command, published) {
+        Ok(artifacts) => artifacts,
+        Err(why) => {
+            let _ = writeln!(
+                err,
+                "step run: the archive's binaries cannot be read ({why}); not recording"
+            );
+            return Err(Ok(ExitCode::Internal));
+        }
+    };
+    Ok(Some((archive, artifacts)))
+}
+
+/// Each test binary `command` builds, by file name, with its
+/// [`artifact_digest`]: read from the `binary-path` files nextest's
+/// `binaries-only` list names, the same files the archive just packed.
+///
+/// UNDER THE ARCHIVE'S OWN ENVIRONMENT (`published`): a list run under
+/// another one rebuilt the suite with other settings, and inside a lap that
+/// rebuild failed, so every nextest row exited 3 with nothing named. Its
+/// stderr is passed through, and the error says which part failed.
+fn archived_binaries(
+    root: &Path,
+    command: &[String],
+    published: &[(String, String)],
+) -> Result<Artifacts, String> {
+    let (head, _) = split_tail(command);
+    let mut list: Vec<String> = [
+        "cargo",
+        "nextest",
+        "list",
+        "--list-type",
+        "binaries-only",
+        "--message-format",
+        "json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    list.extend(split_scope(head.get(3..).ok_or("no nextest scope")?).0);
+    let env: Vec<(String, Option<String>)> = published
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    let (code, said) =
+        crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Pass, &env)
+            .ok_or("`cargo nextest list` did not start")?;
+    if code != 0 {
+        return Err(format!("`cargo nextest list` exited {code}"));
+    }
+    binary_digests(&said).ok_or_else(|| String::from("a listed binary cannot be read"))
+}
+
+/// [`archived_binaries`] over a `binaries-only` document already in hand.
+fn binary_digests(document: &str) -> Option<Artifacts> {
+    let parsed: serde_json::Value = serde_json::from_str(document).ok()?;
+    let mut artifacts = Artifacts::new();
+    for binary in parsed.get("rust-binaries")?.as_object()?.values() {
+        let path = Path::new(binary.get("binary-path")?.as_str()?);
+        let name = path.file_name()?.to_str()?.to_owned();
+        artifacts.insert(name, artifact_digest(path).ok()?);
+    }
+    Some(artifacts)
+}
+
+/// Every case `nextest list --message-format json` says the run selects: each
+/// suite's cases whose filter match is `matches`. `None` where it will not
+/// parse.
+fn listed_cases(json: &str) -> Option<std::collections::BTreeSet<SuiteCase>> {
+    let doc: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut listed = std::collections::BTreeSet::new();
+    for (binary, suite) in doc.get("rust-suites")?.as_object()? {
+        for (name, case) in suite.get("testcases")?.as_object()? {
+            if case["filter-match"]["status"] == "matches" {
+                listed.insert((name.clone(), binary.clone()));
+            }
+        }
+    }
+    Some(listed)
+}
+
+/// Every case a `JUnit` report shows passed: no `failure`, `error` or
+/// `skipped` beneath it. `None` where it will not parse.
+fn passed_cases(xml: &str) -> Option<std::collections::BTreeSet<SuiteCase>> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    Some(
+        doc.descendants()
+            .filter(|node| node.has_tag_name("testcase"))
+            .filter(|case| {
+                !case
+                    .children()
+                    .any(|child| matches!(child.tag_name().name(), "failure" | "error" | "skipped"))
+            })
+            .filter_map(|case| {
+                Some((
+                    case.attribute("name")?.to_owned(),
+                    case.attribute("classname")?.to_owned(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// Whether a sharded pass may stand for the whole suite (CLOUD-2843): the
+/// shards' cases together are exactly `listed`, and none ran nothing
+/// (CLOUD-1392's guard). Why not, otherwise.
+fn shard_coverage(
+    listed: &std::collections::BTreeSet<SuiteCase>,
+    shards: &[std::collections::BTreeSet<SuiteCase>],
+) -> Result<(), String> {
+    if listed.is_empty() {
+        return Err(String::from("the archive lists no case"));
+    }
+    if let Some(at) = shards.iter().position(std::collections::BTreeSet::is_empty) {
+        return Err(format!("shard {}/{} ran no case", at + 1, shards.len()));
+    }
+    let union: std::collections::BTreeSet<&SuiteCase> = shards.iter().flatten().collect();
+    let covered = listed.iter().filter(|case| union.contains(case)).count();
+    let unlisted = union.iter().filter(|case| !listed.contains(**case)).count();
+    if covered == listed.len() && unlisted == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the shards ran {covered} of {} listed case(s) and {unlisted} unlisted",
+            listed.len()
+        ))
+    }
+}
+
+/// What a miss's command run is handed: the exec settings, the variables
+/// published to it, the report it writes, and the step lock its body inherits.
+type MissIo<'run> = (
+    &'run crate::config_model::ExecConfig,
+    &'run [(String, String)],
+    &'run mut Vec<u8>,
+    Option<&'run batten_facts::lock_wait::Held>,
+);
+
+/// How a miss runs: the journaled argv and its checkout, the suite's archive,
+/// and the shard count.
+type MissPlan<'run> = (
+    Option<&'run (Vec<String>, std::path::PathBuf)>,
+    Option<&'run Path>,
+    Option<u32>,
+);
+
+/// `run` with [`watch_progress`] alive beside it where `root` names a
+/// journaled run; `run` alone elsewhere.
+fn with_progress<T>(step: &str, root: Option<&Path>, run: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "linux")]
+    if let Some(root) = root
+        && let Ok(ended) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
+    {
+        return std::thread::scope(|scope| {
+            scope.spawn(|| watch_progress(step, root, &ended));
+            let ran = run();
+            let _ = rustix::io::write(&ended, &1_u64.to_ne_bytes());
+            ran
+        });
+    }
+    let _ = (step, root);
+    run()
+}
+
+/// Print [`crate::mutate::resume::progress_line`] each time another
+/// [`crate::mutate::schema::PROGRESS_EVERY`] cases of `root`'s journaled run
+/// have finished, until `ended` is written.
+///
+/// WOKEN BY THE FINISHES THEMSELVES, never a clock (CLOUD-1177): an inotify
+/// watch on the journal's two directories, and the stop's eventfd.
+#[cfg(target_os = "linux")]
+fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
+    use rustix::event::{PollFd, PollFlags};
+    use rustix::fs::inotify;
+    let every = crate::mutate::schema::PROGRESS_EVERY;
+    let Some(dirs) = crate::mutate::resume::progress_dirs(root) else {
+        return;
+    };
+    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
+        return;
+    };
+    if dirs
+        .iter()
+        .any(|dir| inotify::add_watch(&watch, dir, inotify::WatchFlags::CREATE).is_err())
+    {
+        return;
+    }
+    let mut events = [0_u8; 4096];
+    let mut printed = 0;
+    loop {
+        if let Some(counts) = crate::mutate::resume::progress(root) {
+            let done = (counts.0 + counts.1) / every;
+            if done > printed {
+                printed = done;
+                let line = crate::mutate::resume::progress_line(step, counts);
+                let _ = writeln!(std::io::stderr(), "{line}");
+            }
+        }
+        let mut fds = [
+            PollFd::new(&watch, PollFlags::IN),
+            PollFd::new(ended, PollFlags::IN),
+        ];
+        match rustix::event::poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return,
+        }
+        if fds[1].revents().contains(PollFlags::IN) {
+            return;
+        }
+        if fds[0].revents().contains(PollFlags::IN)
+            && rustix::io::read(&watch, &mut events).is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// A miss's command run: sharded where `shards` asks for more than one and the
+/// command is a journaled nextest run ([`run_sharded`]), else once as
+/// `running`, under the tracer where one answers; with the trace files to lint.
+fn run_miss(
+    (step, running): (&str, &[String]),
+    plan: MissPlan<'_>,
+    traced: Option<&(String, std::path::PathBuf)>,
+    io: MissIo<'_>,
+    err: &mut dyn Write,
+) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
+    // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
+    // part 11): a journaled step was silent for its whole run.
+    let root = plan.0.map(|(_, root)| root.as_path());
+    with_progress(step, root, || run_unwatched(running, plan, traced, io, err))
+}
+
+/// [`run_miss`] without its progress watcher.
+fn run_unwatched(
+    running: &[String],
+    (journaled, archive, shards): MissPlan<'_>,
+    traced: Option<&(String, std::path::PathBuf)>,
+    (settings, published, report, held): MissIo<'_>,
+    err: &mut dyn Write,
+) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
+    // THE BODY HOLDS THE LOCK TOO (CLOUD-2955): its descriptor is inherited by
+    // the command, so a run whose `step run` was killed still holds it while
+    // any of its processes lives, and no second body starts beside it.
+    let _inherited = held.map(|held| Inherited::open(held.file()));
+    let sharded = shards
+        .filter(|count| *count > 1)
+        .zip(journaled)
+        .zip(archive);
+    if let Some(((count, (argv, root)), archive)) = sharded {
+        return run_sharded(
+            root,
+            (argv, archive),
+            count,
+            traced,
+            (settings, published, report),
+            err,
+        );
+    }
+    let spawned: Vec<String> = match (traced, running.split_first()) {
+        (Some((strace, file)), Some((program, rest))) => {
+            // THE TRACER IS HANDED WHAT THE LADDER RESOLVES (CLOUD-2974), never
+            // the bare name: `strace` searches PATH itself, so a pinned tool a
+            // run outside the task runner reaches only through the pin read
+            // `Cannot find executable 'hk'` and failed the step.
+            let (resolved, mut operands) = resolved_for_trace(program);
+            operands.extend(rest.iter().cloned());
+            std::iter::once(strace.clone())
+                .chain(crate::mutate::trace::trace_args(file, &resolved, &operands))
+                .collect()
+        }
+        _ => running.to_vec(),
+    };
+    (
+        run_published(&spawned, settings, published, report),
+        traced.map(|(_, file)| file.clone()).into_iter().collect(),
+    )
+}
+
+/// `program` as the spawn ladder would launch it, from the repository root,
+/// so the tracer runs what the untraced spawn would.
+fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
+    let root = crate::git::repo_root(Path::new(".")).ok();
+    crate::exec::resolved_argv(root.as_deref().map(Path::new), program)
+}
+
+/// One command of a miss, run at the repository root with the watcher's
+/// variables published (CLOUD-2925), as an unsharded run always was.
+fn run_published(
+    argv: &[String],
+    settings: &crate::config_model::ExecConfig,
+    published: &[(String, String)],
+    report: &mut Vec<u8>,
+) -> Result<ExitCode> {
+    crate::git::repo_root(Path::new(".")).and_then(|root| {
+        crate::exec::run_owned_in_with_env(&root, argv, settings, published, report)
+    })
+}
+
+/// A sharded miss (CLOUD-2843): over the suite's archive, built once ahead of
+/// the check ([`archive_suite`], CLOUD-2995), its case list read,
+/// then each `hash:k/n` partition of the journaled command run over the
+/// archive in turn, each traced to its own file where a tracer answers, and
+/// each shard's passes read off its `JUnit` report. Cases keep their per-case
+/// journal markers, so the shards' passes compose. The verdict is the first
+/// failing step's code, else could-not-look where the shards do not cover the
+/// list ([`shard_coverage`]); the trace files are the caller's to lint.
+fn run_sharded(
+    root: &Path,
+    (journaled, archive): (&[String], &Path),
+    shards: u32,
+    traced: Option<&(String, std::path::PathBuf)>,
+    (settings, published, report): (
+        &crate::config_model::ExecConfig,
+        &[(String, String)],
+        &mut Vec<u8>,
+    ),
+    err: &mut dyn Write,
+) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
+    let mut shard_traces = Vec::new();
+    let list: Vec<String> = [
+        "cargo",
+        "nextest",
+        "list",
+        "--archive-file",
+        &archive.to_string_lossy(),
+        "--message-format",
+        "json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let Some(listed) =
+        crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Drop, &[])
+            .filter(|(code, _)| *code == 0)
+            .and_then(|(_, said)| listed_cases(&said))
+    else {
+        let _ = writeln!(
+            err,
+            "step run: the archive's case list cannot be read; not recording"
+        );
+        return (Ok(ExitCode::Internal), shard_traces);
+    };
+    let mut ran = Vec::new();
+    for k in 1..=shards {
+        let argv = shard_argv(journaled, archive, k, shards);
+        let spawned: Vec<String> = match (traced, argv.split_first()) {
+            (Some((strace, file)), Some((program, rest))) => {
+                let file = file.with_extension(format!("shard{k}"));
+                let spawned = std::iter::once(strace.clone())
+                    .chain(crate::mutate::trace::trace_args(&file, program, rest))
+                    .collect();
+                shard_traces.push(file);
+                spawned
+            }
+            _ => argv,
+        };
+        // A STALE REPORT IS NO SHARD'S: cleared before each, so a shard that
+        // wrote none reads as having run nothing.
+        crate::mutate::resume::clear_report(root);
+        let outcome = run_published(&spawned, settings, published, report);
+        if !matches!(outcome, Ok(ExitCode::Success)) {
+            return (outcome, shard_traces);
+        }
+        let passed = crate::mutate::resume::report_path(root)
+            .and_then(|path| crate::fsio::read_to_string(path).ok())
+            .and_then(|xml| passed_cases(&xml))
+            .unwrap_or_default();
+        let _ = writeln!(
+            err,
+            "step run: shard {k}/{shards} passed {} case(s)",
+            passed.len()
+        );
+        ran.push(passed);
+    }
+    match shard_coverage(&listed, &ran) {
+        Ok(()) => (Ok(ExitCode::Success), shard_traces),
+        Err(why) => {
+            let _ = writeln!(err, "step run: {why}; not recording");
+            (Ok(ExitCode::Internal), shard_traces)
+        }
+    }
+}
+
+/// The keyed family a step's last pass is filed under (CLOUD-2788): per step
+/// id, the tree id of `HEAD` it passed at.
+///
+/// A PASS, NOT A RECEIPT KEY. `step cover` asks whether a row passed at this
+/// tree, and a receipt key cannot answer that: it depends on the `--arg`s the
+/// caller passed, which a later verb does not have, and a schedule-only row
+/// takes no receipt at all.
+pub const PASSES: &str = "step-passes";
+
+/// The PASSES slot family for `tree`: `step-passes#<tree>`, so each tree a
+/// step passed at has its own slot and a revisited tree rewrites nothing.
+fn passes_family(tree: &str) -> String {
+    format!("{PASSES}#{tree}")
+}
+
+/// File that `step` passed at `HEAD`'s tree. Best-effort: a store that will not
+/// take it costs `step cover` a refusal later, never this step its verdict.
+/// Whether `path` is taken back out of the row's `inputs` by its `exclude`.
+fn excluded(row: &Step, path: &str) -> bool {
+    row.exclude
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|spec| crate::git::pathspec_matches(spec, path))
+}
+
+/// The tracked paths a `${FILES}` row runs over with no paths given: the index
+/// entries its `inputs` select, minus `exclude`, sorted and once each. `None`
+/// when the index cannot be read.
+///
+/// REGULAR FILES ONLY (CLOUD-2974): a symlink's index bytes are a path and a
+/// gitlink's are a commit, so neither is content a linter or formatter reads;
+/// handed one, prettier refuses the link outright.
+fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
+    let facts = crate::git::index_facts(root, row.inputs()).ok()?;
+    let paths: std::collections::BTreeSet<String> = facts
+        .values()
+        .flat_map(|fact| fact.entries.iter())
+        .filter(|entry| entry.mode == "100644" || entry.mode == "100755")
+        .map(|entry| entry.path.clone())
+        .filter(|path| !excluded(row, path))
+        .collect();
+    Some(paths.into_iter().collect())
+}
+
+/// [`files_of`], narrowed to the paths that differ between the commits
+/// `from` and `to` (CLOUD-2974): what a git hook's commit changes. `None` when
+/// either side cannot be read, which widens to every selected file and never
+/// skips one.
+fn changed_files(root: &Path, row: &Step, from: &str, to: &str) -> Option<Vec<String>> {
+    let changed = crate::git::paths_changed_in(root, from, to, row.inputs()).ok()?;
+    let mut files = files_of(root, row)?;
+    files.retain(|path| changed.contains(path));
+    Some(files)
+}
+
+/// A graph node's pointer when a `${FILES}` row had no file to run over.
+const NO_FILES: &str = "no-files";
+
+/// The `run[0]` that launches the release pin's cached binary (CLOUD-2983).
+pub const BATTEN_PIN: &str = "batten-pin";
+
+/// The one `run` element that splices the file list in (CLOUD-2974).
+pub const FILES: &str = "${FILES}";
+
+/// A row's `run`, expanded (CLOUD-2974): an element exactly [`FILES`] becomes
+/// one element per path, every other `${NAME}` is replaced from `var` as a
+/// substring, an argv\[0\] of `batten` is this engine, and an argv\[0\] of
+/// [`BATTEN_PIN`] is the release pin's CACHED binary (CLOUD-2983).
+///
+/// # Errors
+///
+/// A [`crate::error::UsageError`] naming the first unset variable: an unset
+/// name is a refusal, never an empty string. A [`BATTEN_PIN`] with no release
+/// pin, or no binary at its cache path, refuses naming `batten engine path`:
+/// a judged step never fetches.
+pub fn expand_run(
+    run: &[String],
+    files: &[String],
+    var: &dyn Fn(&str) -> Option<String>,
+    engine: &dyn Fn() -> Option<String>,
+    pinned: &dyn Fn() -> Option<(String, PathBuf)>,
+) -> Result<Vec<String>> {
+    let mut argv = Vec::with_capacity(run.len() + files.len());
+    for (at, element) in run.iter().enumerate() {
+        if element == FILES {
+            argv.extend(files.iter().cloned());
+            continue;
+        }
+        let mut expanded = String::with_capacity(element.len());
+        let mut rest = element.as_str();
+        while let Some(open) = rest.find("${") {
+            expanded.push_str(&rest[..open]);
+            let after = &rest[open + 2..];
+            let Some(close) = after.find('}') else {
+                expanded.push_str(&rest[open..]);
+                rest = "";
+                break;
+            };
+            // `${NAME:-default}`: a declared default where the variable is
+            // unset or empty, so a row needs no shell to supply one.
+            let (name, default) = match after[..close].split_once(":-") {
+                Some((name, default)) => (name, Some(default)),
+                None => (&after[..close], None),
+            };
+            let value = var(name)
+                .filter(|value| default.is_none() || !value.is_empty())
+                .or_else(|| default.map(str::to_owned))
+                .ok_or_else(|| {
+                    crate::error::UsageError::raise(format!(
+                        "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
+                     unset variable is never an empty string"
+                    ))
+                })?;
+            expanded.push_str(&value);
+            rest = &after[close + 1..];
+        }
+        expanded.push_str(rest);
+        if at == 0
+            && expanded == "batten"
+            && let Some(engine) = engine()
+        {
+            expanded = engine;
+        }
+        if at == 0 && expanded == BATTEN_PIN {
+            let cached = pinned().map(|(_, path)| path).filter(|path| path.is_file());
+            let Some(path) = cached else {
+                return Err(crate::error::UsageError::raise(format!(
+                    "step run: `{BATTEN_PIN}` names the release pin's cached binary and none \
+                     is cached — run `batten engine path` to fetch it"
+                )));
+            };
+            expanded = path.to_string_lossy().into_owned();
+        }
+        argv.push(expanded);
+    }
+    Ok(argv)
+}
+
+/// What `step run <id> [-- …]` starts, decided from the row (CLOUD-2974).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// Run this argv.
+    Run(Vec<String>),
+    /// A `${FILES}` row with no paths given and none selected: run nothing,
+    /// record a pass, take no receipt.
+    NoFiles,
+}
+
+/// Resolve `step run`'s command against the row's `run`.
+///
+/// A row without `run` runs what follows `--`, as before. A row with `run`
+/// runs it; paths after `--` are accepted only where `run` spells [`FILES`].
+///
+/// # Errors
+///
+/// A [`crate::error::UsageError`] for a command after `--` on a row whose
+/// `run` takes no files, an unset variable, an unreadable index, or no command
+/// at all.
+pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
+    let row = declared(step);
+    let Some((row, run)) = row.as_ref().and_then(|row| Some((row, row.run.as_ref()?))) else {
+        if command.is_empty() {
+            // A config that failed to load reads as "no row", so name the load
+            // error rather than blaming the row (CLOUD-2974).
+            if let Err(error) = crate::resolve::committed_here(Path::new(".")) {
+                return Err(crate::error::UsageError::raise(format!(
+                    "step run {step}: the committed config did not load: {error:#}"
+                )));
+            }
+            return Err(crate::error::UsageError::raise(format!(
+                "step run {step}: no command after `--` and no `run` on the row"
+            )));
+        }
+        return Ok(Resolved::Run(command.to_vec()));
+    };
+    let takes_files = run.iter().any(|element| element == FILES);
+    if !command.is_empty() && !takes_files {
+        return Err(crate::error::UsageError::raise(format!(
+            "step run {step}: the row declares its own `run`, so nothing may follow `--` — \
+             a command has one definition"
+        )));
+    }
+    let files = if command.is_empty() && takes_files {
+        let files = files_of(Path::new("."), row).ok_or_else(|| {
+            crate::error::UsageError::raise(format!("step run {step}: the index could not be read"))
+        })?;
+        if files.is_empty() {
+            return Ok(Resolved::NoFiles);
+        }
+        files
+    } else {
+        command.to_vec()
+    };
+    let var = |name: &str| env_var(name);
+    let engine = || {
+        std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+    };
+    let pinned = || {
+        crate::engine::pinned_path(Path::new("."), &Overrides::default())
+            .ok()
+            .flatten()
+    };
+    expand_run(run, &files, &var, &engine, &pinned).map(Resolved::Run)
+}
+
+/// A `${FILES}` row whose set is empty: say so, record a pass, exit 0.
+pub fn answer_no_files(step: &str, err: &mut dyn Write) -> ExitCode {
+    let _ = writeln!(
+        err,
+        "no files — {step}: no tracked file matches its inputs; not running the step"
+    );
+    record_pass(step);
+    ExitCode::Success
+}
+
+fn record_pass(step: &str) {
+    let root = Path::new(".");
+    let (Ok(git_dir), Ok(Some(tree))) = (
+        crate::git::store_git_dir(root),
+        crate::git::resolve_ref(root, "HEAD^{tree}"),
+    ) else {
+        return;
+    };
+    // KEYED BY THE TREE TOO (CLOUD-2979 E10): one slot per checkout flipped
+    // with every branch switch, so a zero-change lap of one branch rewrote what
+    // the other's lap left. A tree already passed finds its equal value and
+    // writes nothing.
+    slot_write(&git_dir, &passes_family(&tree), step, &format!("{tree}\n"));
+}
+
+/// A KNOWN FAILURE IS ANSWERED, NOT RE-RUN (CLOUD-2253): its code, the pointer
+/// to its log, the cases and the command that confirms a fix, and a word to a
+/// supervising lap, which stops at once. The code is the recorded run's.
+fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> Result<ExitCode> {
+    say_failure(step, failure, err);
+    let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
+    let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
+    red_to_supervisor(step);
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
+    Err(crate::error::Passthrough::raise(failure.code))
+}
+
+/// What a traced pass's lint leaves the step to do.
+#[derive(Debug, PartialEq, Eq)]
+enum LintStop {
+    /// A written or undeclared input: the step fails, unrecorded.
+    Fail,
+    /// A trace that cannot be read whole: no receipt, the verdict stands.
+    Unrecorded,
+    /// Nothing the lint can see: on to the record.
+    Go,
+}
+
+/// The gravest answer over a run's traces, each removed once read.
+///
+/// EVERY TRACE IS LINTED, one per shard where the run was sharded, and the
+/// gravest answer stands: one shard's undeclared read refuses the receipt.
+/// Only a passed run's traces are linted. THE TRACE IS READ ONCE, THEN
+/// REMOVED, pass or fail (lap 16): a whole test run traces to gigabytes, so one
+/// kept per step filled the disk. The listing beside it is what a reader
+/// needs, and it stays.
+fn lint_traces(
+    step: &str,
+    trace_files: &[std::path::PathBuf],
+    passed: bool,
+    err: &mut dyn Write,
+) -> (LintStop, Option<Accessed>) {
+    let (stops, observed) = lint_all(step, trace_files, passed, err);
+    for file in trace_files {
+        let _ = std::fs::remove_file(file);
+    }
+    let gravest = if stops.iter().any(|each| matches!(each, LintStop::Fail)) {
+        LintStop::Fail
+    } else if stops
+        .iter()
+        .any(|each| matches!(each, LintStop::Unrecorded))
+    {
+        LintStop::Unrecorded
+    } else {
+        LintStop::Go
+    };
+    (gravest, observed)
+}
+
+/// What a traced pass's lint ends the step with, saying why on `err`.
+fn lint_stop(step: &str, linted: Linted, err: &mut dyn Write) -> LintStop {
+    match linted {
+        Linted::Wrote(count, listing) => {
+            let _ = writeln!(
+                err,
+                "step run: {step} wrote {count} declared input(s); read {}",
+                listing.display()
+            );
+            LintStop::Fail
+        }
+        Linted::Undeclared(count, listing) => {
+            let _ = writeln!(
+                err,
+                "step run: {step} read {count} path(s) outside its inputs; read {}",
+                listing.display()
+            );
+            LintStop::Fail
+        }
+        // The row no longer reads (the command moved the authority): the
+        // record below recomputes the key and refuses on its own words.
+        Linted::Declared | Linted::RowUnread => LintStop::Go,
+        Linted::Unread => {
+            // A trace that cannot be read whole proves nothing about the
+            // declaration, so no receipt: the step's own verdict stands.
+            let _ = writeln!(
+                err,
+                "step run: {step} — its trace could not be read whole; not recording"
+            );
+            LintStop::Unrecorded
+        }
+    }
+}
+
+/// What a failed run left for [`after_failure`].
+struct Ran<'a> {
+    /// The checkout a journaled run ran in, which holds its report.
+    root: Option<&'a Path>,
+    /// The run's own answer.
+    outcome: &'a Result<ExitCode>,
+    /// How long it ran.
+    elapsed: std::time::Duration,
+    /// `exec`'s record of it, which names the stored streams.
+    report: &'a [u8],
+    /// The archived binaries its key carries ([`Artifacts`]), where it ran
+    /// over an archive.
+    artifacts: Option<&'a Artifacts>,
+}
+
+/// After a failed run: the flaky-suspect label and the failing cases with
+/// the command that confirms a fix (a journaled run's), then the failure
+/// receipt where the answer had a key and the code is a verdict (CLOUD-2253).
+fn after_failure(
+    step: &str,
+    args: &[String],
+    command: &[String],
+    keyed: bool,
+    run: &Ran<'_>,
+    err: &mut dyn Write,
+) {
+    let flaky = run.root.and_then(|root| report_flaky(step, root, err));
+    let cases = run.root.and_then(|root| failed_cases_said(root, command));
+    if let Some(cases) = &cases {
+        let _ = writeln!(err, "step run: {step} {cases}");
+    }
+    let code = run
+        .outcome
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<crate::error::Passthrough>())
+        .map(|carried| carried.0)
+        .filter(|code| recordable_failure(*code))
+        .filter(|code| !engine_row(command) || *code == 2);
+    if let (Some(code), true) = (code, keyed) {
+        let failure = Failure {
+            code,
+            log: logged(run.report),
+            cases,
+        };
+        let all_suspect =
+            matches!(flaky, Some((suspects, failed)) if failed > 0 && suspects == failed);
+        record_failure(
+            step,
+            args,
+            (command, run.artifacts),
+            run.elapsed,
+            (&failure, all_suspect),
+            err,
+        );
+    }
+}
+
+/// THE FAILURE IS RECORDED LIKE A PASS, under the key the check filed, and
+/// every refusal and store failure is swallowed the same way: the step's
+/// verdict is its command's, and the receipt is an economy.
+fn record_failure(
+    step: &str,
+    args: &[String],
+    (command, artifacts): (&[String], Option<&Artifacts>),
+    elapsed: std::time::Duration,
+    failed: (&Failure, bool),
+    err: &mut dyn Write,
+) {
+    let mut recorded = Vec::new();
+    let mut refused = Vec::new();
+    let _ = record_as(
+        step,
+        args,
+        (Some(command), artifacts),
+        Some(elapsed),
+        Some(failed),
+        &mut recorded,
+        &mut refused,
+    );
+    let _ = err.write_all(&recorded);
+    let _ = err.write_all(&refused);
+}
+
+/// The keyed family a step answered from a failure receipt is filed under,
+/// keyed by the supervising task's pid (CLOUD-2253): the lap's gate arm reads
+/// it and cancels the gate at once, so a known-red tree costs seconds.
+pub const RED: &str = "step-red";
+
+/// File that `step` was answered red under the task exported in [`TASK_PID`].
+/// Best-effort, like every supervisor write: no supervisor is a no-op.
+fn red_to_supervisor(step: &str) {
+    let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
+        return;
+    };
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+        return;
+    };
+    let _ = crate::record::keyed_write(&git_dir, RED, pid.trim(), &format!("{step}\n"));
+}
+
+/// The step a receipt-answered failure filed under task `pid`, if any.
+pub(crate) fn red_under(git_dir: &Path, pid: u32) -> Option<String> {
+    crate::record::keyed_read(git_dir, RED, &pid.to_string())
+        .map(|step| step.trim().to_owned())
+        .filter(|step| !step.is_empty())
+}
+
+/// Clear what [`red_under`] reads, before a gate starts under `pid`.
+pub(crate) fn clear_red(git_dir: &Path, pid: u32) {
+    let _ = crate::record::keyed_remove(git_dir, RED, &pid.to_string());
+}
+
+/// A failure's pointer lines: the code and the stored log's handles, then the
+/// cases and the focused command. Pointers only, never the log (rule 4).
+fn say_failure(step: &str, failure: &Failure, err: &mut dyn Write) {
+    let _ = match &failure.log {
+        Some(log) => writeln!(
+            err,
+            "step run: {step} failed with exit {}; read {log}",
+            failure.code
+        ),
+        None => writeln!(err, "step run: {step} failed with exit {}", failure.code),
+    };
+    if let Some(cases) = &failure.cases {
+        let _ = writeln!(err, "step run: {step} {cases}");
+    }
+}
+
+/// The capture handles `exec`'s record names, space-separated: the
+/// `exec: <stream> <n> byte(s) <handle>` lines' last fields.
+fn logged(report: &[u8]) -> Option<String> {
+    let handles: Vec<&str> = std::str::from_utf8(report)
+        .ok()?
+        .lines()
+        .filter(|line| line.starts_with("exec: ") && line.contains(" byte(s) "))
+        .filter_map(|line| line.split_whitespace().last())
+        .collect();
+    (!handles.is_empty()).then(|| handles.join(" "))
+}
+
+/// A journaled run's failing cases and the command that confirms a fix: the
+/// step's own argv before any `--`, filtered to exactly those cases.
+fn failed_cases_said(root: &Path, command: &[String]) -> Option<String> {
+    let failed = crate::mutate::resume::failed(root)?;
+    if failed.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = failed
+        .iter()
+        .map(|(name, binary)| format!("{binary} {name}"))
+        .collect();
+    let filter = failed
+        .iter()
+        .map(|(name, binary)| format!("(binary_id({binary}) & test(={name}))"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let program: Vec<String> = command
+        .iter()
+        .take_while(|word| word.as_str() != "--")
+        .map(|word| shell_word(word))
+        .collect();
+    Some(format!(
+        "failed {} case(s): {}; confirm a fix with: {} -E {}",
+        failed.len(),
+        names.join(", "),
+        program.join(" "),
+        shell_word(&filter)
+    ))
+}
+
+/// `word` as one shell word: bare where nothing in it is special, otherwise
+/// single-quoted.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "_-./:=@,+".contains(ch));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// The roster `step cover` covers: the host's required check names.
+pub const ROSTER_VAR: &str = "CI_REQUIRED_CHECKS";
+
+/// Which local step stands for each required check: `check=step` pairs,
+/// comma-separated (CLOUD-2788).
+pub const PROOF_VAR: &str = "CI_LOCAL_PROOF";
+
+/// The required checks no local run stands for: names, or prefixes ending in
+/// `*`, comma-separated (CLOUD-2788).
+pub const EXEMPT_VAR: &str = "CI_EXEMPT_CHECKS";
+
+/// The non-empty, trimmed entries of a comma-separated variable's value.
+fn listed(value: &str) -> Vec<&str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// Whether the exemption `entry` covers the required check `check`: equal, or
+/// a prefix when `entry` ends in `*`.
+fn exempts(entry: &str, check: &str) -> bool {
+    entry
+        .strip_suffix('*')
+        .map_or(entry == check, |prefix| check.starts_with(prefix))
+}
+
+/// What `step cover` refuses: the roster entries with neither a pass of their
+/// step at `tree` nor an exemption, and the mapped checks the roster does not
+/// hold. Pure over `passed`, a step id's recorded pass tree.
+fn cover_gaps<'a>(
+    roster: &[&'a str],
+    proof: &[(&'a str, &'a str)],
+    exempt: &[&str],
+    tree: &str,
+    passed: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let uncovered = roster
+        .iter()
+        .copied()
+        .filter(|check| {
+            !exempt.iter().any(|entry| exempts(entry, check))
+                && !proof.iter().any(|(mapped, step)| {
+                    mapped == check && passed(step).is_some_and(|at| at.trim() == tree)
+                })
+        })
+        .collect();
+    let stale = proof
+        .iter()
+        .map(|(mapped, _)| *mapped)
+        .filter(|mapped| !roster.contains(mapped))
+        .collect();
+    (uncovered, stale)
+}
+
+/// `step cover` (CLOUD-2788): exit 0 iff every check [`ROSTER_VAR`] names is
+/// covered by what [`PROOF_VAR`] maps it to having passed at `HEAD`'s tree, or
+/// by an [`EXEMPT_VAR`] entry. A target that names a group of the committed
+/// step table needs a pass at that tree for every row of the group; any other
+/// target is one step (CLOUD-2974). Exit 2 naming each uncovered check and each
+/// mapped check the roster does not hold; 1 for a malformed mapping; 3 when
+/// the roster is unset or `HEAD` names no tree.
+///
+/// ALL THREE FROM THE ENVIRONMENT, never `batten.toml` or an argument: check
+/// names carry spaces (`mutants (0)`), and the roster, which checks have a
+/// local counterpart and which are exempt are the consumer's CI vocabulary
+/// (rule 1), declared where its task runner already declares the roster.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
+    let roster = listed(&roster);
+    if roster.is_empty() {
+        writeln!(
+            err,
+            "step cover: {ROSTER_VAR} is unset, so there is no roster to cover"
+        )?;
+        return Ok(ExitCode::Internal);
+    }
+    let mut pairs = Vec::new();
+    for entry in listed(&proof) {
+        let Some((check, step)) = entry
+            .split_once('=')
+            .map(|(check, step)| (check.trim(), step.trim()))
+            .filter(|(check, step)| !check.is_empty() && !step.is_empty())
+        else {
+            writeln!(
+                err,
+                "step cover: {PROOF_VAR} entry is not check=step: {entry}"
+            )?;
+            return Ok(ExitCode::Usage);
+        };
+        pairs.push((check, step));
+    }
+    let exempt = listed(&exempt);
+    let root = Path::new(".");
+    let (Ok(git_dir), Ok(Some(tree))) = (
+        crate::git::store_git_dir(root),
+        crate::git::resolve_ref(root, "HEAD^{tree}"),
+    ) else {
+        writeln!(err, "step cover: HEAD names no tree")?;
+        return Ok(ExitCode::Internal);
+    };
+    let one = |step: &str| slot_read(&git_dir, &passes_family(&tree), step);
+    // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
+    // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
+    // loads it. A target that names no group is one row, as before.
+    let steps =
+        crate::resolve::committed_here(root).map_or_default(|config| config.steps().clone());
+    let passed = |target: &str| {
+        let members: Vec<&Step> = steps
+            .iter()
+            .filter(|row| row.group.as_deref() == Some(target))
+            .collect();
+        if members.is_empty() {
+            return one(target);
+        }
+        members
+            .iter()
+            .all(|row| one(&row.id).is_some_and(|at| at.trim() == tree))
+            .then(|| tree.clone())
+    };
+    let (uncovered, stale) = cover_gaps(&roster, &pairs, &exempt, &tree, &passed);
+    let stale: Vec<String> = stale
+        .iter()
+        .map(|check| format!("{PROOF_VAR} maps {check}"))
+        .collect();
+    for check in &uncovered {
+        writeln!(out, "uncovered {check}")?;
+    }
+    for line in &stale {
+        writeln!(out, "stale {line}")?;
+    }
+    if uncovered.is_empty() && stale.is_empty() {
+        writeln!(
+            err,
+            "step cover: {} required check(s) covered",
+            roster.len()
+        )?;
+        return Ok(ExitCode::Success);
+    }
+    writeln!(
+        err,
+        "step cover: {} required check(s) without a pass or exemption, {} stale mapping(s)",
+        uncovered.len(),
+        stale.len()
+    )?;
+    Ok(ExitCode::Violation)
+}
+
+/// A RED JOURNALED RUN SAYS WHETHER THE CHANGE COULD HAVE CAUSED IT
+/// (CLOUD-2786): a failed case whose sealed reach still holds ran nothing that
+/// moved. A label beside the trace, never a verdict: the run's exit stands.
+/// Returns the suspects and the failed count, which decide whether the
+/// failure receipt re-runs (CLOUD-2253).
+fn report_flaky(step: &str, root: &Path, err: &mut dyn Write) -> Option<(usize, usize)> {
+    use std::fmt::Write as _;
+    let (suspects, failed) = crate::mutate::resume::flaky_suspects(root)?;
+    let counts = (suspects.len(), failed);
+    let Some(listing) = flaky_listing(trace_file(step), failed) else {
+        return Some(counts);
+    };
+    let body = suspects
+        .iter()
+        .fold(String::new(), |mut body, (name, binary)| {
+            let _ = writeln!(body, "{binary} {name}");
+            body
+        });
+    if crate::durable::replace(&listing, body).is_ok() {
+        let _ = writeln!(
+            err,
+            "step run: {step} flaky-suspect {} of {failed} failing case(s); read {}",
+            suspects.len(),
+            listing.display()
+        );
+    }
+    Some(counts)
+}
+
+/// Where a red run's suspects are listed, beside its `trace`: only where a
+/// case `failed`.
+fn flaky_listing(trace: Option<std::path::PathBuf>, failed: usize) -> Option<std::path::PathBuf> {
+    trace
+        .map(|file| file.with_extension("flaky"))
+        .filter(|_| failed > 0)
+}
+
+/// Where a step's traced run writes its trace: a file directly under the git
+/// dir, which exists, so nothing is created here; the run removes it once
+/// linted. `None` where the git dir cannot be found, which runs the step
+/// untraced.
+fn trace_file(step: &str) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+    Some(git_dir.join(format!(
+        "{TRACES}-{}.trace",
+        crate::tools::digest(step.as_bytes())
+    )))
+}
+
+/// Where THIS run of `step` traces (CLOUD-2955): [`trace_file`]'s name with
+/// this process's pid before the extension, so two runs never write one file
+/// and a killed run's trace is told apart from the live one's.
+fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {
+    trace_file(step).map(|file| file.with_extension(format!("{}.trace", std::process::id())))
+}
+
+/// A listing beside a trace: the step's own name, `<TRACES>-<digest>.<ext>`,
+/// whichever run or shard the trace was. One listing per step, as before
+/// traces were per run.
+fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
+    let name = trace
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let base = name.split('.').next().unwrap_or(name);
+    trace.with_file_name(format!("{base}.{ext}"))
+}
+
+/// The exclusive lock one runner of `step` holds (CLOUD-2783), waiting until
+/// any other runner of the same step lets go; released when the guard drops.
+/// `None` where the git dir or the lock cannot be had.
+///
+/// THE WAIT IS [`batten_facts::lock_wait`]'S (CLOUD-2789): on the other runner's
+/// release, never a blocking `flock`, and a lock this process already holds
+/// is refused as re-entry rather than waited on for ever.
+///
+/// AND A START ENDS THE LAST RUN (CLOUD-2955). Crash-only: a `step run` that
+/// was killed leaves its body running, holding the lock it inherited. The lock
+/// file names the pid of the `step run` that took it; where that process is
+/// gone and the lock is still held, its recorded group is sent SIGKILL and the
+/// wait goes on until every holder has let go. A wait on a live holder is also
+/// woken by that holder's death, for the same check.
+fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+    let root = crate::git::repo_root(Path::new(".")).ok();
+    step_lock_ending(&git_dir, root.as_deref(), step)
+}
+
+/// [`step_lock`] under an explicit git dir, for a case to hold.
+#[cfg(test)]
+fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_facts::lock_wait::Held> {
+    step_lock_ending(git_dir, None, step)
+}
+
+/// How many times a start re-reads the lock after a holder died under its
+/// wait: each round follows a death, so this bounds a chain of them.
+const LOCK_ROUNDS: usize = 16;
+
+/// [`step_lock`]'s body: `root` is where the last run's group record is read,
+/// `None` to read none.
+fn step_lock_ending(
+    git_dir: &Path,
+    root: Option<&Path>,
+    step: &str,
+) -> Option<batten_facts::lock_wait::Held> {
+    use batten_facts::lock_wait::{Mode, Stop, Taken};
+    let digest = crate::tools::digest(step.as_bytes());
+    let path = git_dir.join(format!("{LOCKS}-{digest}"));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .ok()
+    };
+    for _ in 0..LOCK_ROUNDS {
+        let holder = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|body| body.trim().parse::<u32>().ok());
+        let live = holder.filter(|pid| process_alive(*pid));
+        if let (Some(pid), None, Some(root)) = (holder, live, root) {
+            end_orphaned_run(root, pid, open()?);
+        }
+        let waker = Stop::new().ok();
+        let taken = std::thread::scope(|scope| {
+            let cancel = live.zip(waker.as_ref()).and_then(|(pid, raised)| {
+                let (cancel, watched) = std::sync::mpsc::channel::<()>();
+                let woken = HolderWatch::new(pid)?;
+                let ender = woken.ender();
+                scope.spawn(move || {
+                    if woken.wait() {
+                        raised.raise();
+                    }
+                    drop(watched);
+                });
+                Some((cancel, ender))
+            });
+            // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), when there is a
+            // live holder to wait on (conformance T1): an uncontended take
+            // waits on nothing, and its entry would bury the wait the step's
+            // command then holds the lap in.
+            if live.is_some() {
+                crate::recorder::record_wait_entry(
+                    root.unwrap_or(Path::new(".")),
+                    &format!("step-lock {step}"),
+                );
+            }
+            let taken =
+                batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref());
+            if let Some((cancel, ender)) = cancel {
+                drop(cancel);
+                ender.end();
+            }
+            taken.ok()
+        })?;
+        match taken {
+            Taken::Held(held) => {
+                stamp(&path);
+                if let Some(root) = root {
+                    drop(
+                        holder
+                            .and_then(|pid| crate::exec::recorded_group(root, pid))
+                            .map(|(record, _)| std::fs::remove_file(record)),
+                    );
+                }
+                remove_dead_traces(git_dir, &digest);
+                return Some(held);
+            }
+            Taken::Stopped => {}
+            Taken::Reentrant => return None,
+        }
+    }
+    None
+}
+
+/// End the run a dead `step run` of pid `holder` left (CLOUD-2955): where the
+/// lock is still held — by the body, which inherited it — the group recorded
+/// under `holder` is sent SIGKILL. A free lock means nothing of that run lives,
+/// and its record is only removed.
+fn end_orphaned_run(root: &Path, holder: u32, probe: std::fs::File) {
+    let held = probe.try_lock().is_err();
+    drop(probe);
+    if let Some((record, pgid)) = crate::exec::recorded_group(root, holder) {
+        if held {
+            crate::exec::kill_group(pgid);
+        }
+        drop(std::fs::remove_file(record));
+    }
+}
+
+/// Write this process's pid into the held lock file at `path`, in place:
+/// replacing the file would put a new inode under the path and the lock on the
+/// old one. TRUNCATED THROUGH AN INLINE WRITE HANDLE (CLOUD-2055): the lock's
+/// own descriptor may be one Windows refuses `set_len` through.
+fn stamp(path: &Path) {
+    use std::io::Write as _;
+    let stamped = || -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(0)?;
+        let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+        writeln!(file, "{}", std::process::id())
+    };
+    let _ = stamped();
+}
+
+/// Remove every trace of the step `digest` under `git_dir`: called with its
+/// lock held, so every earlier run is over and none is still writing. The
+/// listings stay.
+fn remove_dead_traces(git_dir: &Path, digest: &str) {
+    let prefix = format!("{TRACES}-{digest}.");
+    for entry in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let ext = rest.rsplit('.').next().unwrap_or(rest);
+        if ext == "trace" || ext.starts_with("shard") {
+            drop(std::fs::remove_file(entry.path()));
+        }
+    }
+}
+
+/// Whether `pid` names a process that has not exited. A zombie has: its
+/// descriptors, the lock among them, are closed. Off Linux, whether it can be
+/// signalled.
+fn process_alive(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+            body.rfind(')')
+                .and_then(|end| body[end + 1..].split_whitespace().next())
+                .is_some_and(|state| state != "Z")
+        });
+    }
+    #[cfg(unix)]
+    {
+        i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// A wait on a live lock holder's exit, ended early by its [`HolderEnder`]: a
+/// pidfd and an eventfd polled together, with no timeout. Linux only; elsewhere
+/// none is made and a waiter waits on the lock alone.
+struct HolderWatch {
+    #[cfg(target_os = "linux")]
+    pidfd: rustix::fd::OwnedFd,
+    #[cfg(target_os = "linux")]
+    cancel: std::sync::Arc<rustix::fd::OwnedFd>,
+}
+
+/// Ends a [`HolderWatch`]'s wait from another thread.
+struct HolderEnder {
+    #[cfg(target_os = "linux")]
+    cancel: std::sync::Arc<rustix::fd::OwnedFd>,
+}
+
+impl HolderWatch {
+    fn new(pid: u32) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+            let pidfd =
+                rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()?;
+            let cancel = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).ok()?;
+            Some(Self {
+                pidfd,
+                cancel: std::sync::Arc::new(cancel),
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    fn ender(&self) -> HolderEnder {
+        HolderEnder {
+            #[cfg(target_os = "linux")]
+            cancel: std::sync::Arc::clone(&self.cancel),
+        }
+    }
+
+    /// Wait for the holder's exit or the end: `true` when the holder exited.
+    fn wait(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::event::{PollFd, PollFlags};
+            loop {
+                let mut fds = [
+                    PollFd::new(&self.pidfd, PollFlags::IN),
+                    PollFd::new(&*self.cancel, PollFlags::IN),
+                ];
+                match rustix::event::poll(&mut fds, None) {
+                    Ok(_) => {
+                        let [holder, cancel] = &fds;
+                        return holder.revents().contains(PollFlags::IN)
+                            && !cancel.revents().contains(PollFlags::IN);
+                    }
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+impl HolderEnder {
+    fn end(&self) {
+        #[cfg(target_os = "linux")]
+        let _ = rustix::io::write(&*self.cancel, &1_u64.to_ne_bytes());
+    }
+}
+
+/// The held lock's descriptor made inheritable for the length of a run
+/// (CLOUD-2955), so the body holds the lock too; close-on-exec again on drop.
+struct Inherited<'held> {
+    #[cfg(unix)]
+    file: &'held std::fs::File,
+    #[cfg(not(unix))]
+    file: std::marker::PhantomData<&'held ()>,
+}
+
+impl<'held> Inherited<'held> {
+    fn open(file: &'held std::fs::File) -> Self {
+        #[cfg(unix)]
+        {
+            let _ = rustix::io::fcntl_setfd(file, rustix::io::FdFlags::empty());
+            Self { file }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Self {
+                file: std::marker::PhantomData,
+            }
+        }
+    }
+}
+
+impl Drop for Inherited<'_> {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = rustix::io::fcntl_setfd(self.file, rustix::io::FdFlags::CLOEXEC);
+    }
+}
+
+/// Published to a watched step's command (CLOUD-2925): the worktree a disk
+/// watcher outside the command collects for, so nothing inside the command
+/// collects for THAT worktree. A collection in a traced command is reads the
+/// command did not declare.
+pub const DISK_WATCHED: &str = "BATTEN_DISK_WATCHED";
+
+/// Whether an enclosing step's watcher covers the worktree at `root`
+/// ([`DISK_WATCHED`] names it). Another worktree — a suite's fixture, a
+/// sibling checkout — is never covered: its trees are not the ones that
+/// watcher collects.
+#[must_use]
+pub fn watched_by_an_outer_step(root: &Path) -> bool {
+    std::env::var_os(DISK_WATCHED).is_some_and(|watched| {
+        match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
+            (Ok(watched), Ok(root)) => watched == root,
+            _ => false,
+        }
+    })
+}
+
+/// The prefix of each step's run lock under the git dir.
+pub(crate) const LOCKS: &str = "batten-step-lock";
+
+/// Remove every step trace under `git_dir` whose step no runner holds, and
+/// answer how many and how many bytes (CLOUD-2783).
+///
+/// A run removes its own trace once read, but a run that is killed first
+/// leaves it: a stopped lap left a 15 GB `ci-suite` trace in `.git`, and the
+/// disk admission refused the next lap with nothing it could collect. A trace
+/// and its step's lock share one digest, so a trace whose lock can be taken has
+/// no writer: that is the whole test, exact rather than an age guess.
+#[must_use]
+pub fn sweep_orphaned_traces(git_dir: &Path) -> (usize, u64) {
+    let mut swept = (0, 0);
+    for entry in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(digest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&format!("{TRACES}-")))
+            .and_then(|rest| rest.strip_suffix(".trace"))
+            .and_then(|rest| rest.split('.').next())
+        else {
+            continue;
+        };
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(git_dir.join(format!("{LOCKS}-{digest}")));
+        let free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
+        if !free {
+            continue;
+        }
+        let bytes = entry.metadata().map_or(0, |meta| meta.len());
+        if std::fs::remove_file(entry.path()).is_ok() {
+            swept.0 += 1;
+            swept.1 += bytes;
+        }
+    }
+    swept
+}
+
+/// The prefix of each step's last trace, and its undeclared listing, under the
+/// git dir.
+pub(crate) const TRACES: &str = "batten-step-trace";
+
+/// What a traced run's reads say about its row's declaration.
+#[derive(Debug, PartialEq, Eq)]
+enum Linted {
+    /// Every read was declared, outside the worktree, or ignored.
+    Declared,
+    /// This many worktree paths were read undeclared; the listing names them.
+    Undeclared(usize, std::path::PathBuf),
+    /// This many declared inputs were written (CLOUD-2786); the listing names
+    /// them. Checked before [`Linted::Undeclared`].
+    Wrote(usize, std::path::PathBuf),
+    /// The trace could not be read whole, so nothing is proven.
+    Unread,
+    /// The row no longer reads; the record's own recompute decides.
+    RowUnread,
+}
+
+/// A whole trace's paths, each with how the run used it.
+type Accessed = Vec<(std::path::PathBuf, crate::mutate::trace::Access)>;
+
+/// The family a step's observed read sets live under (CLOUD-2784), one record
+/// per digest of its key material short of the tree ([`fixed_part`]).
+pub const OBSERVED: &str = "step-observed";
+
+/// Each trace of a run linted, the gravest stop standing, and the paths every
+/// trace saw where every one was read whole and passed its lint.
+fn lint_all(
+    step: &str,
+    files: &[std::path::PathBuf],
+    passed: bool,
+    err: &mut dyn Write,
+) -> (Vec<LintStop>, Option<Accessed>) {
+    let mut stops = Vec::new();
+    let mut observed = (passed && !files.is_empty()).then(Vec::new);
+    for file in files.iter().filter(|_| passed) {
+        let (linted, accessed) = lint_trace(step, file);
+        let linted_stop = lint_stop(step, linted, err);
+        match (&mut observed, accessed, &linted_stop) {
+            (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
+            _ => observed = None,
+        }
+        stops.push(linted_stop);
+    }
+    (stops, observed)
+}
+
+/// A key's material up to its `inputs` block: the row, its tools, its
+/// command and arguments, everything but the tree.
+fn fixed_part(material: &str) -> &str {
+    material
+        .split_once("\ninputs\n")
+        .map_or(material, |(fixed, _)| fixed)
+}
+
+/// The tracked entries a key's material lists, path to object id.
+fn entries_of(material: &str) -> BTreeMap<&str, &str> {
+    material
+        .split_once("\ninputs\n")
+        .map_or("", |(_, entries)| entries)
+        .lines()
+        .filter_map(|line| {
+            let (head, path) = line.split_once('\t')?;
+            Some((path, head.split(' ').nth(1)?))
+        })
+        .collect()
+}
+
+/// What `path`, relative to `root`, is in a tree whose tracked entries are
+/// `entries`, as one tab-separated line: a tracked file by its object id, a
+/// directory by the digest of its tracked names sorted, a path that is not
+/// there as absent. `None` for an untracked path that is there, which no key
+/// covers (an ignored build output, the config).
+fn observed_line(entries: &BTreeMap<&str, &str>, root: &Path, path: &str) -> Option<String> {
+    if let Some(oid) = entries.get(path) {
+        return Some(format!("file\t{path}\t{oid}"));
+    }
+    let prefix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
+    };
+    let names: std::collections::BTreeSet<&str> = entries
+        .keys()
+        .filter_map(|entry| entry.strip_prefix(prefix.as_str()))
+        .map(|rest| rest.split('/').next().unwrap_or(rest))
+        .collect();
+    if !names.is_empty() {
+        let names: Vec<&str> = names.into_iter().collect();
+        return Some(format!("dir\t{path}\t{}", key_of(&names.join("\n"))));
+    }
+    if root.join(path).exists() {
+        return None;
+    }
+    Some(format!("absent\t{path}\t-"))
+}
+
+/// The read set a run's `accessed` paths make against `material`'s tree: one
+/// [`observed_line`] per path inside `root` it read or probed, sorted.
+/// Writes, the git directory and ignored paths are left out; a path that is
+/// not text is no set.
+fn observed_set(
+    material: &str,
+    root: &Path,
+    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+    ignored: &mut dyn FnMut(&str) -> bool,
+) -> Option<String> {
+    let entries = entries_of(material);
+    let mut lines = std::collections::BTreeSet::new();
+    for (path, access) in accessed {
+        if *access == crate::mutate::trace::Access::Write {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_str()?;
+        if relative == ".git" || relative.starts_with(".git/") {
+            continue;
+        }
+        if !entries.contains_key(relative) && !relative.is_empty() && ignored(relative) {
+            continue;
+        }
+        if let Some(line) = observed_line(&entries, root, relative) {
+            lines.insert(line);
+        }
+    }
+    Some(lines.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether every line of `body` still says the same of `material`'s tree.
+/// An empty set holds nothing: a run that read no tracked path keys no hit.
+fn observed_still(body: &str, material: &str, root: &Path) -> bool {
+    let entries = entries_of(material);
+    !body.trim().is_empty()
+        && body.lines().all(|line| {
+            line.split('\t')
+                .nth(1)
+                .is_some_and(|path| observed_line(&entries, root, path).as_deref() == Some(line))
+        })
+}
+
+/// Whether the read set stored for `material`'s fixed part still holds over
+/// the worktree at `root`.
+fn observed_holds(git_dir: &Path, root: &Path, material: &str) -> bool {
+    crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
+        .is_some_and(|body| observed_still(&body, material, root))
+}
+
+/// Where a step's observed read set is kept and what it is keyed over: the
+/// worktree's root, its store, and the step's key material. Discovered here,
+/// once, so the functions handed them never ask the working directory
+/// (CLOUD-2904). `None` where any will not form.
+struct ObservedAt {
+    root: std::path::PathBuf,
+    git_dir: std::path::PathBuf,
+    material: String,
+}
+
+/// [`ObservedAt`] for `step` run as `command` with `args` over `artifacts`.
+fn observed_at(
+    step: &str,
+    (args, command): (&[String], &[String]),
+    artifacts: Option<&Artifacts>,
+) -> Option<ObservedAt> {
+    let row = declared(step)?;
+    let root = crate::git::canonical(&crate::git::repo_root(Path::new(".")).ok()?);
+    let git_dir = crate::git::store_git_dir(&root).ok()?;
+    let material = material_with(&root, &row, args, Some(command), artifacts, HOST)?;
+    Some(ObservedAt {
+        root,
+        git_dir,
+        material,
+    })
+}
+
+/// Store what a traced, linted pass read, under its key's fixed part, so a
+/// later tree that moved only elsewhere answers `hit`. An economy: a set that
+/// will not form or store is dropped.
+fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)]) {
+    let ObservedAt {
+        root,
+        git_dir,
+        material,
+    } = at;
+    let mut cache = BTreeMap::new();
+    let mut ignored = |path: &str| {
+        *cache
+            .entry(path.to_owned())
+            .or_insert_with(|| crate::git::check_ignore(root, path).unwrap_or(false))
+    };
+    if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
+        let _ = crate::record::keyed_write(git_dir, OBSERVED, &key_of(fixed_part(material)), &body);
+    }
+}
+
+/// Read `file`'s trace against `step`'s declared inputs, writing the
+/// undeclared paths, one per line, beside it.
+fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
+    let (Some(row), Ok(root)) = (declared(step), crate::git::repo_root(Path::new("."))) else {
+        return (Linted::RowUnread, None);
+    };
+    let root = crate::git::canonical(&root);
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|dir| crate::git::canonical(&dir));
+    let Some(accessed) = crate::mutate::trace::await_trace(file)
+        .as_deref()
+        .and_then(|text| crate::mutate::trace::accesses(text, cwd.as_deref()))
+    else {
+        return (Linted::Unread, None);
+    };
+    let mut cache = BTreeMap::new();
+    let mut ignored = |path: &str| {
+        *cache
+            .entry(path.to_owned())
+            .or_insert_with(|| crate::git::check_ignore(&root, path).unwrap_or(false))
+    };
+    let declaration = Declaration {
+        root: &root,
+        inputs: row.inputs(),
+        exists: &exists_specs(&row),
+        config: reads_config(&row),
+        runner: &runner_config(),
+    };
+    let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
+    (linted, Some(accessed))
+}
+
+/// A row's declaration as the trace lint reads it: the worktree it is taken
+/// against, its declared input pathspecs and its existence-only ones.
+struct Declaration<'a> {
+    root: &'a Path,
+    inputs: &'a [String],
+    exists: &'a [String],
+    /// Whether the row reads the config through a [`CONFIG`] line.
+    config: bool,
+    /// `[receipt] runner_config`: the runner files a read of is a runner read.
+    runner: &'a [String],
+}
+
+/// What `accessed`, a whole trace's reads and writes, says about
+/// `declaration`, writing the offending paths beside `file`. Apart from
+/// [`lint_trace`] so a case can hand it a synthetic trace on any host, traced
+/// or not, `strace` or none (CLOUD-2789).
+fn lint_accessed(
+    declaration: &Declaration<'_>,
+    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+    file: &Path,
+    ignored: &mut dyn FnMut(&str) -> bool,
+) -> Linted {
+    let root = declaration.root;
+    // THE WRITE HAZARD FIRST (CLOUD-2786): a run that wrote a declared input
+    // and put it back leaves the key unmoved, though its verdict judged bytes
+    // the tree never held (Rattle, Spall et al. OOPSLA 2020).
+    let written: Vec<std::path::PathBuf> = accessed
+        .iter()
+        .filter(|(_, access)| *access == crate::mutate::trace::Access::Write)
+        .map(|(path, _)| path.clone())
+        .collect();
+    let wrote = written_inputs(root, declaration.inputs, &written, ignored);
+    if !wrote.is_empty() {
+        let listing = listing_of(file, "wrote");
+        let mut body = wrote.join("\n");
+        body.push('\n');
+        if crate::durable::replace(&listing, body).is_err() {
+            return Linted::Unread;
+        }
+        return Linted::Wrote(wrote.len(), listing);
+    }
+    let found = undeclared(
+        root,
+        declaration.inputs,
+        declaration.exists,
+        declaration.config,
+        declaration.runner,
+        accessed,
+        ignored,
+    );
+    if found.is_empty() {
+        return Linted::Declared;
+    }
+    let listing = listing_of(file, "undeclared");
+    let mut body = found.join("\n");
+    body.push('\n');
+    if crate::durable::replace(&listing, body).is_err() {
+        return Linted::Unread;
+    }
+    Linted::Undeclared(found.len(), listing)
+}
+
+/// The declared inputs among `written` (CLOUD-2786): a worktree path under
+/// `root`, outside the git dir, that a declared pathspec selects and that
+/// `ignored` does not answer for, an ignored ancestor answering for all
+/// beneath it — so a build's `target/` writes never count. Sorted, each once.
+fn written_inputs(
+    root: &Path,
+    inputs: &[String],
+    written: &[std::path::PathBuf],
+    ignored: &mut dyn FnMut(&str) -> bool,
+) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for path in written {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative.is_empty() || relative == ".git" || relative.starts_with(".git/") {
+            continue;
+        }
+        if inputs
+            .iter()
+            .any(|spec| crate::git::pathspec_matches(spec, &relative))
+        {
+            out.insert(relative);
+        }
+    }
+    out.into_iter()
+        .filter(|relative| {
+            let mut ancestors: Vec<&str> = relative
+                .match_indices('/')
+                .map(|(at, _)| &relative[..at])
+                .collect();
+            ancestors.push(relative);
+            !ancestors.into_iter().any(&mut *ignored)
+        })
+        .collect()
+}
+
+/// The key's `env` lines for `declared` over `vars` (CLOUD-2786), sorted: one
+/// `env "NAME=value"` per variable it keys ([`DeclaredEnv::keys`]), and one
+/// `env "PATTERN" none` per declaration nothing matched. `None` where a keyed
+/// value is not Unicode, which is no key.
+///
+/// [`DeclaredEnv::keys`]: crate::mutate::resume::DeclaredEnv::keys
+fn env_lines(
+    declared: &crate::mutate::resume::DeclaredEnv,
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Option<Vec<String>> {
+    let mut lines = std::collections::BTreeSet::new();
+    let mut matched = std::collections::BTreeSet::new();
+    for (name, value) in vars {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !declared.keys(name) {
+            continue;
+        }
+        let value = value.to_str()?;
+        lines.insert(format!("env {}", quoted(&format!("{name}={value}"))));
+        for pattern in &declared.env {
+            if crate::mutate::resume::env_matches(name, pattern) {
+                matched.insert(pattern.as_str());
+            }
+        }
+    }
+    for pattern in &declared.env {
+        if !matched.contains(pattern.as_str()) {
+            lines.insert(format!("env {} none", quoted(pattern)));
+        }
+    }
+    Some(lines.into_iter().collect())
+}
+
+/// The worktree paths among `touched` that `inputs` does not declare (CLOUD-2784).
+///
+/// Kept out: a path outside `root` (the toolchain, which `tools` keys), the git
+/// dir, the root itself and every ancestor directory of a declared pathspec (a
+/// run reaching a declared file walks them), anything a declared pathspec
+/// selects ([`crate::git::pathspec_matches`], git's own reading), and anything
+/// `ignored` answers for, judged ancestor first, so `target/` is asked once and
+/// never per file beneath it. Sorted, each once.
+///
+/// AN `exists` SPEC DECLARES PROBES ONLY (CLOUD-2835): a path it selects, or an
+/// ancestor of one, is declared for an [`Access::Probe`] and undeclared for any
+/// access that reads bytes, since the key holds its presence and not its bytes.
+///
+/// THE CONFIG FILE IS DECLARED BY A [`CONFIG`] LINE ALONE (CLOUD-2960): it is
+/// never key material through `inputs`, so a read of its bytes is declared
+/// when `config` holds and undeclared when it does not, whatever `inputs`
+/// selects. A probe of it is judged as any path's.
+///
+/// [`Access::Probe`]: crate::mutate::trace::Access::Probe
+fn undeclared(
+    root: &Path,
+    inputs: &[String],
+    exists: &[String],
+    config: bool,
+    runner: &[String],
+    touched: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+    ignored: &mut dyn FnMut(&str) -> bool,
+) -> Vec<String> {
+    let selects = |specs: &[String], relative: &str| {
+        specs
+            .iter()
+            .any(|spec| crate::git::pathspec_matches(spec, relative) || ancestor_of(relative, spec))
+    };
+    let mut out = std::collections::BTreeSet::new();
+    for (path, access) in touched {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative.is_empty() || relative == ".git" || relative.starts_with(".git/") {
+            continue;
+        }
+        // THE RUNNER'S OWN CONFIG IS A RUNNER READ, as `.git/` is (CLOUD-2971):
+        // in a lap worktree the stage's cwd is the tree, so the mise shim
+        // inside the trace re-reads the root's config, which the owner's mise
+        // read before the trace began. A row that declares one still keys on
+        // its bytes; only the refusal is lifted, and only for a read.
+        if runner.contains(&relative) && *access != crate::mutate::trace::Access::Write {
+            continue;
+        }
+        let probe = *access == crate::mutate::trace::Access::Probe;
+        if relative == CONFIG_FILE && !probe {
+            if !config {
+                out.insert(relative);
+            }
+            continue;
+        }
+        if selects(inputs, &relative) || (probe && selects(exists, &relative)) {
+            continue;
+        }
+        out.insert(relative);
+    }
+    out.into_iter()
+        .filter(|relative| {
+            let mut ancestors: Vec<&str> = relative
+                .match_indices('/')
+                .map(|(at, _)| &relative[..at])
+                .collect();
+            ancestors.push(relative);
+            !ancestors.into_iter().any(&mut *ignored)
+        })
+        .collect()
+}
+
+/// Whether `dir` is an ancestor directory of what `spec` selects: the literal
+/// part of the spec, up to its first wildcard, lies beneath `dir`.
+fn ancestor_of(dir: &str, spec: &str) -> bool {
+    let spec = spec.strip_prefix("./").unwrap_or(spec);
+    let literal = spec
+        .find(['*', '?', '[', '\\'])
+        .map_or(spec, |at| &spec[..at]);
+    literal
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `batten step graph run <group>... [--jobs N]` (CLOUD-2785): every row of
+/// each group, each as a child process from its `run` argv, a row starting only
+/// once every `depends_on` exited 0, at most `jobs` at once (or the group's own
+/// `NAME=N`).
+///
+/// THE GROUPS ARE TIERS, RUN IN ORDER, AND A RED ONE STOPS NOTHING BY ITSELF
+/// (CLOUD-2904): a later group starts once every earlier one has ENDED, and a
+/// failure skips only the rows naming it in `depends_on`, in its own group or
+/// a later one. Twenty-one laps of #1276 each surfaced one red because a red
+/// first tier skipped every later one, so the suite never ran in a lap; an
+/// order is not an input, and only a declared edge is. A dependency on a row
+/// that never ran in this lap (its group not named, or named later) skips the
+/// row too. Every red row, a skipped one with the red row it waited on, is
+/// listed once more at the end.
+///
+/// [`run_graph`] over the bytes the next commit holds (CLOUD-2974): in place
+/// where the working tree matches the index, so a receipt keyed on those bytes
+/// answers it; else in the kept worktree moved to the index
+/// ([`crate::lap_tree::staged`]). The git hooks run this in place of a stash: nothing in the
+/// checkout is written, reset or restored, so an unstaged byte can neither
+/// change a verdict nor be lost by one.
+///
+/// # Errors
+///
+/// An index that will not read, or a staged worktree that will not link.
+pub fn run_graph_staged(
+    groups: &[String],
+    jobs: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let here = std::env::current_dir().context("step graph: no working directory")?;
+    // THE COMMIT'S RANGE, `HEAD` TO THE INDEX: the paths a `${FILES}` row is
+    // handed, so a hook judges what the commit changes and nothing else.
+    let index = crate::gitwrite::index_commit(&here)?;
+    let range = (crate::git::head_commit(&here)?, index.clone());
+    if crate::git::unstaged(&here)? == 0 {
+        return run_graph_over(groups, jobs, Some(&range), err);
+    }
+    let tree = crate::lap_tree::staged(&here, &index)?;
+    std::env::set_current_dir(&tree.dir)
+        .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
+    let ran = run_graph_over(groups, jobs, Some(&range), err);
+    std::env::set_current_dir(&here)
+        .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
+    ran
+}
+
+/// A CHILD PROCESS PER NODE, never `run_step` on a thread: `check`, `record`
+/// and `declared` read the working directory, `announce` pushes one phase per
+/// process, and a tee writes to the process's own streams. The spawn is
+/// [`crate::exec::run_with`], the placed boundary, so the inventory does not
+/// grow; a node's lines carry its task runner's own prefix.
+///
+/// Prints one pointer line per node (`ran <code> <seconds>` or `skipped`) and
+/// the peak concurrency reached, and exits with the worst node's code.
+///
+/// EACH NODE'S VERDICT IS WRITTEN WHEN THE NODE ENDS (CLOUD-2838):
+/// `step graph: <ok|red> <group> <id> <exit> <seconds> <pointer>`, the pointer
+/// being its captured streams' handles, comma-joined, or `-`. The per-group and
+/// end-of-lap lists still follow, and they come after every node. On #1276 a
+/// tier-2 red waited behind the ~25-minute suite before anyone could read it.
+///
+/// # Errors
+///
+/// An I/O error when a line cannot be written.
+pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
+    run_graph_over(groups, jobs, None, err)
+}
+
+/// The rows of `rows` this lap's share takes (CLOUD-1544): a row is this
+/// share's where its id's digest falls in it, so adding a row never moves
+/// another between shares, as a cut by listing position does. A row the share
+/// leaves joins `left`, done for its dependents: another share runs it. Every
+/// row where no share is set.
+fn this_share<'a>(rows: Vec<&'a Step>, left: &mut Vec<String>) -> Vec<&'a Step> {
+    let Some((share, of)) = lap_share() else {
+        return rows;
+    };
+    let (kept, others): (Vec<&Step>, Vec<&Step>) = rows
+        .into_iter()
+        .partition(|row| share_of(&row.id, of) == share);
+    left.extend(others.iter().map(|row| row.id.clone()));
+    kept
+}
+
+/// The variable naming this lap's share of a shard pool, `k/n` with `k < n`
+/// (CLOUD-1544). Unset, or spelt otherwise, the lap runs every row.
+pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
+
+/// This lap's share `(k, n)`, from [`LAP_SHARE_ENV`].
+fn lap_share() -> Option<(u64, u64)> {
+    let value = std::env::var(LAP_SHARE_ENV).ok()?;
+    let (share, of) = value.split_once('/')?;
+    let (share, of): (u64, u64) = (share.parse().ok()?, of.parse().ok()?);
+    (share < of).then_some((share, of))
+}
+
+/// The share of `of` that unit `id` falls in: its digest, never its position.
+fn share_of(id: &str, of: u64) -> u64 {
+    let digest = blake3::hash(id.as_bytes());
+    let mut head = [0_u8; 8];
+    head.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_le_bytes(head) % of
+}
+
+/// The rows `group` names by id, comma-joined, or none where any id names no
+/// row; each named row's dependency the list leaves out goes to `unnamed`.
+fn rows_by_id<'steps>(
+    steps: &'steps [Step],
+    group: &str,
+    unnamed: &mut Vec<String>,
+) -> Vec<&'steps Step> {
+    let named: Vec<&str> = group.split(',').collect();
+    let rows: Vec<&Step> = steps
+        .iter()
+        .filter(|row| named.contains(&row.id.as_str()))
+        .collect();
+    if rows.len() != named.len() {
+        return Vec::new();
+    }
+    for row in &rows {
+        for dependency in &row.depends_on {
+            if !named.contains(&dependency.as_str()) {
+                unnamed.push(dependency.clone());
+            }
+        }
+    }
+    rows
+}
+
+/// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
+/// commits differ in (CLOUD-2974).
+fn run_graph_over(
+    groups: &[String],
+    jobs: Option<&str>,
+    range: Option<&(String, String)>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let positive = |text: &str| text.parse::<std::num::NonZeroUsize>().ok();
+    let jobs = match jobs.map(positive) {
+        None => None,
+        Some(Some(jobs)) => Some(jobs),
+        Some(None) => {
+            writeln!(err, "step graph: --jobs takes a positive integer")?;
+            return Ok(ExitCode::Usage);
+        }
+    };
+    let steps = match crate::resolve::committed_here(Path::new(".")) {
+        Ok(config) => config.steps().clone(),
+        Err(error) => {
+            writeln!(err, "step graph: the step table did not load: {error}")?;
+            return Ok(ExitCode::Usage);
+        }
+    };
+    // EVERY GROUP IS RESOLVED BEFORE ANY ROW RUNS, so a misspelt third group is
+    // a usage error, not a refusal an hour in.
+    let mut phases: Vec<(&str, Vec<&Step>, Option<std::num::NonZeroUsize>)> = Vec::new();
+    // ROWS NAMED BY ID ARE THE WHOLE RUN (CLOUD-2974): a git hook names the
+    // checks a commit runs, and a dependency it did not name (`tree-clean`, a
+    // lap's ordering row) is not part of that run, so it holds no row back.
+    let mut unnamed: Vec<String> = Vec::new();
+    for spelled in groups {
+        let (group, bound) = match spelled.split_once('=') {
+            None => (spelled.as_str(), jobs),
+            Some((group, bound)) => {
+                let Some(bound) = positive(bound) else {
+                    writeln!(
+                        err,
+                        "step graph: {spelled}: a group's bound is a positive integer"
+                    )?;
+                    return Ok(ExitCode::Usage);
+                };
+                (group, Some(bound))
+            }
+        };
+        let mut rows: Vec<&Step> = steps
+            .iter()
+            .filter(|row| row.group.as_deref() == Some(group))
+            .collect();
+        // A ROW BY ITS ID, WHERE NO GROUP HAS THE NAME (CLOUD-2974): a git hook
+        // names the rows it runs, since a row's one group is its lap's, and the
+        // checks a commit runs are a few of the `ci` group's rows. Ids joined
+        // by commas are ONE phase, run together as a group's rows are.
+        if rows.is_empty() {
+            rows = rows_by_id(&steps, group, &mut unnamed);
+        }
+        if rows.is_empty() {
+            writeln!(
+                err,
+                "step graph: no [[step]] row is in group {group}, or has that id"
+            )?;
+            return Ok(ExitCode::Usage);
+        }
+        rows = this_share(rows, &mut unnamed);
+        phases.push((group, rows, bound));
+    }
+    // A LAP ENDS WITH ITS STARTER (CLOUD-2955): armed once the table resolved,
+    // before any row runs, so a SIGKILLed `mise run verify` or `land` takes
+    // every node, gate and step under this graph with it.
+    crate::exec::end_with_starter();
+    let mut done: BTreeMap<String, i32> = unnamed.into_iter().map(|id| (id, 0)).collect();
+    let mut because: BTreeMap<String, String> = BTreeMap::new();
+    let mut worst = 0_i32;
+    for (group, rows, bound) in &phases {
+        let outcome = graph_phase(group, rows, (*bound, range), &mut done, err);
+        because.extend(outcome.because.clone());
+        for line in &outcome.lines {
+            writeln!(err, "step graph: {line}")?;
+        }
+        writeln!(
+            err,
+            "step graph: {group} peak {} of {}",
+            outcome.peak,
+            bound.map_or_else(|| String::from("unbounded"), |jobs| jobs.to_string())
+        )?;
+        worst = worst.max(outcome.worst);
+    }
+    // THE LAP'S ONE LIST OF REDS (CLOUD-2789): every row that ran and failed, in
+    // run order, after every group has finished — the pointer each needs is its
+    // id and code, and its own output is above, under its runner's prefix.
+    for (group, rows, _) in &phases {
+        for row in rows {
+            if let Some(code) = done.get(&row.id).filter(|code| **code != 0) {
+                let how = if *code == SKIPPED {
+                    format!(
+                        "skipped {}",
+                        because.get(&row.id).map_or("", String::as_str)
+                    )
+                } else {
+                    format!("ran {code}")
+                };
+                writeln!(err, "step graph: red {group} {} {how}", row.id)?;
+            }
+        }
+    }
+    if worst == 0 {
+        return Ok(ExitCode::Success);
+    }
+    ExitCode::from_code(worst).map_or_else(|| Err(crate::error::Passthrough::raise(worst)), Ok)
+}
+
+/// Spawn one graph node. WHAT A HOOK PUBLISHED REACHES THE NODE (5 Dec): run
+/// in the hook's own process, the graph hands its children the pairs the hook
+/// would have put in a spawned graph's environment.
+fn spawn_node(
+    argv: &[String],
+    settings: &crate::config_model::ExecConfig,
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
+    let published = crate::exec::published();
+    let root = (!published.is_empty())
+        .then(|| crate::git::repo_root(Path::new(".")).ok())
+        .flatten();
+    match root {
+        Some(root) => crate::exec::run_in_with_env(&root, argv, &[], settings, &published, report),
+        None => crate::exec::run_with(argv, &[], settings, report),
+    }
+}
+
+/// The code a skipped row is recorded under: never a code a child exits with,
+/// so the red list can tell a row that ran and failed from one that never ran.
+const SKIPPED: i32 = -1;
+
+/// One group of [`run_graph`]: its rows, run as child processes, against the
+/// codes every earlier group left in `done`.
+fn graph_phase(
+    group: &str,
+    rows: &[&Step],
+    (jobs, range): (Option<std::num::NonZeroUsize>, Option<&(String, String)>),
+    done: &mut BTreeMap<String, i32>,
+    err: &mut dyn Write,
+) -> Scheduled {
+    let bound = jobs.map_or(usize::MAX, std::num::NonZeroUsize::get);
+    let run = |row: &Step| {
+        let mut settings = crate::config_model::ExecConfig::DEFAULT;
+        settings.tee = true;
+        // A KEYED ROW IS ANSWERED THROUGH ITS RECEIPT (CLOUD-2974): the node
+        // is this engine's own `step run <id>`, a hit or a run and a record.
+        // A `${FILES}` row whose set is empty starts nothing and passes.
+        let takes_files = row
+            .run
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|element| element == FILES);
+        // A GIT HOOK'S RANGE NARROWS `${FILES}` TO WHAT THE COMMIT CHANGES
+        // (CLOUD-2974): handed no paths, a row reads every tracked file its
+        // inputs select, which measured 2,576 ms for `merge-conflict-markers`
+        // on a one-file commit.
+        let narrowed = range
+            .filter(|_| takes_files)
+            .and_then(|(from, to)| changed_files(Path::new("."), row, from, to));
+        let selected = narrowed
+            .clone()
+            .or_else(|| takes_files.then(|| files_of(Path::new("."), row)).flatten());
+        if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
+            record_pass(&row.id);
+            return (0, Some(String::from(NO_FILES)));
+        }
+        // A HIT IS ANSWERED IN THIS PROCESS (2026-12-05): the child `step run`
+        // asks `answer_before_running` first and exits on a hit, so spawning
+        // it bought a second engine start, config load and tree read per row
+        // (6 execve on an all-hit pre-push, 269.6 ms measured). Only a miss
+        // spawns.
+        if row.is_keyed()
+            && let Ok(Resolved::Run(command)) =
+                resolve_command(&row.id, narrowed.as_deref().unwrap_or_default())
+        {
+            let mut said = Vec::new();
+            if let Some(done) = answer_before_running(&row.id, &[], &command, None, &mut said) {
+                let _ = std::io::stderr().write_all(&said);
+                let code = match done {
+                    Ok(code) => code.code(),
+                    Err(error) => error
+                        .downcast_ref::<crate::error::Passthrough>()
+                        .map_or(ExitCode::Internal.code(), |carried| carried.0),
+                };
+                if code == 0 {
+                    record_pass(&row.id);
+                }
+                return (code, None);
+            }
+        }
+        let engine = || {
+            std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        let argv = if row.is_keyed() {
+            let Some(engine) = engine() else {
+                return (ExitCode::Internal.code(), None);
+            };
+            let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
+            if let Some(paths) = &narrowed {
+                argv.push("--".into());
+                argv.extend(paths.iter().cloned());
+            }
+            argv
+        } else {
+            let var = |name: &str| env_var(name);
+            let pinned = || {
+                crate::engine::pinned_path(Path::new("."), &Overrides::default())
+                    .ok()
+                    .flatten()
+            };
+            match expand_run(
+                row.run.as_deref().unwrap_or_default(),
+                narrowed.as_deref().unwrap_or_default(),
+                &var,
+                &engine,
+                &pinned,
+            ) {
+                Ok(argv) => argv,
+                Err(_) => return (ExitCode::Usage.code(), None),
+            }
+        };
+        // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
+        // pointer a node's verdict line carries ([`logged`]).
+        let mut report = Vec::new();
+        // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
+        // command never returns leaves this as the record's last line, so a
+        // reader knows which unit holds the lap without a timer ending it.
+        {
+            let mut out = std::io::stderr().lock();
+            let _ = writeln!(out, "step graph: wait step {}", row.id);
+            let _ = out.flush();
+        }
+        crate::recorder::record_wait_entry(Path::new("."), &format!("step {}", row.id));
+        // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
+        // which may sit outside the §7 table; anything else is a spawn that
+        // never decided, which is internal.
+        let code = match spawn_node(&argv, &settings, &mut report) {
+            Ok(code) => code.code(),
+            Err(error) => error
+                .downcast_ref::<crate::error::Passthrough>()
+                .map_or(ExitCode::Internal.code(), |carried| carried.0),
+        };
+        // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
+        // nodes included: they take no receipt, and `step cover` reads this.
+        if code == 0 {
+            record_pass(&row.id);
+        }
+        (code, logged(&report))
+    };
+    let mut emit = |line: String| {
+        let _ = writeln!(err, "step graph: {line}");
+        let _ = err.flush();
+    };
+    schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// A node's verdict line as it ends (CLOUD-2838), after `step graph: `:
+/// `<ok|red> <group> <id> <exit> <seconds> <pointer>`. The pointer is the
+/// node's capture handles joined by `,`, so it stays one field, or `-`.
+fn verdict_line(group: &str, id: &str, code: i32, seconds: f64, log: Option<&str>) -> String {
+    let verdict = if code == 0 { "ok" } else { "red" };
+    // ONLY `<stream>:<handle>` FIELDS (CLOUD-2838): `logged` takes the last
+    // field of any `exec: … byte(s) …` line, and a held pipe's line ends in
+    // `open`, which is no handle and must never reach the pointer.
+    let handles: Vec<&str> = log
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter(|field| {
+            field.split_once(':').is_some_and(|(stream, handle)| {
+                matches!(stream, "stdout" | "stderr") && !handle.is_empty()
+            })
+        })
+        .collect();
+    let pointer = if log == Some(NO_FILES) {
+        String::from(NO_FILES)
+    } else if handles.is_empty() {
+        String::from("-")
+    } else {
+        handles.join(",")
+    };
+    format!("{verdict} {group} {id} {code} {seconds:.3} {pointer}")
+}
+
+/// What a scheduled graph did: a pointer line per node, the most rows that ran
+/// at once, and the worst code.
+struct Scheduled {
+    lines: Vec<String>,
+    /// Each skipped row's `(<dependency> red|not run)`, as decided when it
+    /// was skipped (CLOUD-2904): by the closing list a later group may have
+    /// run the dependency.
+    because: BTreeMap<String, String>,
+    peak: usize,
+    worst: i32,
+}
+
+/// Run `rows` as a dependency graph with at most `bound` at once, each through
+/// `run`, recording each row's code in `done`. Each row's [`verdict_line`]
+/// goes to `emit` the moment its run returns. A `depends_on` names a row of
+/// its own group (the step table refuses any other at load). Pure over `run`,
+/// so the order, the bound and the skips are testable without a process.
+fn schedule(
+    group: &str,
+    rows: &[&Step],
+    bound: usize,
+    done: &mut BTreeMap<String, i32>,
+    run: &(dyn Fn(&Step) -> (i32, Option<String>) + Sync),
+    emit: &mut dyn FnMut(String),
+) -> Scheduled {
+    // EACH ROW BY ITS POSITION, and what runs is the SET of positions in
+    // flight, never a count (CLOUD-2789): a count a change stops decrementing
+    // left the loop waiting on an arrival no thread would ever send, which hung
+    // the suite instead of failing a case.
+    let mut waiting: Vec<(usize, &Step)> = rows.iter().copied().enumerate().collect();
+    let mut lines = Vec::new();
+    let mut because = BTreeMap::new();
+    let mut running: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut peak = 0_usize;
+    let mut worst = 0_i32;
+    std::thread::scope(|scope| {
+        let (finished, arrivals) =
+            std::sync::mpsc::channel::<(usize, &str, i32, f64, Option<String>)>();
+        loop {
+            // A ROW WHOSE DEPENDENCY FAILED NEVER STARTS, and neither does any
+            // row waiting on it: repeat until no skip uncovers another.
+            // A dependency outside this group that no earlier group recorded
+            // never will (CLOUD-2904): waiting on it would leave the row
+            // unrecorded, so it is skipped as not run.
+            while let Some((at, dependency, how)) =
+                waiting.iter().enumerate().find_map(|(at, (_, row))| {
+                    row.depends_on.iter().find_map(|dependency| {
+                        match done.get(dependency.as_str()) {
+                            Some(0) => None,
+                            Some(_) => Some((at, dependency.clone(), "failed")),
+                            None if rows.iter().any(|other| other.id == *dependency) => None,
+                            None => Some((at, dependency.clone(), "not run")),
+                        }
+                    })
+                })
+            {
+                let (_, row) = waiting.remove(at);
+                lines.push(format!("{} skipped ({dependency} {how})", row.id));
+                let reason = if how == "failed" { "red" } else { how };
+                because.insert(row.id.clone(), format!("({dependency} {reason})"));
+                done.insert(row.id.clone(), SKIPPED);
+            }
+            while running.len() < bound {
+                let Some(at) = waiting.iter().position(|(_, row)| {
+                    row.depends_on
+                        .iter()
+                        .all(|dependency| done.get(dependency.as_str()) == Some(&0))
+                }) else {
+                    break;
+                };
+                let (position, row) = waiting.remove(at);
+                running.insert(position);
+                peak = peak.max(running.len());
+                let finished = finished.clone();
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let (code, log) = run(row);
+                    let seconds = started.elapsed().as_secs_f64();
+                    let _ = finished.send((position, row.id.as_str(), code, seconds, log));
+                });
+            }
+            if running.is_empty() {
+                break;
+            }
+            let Ok((position, id, code, seconds, log)) = arrivals.recv() else {
+                break;
+            };
+            running.remove(&position);
+            emit(verdict_line(group, id, code, seconds, log.as_deref()));
+            lines.push(format!("{id} ran {code} {seconds:.3}"));
+            worst = worst.max(code);
+            done.insert(id.to_owned(), code);
+        }
+    });
+    Scheduled {
+        lines,
+        because,
+        peak,
+        worst,
+    }
+}
+
+/// The run time a receipt recorded: the `<n>ms` field of its first line, or
+/// `None` for a receipt written before it carried one.
+fn recorded_millis(body: &str) -> Option<u64> {
+    body.lines()
+        .next()?
+        .split_whitespace()
+        .find_map(|field| field.strip_suffix("ms")?.parse().ok())
+}
+
+/// `stage <step> <hit|ran> <seconds>`: one line per step, a count and never a
+/// payload (rule 4), so a lap's log answers what each stage cost (CLOUD-2776).
+/// A receipt too old to say is `-`.
+fn stage_line(step: &str, how: &str, millis: Option<u64>) -> String {
+    let seconds = millis.map_or_else(
+        || String::from("-"),
+        |millis| format!("{}.{:03}", millis / 1000, millis % 1000),
+    );
+    format!("stage {step} {how} {seconds}")
+}
+
+/// The digest `enforce --half tree --inputs-digest` prints when run in `dir`,
+/// taken in-process: what the `[[step]]` cache keys that tool line on without
+/// spawning a build and a policy load for it (step 17, this module).
+///
+/// # Errors
+///
+/// As [`tree_inputs_digest`].
+pub fn tree_inputs_digest_in(dir: &Path) -> Result<String> {
+    tree_inputs_digest(&crate::config::anchor_at(dir))
+}
+
+/// The digest `run_inputs_digest` prints.
+///
+/// # Errors
+///
+/// When the baseline's path does not resolve under `root`.
+pub fn tree_inputs_digest(root: &Path) -> Result<String> {
+    fn frame(hasher: &mut blake3::Hasher, label: &str, bytes: Option<&[u8]>) {
+        hasher.update(label.as_bytes());
+        hasher.update(b"\0");
+        match bytes {
+            Some(bytes) => {
+                hasher.update(&(bytes.len() as u64).to_le_bytes());
+                hasher.update(bytes);
+            }
+            None => {
+                hasher.update(b"none");
+            }
+        }
+        hasher.update(b"\n");
+    }
+    let read =
+        |path: Option<std::path::PathBuf>| path.and_then(|path| crate::fsio::read(path).ok());
+    let mut hasher = blake3::Hasher::new();
+    frame(
+        &mut hasher,
+        "baseline",
+        read(crate::baseline::path(root)?).as_deref(),
+    );
+    let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(root)
+        .ok()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some((name, crate::fsio::read(entry.path()).ok()?))
+        })
+        .collect();
+    records.sort();
+    frame(
+        &mut hasher,
+        "admissions",
+        Some(&(records.len() as u64).to_le_bytes()),
+    );
+    for (name, bytes) in &records {
+        frame(&mut hasher, &format!("admission {name}"), Some(bytes));
+    }
+    for rev in ["HEAD", "HEAD^2"] {
+        let blocks = crate::git::commit_record(root, rev).ok().map(|record| {
+            let mut text = String::new();
+            for block in crate::admission::blocks(&record.body) {
+                text.push_str(&block.claimed);
+                text.push('\t');
+                text.push_str(&crate::admission::canonical(&block.binding));
+                text.push('\n');
+            }
+            text
+        });
+        frame(
+            &mut hasher,
+            &format!("blocks {rev}"),
+            blocks.as_deref().map(str::as_bytes),
+        );
+    }
+    // The recorder stores the tree half reads (CLOUD-2329): exactly what the
+    // run is handed, so a moved record re-keys the half.
+    frame(
+        &mut hasher,
+        "records",
+        crate::recorder::recorded_for_digest(root)
+            .as_deref()
+            .map(str::as_bytes),
+    );
+    frame(
+        &mut hasher,
+        "secret-key",
+        read(crate::secrets::key_path(root).ok()).as_deref(),
+    );
+    frame(
+        &mut hasher,
+        crate::resolve::LOCAL_CONFIG_FILE,
+        read(Some(root.join(crate::resolve::LOCAL_CONFIG_FILE))).as_deref(),
+    );
+    for name in crate::resolve::SETTINGS
+        .iter()
+        .filter_map(|setting| setting.env)
+    {
+        let value = std::env::var_os(name);
+        frame(
+            &mut hasher,
+            name,
+            value.as_ref().map(|value| value.as_encoded_bytes()),
+        );
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// An ELF object with `.text`, `.debug_line` and a build-id note, written
+    /// at test time (CLOUD-2784 Q4: fixtures are built, never committed).
+    fn elf(text: &[u8], debug: &[u8], build_id: &[u8]) -> Vec<u8> {
+        use object::write::Object;
+        use object::{Architecture, BinaryFormat, Endianness, SectionFlags, SectionKind};
+        let mut obj = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let t = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        obj.append_section_data(t, text, 16);
+        let d = obj.add_section(Vec::new(), b".debug_line".to_vec(), SectionKind::Debug);
+        obj.append_section_data(d, debug, 1);
+        let n = obj.add_section(
+            Vec::new(),
+            b".note.gnu.build-id".to_vec(),
+            SectionKind::Note,
+        );
+        obj.append_section_data(n, build_id, 4);
+        obj.section_mut(n).flags = SectionFlags::Elf { sh_flags: 0x2 };
+        obj.write().unwrap()
+    }
+
+    #[test]
+    fn config_ask_reads_raw_alone_and_refuses_raw_with_parts() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let none: &[String] = &[];
+        assert_eq!(config_ask(&words(&[])), Some(ConfigAsk::Parts(none)));
+        assert_eq!(config_ask(&words(&["--raw"])), Some(ConfigAsk::Raw));
+        assert_eq!(config_ask(&words(&["--raw", "forge"])), None);
+        assert_eq!(
+            config_ask(&words(&["--", "--raw"])),
+            Some(ConfigAsk::Parts(&words(&["--raw"])))
+        );
+        assert_eq!(config_ask(&words(&["--", ""])), None);
+        assert_eq!(config_ask(&words(&["forge"])), None);
+        let base = "engine = \"1\"\n[[step]]\nid = \"a\"\ngroup = \"x\"\n";
+        let raw = |text: &str| crate::config::config_raw(text).unwrap();
+        assert_eq!(raw(base), raw(&base.replace("\"1\"", "\"2\"")));
+        assert_ne!(raw(base), raw(&base.replace("\"x\"", "\"y\"")));
+    }
+
+    /// The named config parts the committed step table narrows its rows to
+    /// (CLOUD-2784), each row's list as its `step config --` line names it.
+    const NARROWED: [&[&str]; 5] = [
+        &["forge"],
+        &["forge", "must_land_on"],
+        &["forge", "attribution"],
+        &[
+            "forge",
+            "commit",
+            "protected",
+            "redirect",
+            "rule",
+            "pattern",
+            "ready",
+        ],
+        &["forge", "rule"],
+    ];
+
+    /// Fails by: an edit to a part not moving a row that names it
+    /// (`an_edit_to_<part>_moves_<row>`), or an edit to another table moving
+    /// one that does not (`an_edit_to_another_table_does_not_move_<row>`), for
+    /// every row list of [`NARROWED`] and every part one of them names.
+    #[test]
+    fn an_edit_to_a_part_moves_exactly_the_rows_that_name_it() {
+        let tables = [
+            ("forge", "[forge]\nkind = \"github\"\n", "github", "gitlab"),
+            (
+                "must_land_on",
+                "must_land_on = \"origin/main\"\n",
+                "main",
+                "trunk",
+            ),
+            (
+                "attribution",
+                "[attribution]\nidentity_deny = [\"a\"]\n",
+                "\"a\"",
+                "\"b\"",
+            ),
+            ("commit", "[commit]\nmax = 72\n", "72", "73"),
+            (
+                "protected",
+                "[[protected]]\npath = \"p\"\n",
+                "\"p\"",
+                "\"q\"",
+            ),
+            ("redirect", "[[redirect]]\nfrom = \"f\"\n", "\"f\"", "\"g\""),
+            ("rule", "[[rule]]\nid = \"r\"\n", "\"r\"", "\"s\""),
+            ("pattern", "[[pattern]]\nid = \"t\"\n", "\"t\"", "\"u\""),
+            ("ready", "[ready]\nlabel = \"x\"\n", "\"x\"", "\"y\""),
+            ("other", "[other]\nv = 1\n", "1", "2"),
+        ];
+        let base: String = {
+            let mut top: Vec<&str> = tables
+                .iter()
+                .filter(|(_, text, _, _)| !text.starts_with('['))
+                .map(|(_, text, _, _)| *text)
+                .collect();
+            top.extend(
+                tables
+                    .iter()
+                    .filter(|(_, text, _, _)| text.starts_with('['))
+                    .map(|(_, text, _, _)| *text),
+            );
+            top.join("\n")
+        };
+        for names in NARROWED {
+            let parts: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            let before = config_digest(&base, &parts).expect("the base parses");
+            for (table, text, from, to) in &tables {
+                let edited = base.replacen(text, &text.replacen(from, to, 1), 1);
+                assert_ne!(edited, base, "{table} is edited");
+                let after = config_digest(&edited, &parts).expect("the edit parses");
+                assert_eq!(
+                    before != after,
+                    names.contains(table),
+                    "an edit to {table} under {names:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_arm_digest_ignores_its_debug_sections() {
+        let base = loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-a"));
+        assert_eq!(
+            base,
+            loaded_digest(&elf(b"\x90\xc3", b"line 2 longer", b"id-a"))
+        );
+        assert_eq!(base, loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-b")));
+        assert_ne!(base, loaded_digest(&elf(b"\xcc\xc3", b"line 1", b"id-a")));
+        assert_ne!(loaded_digest(b"not elf"), loaded_digest(b"not elf!"));
+    }
+
+    /// Key material over `entries`, each `(path, oid)`, as `material_as` lays
+    /// it out.
+    fn tree(entries: &[(&str, &str)]) -> String {
+        let mut lines = vec![String::from("step \"s\""), String::from("inputs")];
+        lines.extend(
+            entries
+                .iter()
+                .map(|(path, oid)| format!("100644 {oid} 0\t{path}")),
+        );
+        lines.join("\n")
+    }
+
+    /// The read set a run of `accessed` paths under `/r` makes over `material`.
+    fn read_set(material: &str, accessed: &[(&str, crate::mutate::trace::Access)]) -> String {
+        let accessed: Vec<_> = accessed
+            .iter()
+            .map(|(path, access)| (std::path::PathBuf::from(path), *access))
+            .collect();
+        observed_set(material, Path::new("/r"), &accessed, &mut |_| false).unwrap()
+    }
+
+    /// Fails by: an edit to a file the run did not read moving the observed
+    /// set (no hit), or one to a file it read, a name added to a directory it
+    /// listed or a file created where it probed leaving the set holding.
+    #[test]
+    fn an_observed_read_set_holds_only_where_the_run_looked() {
+        use crate::mutate::trace::Access::{Probe, Read, Write};
+        let base = tree(&[("a.rs", "1"), ("b.rs", "2"), ("cases/x", "3")]);
+        let body = read_set(
+            &base,
+            &[
+                ("/r/a.rs", Read),
+                ("/r/cases", Probe),
+                ("/r/gone", Probe),
+                ("/r/out", Write),
+                ("/elsewhere/lib.so", Read),
+            ],
+        );
+        assert_eq!(body.lines().count(), 3, "{body}");
+        let root = Path::new("/r");
+        assert_eq!(fixed_part(&base), "step \"s\"");
+        assert!(observed_still(&body, &base, root));
+        assert!(observed_still(
+            &body,
+            &tree(&[("a.rs", "1"), ("b.rs", "9"), ("cases/x", "3")]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[("a.rs", "9"), ("b.rs", "2"), ("cases/x", "3")]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[
+                ("a.rs", "1"),
+                ("b.rs", "2"),
+                ("cases/x", "3"),
+                ("cases/y", "4")
+            ]),
+            root
+        ));
+        assert!(!observed_still(
+            &body,
+            &tree(&[
+                ("a.rs", "1"),
+                ("b.rs", "2"),
+                ("cases/x", "3"),
+                ("gone", "5")
+            ]),
+            root
+        ));
+        assert!(
+            !observed_still("", &base, root),
+            "an empty set holds nothing"
+        );
+    }
+
+    /// Fails by: a listing keyed on anything but its tracked names sorted, so
+    /// an entry's content or a nested path moves it.
+    #[test]
+    fn a_listed_directory_is_keyed_by_its_names_alone() {
+        let line =
+            |material: &str| observed_line(&entries_of(material), Path::new("/r"), "d").unwrap();
+        let base = line(&tree(&[("d/a", "1"), ("d/b/c", "2")]));
+        assert_eq!(base, line(&tree(&[("d/a", "7"), ("d/b/z", "8")])));
+        assert_ne!(base, line(&tree(&[("d/a", "1"), ("d/c", "2")])));
+    }
+
+    /// A scratch worktree declaring `src/a.rs`, and the trace file a lint of
+    /// it writes its listings beside (CLOUD-2789).
+    fn lint_fixture(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = crate::scratch::scratch(name);
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        (root, dir.join("trace"))
+    }
+
+    /// A fixture's `[receipt] runner_config`: two names, neither this
+    /// repository's runner, so a case proves the list is read, not a constant.
+    fn runner_names() -> Vec<String> {
+        vec!["runner.toml".to_owned(), "runner.lock".to_owned()]
+    }
+
+    /// [`lint_accessed`] over `accessed`, for a row declaring `src/a.rs` in
+    /// `root`, with nothing ignored.
+    fn lint(
+        root: &Path,
+        file: &Path,
+        accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+    ) -> Linted {
+        let declaration = Declaration {
+            root,
+            inputs: &[String::from("src/a.rs")],
+            exists: &[],
+            config: false,
+            runner: &runner_names(),
+        };
+        lint_accessed(&declaration, accessed, file, &mut |_| false)
+    }
+
+    // Fails by: a run that only READ its declared input read as one that
+    // wrote it (the write filter inverted), or an empty write list read as a
+    // write hazard. A synthetic trace, so it judges on every host, under a
+    // tracer or with no `strace` (CLOUD-2789).
+    #[test]
+    fn a_read_of_a_declared_input_is_declared() {
+        use crate::mutate::trace::Access;
+        let (root, file) = lint_fixture("step-lint-read");
+        let accessed = [(root.join("src/a.rs"), Access::Read)];
+        assert_eq!(lint(&root, &file, &accessed), Linted::Declared);
+    }
+
+    // Fails by: a run that wrote its declared input judged on its reads alone,
+    // or its listing not naming the input written.
+    #[test]
+    fn a_write_to_a_declared_input_is_the_write_hazard() {
+        use crate::mutate::trace::Access;
+        let (root, file) = lint_fixture("step-lint-wrote");
+        let accessed = [
+            (root.join("src/a.rs"), Access::Write),
+            (root.join("other"), Access::Read),
+        ];
+        let listing = file.with_extension("wrote");
+        assert_eq!(
+            lint(&root, &file, &accessed),
+            Linted::Wrote(1, listing.clone())
+        );
+        assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "src/a.rs\n");
+    }
+
+    // Fails by: a worktree read outside the declaration passed as declared,
+    // or its listing not naming it.
+    #[test]
+    fn a_read_outside_the_declaration_is_undeclared() {
+        use crate::mutate::trace::Access;
+        let (root, file) = lint_fixture("step-lint-undeclared");
+        let accessed = [
+            (root.join("src/a.rs"), Access::Read),
+            (root.join("other"), Access::Read),
+        ];
+        let listing = file.with_extension("undeclared");
+        assert_eq!(
+            lint(&root, &file, &accessed),
+            Linted::Undeclared(1, listing.clone())
+        );
+        assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "other\n");
+    }
+
+    // Fails by: a lap worktree's stage refused for its mise shim re-reading
+    // the root's runner config (CLOUD-2971), or the exemption widened to a
+    // nested file of the same name.
+    #[test]
+    fn the_runner_config_read_from_a_lap_tree_is_not_undeclared() {
+        use crate::mutate::trace::Access;
+        let (root, file) = lint_fixture("step-lint-runner");
+        let mut accessed: Vec<_> = runner_names()
+            .iter()
+            .map(|name| (root.join(name), Access::Read))
+            .collect();
+        accessed.push((root.join("runner.toml"), Access::Probe));
+        accessed.push((root.join("src/a.rs"), Access::Read));
+        assert_eq!(lint(&root, &file, &accessed), Linted::Declared);
+        accessed.push((root.join("sub/runner.toml"), Access::Read));
+        let listing = file.with_extension("undeclared");
+        assert_eq!(
+            lint(&root, &file, &accessed),
+            Linted::Undeclared(1, listing.clone())
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(&listing).unwrap(),
+            "sub/runner.toml\n"
+        );
+    }
+
+    // Fails by: the runner exemption read from a constant rather than the
+    // declared `[receipt] runner_config` (rule 1), so a runner file the
+    // config does not name is lifted, or one it names is refused.
+    #[test]
+    fn only_a_declared_runner_file_is_a_runner_read() {
+        use crate::mutate::trace::Access;
+        let read = |name: &str| vec![(Path::new("/repo").join(name), Access::Read)];
+        let named = runner_names();
+        let found = |runner: &[String], name: &str| {
+            super::undeclared(
+                Path::new("/repo"),
+                &[],
+                &[],
+                false,
+                runner,
+                &read(name),
+                &mut |_| false,
+            )
+        };
+        assert!(found(&named, "runner.toml").is_empty());
+        assert_eq!(found(&named, "mise.toml"), ["mise.toml"]);
+        assert_eq!(found(&[], "runner.toml"), ["runner.toml"]);
+    }
+
+    // Fails by: a hazard or an undeclared read letting the step record, a
+    // trace that cannot be read whole recorded or failed, a clean lint
+    // stopping the step, or a stop not saying why.
+    #[test]
+    fn each_lint_ends_the_step_as_its_kind_requires() {
+        let stop = |linted: Linted| {
+            let mut err = Vec::new();
+            let stop = lint_stop("s", linted, &mut err);
+            (stop, String::from_utf8(err).unwrap())
+        };
+        let listing = std::path::PathBuf::from("l");
+        assert_eq!(
+            stop(Linted::Wrote(2, listing.clone())),
+            (
+                LintStop::Fail,
+                String::from("step run: s wrote 2 declared input(s); read l\n")
+            )
+        );
+        assert_eq!(
+            stop(Linted::Undeclared(3, listing)),
+            (
+                LintStop::Fail,
+                String::from("step run: s read 3 path(s) outside its inputs; read l\n")
+            )
+        );
+        assert_eq!(stop(Linted::Declared), (LintStop::Go, String::new()));
+        assert_eq!(stop(Linted::RowUnread), (LintStop::Go, String::new()));
+        assert_eq!(
+            stop(Linted::Unread),
+            (
+                LintStop::Unrecorded,
+                String::from("step run: s — its trace could not be read whole; not recording\n")
+            )
+        );
+    }
+
+    /// Fails by: a cleared red left standing, so a gate started under the
+    /// same task reads the last one's failure as its own.
+    #[test]
+    fn a_cleared_red_is_no_longer_read() {
+        let git_dir = crate::scratch::scratch("step-red-clear");
+        crate::record::keyed_write(&git_dir, RED, "42", "lint:clippy\n").unwrap();
+        assert_eq!(red_under(&git_dir, 42).as_deref(), Some("lint:clippy"));
+        clear_red(&git_dir, 42);
+        assert_eq!(red_under(&git_dir, 42), None);
+    }
+
+    /// Fails by: the code read at a fixed offset from the line's start rather
+    /// than two past the key, so a pass line of any other shape loses the
+    /// failure written after it.
+    #[test]
+    fn a_failure_is_read_back_wherever_its_key_sits() {
+        let failure = Failure {
+            code: 3,
+            log: None,
+            cases: None,
+        };
+        for pass in ["45ms key", "stamp 45ms key", "a stamp 45ms key"] {
+            let body = failure_body(pass, &failure, true);
+            let (read, flaky) = failure_of(&body, "key").expect(pass);
+            assert_eq!((read.code, flaky), (3, true), "{pass}");
+        }
+    }
+
+    #[cfg(test)]
+    /// Fails by: a miss or a suspect recording under any key but its own, or
+    /// a hit recording at all.
+    #[test]
+    fn an_answer_records_under_its_own_key() {
+        assert_eq!(Answer::Miss(String::from("k1")).recording(), Some("k1"));
+        assert_eq!(Answer::Suspect(String::from("k2")).recording(), Some("k2"));
+        assert_eq!(Answer::Hit(String::from("k3")).recording(), None);
+        assert_eq!(Answer::NoKey.recording(), None);
+    }
+
+    /// Fails by: a field taken as a capture handle when only one of its two
+    /// halves holds — a stream with no handle, or a handle under another
+    /// name — so `stderr:` or a held pipe's `held:open` reaches the pointer.
+    #[test]
+    fn a_verdict_line_points_only_at_named_stream_handles() {
+        assert_eq!(
+            super::verdict_line("g", "a", 0, 1.0, Some("exec: stdout:h1 held:open stderr:")),
+            "ok g a 0 1.000 stdout:h1"
+        );
+    }
+
+    /// Fails by: a pass, a signal (`128 + N`) or a shell that could not run
+    /// the child recorded as a verdict over the inputs.
+    #[test]
+    fn only_a_childs_own_failure_code_is_recordable() {
+        for code in [1, 2, 125] {
+            assert!(recordable_failure(code), "{code}");
+        }
+        for code in [0, 126, 127, 130, -1] {
+            assert!(!recordable_failure(code), "{code}");
+        }
+    }
+
+    /// Fails by: a run with no failed case listing its suspects.
+    #[test]
+    fn suspects_are_listed_only_where_a_case_failed() {
+        let trace = || Some(std::path::PathBuf::from("/g/step.trace"));
+        assert_eq!(flaky_listing(trace(), 0), None);
+        assert_eq!(
+            flaky_listing(trace(), 1),
+            Some(std::path::PathBuf::from("/g/step.flaky"))
+        );
+        assert_eq!(flaky_listing(None, 1), None);
+    }
+
+    #[test]
+    fn a_held_step_lock_excludes_its_own_step_and_no_other() {
+        // Fails by: the lock not exclusive (two runners of one step both run),
+        // or keyed by something coarser than the step (two steps serialise).
+        let dir = crate::scratch::scratch("step-lock");
+        let held = step_lock_at(&dir, "lint:clippy").expect("the first runner locks");
+        let path =
+            |step: &str| dir.join(format!("{LOCKS}-{}", crate::tools::digest(step.as_bytes())));
+        let same = std::fs::File::open(path("lint:clippy")).unwrap();
+        assert!(
+            matches!(same.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "a second runner of the same step waits"
+        );
+        assert!(
+            step_lock_at(&dir, "cross-check").is_some(),
+            "another step is not held up"
+        );
+        drop(held);
+        assert!(same.try_lock().is_ok(), "and the lock is released on drop");
+    }
+
+    #[test]
+    fn only_a_trace_no_runner_holds_is_swept() {
+        // Fails by: a live runner's trace removed from under it, or a killed
+        // runner's trace kept for ever (the 15 GB that blocked lap 34).
+        let dir = crate::scratch::scratch("step-trace-sweep");
+        let trace = |step: &str| {
+            dir.join(format!(
+                "{TRACES}-{}.trace",
+                crate::tools::digest(step.as_bytes())
+            ))
+        };
+        // A RUNNER WRITES ITS TRACE AFTER TAKING ITS LOCK: taking it removes
+        // every trace an earlier run of that step left (CLOUD-2955).
+        let held = step_lock_at(&dir, "running").expect("the live runner locks");
+        std::fs::write(trace("running"), "live").unwrap();
+        std::fs::write(trace("killed"), "orphaned").unwrap();
+        assert_eq!(sweep_orphaned_traces(&dir), (1, 8));
+        assert!(trace("running").exists(), "a held step's trace stays");
+        assert!(!trace("killed").exists(), "an unheld one is gone");
+        drop(held);
+    }
+
+    /// Fails by: a cleared red left behind, so a gate starting under a reused
+    /// pid reads the last gate's failed step as its own.
+    #[test]
+    fn clearing_a_red_step_leaves_nothing_under_its_pid() {
+        let dir = crate::scratch::scratch("step-red-clear");
+        crate::record::keyed_write(&dir, RED, "41", "lint\n").unwrap();
+        crate::record::keyed_write(&dir, RED, "42", "test\n").unwrap();
+        assert_eq!(red_under(&dir, 41).as_deref(), Some("lint"));
+        clear_red(&dir, 41);
+        assert_eq!(red_under(&dir, 41), None);
+        assert_eq!(
+            red_under(&dir, 42).as_deref(),
+            Some("test"),
+            "only that pid"
+        );
+    }
 
     #[test]
     fn the_stored_key_is_the_last_field_of_the_first_line() {
@@ -534,6 +6028,469 @@ mod tests {
         );
     }
 
+    /// Fails by: a receipt's `<n>ms` field misread, a receipt written before it
+    /// carried one read as a time, or a stage line's seconds mis-rendered.
+    /// Fails by: a prefix exemption matched only exactly, an exact one as a
+    /// prefix, a pass at another tree or of another step counted, or a mapped
+    /// check outside the roster dropped instead of reported.
+    #[test]
+    fn cover_counts_a_pass_at_this_tree_or_an_exemption() {
+        assert!(super::exempts("windows", "windows"));
+        assert!(!super::exempts("windows", "windows-arm"));
+        assert!(super::exempts("dist (*", "dist (x86_64)"));
+        assert!(!super::exempts("dist (*", "dist"));
+        let roster = ["a", "b", "c", "win"];
+        let proof = [("a", "sa"), ("b", "sb"), ("z", "sz")];
+        let passed = |step: &str| match step {
+            "sa" => Some(String::from("t1\n")),
+            "sb" => Some(String::from("t0\n")),
+            _ => None,
+        };
+        let (uncovered, stale) = super::cover_gaps(&roster, &proof, &["win"], "t1", &passed);
+        assert_eq!(
+            uncovered,
+            ["b", "c"],
+            "b passed at another tree, c is unmapped"
+        );
+        assert_eq!(stale, ["z"]);
+    }
+
+    #[test]
+    fn a_stage_line_reads_the_recorded_run_and_renders_seconds() {
+        assert_eq!(
+            recorded_millis("2026-11-16T00:00:00Z 1250ms abc\n"),
+            Some(1250)
+        );
+        assert_eq!(recorded_millis("2026-11-16T00:00:00Z abc\n"), None);
+        assert_eq!(stage_line("s", "ran", Some(1250)), "stage s ran 1.250");
+        assert_eq!(stage_line("s", "ran", Some(7)), "stage s ran 0.007");
+        assert_eq!(stage_line("s", "hit", None), "stage s hit -");
+    }
+
+    // FIRST IN, FIRST OUT, AND EXACTLY THE EXCESS (CLOUD-2784): an off-by-one
+    // keeps 33 or drops 2, newest-first drops the receipt just written, and an
+    // unstable tie drops whichever the directory listed first.
+    // EACH RULE OF THE TRACE LINT, ONE PATH APIECE (CLOUD-2784): dropping any
+    // clause turns its path undeclared, or declares the one that is not.
+    #[test]
+    fn only_an_undeclared_unignored_worktree_read_is_undeclared() {
+        let root = std::path::Path::new("/repo");
+        let touched: Vec<std::path::PathBuf> = [
+            "/repo/a/x.rs",         // under a declared pathspec
+            "/repo",                // the root
+            "/repo/deep",           // an ancestor of a declared pathspec
+            "/repo/.git/HEAD",      // the git dir
+            "/usr/lib/libc.so",     // outside the worktree
+            "/repo/target/debug/t", // ignored, by its ancestor
+            "/repo/b",              // undeclared
+            "/repo/c/missing",      // undeclared, a probe that found nothing
+            "/repo/b",              // repeated
+        ]
+        .map(std::path::PathBuf::from)
+        .to_vec();
+        let touched: Vec<(std::path::PathBuf, crate::mutate::trace::Access)> = touched
+            .into_iter()
+            .map(|path| (path, crate::mutate::trace::Access::Read))
+            .collect();
+        let inputs = vec!["a".to_owned(), "deep/er/file".to_owned()];
+        let mut asked = Vec::new();
+        let mut ignored = |path: &str| {
+            asked.push(path.to_owned());
+            path == "target"
+        };
+        let found = super::undeclared(root, &inputs, &[], false, &[], &touched, &mut ignored);
+        assert_eq!(found, vec!["b".to_owned(), "c/missing".to_owned()]);
+        assert!(
+            !asked.iter().any(|path| path == "target/debug/t"),
+            "an ignored ancestor answers for everything beneath it: {asked:?}"
+        );
+    }
+
+    // AN EXISTENCE INPUT ADMITS A PROBE AND NEVER A BYTE READ (CLOUD-2835):
+    // cargo asks whether a sibling's `src/lib.rs` is there and reads none of
+    // it, so a probe is declared, and a read of the same path is not.
+    #[test]
+    fn an_existence_input_admits_a_probe_and_never_a_byte_read() {
+        use crate::mutate::trace::Access::{Probe, Read};
+        let root = std::path::Path::new("/repo");
+        let touched: Vec<(std::path::PathBuf, crate::mutate::trace::Access)> = [
+            ("/repo/sib/src/lib.rs", Probe),  // probed: declared
+            ("/repo/sib/build.rs", Probe),    // probed, absent: declared
+            ("/repo/sib/src/main.rs", Probe), // probed, then read below
+            ("/repo/sib/src/main.rs", Read),  // a byte read of it
+            ("/repo/sib/README.md", Read),    // read, never probed
+            ("/repo/input", Read),            // a content input: any access
+            ("/repo/other/build.rs", Probe),  // a probe nothing declares
+        ]
+        .map(|(path, access)| (std::path::PathBuf::from(path), access))
+        .to_vec();
+        let inputs = vec!["input".to_owned()];
+        let exists = [
+            "sib/src/lib.rs",
+            "sib/src/main.rs",
+            "sib/build.rs",
+            "sib/README.md",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let found = super::undeclared(root, &inputs, &exists, false, &[], &touched, &mut |_| false);
+        assert_eq!(
+            found,
+            ["other/build.rs", "sib/README.md", "sib/src/main.rs"].map(str::to_owned)
+        );
+    }
+
+    /// A LIBRARY LOOKUP NEVER REFUSES A RECEIPT, A TREE READ STILL DOES
+    /// (CLOUD-2870): the linker's bare `libgcc_s.so.1` probe that refused
+    /// `lint:clippy`, and the loader's bare open, read end to end, name no
+    /// undeclared path, and a real read of an undeclared repo file beside them
+    /// is still named.
+    ///
+    /// Fails by: the trace walk keeping the bare soname (it is listed, the
+    /// exit-2 refusal), or the lint dropping a relative read it should keep
+    /// (`build.rs` vanishes, a receipt over an input nobody declared).
+    #[test]
+    fn a_library_lookup_is_never_undeclared_and_a_tree_read_still_is() {
+        let trace = "7     execve(\"/bin/sh\", [\"sh\"], 0x0 /* 0 vars */) = 0\n\
+             7     access(\"libgcc_s.so.1\", F_OK)     = -1 ENOENT (No such file or directory)\n\
+             7     openat(AT_FDCWD</repo>, \"libgcc_s.so.1\", O_RDONLY|O_CLOEXEC) = -1 ENOENT \
+             (No such file or directory)\n\
+             7     openat(AT_FDCWD</repo>, \"src/x.rs\", O_RDONLY|O_CLOEXEC) = 3</repo/src/x.rs>\n\
+             7     openat(AT_FDCWD</repo>, \"build.rs\", O_RDONLY|O_CLOEXEC) = 3</repo/build.rs>\n\
+             7     +++ exited with 0 +++\n";
+        let root = Path::new("/repo");
+        let accessed = crate::mutate::trace::accesses(trace, Some(root)).expect("a whole trace");
+        let inputs = vec!["src".to_owned()];
+        let found = super::undeclared(root, &inputs, &[], false, &[], &accessed, &mut |_| false);
+        assert_eq!(found, vec!["build.rs".to_owned()]);
+    }
+
+    /// Fails by: an artifact line missing from the key, or a constant digest
+    /// in it (a rebuilt test binary answering from the old receipt).
+    #[test]
+    fn a_changed_test_binary_misses_the_row_key() {
+        let root = crate::scratch::scratch("step-artifact-key");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "tree").unwrap();
+        let row: Step =
+            toml::from_str("id = \"s\"\ninputs = [\"input\"]\ntools = [[\"echo\", \"v1\"]]\n")
+                .unwrap();
+        let command = ["cargo", "nextest", "run"].map(String::from);
+        let key = |digests: &[(&str, &str)]| {
+            let artifacts: super::Artifacts = digests
+                .iter()
+                .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
+                .collect();
+            super::material_with(
+                &root,
+                &row,
+                &[],
+                Some(&command),
+                Some(&artifacts),
+                super::HOST,
+            )
+            .map(|material| super::key_of(&material))
+            .expect("the row keys")
+        };
+        let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
+        assert_eq!(
+            key(&[("a-1", "aa"), ("b-2", "bb")]),
+            held,
+            "same binaries, same key"
+        );
+        assert_ne!(
+            key(&[("a-1", "aa"), ("b-2", "cc")]),
+            held,
+            "one binary's digest moving misses the row key"
+        );
+        assert_ne!(key(&[("a-1", "aa")]), held, "a binary gone misses it");
+    }
+
+    /// Fails by: a binary keyed by its nextest id or full path rather than its
+    /// file name, or an unreadable document read as no binaries.
+    #[test]
+    fn binary_digests_reads_each_binary_by_file_name() {
+        let dir = crate::scratch::scratch("step-binary-digests");
+        let bin = dir.join("fix-0123");
+        std::fs::write(&bin, "bytes").unwrap();
+        let document = serde_json::json!({
+            "rust-binaries": {"fix": {"binary-path": bin.to_string_lossy()}}
+        })
+        .to_string();
+        let digests = super::binary_digests(&document).expect("the document reads");
+        assert_eq!(
+            digests.get("fix-0123").map(String::as_str),
+            Some(super::artifact_digest(&bin).unwrap().as_str())
+        );
+        assert_eq!(super::binary_digests("{}"), None);
+    }
+
+    /// Fails by: the unsharded run keeping its build scope (a rebuild beside
+    /// the archive) or not naming the archive ahead of `--`.
+    #[test]
+    fn an_archive_run_drops_the_build_scope_and_names_the_archive() {
+        let argv = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            super::archive_run_argv(
+                &argv(&[
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--workspace",
+                    "--config-file",
+                    "c",
+                    "--",
+                    "x"
+                ]),
+                Path::new("a.tar.zst")
+            ),
+            argv(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--config-file",
+                "c",
+                "--archive-file",
+                "a.tar.zst",
+                "--",
+                "x"
+            ])
+        );
+    }
+
+    /// Fails by: an edit to an existence path's bytes moving the key (every
+    /// sibling-crate edit re-running the row), or adding or removing one
+    /// leaving it unmoved (a receipt over a target cargo no longer builds).
+    #[test]
+    fn an_existence_input_keys_on_presence_and_never_on_bytes() {
+        let tree = |name: &str, lib: &str, build: Option<&str>| {
+            let root = crate::scratch::scratch(name);
+            crate::gitwrite::init_on_main(&root).unwrap();
+            std::fs::create_dir_all(root.join("sib/src")).unwrap();
+            std::fs::write(root.join("input"), "x\n").unwrap();
+            std::fs::write(root.join("sib/src/lib.rs"), lib).unwrap();
+            let mut paths = vec![String::from("input"), String::from("sib/src/lib.rs")];
+            if let Some(build) = build {
+                std::fs::write(root.join("sib/build.rs"), build).unwrap();
+                paths.push(String::from("sib/build.rs"));
+            }
+            crate::gitwrite::commit_paths(&root, &paths, "tree").unwrap();
+            root
+        };
+        let row: Step = toml::from_str(
+            "id = \"s\"\ninputs = [\"input\"]\ntools = [[\"echo\", \"v1\"], \
+             [\"batten\", \"step\", \"exists\", \"--\", \"sib/src/lib.rs\", \"sib/build.rs\"]]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            super::exists_specs(&row),
+            ["sib/src/lib.rs", "sib/build.rs"].map(str::to_owned),
+            "the lint reads the line's pathspecs"
+        );
+        let key = |root: &Path| material(root, &row, &[], None).expect("the row keys");
+        let held = key(&tree("step-exists-one", "pub fn a() {}\n", None));
+        assert_eq!(
+            key(&tree("step-exists-edited", "pub fn b() {}\n", None)),
+            held,
+            "an edit to an existence path's bytes keeps the key"
+        );
+        let built = tree(
+            "step-exists-added",
+            "pub fn a() {}\n",
+            Some("fn main() {}\n"),
+        );
+        assert_ne!(key(&built), held, "adding a target file moves the key");
+        assert_eq!(
+            key(&tree("step-exists-again", "pub fn a() {}\n", None)),
+            held,
+            "and without it the key is the one it was"
+        );
+        // THE WORKTREE MUST AGREE: an untracked target cargo would probe is
+        // no key at all, never a receipt that cannot see it.
+        let untracked = tree("step-exists-untracked", "pub fn a() {}\n", None);
+        std::fs::write(untracked.join("sib/build.rs"), "fn main() {}\n").unwrap();
+        assert_eq!(material(&untracked, &row, &[], None), None);
+        // A LINE THAT DECLARES NOTHING KEYS NOTHING: no pathspec, or a magic
+        // one this build reads as selecting nothing.
+        for words in [&["--"][..], &["--", ":(exclude)sib"], &["sib/src/lib.rs"]] {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            assert_eq!(super::exists_ask(&words), None, "{words:?}");
+        }
+    }
+
+    /// Fails by: the verb and the cache answering the line differently, which
+    /// would make the printed answer a second, unchecked authority.
+    #[test]
+    fn the_exists_line_is_answered_in_process_as_the_verb_prints_it() {
+        let root = crate::scratch::scratch("step-exists-line");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::create_dir_all(root.join("sib/src")).unwrap();
+        std::fs::write(root.join("sib/src/lib.rs"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("sib/src/lib.rs")], "lib").unwrap();
+        let line: Vec<String> = [
+            "batten",
+            "step",
+            "exists",
+            "--",
+            "sib/src/lib.rs",
+            "sib/build.rs",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            tool_said(&root, &line),
+            Some((0, String::from("exists \"sib/src/lib.rs\"")))
+        );
+        let absent: Vec<String> = ["batten", "step", "exists", "--", "sib/build.rs"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            tool_said(&root, &absent),
+            Some((0, String::from("exists none"))),
+            "nothing present still says something, so the step keys"
+        );
+    }
+
+    fn suite(cases: &[&str]) -> std::collections::BTreeSet<super::SuiteCase> {
+        cases
+            .iter()
+            .map(|case| ((*case).to_owned(), String::from("batten")))
+            .collect()
+    }
+
+    // A SHARDED PASS IS A RECEIPT ONLY OVER THE WHOLE LIST (CLOUD-2843): the
+    // shards' cases together are the archive's, and none ran nothing.
+    #[test]
+    fn shards_record_only_when_their_union_is_the_list_and_none_is_empty() {
+        let listed = suite(&["a", "b", "c", "d"]);
+        let four = [suite(&["a"]), suite(&["b"]), suite(&["c"]), suite(&["d"])];
+        assert_eq!(super::shard_coverage(&listed, &four), Ok(()));
+        // ONE SHARD'S MARKERS DROPPED: its cases are in no shard.
+        let dropped = [suite(&["a"]), suite(&["b"]), suite(&["c"])];
+        let refused = super::shard_coverage(&listed, &dropped).unwrap_err();
+        assert!(refused.contains("3 of 4"), "{refused}");
+        let empty = [suite(&["a", "b"]), suite(&[]), suite(&["c", "d"])];
+        let refused = super::shard_coverage(&listed, &empty).unwrap_err();
+        assert!(refused.contains("shard 2/3 ran no case"), "{refused}");
+        let extra = [suite(&["a", "b"]), suite(&["c", "d", "e"])];
+        let refused = super::shard_coverage(&listed, &extra).unwrap_err();
+        assert!(refused.contains("1 unlisted"), "{refused}");
+        let refused = super::shard_coverage(&std::collections::BTreeSet::new(), &four).unwrap_err();
+        assert!(refused.contains("lists no case"), "{refused}");
+    }
+
+    // THE ARCHIVE TAKES THE BUILD SCOPE ONCE, and each shard runs the journaled
+    // command over the archive with its partition, never the scope again.
+    #[test]
+    fn a_shard_runs_the_journaled_command_over_the_archive_with_its_partition() {
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        let command = words("cargo nextest run --workspace -p x --no-fail-fast -- --nocapture");
+        let archive = std::path::Path::new("/s/suite.tar.zst");
+        assert_eq!(
+            super::archive_argv(&command, archive),
+            Some(words(
+                "cargo nextest archive --archive-file /s/suite.tar.zst --workspace -p x"
+            ))
+        );
+        let journaled = words(
+            "cargo nextest run --workspace -p x --no-fail-fast --config-file /s/n.toml -- --nocapture",
+        );
+        assert_eq!(
+            super::shard_argv(&journaled, archive, 2, 4),
+            words(
+                "cargo nextest run --no-fail-fast --config-file /s/n.toml --archive-file \
+                 /s/suite.tar.zst --partition hash:2/4 -- --nocapture"
+            )
+        );
+        assert_eq!(
+            super::archive_argv(&words("cargo test --workspace"), archive),
+            None,
+            "only a nextest run shards"
+        );
+    }
+
+    #[test]
+    fn the_listed_and_passed_cases_are_read_as_nextest_writes_them() {
+        let listed = r#"{"rust-suites":{"batten":{"testcases":{
+            "a":{"ignored":false,"filter-match":{"status":"matches"}},
+            "b":{"ignored":true,"filter-match":{"status":"mismatch","reason":"ignored"}}}}}}"#;
+        assert_eq!(super::listed_cases(listed), Some(suite(&["a"])));
+        let junit = r#"<testsuites><testsuite name="batten">
+            <testcase name="a" classname="batten"/>
+            <testcase name="f" classname="batten"><failure message="x"/></testcase>
+            <testcase name="s" classname="batten"><skipped/></testcase>
+            </testsuite></testsuites>"#;
+        assert_eq!(super::passed_cases(junit), Some(suite(&["a"])));
+        assert_eq!(super::passed_cases("<not"), None);
+    }
+
+    #[test]
+    fn the_whole_tree_declared_leaves_nothing_undeclared() {
+        let touched = vec![(
+            std::path::PathBuf::from("/repo/anything"),
+            crate::mutate::trace::Access::Read,
+        )];
+        let found = super::undeclared(
+            std::path::Path::new("/repo"),
+            &[".".to_owned()],
+            &[],
+            false,
+            &[],
+            &touched,
+            &mut |_| false,
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn an_ancestor_is_the_literal_part_of_a_spec_beneath_it() {
+        assert!(super::ancestor_of("crates", "crates/batten/src"));
+        assert!(super::ancestor_of("crates", "crates/*/src"));
+        assert!(!super::ancestor_of("crate", "crates/batten"));
+        assert!(!super::ancestor_of("crates/batten", "crates"));
+    }
+
+    // TODAY'S BYTES, LITERALLY (CLOUD-2785): before rows could schedule, the
+    // key's row line was the whole row serialized, and this is that string for
+    // this row. A field added to the projection, or one leaking from `Step`,
+    // changes it and re-runs every step on its next lap.
+    #[test]
+    fn only_id_inputs_and_tools_are_key_material() {
+        let keyed = |run: Option<&str>, group: Option<&str>| crate::step_table::Step {
+            id: String::from("s"),
+            inputs: Some(vec![String::from("a")]),
+            tools: Some(vec![vec![String::from("t"), String::from("--version")]]),
+            run: run.map(|word| vec![word.to_owned()]),
+            group: group.map(str::to_owned),
+            depends_on: group.map_or_else(Vec::new, |_| vec![String::from("x")]),
+            verdict: group.map(|_| crate::step_table::Verdict::Exit),
+            journal: group.map(|_| crate::step_table::Journal::Nextest),
+            whole_tree: Vec::new(),
+            replays: None,
+            exclude: None,
+        };
+        let today = r#"row {"id":"s","inputs":["a"],"tools":[["t","--version"]]}"#;
+        assert_eq!(super::row_line(&keyed(None, None)).as_deref(), Some(today));
+        assert_eq!(
+            super::row_line(&keyed(Some("go"), Some("g"))).as_deref(),
+            Some(today)
+        );
+        let mut node = keyed(Some("go"), Some("g"));
+        node.inputs = None;
+        node.tools = None;
+        assert_eq!(
+            super::row_line(&node),
+            None,
+            "a schedule-only node keys nothing"
+        );
+    }
+
     #[test]
     fn every_miss_says_miss_first_and_only_a_hit_says_hit() {
         for answer in [Answer::Off, Answer::NoKey, Answer::Miss(key_of("x"))] {
@@ -553,8 +6510,16 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let row = |tool: &[&str]| Step {
             id: String::from("s"),
-            inputs: vec![String::from("input")],
-            tools: vec![tool.iter().map(|word| (*word).to_owned()).collect()],
+            inputs: Some(vec![String::from("input")]),
+            tools: Some(vec![tool.iter().map(|word| (*word).to_owned()).collect()]),
+            run: None,
+            group: None,
+            depends_on: Vec::new(),
+            verdict: None,
+            journal: None,
+            whole_tree: Vec::new(),
+            replays: None,
+            exclude: None,
         };
         // The platform's own shell spells each tool: one that answers, one
         // that exits zero saying nothing, and one that answers and fails.
@@ -573,5 +6538,761 @@ mod tests {
         );
         assert_eq!(material(&root, &row(silent), &[], None), None);
         assert_eq!(material(&root, &row(fails), &[], None), None);
+    }
+
+    /// A row read as the committed table would read it, so a field added to
+    /// [`Step`] cannot break the env cases below.
+    fn env_row(id: &str) -> Step {
+        toml::from_str(&format!(
+            "id = \"{id}\"\ninputs = [\"input\"]\ntools = [[\"echo\", \"v1\"]]\n"
+        ))
+        .unwrap()
+    }
+
+    /// Fails by: more rows at once than the bound, a row started past a failed
+    /// dependency or before a passing one, a row's verdict line dropped, or a
+    /// run that never returns once every row has answered.
+    #[test]
+    fn a_graph_runs_within_its_bound_and_skips_past_a_failure() {
+        let row = |id: &str, after: &[&str]| -> Step {
+            let after: Vec<String> = after.iter().map(|id| format!("\"{id}\"")).collect();
+            toml::from_str(&format!(
+                "id = \"{id}\"\ninputs = [\"input\"]\ntools = [[\"echo\", \"v1\"]]\n\
+                 depends_on = [{}]\n",
+                after.join(", ")
+            ))
+            .unwrap()
+        };
+        let rows = [
+            row("a", &[]),
+            row("b", &[]),
+            row("c", &["a"]),
+            row("d", &["b"]),
+            row("e", &["d"]),
+        ];
+        let rows: Vec<&Step> = rows.iter().collect();
+        let run = |step: &Step| (if step.id == "b" { 5 } else { 0 }, None);
+        for bound in [1, 2] {
+            let mut done = BTreeMap::new();
+            let mut emitted = Vec::new();
+            let scheduled = schedule("g", &rows, bound, &mut done, &run, &mut |line| {
+                emitted.push(line);
+            });
+            assert_eq!(scheduled.peak, bound, "a and b may start together");
+            assert_eq!(scheduled.worst, 5);
+            let codes: Vec<(&str, i32)> =
+                done.iter().map(|(id, code)| (id.as_str(), *code)).collect();
+            assert_eq!(
+                codes,
+                [("a", 0), ("b", 5), ("c", 0), ("d", SKIPPED), ("e", SKIPPED)]
+            );
+            assert_eq!(
+                emitted.len(),
+                3,
+                "one verdict line per row run: {emitted:?}"
+            );
+            assert_eq!(scheduled.lines.len(), 5, "{:?}", scheduled.lines);
+        }
+    }
+
+    /// `vars` as the process environment iterator [`env_lines`] reads.
+    fn env_vars(
+        pairs: &[(&str, &str)],
+    ) -> impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    // TODAY'S KEY, LITERALLY (CLOUD-2786): captured before the env lines
+    // existed. A row whose `tools` carry no `batten step env` entry keys
+    // exactly as it did, so no receipt is lost to the declaration's arrival.
+    // The literal was captured on unix, where the index mode it hashes is
+    // `100644`; elsewhere the absence of env lines is the whole assertion. It
+    // keys one fixed triple, since the host is key material (CLOUD-2973).
+    /// CLOUD-3033: every key carries the receipt scheme version, so raising it
+    /// misses everything, with a command or without one.
+    /// Fails by: the `scheme` line dropped from the material, or pushed only
+    /// for a commanded row.
+    #[test]
+    fn a_raised_scheme_version_changes_every_key() {
+        let root = crate::scratch::scratch("step-scheme");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let row = env_row("cloud-3033-scheme");
+        let line = format!("\nscheme {SCHEME}\n");
+        let bare = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        assert!(bare.contains(&line), "{bare}");
+        let run = vec![String::from("true")];
+        let commanded =
+            material_on(&root, &row, &[], Some(&run), "x86_64-unknown-linux-gnu").unwrap();
+        assert!(commanded.contains(&line), "{commanded}");
+    }
+
+    /// CLOUD-3033: an edit under `crates/` (which moves the engine digest)
+    /// keeps the key of a `batten` row whose inputs do not read `crates`.
+    /// Fails by: the engine digest, or any tree-wide build fact, in the key.
+    #[test]
+    fn a_crates_edit_keeps_the_key_of_a_row_that_does_not_read_crates() {
+        let root = crate::scratch::scratch("step-crates-edit");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::create_dir_all(root.join("crates")).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        std::fs::write(root.join("crates/lib.rs"), "fn a() {}\n").unwrap();
+        let paths = [String::from("input"), String::from("crates/lib.rs")];
+        crate::gitwrite::commit_paths(&root, &paths, "base").unwrap();
+        let row = env_row("cloud-3033-crates");
+        let run = vec![String::from("batten"), String::from("check")];
+        let key = || material_on(&root, &row, &[], Some(&run), HOST).unwrap();
+        let before = key();
+        std::fs::write(root.join("crates/lib.rs"), "fn b() {}\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &paths, "edit").unwrap();
+        assert_eq!(before, key());
+    }
+
+    #[test]
+    fn a_row_without_env_keys_as_before() {
+        let root = crate::scratch::scratch("step-env-pin");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let row = env_row("cloud-2786-pin");
+        let material = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        assert!(!material.contains("\nenv "), "{material}");
+        if cfg!(unix) {
+            assert_eq!(
+                key_of(&material),
+                // Moved by the `scheme` line alone (CLOUD-3033): first at
+                // `scheme 1`, then at each rise, now 3 (A7's address).
+                "5b3f824767dfce609724ae991663bfebfaac035726a742c67374bea8eccf8b5b",
+                "{material}"
+            );
+        }
+    }
+
+    /// Fails by: a key that omits the host triple, so a receipt minted on one
+    /// host answers a step on another (CLOUD-2973 part E).
+    #[test]
+    fn two_host_triples_never_share_a_key() {
+        let root = crate::scratch::scratch("step-host-triple");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let row = env_row("cloud-2973-host");
+        let linux = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        let darwin = material_on(&root, &row, &[], None, "aarch64-apple-darwin").unwrap();
+        assert_ne!(key_of(&linux), key_of(&darwin));
+        assert!(
+            linux.contains("\nhost \"x86_64-unknown-linux-gnu\""),
+            "{linux}"
+        );
+        assert_eq!(
+            material(&root, &row, &[], None),
+            material_on(&root, &row, &[], None, HOST),
+            "the running engine keys its own triple"
+        );
+    }
+
+    /// Fails by: a declared variable's value, a newly set declared variable,
+    /// or a declaration matching nothing leaving the key unmoved.
+    #[test]
+    fn a_declared_env_value_moves_the_key() {
+        let declared = crate::mutate::resume::declare(
+            vec![
+                String::from("DATABASE_URL"),
+                String::from("APP_*"),
+                String::from("ABSENT"),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let lines = |pairs: &[(&str, &str)]| env_lines(&declared, env_vars(pairs)).unwrap();
+        let base = lines(&[("DATABASE_URL", "a"), ("APP_MODE", "x")]);
+        assert_eq!(
+            base,
+            vec![
+                String::from(r#"env "ABSENT" none"#),
+                String::from(r#"env "APP_MODE=x""#),
+                String::from(r#"env "DATABASE_URL=a""#),
+            ]
+        );
+        assert_ne!(base, lines(&[("DATABASE_URL", "b"), ("APP_MODE", "x")]));
+        assert_ne!(base, lines(&[("DATABASE_URL", "a"), ("APP_MODE", "y")]));
+        assert_ne!(
+            base,
+            lines(&[("DATABASE_URL", "a"), ("APP_MODE", "x"), ("APP_NEW", "1")])
+        );
+        assert_ne!(
+            base,
+            lines(&[("DATABASE_URL", "a"), ("APP_MODE", "x"), ("ABSENT", "")]),
+            "a declaration that starts matching moves the key"
+        );
+    }
+
+    /// Fails by: an excluded per-run variable, or an undeclared one, moving
+    /// the key (every run a miss), or an exclusion read as a prefix.
+    #[test]
+    fn an_excluded_variable_does_not_move_the_key() {
+        let declared = crate::mutate::resume::declare(
+            vec![String::from("APP_*")],
+            vec![String::from("APP_PID")],
+        )
+        .unwrap();
+        let lines = |pairs: &[(&str, &str)]| env_lines(&declared, env_vars(pairs)).unwrap();
+        let base = lines(&[("APP_MODE", "x"), ("APP_PID", "1"), ("TERM", "a")]);
+        assert_eq!(
+            base,
+            lines(&[("APP_MODE", "x"), ("APP_PID", "2"), ("TERM", "b")])
+        );
+        assert_eq!(base, lines(&[("APP_MODE", "x")]));
+        assert_ne!(
+            base,
+            lines(&[("APP_MODE", "x"), ("APP_PID2", "1")]),
+            "an exclusion names one variable, never a prefix"
+        );
+    }
+
+    /// Fails by: a `batten step env` tool line spawned (a process per lap, and
+    /// the released engine answering a verb it lacks with no key), answered
+    /// with anything but [`env_lines`]' own lines, or a malformed line keyed
+    /// rather than refused. `step env` and the cache share the lines, so the
+    /// verb prints exactly what the key hashes.
+    #[test]
+    fn the_env_line_is_answered_in_process() {
+        let root = crate::scratch::scratch("step-env-in-process");
+        let line = |words: &[&str]| -> Vec<String> {
+            crate::mutate::resume::ENV
+                .iter()
+                .chain(words)
+                .map(|word| (*word).to_owned())
+                .collect()
+        };
+        // A name no environment sets: its line is `none`, whatever runs this.
+        let absent = "BATTEN_CLOUD_2786_NEVER_SET";
+        assert_eq!(
+            tool_said(&root, &line(&["--", absent])),
+            Some((0, format!(r#"env "{absent}" none"#)))
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_env(&[], &[absent.to_owned()], &mut out, &mut err).unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("env \"{absent}\" none\n")
+        );
+        for malformed in [
+            &["--", "lower"][..],
+            &[absent][..],
+            &["--"][..],
+            &["--bogus", "--", absent][..],
+        ] {
+            assert_eq!(
+                tool_said(&root, &line(malformed)),
+                Some((1, String::new())),
+                "{malformed:?}"
+            );
+        }
+        let mut out = Vec::new();
+        let code = run_env(
+            &[String::from("A*")],
+            &[absent.to_owned()],
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(
+            code,
+            ExitCode::Usage,
+            "an exclusion is a name, never a pattern"
+        );
+        assert!(out.is_empty());
+    }
+
+    /// Fails by: the engine's own digest line spawned rather than answered
+    /// in-process (a build and a policy load per lap), answered with anything
+    /// but `--inputs-digest`'s own digest, or a key that holds when the
+    /// out-of-tree state it digests moves.
+    #[test]
+    fn the_inputs_digest_line_is_answered_in_process() {
+        let root = crate::scratch::scratch("step-inputs-digest");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let native: Vec<String> = INPUTS_DIGEST
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        let digest = tree_inputs_digest_in(&root).unwrap();
+        assert_eq!(tool_said(&root, &native), Some((0, digest.clone())));
+        let row = Step {
+            id: String::from("s"),
+            inputs: Some(vec![String::from("input")]),
+            tools: Some(vec![native]),
+            run: None,
+            group: None,
+            depends_on: Vec::new(),
+            verdict: None,
+            journal: None,
+            whole_tree: Vec::new(),
+            replays: None,
+            exclude: None,
+        };
+        let held = material(&root, &row, &[], None).expect("the line keys the step");
+        assert!(held.contains(&digest), "keyed on the in-process digest");
+        std::fs::write(
+            root.join(crate::resolve::LOCAL_CONFIG_FILE),
+            "version = 1\n",
+        )
+        .unwrap();
+        assert_ne!(
+            material(&root, &row, &[], None),
+            Some(held),
+            "a moved local config moves the key"
+        );
+    }
+
+    /// Fails by: a record under the git directory changing with no tracked
+    /// change and the tree half's key holding, which would let a receipt answer
+    /// a `records`-reading rule over lines it never judged (CLOUD-2329).
+    #[test]
+    fn a_moved_record_moves_the_inputs_digest() {
+        let root = crate::scratch::scratch("step-inputs-digest-record");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
+        let before = tree_inputs_digest_in(&root).unwrap();
+        let git_dir = crate::git::git_dir(&root).unwrap();
+        let branch = crate::git::record_key(&root).unwrap();
+        let path = crate::recorder::record_path(&git_dir, "plan", &branch, None);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "CLOUD-1 planned\n").unwrap();
+        let recorded = tree_inputs_digest_in(&root).unwrap();
+        assert_ne!(before, recorded, "a new record moves the key");
+        std::fs::write(&path, "CLOUD-2 planned\n").unwrap();
+        assert_ne!(
+            recorded,
+            tree_inputs_digest_in(&root).unwrap(),
+            "an edited record moves the key"
+        );
+    }
+
+    /// A linear history and the ids of its first three commits: `r[0]` (src
+    /// x, docs 1), `r[1]` (docs 2 only), `r[2]` (src y), then a HEAD commit on
+    /// top, so each one's merge base with HEAD is that commit itself.
+    fn based(name: &str) -> (std::path::PathBuf, Vec<String>) {
+        let root = crate::scratch::scratch(name);
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let paths = [String::from("src/lib.rs"), String::from("docs/a.md")];
+        let mark = |file: &str, text: &str| {
+            std::fs::write(root.join(file), text).unwrap();
+            crate::gitwrite::commit_paths(&root, &paths, file).unwrap();
+            crate::git::head_commit(&root).unwrap()
+        };
+        std::fs::write(root.join("docs/a.md"), "1\n").unwrap();
+        let marked = vec![
+            mark("src/lib.rs", "x\n"),
+            mark("docs/a.md", "2\n"),
+            mark("src/lib.rs", "y\n"),
+        ];
+        mark("docs/a.md", "3\n");
+        (root, marked)
+    }
+
+    fn ask(paths: &[&str]) -> BaseAsk {
+        BaseAsk::Paths(paths.iter().map(|path| (*path).to_owned()).collect())
+    }
+
+    /// A variable lookup where [`LAP_BASE`] is `base` and nothing else is set.
+    fn at(base: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |name: &str| (name == LAP_BASE).then(|| base.to_owned())
+    }
+
+    const NO_VAR: &dyn Fn(&str) -> Option<String> = &|_| None;
+
+    /// Fails by: a base half keyed on the base's COMMIT id, which moves with a
+    /// trunk commit touching none of the declared paths (CLOUD-2787).
+    #[test]
+    fn a_base_commit_moving_with_the_same_trees_keeps_the_key() {
+        let (root, r) = based("step-base-same-trees");
+        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
+        assert_eq!(
+            base_said(&root, &ask(&["src"]), &at(&r[1])),
+            Some(one.clone()),
+            "r2 moved only docs"
+        );
+        assert!(one.starts_with("base src "), "{one}");
+        assert!(!one.contains(r[0].as_str()), "no commit id in the lines");
+    }
+
+    /// Fails by: a base half blind to a declared path's content, or one that
+    /// drops a missing path rather than keying it `absent`.
+    #[test]
+    fn a_base_path_changing_moves_the_key() {
+        let (root, r) = based("step-base-path-moves");
+        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
+        assert_ne!(base_said(&root, &ask(&["src"]), &at(&r[2])), Some(one));
+        assert_eq!(
+            base_said(&root, &ask(&["nowhere"]), &at(&r[0])).as_deref(),
+            Some("base nowhere absent")
+        );
+    }
+
+    /// Fails by: two rows of one lap reading two bases, or `BATTEN_SPEC_BASE`
+    /// (or any variable but the lap's) moving what a row keys (CLOUD-2973).
+    #[test]
+    fn every_step_of_a_lap_keys_the_same_base() {
+        let (root, r) = based("step-base-one-lap");
+        let lap = at(&r[0]);
+        let with_spec = |name: &str| match name {
+            LAP_BASE => Some(r[0].clone()),
+            "BATTEN_SPEC_BASE" => Some(r[2].clone()),
+            _ => None,
+        };
+        let src = base_said(&root, &ask(&["src"]), &lap).unwrap();
+        let both = base_said(&root, &ask(&["src", "docs"]), &lap).unwrap();
+        assert!(both.starts_with(&src), "one base under both rows: {both}");
+        assert_eq!(base_said(&root, &ask(&["src"]), &with_spec), Some(src));
+    }
+
+    /// Fails by: a `step base` read with no lap base, or with one that is not
+    /// a full commit id, keying whatever a default would resolve (CLOUD-2973).
+    #[test]
+    fn a_step_base_without_a_lap_base_is_refused() {
+        let (root, r) = based("step-base-unset");
+        assert_eq!(base_said(&root, &ask(&["src"]), NO_VAR), None);
+        let short = &r[0][..12];
+        assert_eq!(base_said(&root, &ask(&["src"]), &at(short)), None);
+        assert_eq!(base_said(&root, &ask(&["src"]), &at("origin/main")), None);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            base_verb(&[String::from("src")], false, NO_VAR, &mut out, &mut err).unwrap(),
+            ExitCode::Usage
+        );
+        assert!(out.is_empty());
+    }
+
+    /// Fails by: the log form blind to a commit's message or identity, so a
+    /// reword over an identical tree hits on the commit gates (CLOUD-2973).
+    #[test]
+    fn the_log_form_keys_each_commits_people_and_words() {
+        let (root, r) = based("step-base-log");
+        let log = base_said(&root, &BaseAsk::Log, &at(&r[1])).unwrap();
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.starts_with("commit "))
+                .count(),
+            2
+        );
+        assert!(
+            log.lines().any(|line| line.starts_with("messages ")),
+            "{log}"
+        );
+        assert_ne!(base_said(&root, &BaseAsk::Log, &at(&r[2])), Some(log));
+    }
+
+    /// The words of a `step base` line after [`BASE`].
+    fn base_words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// CLOUD-2787's `a_base_without_inputs_is_refused`: a `step base` line
+    /// naming no path and no `--log` is no declaration, so the row keys
+    /// nothing and runs, and the verb refuses it as a usage error. The removed
+    /// `--ref` spelling is no declaration either (CLOUD-2973).
+    #[test]
+    fn a_base_without_inputs_is_refused() {
+        assert_eq!(base_ask(&base_words(&["--"])), None);
+        assert_eq!(
+            base_ask(&base_words(&["--ref", "origin/main", "--", "src"])),
+            None
+        );
+        assert_eq!(base_ask(&base_words(&["--log", "--", "src"])), None);
+        assert_eq!(base_ask(&base_words(&["--", "src"])), Some(ask(&["src"])));
+        assert_eq!(base_ask(&base_words(&["--log"])), Some(BaseAsk::Log));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let sha = "0".repeat(40);
+        assert_eq!(
+            base_verb(&[], false, &at(&sha), &mut out, &mut err).unwrap(),
+            ExitCode::Usage
+        );
+    }
+
+    /// Fails by: every exit code recorded as a verdict over the inputs,
+    /// including a clean exit, a signal (`128 + N`) and a shell that could not
+    /// run the command (`126`, `127`).
+    #[test]
+    fn only_a_childs_own_failing_code_is_recordable() {
+        for code in [1, 2, 125] {
+            assert!(recordable_failure(code), "{code}");
+        }
+        for code in [0, 126, 127, 130, 137, -1] {
+            assert!(!recordable_failure(code), "{code}");
+        }
+    }
+
+    /// Fails by: the capture-handle filter joined with `||`, so any `exec:`
+    /// line, or any line mentioning `byte(s)`, contributes its last word.
+    #[test]
+    fn only_an_exec_capture_line_names_a_handle() {
+        let report = b"exec: stdout 12 byte(s) h1\n\
+                       exec: did not reach EOF in time\n\
+                       other 3 byte(s) h2\n\
+                       exec: stderr 4 byte(s) h3\n";
+        assert_eq!(logged(report).as_deref(), Some("h1 h3"));
+        assert_eq!(logged(b"exec: no capture here\n"), None);
+    }
+
+    /// Fails by: the git-dir exclusion joined with `&&`, so `.git` itself or a
+    /// path beneath it counts as a written declared input.
+    #[test]
+    fn a_write_under_the_git_dir_is_never_a_written_input() {
+        let root = std::path::Path::new("/r");
+        let written = [".git", ".git/index", "src/a.rs"].map(|path| root.join(path));
+        let inputs = [String::from("."), String::from(".git")];
+        assert_eq!(
+            written_inputs(root, &inputs, &written, &mut |_| false),
+            ["src/a.rs"]
+        );
+    }
+
+    /// Fails by: an answer that may not record naming a key to record under.
+    #[test]
+    fn only_a_run_that_may_record_names_its_key() {
+        assert_eq!(Answer::Miss("k".to_owned()).recording(), Some("k"));
+        assert_eq!(Answer::Suspect("k".to_owned()).recording(), Some("k"));
+        assert_eq!(Answer::Hit("k".to_owned()).recording(), None);
+        assert_eq!(Answer::Off.recording(), None);
+        assert_eq!(Answer::NoKey.recording(), None);
+    }
+
+    /// Fails by: a failure receipt marked flaky read as malformed (so run
+    /// rather than run as a suspect), or another trailing word read as flaky.
+    #[test]
+    fn a_failure_receipt_reads_its_flaky_mark() {
+        let (failure, flaky) = failure_of("1 2ms k exit 3 flaky", "k").unwrap();
+        assert_eq!(failure.code, 3);
+        assert!(flaky);
+        assert_eq!(
+            failure_of("1 2ms k exit 3", "k").map(|(_, f)| f),
+            Some(false)
+        );
+        assert!(failure_of("1 2ms k exit 3 other", "k").is_none());
+    }
+
+    /// Fails by: the repository root, spelled `.`, `./`, `/` or empty, looked
+    /// up as a path inside the commit rather than as its tree.
+    #[test]
+    fn the_root_spellings_name_the_commits_tree() {
+        let dir = crate::scratch::scratch("step-base-root");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        std::fs::write(dir.join("a"), "a\n").unwrap();
+        crate::gitwrite::commit_paths(&dir, &["a".to_owned()], "one").unwrap();
+        let tree = crate::git::resolve_ref(&dir, "HEAD^{tree}")
+            .unwrap()
+            .unwrap();
+        for path in [".", "./", "/", ""] {
+            assert_eq!(
+                base_lines_at(&dir, "HEAD", &[path.to_owned()]),
+                Some(format!("base {path} {tree}")),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+/// CLOUD-2904: one tree, two laps, one key, whichever launcher and base
+/// spelling each lap used.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod keyed_command_tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    /// `test-replay`'s base tool: `origin/main`, or `$BATTEN_SPEC_BASE`.
+    fn tools() -> Vec<Vec<String>> {
+        vec![words("batten step base -- crates")]
+    }
+
+    const BIN: &str = "/repo/target/debug/batten";
+
+    /// The key's command for `command` under `spec` as `$BATTEN_LAP_BASE`,
+    /// with `BIN` the running engine when `running`.
+    fn key(command: &str, spec: Option<&str>, running: bool) -> Vec<String> {
+        let is_running = |path: &Path| running && path == Path::new(BIN);
+        let var = |name: &str| (name == LAP_BASE).then(|| spec.map(String::from)).flatten();
+        keyed_command(&words(command), &tools(), &is_running, &|| None, &var)
+    }
+
+    /// The key's command for `command` with the release pin `pin` as
+    /// `(tag, cache path)` (CLOUD-2983).
+    fn key_pinned(command: &str, pin: Option<(&str, &str)>) -> Vec<String> {
+        let pinned = || pin.map(|(tag, path)| (String::from(tag), PathBuf::from(path)));
+        keyed_command(
+            &words(command),
+            &tools(),
+            &|_: &Path| false,
+            &pinned,
+            &|_: &str| None,
+        )
+    }
+
+    const STATE_A: &str = "/state/a/engine/vA/batten";
+    const STATE_B: &str = "/state/b/engine/vA/batten";
+
+    /// CLOUD-3033: the pin is not in the key, so moving it keeps every key.
+    /// Fails by: the tag kept in the pinned arm's word.
+    #[test]
+    fn a_pin_move_keeps_every_key() {
+        let b = "/state/a/engine/vB/batten";
+        let at_a = key_pinned(&format!("{STATE_A} commit check"), Some(("vA", STATE_A)));
+        let at_b = key_pinned(&format!("{b} commit check"), Some(("vB", b)));
+        assert_eq!(at_a, at_b);
+        assert_eq!(at_b.first().map(String::as_str), Some("batten-pin"));
+    }
+
+    #[test]
+    fn two_containers_with_one_pin_share_a_judge_rows_key() {
+        let a = key_pinned(&format!("{STATE_A} commit check"), Some(("vA", STATE_A)));
+        let b = key_pinned(&format!("{STATE_B} commit check"), Some(("vA", STATE_B)));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_launcher_that_is_not_the_cached_pin_keys_literally() {
+        let pin = Some(("vA", STATE_A));
+        let other = key_pinned("/usr/bin/batten commit check", pin);
+        assert_eq!(other, words("/usr/bin/batten commit check"));
+        let stale = "/state/a/engine/vZ/batten";
+        let unpinned = key_pinned(&format!("{stale} commit check"), pin);
+        assert_eq!(unpinned, words(&format!("{stale} commit check")));
+    }
+
+    /// CLOUD-3033: the running engine at two paths gives one key, the word
+    /// `batten`. Fails by: the path, or anything read off the binary, kept.
+    #[test]
+    fn the_running_engine_at_two_paths_gives_one_key() {
+        let at = |path: &'static str| {
+            keyed_command(
+                &words(&format!("{path} check")),
+                &tools(),
+                &|first: &Path| first == Path::new(path),
+                &|| None,
+                &|_: &str| None,
+            )
+        };
+        let one = at("/usr/local/bin/batten");
+        assert_eq!(one, at("/state/engine/batten"));
+        assert_eq!(one, words("batten check"));
+    }
+
+    #[test]
+    fn batten_pin_on_a_cold_cache_refuses_naming_engine_path() {
+        let run = words("batten-pin commit check");
+        let pinned = || {
+            Some((
+                String::from("vA"),
+                PathBuf::from("/nonexistent/engine/vA/batten"),
+            ))
+        };
+        let refused = expand_run(&run, &[], &|_: &str| None, &|| None, &pinned)
+            .expect_err("a cold cache refuses");
+        assert!(
+            format!("{refused:#}").contains("batten engine path"),
+            "{refused:#}"
+        );
+    }
+
+    #[test]
+    fn a_declared_default_fills_an_unset_or_empty_variable_and_only_those() {
+        let run = vec![String::from("${T:-target}/x")];
+        let none = |_: &str| None;
+        let pinned = || None;
+        let unset = expand_run(&run, &[], &none, &|| None, &pinned).unwrap();
+        assert_eq!(unset, vec![String::from("target/x")]);
+        let empty = |_: &str| Some(String::new());
+        let blank = expand_run(&run, &[], &empty, &|| None, &pinned).unwrap();
+        assert_eq!(blank, vec![String::from("target/x")]);
+        let set = |_: &str| Some(String::from("/t"));
+        let given = expand_run(&run, &[], &set, &|| None, &pinned).unwrap();
+        assert_eq!(given, vec![String::from("/t/x")]);
+        let bare = vec![String::from("${T}")];
+        assert!(expand_run(&bare, &[], &none, &|| None, &pinned).is_err());
+    }
+
+    #[test]
+    fn batten_pin_on_a_warm_cache_launches_the_cached_binary() {
+        let dir = crate::scratch::scratch("step-batten-pin-warm");
+        let bin = dir.join("batten");
+        std::fs::write(&bin, b"").unwrap();
+        let pinned = || Some((String::from("vA"), bin.clone()));
+        let argv = expand_run(
+            &words("batten-pin commit check"),
+            &[],
+            &|_: &str| None,
+            &|| None,
+            &pinned,
+        )
+        .unwrap();
+        assert_eq!(argv.first().map(PathBuf::from), Some(bin.clone()));
+    }
+
+    #[test]
+    fn two_laps_over_one_tree_key_one_command_under_either_launcher_and_base() {
+        let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
+        let cargo = key(
+            &format!("cargo run --quiet -p batten -- test replay --base {lap}"),
+            Some(lap),
+            false,
+        );
+        let built = key(&format!("{BIN} test replay --base {lap}"), Some(lap), true);
+        assert_eq!(cargo, built);
+        let expected: Vec<String> = ["batten", "test", "replay", "--base", "<base>"]
+            .map(String::from)
+            .into();
+        assert_eq!(cargo, expected);
+    }
+
+    #[test]
+    fn a_binary_that_is_not_the_running_engine_keys_literally() {
+        let line = format!("{BIN} test replay --base origin/main");
+        assert_eq!(key(&line, None, false)[0], BIN);
+        assert_ne!(
+            key(&line, None, false),
+            key(
+                "cargo run -p batten -- test replay --base origin/main",
+                None,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn cargo_building_anything_else_keys_literally() {
+        for line in [
+            "cargo run -p other -- test replay",
+            "cargo run --release -p batten -- test replay",
+            "cargo run -p batten --features x -- test replay",
+            "cargo run -- test replay",
+        ] {
+            assert_eq!(key(line, None, false)[0], "cargo", "{line}");
+        }
+    }
+
+    #[test]
+    fn a_base_spelled_differently_from_the_laps_is_kept() {
+        let lap = "0123abcd0123abcd0123abcd0123abcd0123abcd";
+        for other in ["other/ref", "origin/main"] {
+            let line = format!("cargo run -p batten -- test replay --base {other}");
+            assert_eq!(key(&line, Some(lap), false).last().unwrap(), other);
+        }
     }
 }

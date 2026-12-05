@@ -7,17 +7,18 @@
 //! `match` over enums rather than a lookup on strings.
 //!
 //! The split is what keeps the tree honest. A verb's path, summary, effect, and
-//! flags exist once, as data; adding one is adding a [`crate::surface::SURFACE`]
+//! flags exist once, as data; adding one is adding a [`crate::surface_table::SURFACE`]
 //! row plus the arm here that gives it a typed shape.
 //! [`tests::every_leaf_verb_dispatches`] fails if a row ever ships without its
 //! arm, so a declared command can never parse into `None` and silently succeed.
 
-use clap::{ArgMatches, ValueEnum};
+use clap::ArgMatches;
 
-use crate::config::Strictness;
-use crate::hook::{Field as HookFieldName, Harness};
-use crate::rules::ReceiptKey;
+use crate::config_model::ReceiptKey;
+use crate::config_model::Strictness;
+use crate::config_model::{Field as HookFieldName, Harness};
 use crate::surface;
+use crate::surface_table::{SchemaSurface, SpecFormat};
 
 /// The parsed invocation: the global flags plus the chosen command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,8 +100,20 @@ pub struct EnforceFlags {
     /// The narrowing `check` has carried since CLOUD-1051, extended to the
     /// spawning verb for the one caller `check` cannot serve: a case whose
     /// SUBJECT is a `kind = "command"` row, and repeatable since CLOUD-1358.
-    /// See `surface::ENFORCE_RULE`.
+    /// See `crate::surface_table::ENFORCE_RULE`.
     pub rule: Vec<String>,
+    /// Judge only one half of the rows (step 13a): the tree half, receipted on
+    /// the index, or the live half, run every time. `None` judges every row.
+    /// See `crate::surface_table::ENFORCE_HALF`.
+    pub half: Option<crate::surface_table::Half>,
+    /// The refs whose merge base the tree half's receipt keys, which admits a
+    /// `ratchet` row against one of them to the tree half (repeatable). See
+    /// `crate::surface_table::ENFORCE_KEYED_BASE`.
+    pub keyed_base: Vec<String>,
+    /// Print the digest of the out-of-tree state the tree half reads, and judge
+    /// nothing (step 13a). Only under `--half tree`. See
+    /// `crate::surface_table::ENFORCE_INPUTS_DIGEST`.
+    pub inputs_digest: bool,
 }
 
 /// The top-level subcommands.
@@ -172,6 +185,12 @@ pub enum Command {
         /// `None` means the boundary reads its own clock, which is what it has
         /// always done, so no committed row changes meaning by this arriving.
         instant: Option<String>,
+        /// `--show-input`: store the exact policy input this call produced and
+        /// print its pointer (CLOUD-2696).
+        show_input: bool,
+        /// `--event <name>`: the host's event name, for a payload that names
+        /// none (CLOUD-2700).
+        event: Option<String>,
     },
     /// Print one allowlisted field of a hook payload read from stdin.
     HookField {
@@ -252,7 +271,7 @@ pub enum Command {
     Baseline {
         /// Drop entries whose finding no longer exists, and ratchet reduced
         /// counts down. Two verbs' worth of behaviour behind one flag because
-        /// both write the same artifact — see `surface::PRUNE`.
+        /// both write the same artifact — see `crate::surface_table::PRUNE`.
         prune: bool,
         /// Report what would be recorded, writing nothing.
         dry_run: bool,
@@ -329,6 +348,11 @@ pub enum Command {
         /// The chosen sub-verb.
         command: ClaimCommand,
     },
+    /// Other agent sessions this one dispatched (CLOUD-2826).
+    Session {
+        /// The chosen sub-verb.
+        command: SessionCommand,
+    },
     /// The green-verdict gate (CLOUD-1143), ported off
     /// `mise-tasks/checks-green.sh`.
     ///
@@ -375,6 +399,8 @@ pub enum Command {
     Startup {
         /// Run each failing row's declared repair, then re-decide its check.
         repair: bool,
+        /// Run the session's setup task (CLOUD-2840).
+        session: bool,
         /// Whether the data channel was asked for.
         json: bool,
     },
@@ -410,6 +436,12 @@ pub enum Command {
     Singleton {
         /// The chosen sub-verb.
         command: SingletonCommand,
+    },
+    /// A subagent's filed-row review, on a host whose subagent event does not
+    /// carry it (CLOUD-3003).
+    Review {
+        /// The chosen sub-verb.
+        command: ReviewCommand,
     },
     /// The board sweep (CLOUD-186, CLOUD-1127), ported off
     /// `mise-tasks/landed-check.sh`.
@@ -496,6 +528,72 @@ pub enum Command {
         /// The sub-verb selected.
         command: TestCommand,
     },
+    /// Forge events into the hook surface (CLOUD-2690).
+    ///
+    /// APPENDED LAST, for the reason above.
+    Forge {
+        /// The sub-verb selected.
+        command: ForgeCommand,
+    },
+    /// The crate's module graph (CLOUD-2789): the size of its largest cycle.
+    ///
+    /// APPENDED LAST, for the reason above.
+    Modules {
+        /// The sub-verb selected.
+        command: ModulesCommand,
+    },
+}
+
+/// The `modules` sub-verbs (CLOUD-2789).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModulesCommand {
+    /// Print every module-graph metric of `root` as one record line
+    /// (CLOUD-2821).
+    Metrics {
+        /// The source root, the directory holding `lib.rs`.
+        root: String,
+    },
+    /// Move a closed set of crate-root modules into a new sibling package
+    /// (CLOUD-2812).
+    Cut {
+        /// The package directory cut from.
+        from: String,
+        /// The new package's name.
+        name: String,
+        /// The crate-root modules that move.
+        modules: Vec<String>,
+        /// Print the plan and write nothing.
+        dry_run: bool,
+    },
+    /// Hold every root the record names to its recorded metrics, tightening
+    /// the record on improvement (CLOUD-2821).
+    Ratchet {
+        /// The record file, one `<root> <metrics>` line per root.
+        record: String,
+        /// Never write: a record looser than the tree is refused too.
+        check: bool,
+    },
+}
+
+/// `batten forge`'s sub-verbs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForgeCommand {
+    /// One forge event payload on stdin, normalized, deduplicated and run
+    /// through the same handlers and rules as a harness hook (CLOUD-2690).
+    Intake {
+        /// The `X-GitHub-Event` name a webhook body arrived under.
+        event: Option<String>,
+        /// `wake`: stdin is a harness user-prompt-submit payload.
+        from: Option<String>,
+    },
+    /// One round from the first available `[[forge.source]]`, or a loop every
+    /// N seconds registered with `task` (CLOUD-2693).
+    Poll {
+        /// The interval, in whole seconds above 0.
+        every: Option<String>,
+    },
 }
 
 /// Subcommands of `test` (CLOUD-2090).
@@ -508,6 +606,8 @@ pub enum TestCommand {
         base: String,
         /// Emit the findings as one JSON document.
         json: bool,
+        /// Judge only removed tests, without building (CLOUD-2789).
+        structural: bool,
     },
 }
 
@@ -519,6 +619,9 @@ pub enum EngineCommand {
     Digest,
     /// Record this tree's source digest beside the running binary.
     Stamp,
+    /// Print the release pin's cached binary, fetching it on a miss
+    /// (CLOUD-2983).
+    Path,
     /// Move the config's release pin forward to the latest release, then
     /// install it (CLOUD-2287).
     Update,
@@ -528,11 +631,17 @@ pub enum EngineCommand {
         value: Option<String>,
         /// Report whether the pin would change, writing nothing.
         check: bool,
+        /// Refuse a release pin, writing nothing: the guard ahead of a tree
+        /// build (CLOUD-2840).
+        require_source: bool,
     },
     /// The landing gate over the pin (CLOUD-2063).
     Gate {
         /// Workflows whose command lines run the released binary.
         lanes: Vec<String>,
+        /// The lap that lands: a dev pin is refused as a source pin is
+        /// (CLOUD-2903).
+        landing: bool,
     },
     /// Install the engine the pin names: the generated bootstrap's last step,
     /// and an installed engine's repair (CLOUD-2203, CLOUD-2287).
@@ -547,6 +656,13 @@ pub enum EngineCommand {
         max_releases: Option<String>,
         /// More days behind than this is stale.
         max_days: Option<String>,
+    },
+    /// `[tools]` against each tool's latest release, through `mise outdated`
+    /// (CLOUD-2980).
+    ToolsOutdated {
+        /// Comma-separated tool names, spelled as `[tools]` spells them, that
+        /// are held back on purpose.
+        held: String,
     },
 }
 
@@ -607,8 +723,57 @@ pub enum StepCommand {
         step: String,
         /// The extra values the key depends on, in the order written.
         args: Vec<String>,
-        /// The command, verbatim. Never empty — the surface requires it.
+        /// How many partitions a journaled nextest miss runs in (CLOUD-2843),
+        /// as written; the verb parses it, so a bad value is its usage error.
+        shards: Option<String>,
+        /// What follows `--`, verbatim: the command for a row with no `run`,
+        /// the paths for a `${FILES}` row, or empty to run the row's `run`.
         command: Vec<String>,
+    },
+    /// Say whether every required CI check passed locally at `HEAD` or is
+    /// exempt (CLOUD-2788).
+    Cover,
+    /// Print one `base <path> <id>` line per pathspec, or the commit log, at
+    /// the lap's base (CLOUD-2787, CLOUD-2973): a two-tree step's base half.
+    Base {
+        /// Whether the commit log over the lap's range is asked, not paths.
+        log: bool,
+        /// The pathspecs whose content ids at the lap's base are printed.
+        paths: Vec<String>,
+    },
+    /// Print the lap's base commit (CLOUD-2973).
+    LapBase,
+    /// Print the sorted `env` lines a declared environment keys (CLOUD-2786):
+    /// a step's environment half, declared as a `tools` entry.
+    Env {
+        /// Names the patterns match that are never keyed, in the order written.
+        exclude: Vec<String>,
+        /// The names, or `PREFIX*` patterns, whose variables are keyed.
+        patterns: Vec<String>,
+    },
+    /// Print the presence lines a step's probed pathspecs select (CLOUD-2835):
+    /// what a step only probes, declared as a `tools` entry.
+    Exists {
+        /// The pathspecs whose index paths are printed, never their bytes.
+        specs: Vec<String>,
+    },
+    /// Print the digests of the config parts a step reads (CLOUD-2960): how
+    /// the config reaches a key, declared as a `tools` entry.
+    Config {
+        /// The parts, by top-level name; empty for every part.
+        parts: Vec<String>,
+    },
+    /// Run groups' rows as graphs, one group after another (CLOUD-2785).
+    Graph {
+        /// The groups, in order, each `NAME` or `NAME=N` (CLOUD-2789).
+        groups: Vec<String>,
+        /// At most this many rows at once, as written; `None` is no bound. The
+        /// verb parses it, so a bad value is its usage error with a reason.
+        jobs: Option<String>,
+        /// Run over the index's bytes, not the working tree's (CLOUD-2974).
+        staged: bool,
+        /// Run as a git hook: only the first group counts (CLOUD-2974).
+        hook: bool,
     },
 }
 
@@ -735,8 +900,17 @@ pub enum HkCommand {
 /// No `hold`: this process cannot hold anything, because it exits immediately.
 /// `acquire` and `release` act on the CALLER's behalf and the caller's exit trap
 /// owns the release, exactly as `land-lock`'s verbs act for the `land` that
-/// invoked them. `detach` is the one exception, and it holds through the copy
-/// it starts rather than through itself.
+/// invoked them. There is no `detach`: a process started past the harness is
+/// invisible to it and dies with the container (CLOUD-1731's per-turn run,
+/// retired).
+/// `batten review`'s leaves (CLOUD-3003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReviewCommand {
+    /// Record the reviewer's JSON document from stdin.
+    Submit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SingletonCommand {
@@ -753,26 +927,6 @@ pub enum SingletonCommand {
     Release {
         /// The task's name.
         task: String,
-    },
-    /// Run a command in the background as this task, and report the previous
-    /// run's failure (CLOUD-1991, retiring `[tasks.cross-turn]`).
-    ///
-    /// The one verb here that HOLDS: not this process, which announces, clears
-    /// and returns, but the attached copy it starts, which takes the lock for
-    /// its own pid, runs the command, and releases.
-    Detach {
-        /// The task's name, which is what the lock is keyed by.
-        task: String,
-        /// Where a failed run's pointers wait for the next invocation.
-        marker: String,
-        /// Where the run's whole output is written.
-        log: String,
-        /// The `[[pattern]]` row selecting a pointer line from the output.
-        pattern: String,
-        /// This invocation IS the background copy: take the lock and run.
-        attached: bool,
-        /// The command, after `--`.
-        command: Vec<String>,
     },
 }
 
@@ -823,6 +977,11 @@ pub enum LandCommand {
     /// A flag would put a second spelling of one name on the surface, and the
     /// two would drift.
     Verify,
+    /// Advise a gate run outside the lap on a committed, pushed head that `land`
+    /// is the next step and reuses this run's receipt (CLOUD-2707). Never
+    /// refuses: verifying without landing is legitimate. A consumer's gate names
+    /// this as an early step.
+    Placed,
     /// Ask the fast-forward bot to land this head, and read the answer keyed to
     /// that request.
     ///
@@ -832,6 +991,8 @@ pub enum LandCommand {
     /// resolved rather than typed. A number on argv would let a lap ask one pull
     /// request to land while every other step is looking at another.
     FastForward,
+    /// Whether `$HEAD_SHA` is the commit `$COMMENT_BODY`'s directive names.
+    HeadIs,
     /// Drive the whole lap — replay, verify, push, wait, fast-forward — and lap
     /// again on every refusal that a rebase would clear.
     ///
@@ -850,6 +1011,9 @@ pub enum LandCommand {
     Lap {
         /// The remote reference this lap lands onto; `None` is the declared trunk.
         reference: Option<String>,
+        /// Stop at the first final verify, never leasing, pushing or readying
+        /// (CLOUD-2783).
+        hold: bool,
     },
     /// Is this head built on the CURRENT tip of the reference, so its pull
     /// request can fast-forward-land (CLOUD-1991)?
@@ -874,6 +1038,8 @@ pub enum MutateCommand {
     /// Report every gate that is neither enforced nor carrying a filed
     /// exemption, in both directions.
     Census,
+    /// Run cargo-mutants over the change, on as many jobs as this machine holds.
+    Cargo,
 }
 
 /// Subcommands of `task`.
@@ -1109,6 +1275,19 @@ pub enum ReadyCommand {
     },
 }
 
+/// Subcommands of `session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionCommand {
+    /// Wait until a child is done, dead or never started (CLOUD-2826).
+    Watch {
+        /// The declared MCP server the session toolbox answers on.
+        server: String,
+        /// The sessions to watch; empty watches the unarchived children.
+        sessions: Vec<String>,
+    },
+}
+
 /// Subcommands of `claim`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1263,9 +1442,9 @@ pub struct ExecRequest {
     /// `None` means the caller did not ask, which is **not** the same as asking
     /// for the default: the `[exec]` table sets the default, and a flag that
     /// always answered would overwrite it on every call.
-    pub format: Option<crate::exec::OutputFormat>,
+    pub format: Option<crate::config_model::OutputFormat>,
     /// How a teed child's bytes are presented — mise's axis. `None` as above.
-    pub style: Option<crate::exec::OutputStyle>,
+    pub style: Option<crate::config_model::OutputStyle>,
     /// How many of a `:::` bundle's commands run at once, as the caller typed
     /// it. Unparsed on purpose: a bad value must reach a `UsageError` naming
     /// what was wrong, and silently reading it as the default would run a bundle
@@ -1501,17 +1680,23 @@ pub enum WiringCommand {
         /// Decide whether a repair is owed, and remove nothing.
         check: bool,
     },
-    /// Link this clone's two commit hooks to a hook body the repository checks
-    /// in (CLOUD-1991, retiring `[tasks."session:git-hooks"]`).
+    /// Link every git hook in this clone to the running batten binary
+    /// (CLOUD-2339), or, given a body, the two commit hooks to that hook body
+    /// the repository checks in (CLOUD-1991).
     Gate {
-        /// The hook body, relative to the repository root.
-        body: String,
+        /// The hook body, relative to the repository root; absent links the
+        /// binary itself.
+        body: Option<String>,
+        /// Decide whether a link is owed, and write nothing.
+        check: bool,
     },
     /// Register batten on the session root when a session is rooted above this
     /// repository (CLOUD-2111). Last, so no existing variant's discriminant moves.
     Register {
         /// Decide whether a registration is owed, and write nothing.
         check: bool,
+        /// Also register on every harness's committed surface (CLOUD-2676).
+        all: bool,
     },
 }
 
@@ -1910,7 +2095,10 @@ pub enum RecordCommand {
     /// No argument, for [`RecordCommand::Tool`]'s reason one layer over: the
     /// branch is the key and the engine reads it, so a caller cannot record
     /// against a branch it is not on.
-    Plan,
+    Plan {
+        /// Replace the whole store rather than merge by id (CLOUD-2807).
+        replace: bool,
+    },
     /// Record which rows this branch's pull request body closes, read on stdin.
     ///
     /// The same record a `[[recorder]]` row mints from an observed `gh pr view`
@@ -2099,6 +2287,22 @@ pub enum ReceiptCommand {
     /// `tail` exits with the pipe's status, so a branch `linear-check` had
     /// rejected reported success and the zero was acted on.
     Verified,
+    /// Publish this checkout's receipts to the private state repository
+    /// (CLOUD-1544).
+    Publish,
+    /// Remove every receipt one engine build minted (CLOUD-1544 V2).
+    Revoke {
+        /// The engine build, as each receipt's minter names it.
+        build: String,
+    },
+    /// Pull this branch's published receipts into this checkout (CLOUD-1544).
+    Pull {
+        /// Advisory (`--advisory`): say one line and exit `0` whatever the
+        /// state repository answered — the session-start route, which must
+        /// never stop a session whose environment names a repository it
+        /// cannot reach.
+        advisory: bool,
+    },
 }
 
 /// Subcommands of `config`.
@@ -2117,6 +2321,9 @@ pub enum ConfigCommand {
         /// Where to read the host ruleset payload from, when the caller asked
         /// for the drift comparison. `-` is stdin.
         host_rules: Option<String>,
+        /// Judge only the rows the loader dropped (CLOUD-2999): no base, no
+        /// admission, and refused beside `json` or `host_rules`.
+        unresolved: bool,
     },
     /// Report schema keys removed since a published release with no window.
     Deprecations {
@@ -2276,6 +2483,18 @@ pub enum ReleaseCommand {
         branch: Option<String>,
         /// Write the two files and commit nothing.
         write_only: bool,
+    },
+    /// The nearest ancestor release before a release tag, under a glob
+    /// (CLOUD-2906): the one predecessor reader a workflow calls instead of
+    /// describing over every tag.
+    ///
+    /// APPENDED LAST, for the reason every enum here records.
+    Previous {
+        /// The release tag whose predecessor is asked for.
+        tag: String,
+        /// The glob a release tag matches; its literal prefix is stripped once
+        /// before the version is parsed.
+        pattern: String,
     },
 }
 
@@ -2480,52 +2699,25 @@ pub enum GenerateCommand {
     /// Emit one harness's hook registrations (CLOUD-62).
     Hooks {
         /// The harness whose wiring to emit.
-        harness: crate::hook::Harness,
+        harness: crate::config_model::Harness,
     },
 }
 
-/// The formats `batten spec` can emit.
+/// The proof [`try_parse`] takes that the pin follow was decided (CLOUD-2840).
 ///
-/// One, deliberately. House-style §2 and §11 advertised `kdl|json`; KDL was
-/// never implemented and never had a consumer, and JSON is the agent-facing
-/// contract (§6). The document is corrected rather than the binary, and
-/// `spec::tests::the_spec_emits_exactly_the_committed_formats` pins the list so
-/// a second format is added to both at once (CLOUD-244).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[non_exhaustive]
-pub enum SpecFormat {
-    /// Byte-stable JSON — the agent-facing contract (§6).
-    Json,
-}
+/// DEFINED HERE, NOT AT THE CRATE ROOT: a parameter naming `crate::Entry`
+/// joined `cli`, which reaches nearly every module, to the root's cycle
+/// (modules-ratchet, cycle 84 -> 114). Its constructor is crate-private and
+/// only [`crate::enter`] calls it, so a caller outside the crate still cannot
+/// make one.
+#[derive(Debug)]
+pub struct Followed(());
 
-/// The surfaces a schema can describe (CLOUD-239, CLOUD-879).
-///
-/// Two config surfaces, two derivations. `batten.toml` is the committed
-/// authority; `batten.local.toml` is the raise-only override, which accepts a
-/// strict subset and refuses the rest. One schema describing both is what let a
-/// validator green-light keys the loader drops.
-///
-/// **And two POLICY-INPUT surfaces, which is why this is no longer
-/// `ConfigSurface`.** CLOUD-879 derives the documents a Rego module reads as
-/// `input` — one per scope — from the fact model, and neither is a config
-/// surface: naming them under the old type would have made the type's name a lie
-/// about half its variants. Renaming is the smaller lie to fix, and the two
-/// existing flag values are untouched.
-///
-/// A flag on the existing emitter rather than a second sub-verb: CLOUD-244
-/// records that §2 and the landed surface already disagree about where schema
-/// emission lives, and adding a verb would deepen that before it is settled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[non_exhaustive]
-pub enum SchemaSurface {
-    /// The committed authority: `batten.toml`.
-    Authority,
-    /// The raise-only override layer: `batten.local.toml`.
-    Override,
-    /// The `input` document a `scope = "tree"` Rego module reads.
-    PolicyInput,
-    /// The `input` document a `scope = "mediated_call"` Rego module reads.
-    PolicyCall,
+impl Followed {
+    /// Only [`crate::enter`] calls this, once it has decided the follow.
+    pub(crate) const fn decided() -> Self {
+        Self(())
+    }
 }
 
 /// Parse the process arguments into a [`Cli`].
@@ -2536,16 +2728,21 @@ pub enum SchemaSurface {
 /// `--version`, which `clap` reports through the same channel. The binary
 /// distinguishes them with [`clap::Error::use_stderr`] so a help request is not
 /// charged as a usage error.
-pub fn try_parse() -> Result<Cli, clap::Error> {
+///
+/// `_followed` is the proof the pin follow was decided first (CLOUD-2840):
+/// only [`crate::enter`] makes one, carried in the entry it returns, so no
+/// caller outside this crate can parse argv under a stale pin without having
+/// followed it.
+pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
     // NARROWED TO THE VERB NAMED, when argv[1] is exactly one (CLOUD-2315); see
     // `surface::command_for` for why every other first argument builds it whole.
-    // `args_os`, never `args`: the latter panics on an argument that is not
-    // UTF-8, where clap's own read turns it into a usage error. A first argument
-    // that is not UTF-8 names no verb, so it builds the whole tree.
-    let verb = std::env::args_os().nth(1);
+    // OS strings, never `String`s: a first argument that is not UTF-8 names no
+    // verb, so it builds the whole tree, and clap turns it into a usage error.
+    // THE ARGV GIVEN, NEVER THE PROCESS'S (5 Dec): a git hook runs its declared
+    // `batten` argv in process, and reading `args_os` parsed git's arguments.
+    let verb = args.get(1);
     Ok(from_matches(
-        &surface::command_for(verb.as_deref().and_then(std::ffi::OsStr::to_str))
-            .try_get_matches()?,
+        &surface::command_for(verb.and_then(|verb| verb.to_str())).try_get_matches_from(args)?,
     ))
 }
 
@@ -2580,7 +2777,7 @@ fn flag(matches: &ArgMatches, id: &str) -> bool {
 /// Where a committed `[exec]` table sets the default, that difference is the
 /// whole §8 precedence chain — a flag nobody typed must not outrank the file.
 ///
-/// [`FlagDecl::defaulted_enum`]: crate::surface::FlagDecl
+/// [`FlagDecl::defaulted_enum`]: crate::surface_table::FlagDecl
 fn supplied<'a, T>(matches: &'a ArgMatches, id: &str) -> Option<&'a T>
 where
     T: Clone + Send + Sync + 'static,
@@ -2608,6 +2805,7 @@ fn config_of(matches: &ArgMatches) -> Option<ConfigCommand> {
             host_rules: matches
                 .get_one::<String>("host_rules")
                 .map(ToOwned::to_owned),
+            unresolved: flag(matches, "unresolved"),
         }),
         ("deprecations", matches) => Some(ConfigCommand::Deprecations {
             json: flag(matches, "json"),
@@ -2659,8 +2857,7 @@ fn policy_of(matches: &ArgMatches) -> Option<PolicyCommand> {
             // empty query.
             tokens: matches
                 .get_many::<String>("token")
-                .map(|names| names.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|names| names.cloned().collect()),
             json: flag(matches, "json"),
             history: flag(matches, "history"),
         }),
@@ -2728,6 +2925,7 @@ fn mutate_of(matches: &ArgMatches) -> Option<MutateCommand> {
     match matches.subcommand()? {
         ("sweep", _) => Some(MutateCommand::Sweep),
         ("census", _) => Some(MutateCommand::Census),
+        ("cargo", _) => Some(MutateCommand::Cargo),
         _ => None,
     }
 }
@@ -2769,9 +2967,11 @@ fn wiring_of(matches: &ArgMatches) -> Option<WiringCommand> {
         }),
         ("register", matches) => Some(WiringCommand::Register {
             check: flag(matches, "check"),
+            all: flag(matches, "all"),
         }),
         ("gate", matches) => Some(WiringCommand::Gate {
-            body: matches.get_one::<String>("body")?.clone(),
+            body: matches.get_one::<String>("body").cloned(),
+            check: flag(matches, "check"),
         }),
         _ => None,
     }
@@ -2878,8 +3078,7 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
         ("backfill", matches) => Some(ReleaseCommand::Backfill {
             tags: matches
                 .get_many::<String>("tag")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             workflow: matches.get_one::<String>("workflow")?.clone(),
             reference: matches.get_one::<String>("ref")?.clone(),
             pattern: matches.get_one::<String>("pattern")?.clone(),
@@ -2903,8 +3102,7 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
         ("in-flight", matches) => Some(ReleaseCommand::InFlight {
             workflows: matches
                 .get_many::<String>("workflow")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("land-state", matches) => Some(ReleaseCommand::LandState {
             tag: matches.get_one::<String>("tag")?.clone(),
@@ -2938,6 +3136,10 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
             branch: matches.get_one::<String>("branch").cloned(),
             write_only: flag(matches, "write_only"),
         }),
+        ("previous", matches) => Some(ReleaseCommand::Previous {
+            tag: matches.get_one::<String>("tag")?.clone(),
+            pattern: matches.get_one::<String>("pattern")?.clone(),
+        }),
         _ => None,
     }
 }
@@ -2962,8 +3164,7 @@ fn ci_of(matches: &ArgMatches) -> Option<CiCommand> {
             let many = |id: &str| {
                 matches
                     .get_many::<String>(id)
-                    .map(|values| values.cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
+                    .map_or_default(|values| values.cloned().collect::<Vec<_>>())
             };
             let request = crate::ci_step::StepRequest {
                 outputs: flag(matches, "outputs"),
@@ -3014,8 +3215,7 @@ fn land_of(matches: &ArgMatches) -> Option<LandCommand> {
             reference: reference_of(matches),
             resolve: matches
                 .get_many::<String>("resolve")
-                .map(|found| found.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|found| found.cloned().collect()),
             propose: matches.get_flag("propose"),
         }),
         ("wait", matches) => Some(LandCommand::Wait {
@@ -3023,9 +3223,12 @@ fn land_of(matches: &ArgMatches) -> Option<LandCommand> {
         }),
         ("push", _) => Some(LandCommand::Push),
         ("verify", _) => Some(LandCommand::Verify),
+        ("placed", _) => Some(LandCommand::Placed),
         ("fast-forward", _) => Some(LandCommand::FastForward),
+        ("head-is", _) => Some(LandCommand::HeadIs),
         ("lap", matches) => Some(LandCommand::Lap {
             reference: reference_of(matches),
+            hold: matches.get_flag("hold"),
         }),
         ("linear", matches) => Some(LandCommand::Linear {
             reference: reference_of(matches),
@@ -3157,7 +3360,7 @@ fn generate_of(matches: &ArgMatches) -> Option<GenerateCommand> {
         }),
         ("markdown", _) => Some(GenerateCommand::Markdown),
         ("hooks", matches) => matches
-            .get_one::<crate::hook::Harness>("harness")
+            .get_one::<crate::config_model::Harness>("harness")
             .map(|harness| GenerateCommand::Hooks { harness: *harness }),
         ("schema", matches) => Some(GenerateCommand::Schema {
             surface: matches
@@ -3190,8 +3393,7 @@ fn receipt_of(matches: &ArgMatches) -> Option<ReceiptCommand> {
             // out in that order, so a reader sees which kind answered.
             or: matches
                 .get_many::<String>("or")
-                .map(|found| found.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|found| found.cloned().collect()),
             key: matches
                 .get_one::<ReceiptKey>("key")
                 .copied()
@@ -3200,6 +3402,13 @@ fn receipt_of(matches: &ArgMatches) -> Option<ReceiptCommand> {
             json: flag(matches, "json"),
         }),
         "verified" => Some(ReceiptCommand::Verified),
+        "publish" => Some(ReceiptCommand::Publish),
+        "revoke" => Some(ReceiptCommand::Revoke {
+            build: matches.get_one::<String>("build")?.clone(),
+        }),
+        "pull" => Some(ReceiptCommand::Pull {
+            advisory: flag(matches, "advisory"),
+        }),
         _ => None,
     }
 }
@@ -3232,6 +3441,19 @@ fn ready_of(matches: &ArgMatches) -> Option<ReadyCommand> {
         ("lint", matches) => Some(ReadyCommand::Lint {
             issue: matches.get_one::<String>("issue").cloned(),
             json: flag(matches, "json"),
+        }),
+        _ => None,
+    }
+}
+
+fn session_of(matches: &ArgMatches) -> Option<SessionCommand> {
+    match matches.subcommand()? {
+        ("watch", matches) => Some(SessionCommand::Watch {
+            // Required by the surface, so clap refused an argv without it.
+            server: matches.get_one::<String>("server").cloned()?,
+            sessions: matches
+                .get_many::<String>("session")
+                .map_or_default(|values| values.cloned().collect()),
         }),
         _ => None,
     }
@@ -3359,17 +3581,6 @@ fn singleton_of(matches: &ArgMatches) -> Option<SingletonCommand> {
         ("release", matches) => Some(SingletonCommand::Release {
             task: matches.get_one::<String>("task").cloned()?,
         }),
-        ("detach", matches) => Some(SingletonCommand::Detach {
-            task: matches.get_one::<String>("task").cloned()?,
-            marker: matches.get_one::<String>("marker").cloned()?,
-            log: matches.get_one::<String>("log").cloned()?,
-            pattern: matches.get_one::<String>("pattern").cloned()?,
-            attached: flag(matches, "attached"),
-            command: matches
-                .get_many::<String>("command")?
-                .cloned()
-                .collect::<Vec<_>>(),
-        }),
         _ => None,
     }
 }
@@ -3434,8 +3645,7 @@ fn pr_of(matches: &ArgMatches) -> Option<PrCommand> {
 fn exec_of(matches: &ArgMatches) -> Option<Command> {
     let command: Vec<String> = matches
         .get_many::<String>("command")
-        .map(|values| values.cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|values| values.cloned().collect());
     if command.is_empty() {
         return None;
     }
@@ -3459,12 +3669,10 @@ fn exec_of(matches: &ArgMatches) -> Option<Command> {
         // flag is an empty selection rather than a parse failure.
         tracked: matches
             .get_many::<String>("tracked")
-            .map(|values| values.cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|values| values.cloned().collect()),
         except: matches
             .get_many::<String>("except")
-            .map(|values| values.cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|values| values.cloned().collect()),
     }))
 }
 
@@ -3585,8 +3793,7 @@ fn mcp_of(matches: &ArgMatches) -> Option<McpCommand> {
 fn step_args(matches: &ArgMatches) -> Vec<String> {
     matches
         .get_many::<String>("arg")
-        .map(|values| values.cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|values| values.cloned().collect())
 }
 
 /// The `step` sub-verb a parse resolved to (CLOUD-843).
@@ -3606,11 +3813,48 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
         ("run", matches) => Some(StepCommand::Run {
             step: matches.get_one::<String>("step").cloned()?,
             args: step_args(matches),
+            shards: matches.get_one::<String>("shards").cloned(),
             command: matches
-                .get_many::<String>("command")?
+                .get_many::<String>("command")
+                .map_or_default(|values| values.cloned().collect()),
+        }),
+        ("cover", _) => Some(StepCommand::Cover),
+        ("env", matches) => Some(StepCommand::Env {
+            exclude: matches
+                .get_many::<String>("exclude")
+                .map_or_default(|values| values.cloned().collect()),
+            patterns: matches
+                .get_many::<String>("patterns")?
                 .cloned()
                 .collect::<Vec<_>>(),
         }),
+        ("exists", matches) => Some(StepCommand::Exists {
+            specs: matches
+                .get_many::<String>("specs")?
+                .cloned()
+                .collect::<Vec<_>>(),
+        }),
+        ("config", matches) => Some(StepCommand::Config {
+            parts: matches
+                .get_many::<String>("parts")
+                .map_or_default(|values| values.cloned().collect()),
+        }),
+        ("base", matches) => Some(StepCommand::Base {
+            log: matches.get_flag("log"),
+            paths: matches
+                .get_many::<String>("paths")
+                .map_or_default(|values| values.cloned().collect()),
+        }),
+        ("lap-base", _) => Some(StepCommand::LapBase),
+        ("graph", matches) => match matches.subcommand()? {
+            ("run", matches) => Some(StepCommand::Graph {
+                groups: matches.get_many::<String>("group")?.cloned().collect(),
+                jobs: matches.get_one::<String>("jobs").cloned(),
+                staged: matches.get_flag("staged"),
+                hook: matches.get_flag("hook"),
+            }),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -3643,16 +3887,14 @@ fn board_of(matches: &ArgMatches) -> Option<BoardCommand> {
         ("check", matches) => Some(BoardCommand::Check {
             issues: matches
                 .get_many::<String>("issue")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             cites: flag(matches, "cites"),
             refs: flag(matches, "refs"),
         }),
         ("sweep", matches) => Some(BoardCommand::Sweep {
             issues: matches
                 .get_many::<String>("issue")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         _ => None,
     }
@@ -3678,21 +3920,29 @@ fn engine_of(matches: &ArgMatches) -> Option<EngineCommand> {
         ("stamp", _) => Some(EngineCommand::Stamp),
         ("update", _) => Some(EngineCommand::Update),
         ("install", _) => Some(EngineCommand::Install),
+        ("path", _) => Some(EngineCommand::Path),
         ("outdated", matches) => Some(EngineCommand::Outdated {
             notice: flag(matches, "notice"),
             record: matches.get_one::<String>("record").cloned(),
             max_releases: matches.get_one::<String>("max_releases").cloned(),
             max_days: matches.get_one::<String>("max_days").cloned(),
         }),
+        ("tools-outdated", matches) => Some(EngineCommand::ToolsOutdated {
+            held: matches
+                .get_one::<String>("held")
+                .cloned()
+                .unwrap_or_default(),
+        }),
         ("pin", matches) => Some(EngineCommand::Pin {
             value: matches.get_one::<String>("value").cloned(),
             check: flag(matches, "check"),
+            require_source: flag(matches, "require_source"),
         }),
         ("gate", matches) => Some(EngineCommand::Gate {
             lanes: matches
                 .get_many::<String>("lane")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
+            landing: flag(matches, "landing"),
         }),
         _ => None,
     }
@@ -3795,8 +4045,7 @@ fn record_of(matches: &ArgMatches) -> Option<RecordCommand> {
             // is an empty selection rather than a parse failure.
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("keyed", matches) => Some(RecordCommand::Keyed {
             family: matches.get_one::<String>("family")?.clone(),
@@ -3814,7 +4063,9 @@ fn record_of(matches: &ArgMatches) -> Option<RecordCommand> {
         }),
         // No positional to read: the branch is the key and the engine resolves
         // it, so this arm takes the sub-verb and nothing else.
-        ("plan", _) => Some(RecordCommand::Plan),
+        ("plan", matches) => Some(RecordCommand::Plan {
+            replace: matches.get_flag("replace"),
+        }),
         ("closes", _) => Some(RecordCommand::Closes),
         (name, matches) => record_producer_of(name, matches),
     }
@@ -3833,8 +4084,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             // the flag never, and an absent repeatable flag is an empty selection.
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("divergence", matches) => Some(RecordCommand::Divergence {
             // Optional on the surface: the verb falls back to the environment the
@@ -3848,16 +4098,13 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             window: matches.get_one::<String>("window").cloned(),
             required_checks: matches
                 .get_many::<String>("required_check")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             exclude_jobs: matches
                 .get_many::<String>("exclude_job")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             verdict_steps: matches
                 .get_many::<String>("verdict_step")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
         }),
         ("census", matches) => {
             record_census_of(matches).map(|command| RecordCommand::Census { command })
@@ -3879,8 +4126,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             family: matches.get_one::<String>("family")?.clone(),
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             command: matches
                 .get_many::<String>("command")?
                 .cloned()
@@ -3891,8 +4137,7 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
             family: matches.get_one::<String>("family")?.clone(),
             inputs: matches
                 .get_many::<String>("input")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|values| values.cloned().collect()),
             rules: matches
                 .get_many::<String>("rule")?
                 .cloned()
@@ -3902,27 +4147,42 @@ fn record_producer_of(name: &str, matches: &ArgMatches) -> Option<RecordCommand>
     }
 }
 
+/// `check`'s flags, out of [`command_of`] as the other verbs' `*_of` are.
+fn check_of(matches: &ArgMatches) -> Command {
+    Command::Check(CheckFlags {
+        json: flag(matches, "json"),
+        // `get_many`, not `get_one`: the flag is an `Append` action, so
+        // `get_one` would keep only the LAST `--rule` and silently narrow a
+        // selection the caller widened — `ValueDecl::StrMany`'s own hazard.
+        rule: matches
+            .get_many::<String>("rule")
+            .map_or_default(|values| values.cloned().collect()),
+        staged: flag(matches, "staged"),
+        since: matches.get_one::<String>("since").cloned(),
+    })
+}
+
+/// `enforce`'s flags, out of [`command_of`] for the same reason.
+fn enforce_of(matches: &ArgMatches) -> Command {
+    Command::Enforce(EnforceFlags {
+        json: flag(matches, "json"),
+        rule: matches
+            .get_many::<String>("rule")
+            .map_or_default(|values| values.cloned().collect()),
+        half: matches
+            .get_one::<crate::surface_table::Half>("half")
+            .copied(),
+        keyed_base: matches
+            .get_many::<String>("keyed_base")
+            .map_or_default(|values| values.cloned().collect()),
+        inputs_digest: flag(matches, "inputs_digest"),
+    })
+}
+
 fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
     match name {
-        "check" => Some(Command::Check(CheckFlags {
-            json: flag(matches, "json"),
-            // `get_many`, not `get_one`: the flag is an `Append` action, so
-            // `get_one` would keep only the LAST `--rule` and silently narrow a
-            // selection the caller widened — `ValueDecl::StrMany`'s own hazard.
-            rule: matches
-                .get_many::<String>("rule")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
-            staged: flag(matches, "staged"),
-            since: matches.get_one::<String>("since").cloned(),
-        })),
-        "enforce" => Some(Command::Enforce(EnforceFlags {
-            json: flag(matches, "json"),
-            rule: matches
-                .get_many::<String>("rule")
-                .map(|values| values.cloned().collect())
-                .unwrap_or_default(),
-        })),
+        "check" => Some(check_of(matches)),
+        "enforce" => Some(enforce_of(matches)),
         "config" => config_of(matches).map(|command| Command::Config { command }),
         "lint" => lint_of(matches).map(|command| Command::Lint { command }),
         "spec" => matches
@@ -3946,6 +4206,7 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         "preset" => preset_of(matches).map(|command| Command::Preset { command }),
         "startup" => Some(Command::Startup {
             repair: flag(matches, "repair"),
+            session: flag(matches, "session"),
             json: flag(matches, "json"),
         }),
         "provision" => provision_of(matches).map(|command| Command::Provision { command }),
@@ -3960,10 +4221,17 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         "landed" => landed_of(matches).map(|command| Command::Landed { command }),
         "hk" => hk_of(matches).map(|command| Command::Hk { command }),
         "claim" => claim_of(matches).map(|command| Command::Claim { command }),
+        "session" => session_of(matches).map(|command| Command::Session { command }),
         "checks" => checks_of(matches).map(|command| Command::Checks { command }),
         "pr" => pr_of(matches).map(|command| Command::Pr { command }),
         "task" => task_of(matches).map(|command| Command::Task { command }),
         "singleton" => singleton_of(matches).map(|command| Command::Singleton { command }),
+        "review" => match matches.subcommand()? {
+            ("submit", _) => Some(Command::Review {
+                command: ReviewCommand::Submit,
+            }),
+            _ => None,
+        },
         "worktree" => worktree_of(matches).map(|command| Command::Worktree { command }),
         "lease" => lease_of(matches).map(|command| Command::Lease { command }),
         "land" => land_of(matches).map(|command| Command::Land { command }),
@@ -3988,19 +4256,8 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         }),
         "show" => show_of(matches),
         "target" => target_of(matches).map(|command| Command::Target { command }),
-        "adjudicate" => matches
-            .get_one::<Harness>("harness")
-            .map(|harness| Command::Hook {
-                harness: *harness,
-                instant: matches.get_one::<String>("instant").cloned(),
-            }),
-        "payload" => match matches.subcommand()? {
-            ("field", inner) => Some(Command::HookField {
-                harness: *inner.get_one::<Harness>("harness")?,
-                field: *inner.get_one::<HookFieldName>("name")?,
-            }),
-            _ => None,
-        },
+        "adjudicate" => adjudicate_of(matches),
+        "payload" => payload_of(matches),
         "receipt" => receipt_of(matches).map(|command| Command::Receipt { command }),
         "state" => state_of(matches).map(|command| Command::State { command }),
         "record" => record_of(matches).map(|command| Command::Record { command }),
@@ -4015,6 +4272,62 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         "artifacts" => artifacts_of(matches).map(|command| Command::Artifacts { command }),
         "engine" => engine_of(matches).map(|command| Command::Engine { command }),
         "test" => test_of(matches).map(|command| Command::Test { command }),
+        "forge" => forge_of(matches).map(|command| Command::Forge { command }),
+        "modules" => modules_of(matches).map(|command| Command::Modules { command }),
+        _ => None,
+    }
+}
+
+/// The `modules` sub-verb a parse resolved to (CLOUD-2789).
+fn modules_of(matches: &ArgMatches) -> Option<ModulesCommand> {
+    match matches.subcommand()? {
+        ("metrics", matches) => Some(ModulesCommand::Metrics {
+            root: matches.get_one::<String>("root").cloned()?,
+        }),
+        ("cut", matches) => Some(ModulesCommand::Cut {
+            from: matches.get_one::<String>("from").cloned()?,
+            name: matches.get_one::<String>("name").cloned()?,
+            modules: matches.get_many::<String>("modules")?.cloned().collect(),
+            dry_run: matches.get_flag("dry_run"),
+        }),
+        ("ratchet", matches) => Some(ModulesCommand::Ratchet {
+            record: matches.get_one::<String>("record").cloned()?,
+            check: matches.get_flag("check"),
+        }),
+        _ => None,
+    }
+}
+
+fn adjudicate_of(matches: &ArgMatches) -> Option<Command> {
+    matches
+        .get_one::<Harness>("harness")
+        .map(|harness| Command::Hook {
+            harness: *harness,
+            instant: matches.get_one::<String>("instant").cloned(),
+            show_input: flag(matches, "show_input"),
+            event: matches.get_one::<String>("event").cloned(),
+        })
+}
+
+fn payload_of(matches: &ArgMatches) -> Option<Command> {
+    match matches.subcommand()? {
+        ("field", inner) => Some(Command::HookField {
+            harness: *inner.get_one::<Harness>("harness")?,
+            field: *inner.get_one::<HookFieldName>("name")?,
+        }),
+        _ => None,
+    }
+}
+
+fn forge_of(matches: &ArgMatches) -> Option<ForgeCommand> {
+    match matches.subcommand()? {
+        ("intake", matches) => Some(ForgeCommand::Intake {
+            event: matches.get_one::<String>("event").cloned(),
+            from: matches.get_one::<String>("from").cloned(),
+        }),
+        ("poll", matches) => Some(ForgeCommand::Poll {
+            every: matches.get_one::<String>("every").cloned(),
+        }),
         _ => None,
     }
 }
@@ -4024,6 +4337,7 @@ fn test_of(matches: &ArgMatches) -> Option<TestCommand> {
         ("replay", matches) => Some(TestCommand::Replay {
             base: matches.get_one::<String>("base")?.clone(),
             json: matches.get_flag("json"),
+            structural: matches.get_flag("structural"),
         }),
         _ => None,
     }
@@ -4033,7 +4347,8 @@ fn test_of(matches: &ArgMatches) -> Option<TestCommand> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::surface::{SURFACE, ValueDecl};
+    #[cfg(test)]
+    use crate::surface_table::{SURFACE, ValueDecl};
 
     /// Parse an argv the way the binary does, through the built tree.
     fn parse(argv: &[&str]) -> Cli {
@@ -4303,8 +4618,32 @@ mod tests {
             other => panic!("exec parses to its own arm: {other:?}"),
         };
         let typed = exec(&["exec", "--format", "json", "--", "true"]);
-        assert_eq!(typed.format, Some(crate::exec::OutputFormat::Json));
+        assert_eq!(typed.format, Some(crate::config_model::OutputFormat::Json));
         assert_eq!(exec(&["exec", "--", "true"]).format, None);
+    }
+
+    /// Fails by: `step env`'s `--exclude` taking one value, so a second
+    /// exclusion is refused or replaces the first rather than joining it.
+    #[test]
+    fn step_env_excludes_every_name_it_is_given() {
+        let Some(Command::Step {
+            command: StepCommand::Env { exclude, patterns },
+        }) = parse(&[
+            "step",
+            "env",
+            "--exclude",
+            "A_PID",
+            "--exclude",
+            "B_PID",
+            "--",
+            "A*",
+        ])
+        .command
+        else {
+            panic!("step env parses to its own arm");
+        };
+        assert_eq!(exclude, ["A_PID", "B_PID"]);
+        assert_eq!(patterns, ["A*"]);
     }
 
     /// Fails by: an empty reference read as one to replay against.

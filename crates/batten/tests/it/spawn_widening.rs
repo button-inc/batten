@@ -37,7 +37,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -46,14 +47,19 @@ use batten::rules::{self, Rule};
 /// **BOTH SOURCE KEYS, because they fill different halves and the module
 /// subtracts one from the other.** A row carrying only one of them is defect 2
 /// or 3 above, and both reported clean.
+///
+/// **THE COMMITTED GLOBS, READ RATHER THAN RESTATED** (CLOUD-2789): the copy
+/// here named `crates/batten/src/*.rs` long after the row read every crate,
+/// recursively, so a row narrowed back stayed green under this suite.
 fn row() -> Rule {
+    let sources = |key| crate::source_scope::committed_rule_sources("spawn add other", key);
     serde_json::from_value(serde_json::json!({
         "id": "spawn add other",
         "kind": "policy",
         "scope": "tree",
         "base": "origin/main",
-        "delta_sources": ["crates/batten/src/*.rs", "policy/spawn-adapters.rego"],
-        "line_sources": ["crates/batten/src/*.rs", "policy/spawn-adapters.rego"],
+        "delta_sources": sources("delta_sources"),
+        "line_sources": sources("line_sources"),
         "module": "policy/spawn-widening.rego",
         "severity": "deny",
     }))
@@ -174,6 +180,33 @@ fn an_added_spawn_escape_is_refused() {
     );
 }
 
+/// CLOUD-2789: an escape added to a crate cut out of `batten` is the same
+/// widening. The fixture row's globs are the committed row's, so a row narrowed
+/// back to `crates/batten/src` — or a module whose `engine_source` reads one
+/// crate — goes red here.
+#[test]
+fn an_added_spawn_escape_in_another_crate_is_refused() {
+    let root = repo(
+        "escape-added-other-crate",
+        &[
+            ("crates/batten-core/src/thing.rs", CLEAN_MODULE),
+            ("policy/spawn-adapters.rego", ADAPTERS),
+        ],
+        &Head {
+            written: &[(
+                "crates/batten-core/src/thing.rs",
+                "fn ordinary() {}\n#[expect(clippy::disallowed_types)]\nfn spawner() {}\n",
+            )],
+            removed: &[],
+        },
+    );
+    assert_eq!(
+        verdicts(&root),
+        vec![String::from("spawn add other")],
+        "an escape added outside crates/batten is still an added escape"
+    );
+}
+
 /// **THE CASE THAT ACTUALLY FIRED IN THE FIELD, half two.**
 ///
 /// `adapter place missing` refuses a spawn in an unplaced module; adding the module to
@@ -279,8 +312,8 @@ fn the_test_module_idiom_is_not_an_escape() {
 }
 
 /// **AND THE EXEMPTION IS THREE NAMED LINTS RATHER THAN A SHAPE.** Without this
-/// the case above is satisfied by an exemption that waives every `#[allow]`,
-/// which would take the rule with it.
+/// the case above is satisfied by an exemption that waives every `#[allow]`:
+/// a test lint listed beside the spawn lint must not carry it through.
 #[test]
 fn another_lints_allow_is_still_an_escape() {
     let root = repo(
@@ -292,7 +325,7 @@ fn another_lints_allow_is_still_an_escape() {
         &Head {
             written: &[(
                 "crates/batten/src/thing.rs",
-                "fn ordinary() {}\n#[expect(clippy::too_many_arguments)]\nfn wide() {}\n",
+                "fn ordinary() {}\n#[allow(clippy::expect_used, clippy::disallowed_types)]\nfn spawner() {}\n",
             )],
             removed: &[],
         },
@@ -300,7 +333,34 @@ fn another_lints_allow_is_still_an_escape() {
     assert_eq!(
         verdicts(&root),
         vec![String::from("spawn add other")],
-        "`too_many_arguments` is a claim about the code, not about how a test reports failure"
+        "a test lint beside the spawn lint does not carry the spawn through"
+    );
+}
+
+/// **AN ALLOW THAT SPAWNS NOTHING IS NOT A SPAWN ESCAPE** (5 Dec). The pattern
+/// read every `clippy::<lint>`, so the config loader's `disallowed_methods`
+/// allows refused seven modules while adding no spawn.
+///
+/// Fails by: a pattern wider than the spawn lint.
+#[test]
+fn a_non_spawn_lint_allow_is_not_an_escape() {
+    let root = repo(
+        "non-spawn-lint",
+        &[
+            ("crates/batten/src/thing.rs", CLEAN_MODULE),
+            ("policy/spawn-adapters.rego", ADAPTERS),
+        ],
+        &Head {
+            written: &[(
+                "crates/batten/src/thing.rs",
+                "#![allow(\n    clippy::disallowed_methods,\n    reason = \"unrecorded reads\"\n)]\nfn ordinary() {}\n#[expect(clippy::ref_option)]\nfn wide() {}\n",
+            )],
+            removed: &[],
+        },
+    );
+    assert!(
+        verdicts(&root).is_empty(),
+        "`disallowed_methods` and `ref_option` spawn nothing"
     );
 }
 
@@ -328,5 +388,36 @@ fn a_doc_comment_naming_a_lint_is_not_an_escape() {
     assert!(
         verdicts(&root).is_empty(),
         "explaining the lint is not escaping it"
+    );
+}
+
+/// INDENTATION IS NOT IDENTITY (#1276): an escape moved from a closure to the
+/// module level changes its leading space and nothing else, and is no widening.
+///
+/// Fails by: `escape-indent-is-identity`, which compares the base side's lines
+/// untrimmed, so the reindented line counts as added.
+#[test]
+fn an_escape_reindented_in_place_is_clean() {
+    let root = repo(
+        "escape-reindented",
+        &[
+            (
+                "crates/batten/src/thing.rs",
+                "fn ordinary() {\n    #[expect(clippy::disallowed_types)]\n    fn spawner() {}\n}\n",
+            ),
+            ("policy/spawn-adapters.rego", ADAPTERS),
+        ],
+        &Head {
+            written: &[(
+                "crates/batten/src/thing.rs",
+                "fn ordinary() {}\n#[expect(clippy::disallowed_types)]\nfn spawner() {}\n",
+            )],
+            removed: &[],
+        },
+    );
+    assert!(
+        verdicts(&root).is_empty(),
+        "a reindented escape is the same escape: {:?}",
+        verdicts(&root)
     );
 }

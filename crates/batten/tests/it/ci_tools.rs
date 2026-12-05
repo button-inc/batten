@@ -515,12 +515,16 @@ fn output_is_pointer_only() {
 #[test]
 fn the_committed_workflows_and_manifest_agree() {
     // The two self-consumption cases the retiring suite kept, in one run.
-    let output = common::run(&common::at_root(""), &["check", "--rule", "tool pin wrong"]);
+    let output = common::run(
+        common::committed_repo(),
+        &["check", "--rule", "tool pin wrong"],
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the committed install lists and manifest disagree: {}",
-        stdout(&output)
+        "the committed install lists and manifest disagree: {}{}",
+        stdout(&output),
+        common::stderr(&output)
     );
 }
 
@@ -534,7 +538,7 @@ fn the_committed_workflows_and_manifest_agree() {
 /// where an under-required one is what CI discovers. So: any test-runner run,
 /// filtered or not (`cargo [flags] test|t|nextest run|llvm-cov` other than
 /// `llvm-cov report`, not `--no-run`); `hk check|run` outside the `!slow`
-/// profile (hk's `test` step is `mise run test:cargo`); `mutate sweep`; whatever
+/// profile (hk's `test` step is the `test:cargo` row); `mutate sweep`; whatever
 /// a script in the tree runs; and text the parse cannot read.
 fn suite_facts(run: &str) -> (bool, Vec<String>) {
     // A text that is only comments parses to nothing, which is not unreadable.
@@ -659,12 +663,55 @@ fn tasks_after(words: &[String], at: usize) -> Vec<String> {
 /// `mutate sweep` runs the suites its rows name, `test replay` every modified
 /// case through nextest, `land lap` runs `verify`, and `enforce`, or `check`,
 /// runs `batten.toml`'s `[[rule]] check` commands (only the `--rule` named).
+/// The suite facts of every committed step row `select` takes, given its id and
+/// group: each row's `run` read as one command.
+fn step_row_facts(select: impl Fn(&str, Option<&str>) -> bool) -> (bool, Vec<String>) {
+    let mut direct = false;
+    let mut tasks = Vec::new();
+    for row in common::committed_steps() {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let group = row.get("group").and_then(toml::Value::as_str);
+        if !select(id, group) {
+            continue;
+        }
+        let words: Vec<String> = row
+            .get("run")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let (inner, more) = command_facts(&words, &[]);
+        direct |= inner;
+        tasks.extend(more);
+    }
+    (direct, tasks)
+}
+
 fn batten_facts(args: &[String]) -> (bool, Vec<String>) {
     let mut next = operands_of(args, BATTEN_VALUED);
     match (next.next(), next.next()) {
         (Some("mutate"), Some("sweep"))
         | (Some("test"), Some("replay"))
         | (Some("land"), Some("lap")) => (true, Vec::new()),
+        // A STEP ROW RUNS ITS OWN `run` (CLOUD-2974): `step run <id>` is that
+        // row's command, and `step graph run <group>...` is every row of each
+        // group (a `=N` budget suffix dropped).
+        (Some("step"), Some("run")) => {
+            let ids: Vec<String> = next.next().map(str::to_owned).into_iter().collect();
+            step_row_facts(|id, _| ids.iter().any(|named| named == id))
+        }
+        (Some("step"), Some("graph")) => {
+            let groups: Vec<String> = next
+                .skip_while(|word| *word == "run")
+                .map(|word| word.split('=').next().unwrap_or(word).to_owned())
+                .collect();
+            step_row_facts(|_, group| group.is_some_and(|group| groups.iter().any(|g| g == group)))
+        }
         (Some("enforce" | "check"), _) => {
             // `--rule` repeats, and is spelled `--rule X` or `--rule=X`.
             let only: Vec<&str> = args
@@ -706,9 +753,10 @@ fn rule_checks() -> &'static [(String, Facts)] {
     }
     READING.with(|reading| reading.set(true));
     CHECKS.get_or_init(|| {
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(common::at_root("batten.toml")).unwrap())
-                .unwrap();
+        let config: toml::Value = toml::from_str(
+            &std::fs::read_to_string(common::committed_config_file("ci_tools")).unwrap(),
+        )
+        .unwrap();
         config
             .get("rule")
             .and_then(toml::Value::as_array)
@@ -834,7 +882,6 @@ const SHELL_VALUED: &[&str] = &["-o", "-O", "+o", "+O", "--rcfile", "--init-file
 /// Every word is tried as a program, so a suite run that is another program's
 /// operand (`ci step -- mise run coverage`) is read too: over-reading only
 /// over-requires.
-//MUTANT suite-via-hk-unseen|s@^            "hk" => @            "hk-unread" => @|every_suite_job_installs_the_pinned_tools_its_cases_require
 fn command_facts(words: &[String], stdin: &[String]) -> (bool, Vec<String>) {
     let mut direct = false;
     let mut tasks = Vec::new();
@@ -1106,7 +1153,6 @@ fn tool_name(key: &str) -> String {
 /// segment. Outside the resolver itself, a call whose first argument is not a
 /// literal, or a `"which"` literal (a `mise which` of a case's own), is refused:
 /// either is a requirement this census cannot read.
-//MUTANT require-call-unread|s@^        required.extend(found.tools);$@@|every_suite_job_installs_the_pinned_tools_its_cases_require
 fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
     let mut required = BTreeSet::new();
     let mut spawned = Vec::new();
@@ -1145,7 +1191,6 @@ fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
 
 /// The required tools a job's steps do not install. A mise-action step with no
 /// `install_args` installs every `[tools]` entry, unless it says `install: false`.
-//MUTANT install-all-unread|s@^                && step\["with"\]\["install"\]\.as_bool() != Some(false)$@                \&\& true@|a_job_installs_what_its_mise_steps_say
 fn job_missing(steps: &[yaml_rust2::Yaml], required: &BTreeSet<String>) -> Vec<String> {
     let installing: Vec<&yaml_rust2::Yaml> = steps
         .iter()
@@ -1335,25 +1380,18 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
     let suite = suite_tasks(&manifest);
-    for task in [
-        "ci",
-        "test:cargo",
-        "test:musl",
-        "coverage",
-        "hooks",
-        "mutant",
-        "verify:test-replay",
-    ] {
+    for task in ["ci", "test:musl", "coverage", "hooks", "mutant"] {
         assert!(suite.contains(task), "{task} runs the suite: {suite:?}");
     }
     // hk's own test step is what makes `hk check --all` a suite run.
     let hk = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap();
-    assert!(hk.contains(r#"check = "mise run test:cargo""#));
+    assert!(hk.contains(r#"check = "\(batten) step run test:cargo""#));
     for run in [
         "mise run ci",
         "mise run -q ci",
         "mise run test:musl",
-        "mise run test:cargo --",
+        "mise run batten -- step run test:cargo",
+        "mise run batten -- step graph run ci=3 cross=2",
         "mise run batten -- ci step --summary x -- mise run coverage",
         "mise exec -- cargo nextest run --workspace",
         "mise exec -- cargo test --workspace",
@@ -1381,7 +1419,7 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise -C crates run ci",
         "cargo --manifest-path Cargo.toml test",
         "cargo --config net.retry=5 nextest run",
-        "{% if usage.f %}cargo fuzz run x{% else %}mise run test:cargo{% endif %}",
+        "{% if usage.f %}cargo fuzz run x{% else %}mise run ci{% endif %}",
         "{{vars.batten}} mutate sweep",
         "mise run ${{ matrix.task }}",
         "cargo run --quiet --package=batten -- mutate sweep",
@@ -1389,8 +1427,6 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise run -j 4 ci ::: lint",
         "batten --config-from origin/main mutate sweep",
         "mise run {% if env.X %}lint{% else %}ci{% endif %}",
-        // `enforce` runs the rules' checks, among them a filtered nextest run.
-        "mise run batten -- enforce",
         "mise run --output prefix ci",
         "mise watch ci",
     ] {
@@ -1413,6 +1449,9 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise exec -- cargo llvm-cov report --summary-only",
         "./install.sh",
         "sh target/distrib/batten-installer.sh",
+        // `enforce` runs the rules' checks, and none is a test run since
+        // `test:config-deprecations` asks the verb instead of nextest (#1276).
+        "mise run batten -- enforce",
     ] {
         assert!(!runs_suite(run, &suite), "{run}");
     }

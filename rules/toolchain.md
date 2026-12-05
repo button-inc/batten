@@ -38,7 +38,7 @@ goes to be unavailable. A harness that offers no spelling for something must rea
 as **unanswered**, never as absent-and-therefore-fine, which is a property only
 the engine can hold. Not `hk
 install`: its generated hook calls `hk` bare, which does not resolve where
-mise's shims are off PATH, so the installed body is `.claude/hooks/git-hook.sh` —
+mise's shims are off PATH, so every git hook links to the batten binary, dispatched through `[hook.git]` (CLOUD-2701) —
 which also refuses to re-enter a gate that is already running, the recursion
 that hung a commit when `doctor` first tried to execute a hook from inside the
 gate.
@@ -232,7 +232,7 @@ CLOUD-1139's measured harm reintroduced through the fix for this one.
 `policy/claim-order-is-stated.rego` is the gate, and it decides what a gate can:
 whether AGENTS.md still states the order and whether this file still carries both
 failure directions. Whether a given session actually claimed before branching is
-not a property of the tree, and a gate resolving to that would be the model
+not a property of the tree, and a gate resolving to that would be the gated-model
 verdict non-negotiable rule 3 forbids.
 
 ## The lifecycle tasks
@@ -425,9 +425,9 @@ guard's predicate; which of them a hook actually fires is the settings file's
 answer, not this list's.
 
 **A missing binary fails open, and the report moved forward** (CLOUD-824).
-`session-start.sh` builds AND installs it (`mise run install:local`, whose
-destination is `install.sh`'s own), so a failure is an `::error::` line, a log
-pointer and a non-zero exit at provisioning time — where it can still be fixed —
+Setup installs it (`batten engine install`, the release the pin names and never
+a tree build under one — CLOUD-2840), so a failure is a non-zero exit at
+provisioning time — where it can still be fixed —
 rather than the launcher's per-call stderr line and once-per-session
 `systemMessage`. At hook time a `batten` that is not there is a command the host
 cannot run, reported through the host's own channel. Silence still means it is
@@ -602,10 +602,7 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   fail-open on everything else, since it runs inside a Stop hook. Once per HEAD
   sha: the finding holds while the work is unlanded, so an unsuppressed rule
   repeats one pointer every turn until nobody reads it, and a new commit is a new
-  answer to the question. Bypass: `BATTEN_UNLANDED_CHECK_BYPASS=1`, which the
-  engine's own `state record` call at `Stop` rides too — a caller who switched
-  the rule off should not still pay a tree walk per turn for an answer nobody
-  reads.
+  answer to the question. No variable switches it off (CLOUD-2984).
 - **The end of turn is the engine's since CLOUD-1051**, and `stop-guard.sh` is
   **deleted** rather than still runnable. `batten hook` already registers at
   `Stop`; its five rules live there now, ranked and emitting **at most one**,
@@ -633,8 +630,8 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   recursion bound is the payload's `stop_hook_active`, never a state file; the
   channel is `additionalContext`, never exit 2, because CLOUD-97 and CLOUD-219
   each ruled a deny out independently and `Event::carries_a_verdict` is now the
-  one authority both producers ask. Everything fails open. Bypass:
-  `BATTEN_STOP_GUARD_BYPASS=1`, one hatch for the set rather than one per rule.
+  one authority both producers ask. Everything fails open. No variable silences
+  it (CLOUD-2984).
   **The closing question is gone** (CLOUD-888): it was an unconditional fallback,
   so the five rules decided only WHICH nudge fired and never WHETHER one did, and
   a constant has zero mutual information with the thing it is meant to detect. An
@@ -702,13 +699,13 @@ call` with no `CLOUD-*` key **in that same paragraph** stops the lap. Two open
   before git asks for one; its predicate is over heredoc binding. A **mediated
   `cargo` that is a weaker form of a declared task's argv** is refused naming
   that task (CLOUD-822): `mise exec -- cargo clippy` — the escape
-  `no-bare-cargo`'s own refusal recommends — fixes the toolchain and says nothing
+  `pin table other`'s own refusal recommends — fixes the toolchain and says nothing
   about the strictness, so it reported clean over 10 `expect_used` errors and
   that exit 0 was then quoted as verification. The mapping is DERIVED from
   `mise.toml`'s task bodies, never restated, which is also why it cannot be a
   `shape` row: a pattern is a literal, and no `mediated_call` kind may spawn. A
   subcommand no task wraps is a genuine one-off and is untouched; a bare `cargo`
-  stays `no-bare-cargo`'s, so the two never report one command. Retiring all
+  stays `pin table other`'s, so the two never report one command. Retiring all
   into the engine is CLOUD-613. Bypass: `BATTEN_RUN_SHAPE_BYPASS=1`.
 - **The spawn is gated by one row, `prompt measure wrong`** (CLOUD-287): a
   subagent spawn was the only unmediated call in the wiring. It caps the prompt's
@@ -835,19 +832,20 @@ composes those two and is the one name `verify` calls. Do not confuse this with
 `hook-latency-drift`, which measures the hk gate's own pre-commit tier (CLOUD-509)
 rather than the binary's startup.
 
-**Wall clock, paired — instruction counts are not available.** CLOUD-172
-specified callgrind with wall clock as a fallback. `mise registry valgrind`
-reports "tool not found in registry", so it cannot be pinned, and
-`no-source-built-tool` forbids compiling one; the fallback is the only branch.
-What rescues wall clock is not a better clock but a better experiment — machine
-noise is common-mode across a pair measured seconds apart, so it divides out.
-Hence a ratio, never an absolute, and `perf-record` stamps `metric=wall-clock`
-into every series entry so a later instruction-count series can never be diffed
-against this one and read as a step change. The threshold is derived, not chosen:
-a null comparison (identical binary as both arms, n=30) spread 0.966–1.102, and
-`perf-compare`'s 1.30 clears that measured maximum. Re-measure with `mise run
-perf-pair --null`; a bats case fails if the constant is tightened below the
-recorded floor.
+**Instruction counts decide, wall clock is reported (CLOUD-2975).** Pairing did
+not divide a shared container's noise out of wall time: one path's p50 ratio
+moved from 1.107x to 1.426x between two runs of the same code. So `perf-pair`
+counts each arm with cachegrind — the host's `valgrind` on PATH, installed from
+the distribution as CI installs `strace` — and `perf-compare` decides
+`head.ir / base.ir`. Without valgrind the pair exits 3; there is no wall-time
+fallback. Every compared path's wall p50 ratio is printed and decides nothing; a
+base arm with no count prints `<path> base uncountable` and refuses nothing.
+`perf-record` still stamps `metric=wall-clock` on the trunk series, which stays
+wall time. The threshold stays 1.30; the noise floor is derived, not chosen: the
+largest identical-binary instruction ratio observed was 1.000890, so
+`NOISE_FLOOR` is 1.001. Re-measure with `mise run perf-pair -- --null`;
+`the_threshold_clears_the_measured_noise_floor` fails if the floor falls below
+the recorded null pairs.
 
 **In `verify` AND as a CI job, and the second is not redundant.** `verify` is
 where it catches a regression earliest: `ready-guard` refuses `gh pr ready`

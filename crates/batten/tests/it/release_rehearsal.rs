@@ -41,8 +41,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use batten::config_model::RuleKind;
+use batten::preset_catalog::RuleScope;
 use batten::release_state::{self, Files};
-use batten::rules::{self, RuleKind, RuleScope};
+use batten::rules;
 
 use crate::common;
 
@@ -77,13 +79,17 @@ fn move_to_next_release(scratch: &Path) -> String {
     let current = batten::release_path::version_of(&manifest).expect("a workspace version");
     // `main` pins the release it carries; a working tree pinned to a source
     // build (`install:local`) is put back to that before the move.
-    let pinned = batten::engine::Pin {
+    let pinned = batten::config_model::Pin {
         release: Some(format!("v{current}")),
         source: None,
     };
     let files = Files {
         manifest,
         lock: read("Cargo.lock"),
+        // THE COPY'S OWN CONFIG WITH ONLY ITS PIN MOVED, as a release head is
+        // (CLOUD-2960): the step-key view drops `[[step]]`'s `group`, and a
+        // rehearsed tree without groups hides every task tiers 1 and 2 run
+        // from `ci-parity`, which then refused them as CI-only.
         config: batten::engine::rewrite(&read("batten.toml"), &pinned),
         // Read because `bump` requires its heading; never written (above).
         changelog: read("crates/batten/CHANGELOG.md"),
@@ -102,10 +108,10 @@ fn the_release_rules_are_clean_one_release_ahead() {
     let root = common::at_root(".")
         .canonicalize()
         .expect("this checkout is where the manifest says it is");
-    let config =
-        batten::config::load(&root.join("batten.toml")).expect("the committed config loads");
-    let selected: Vec<rules::Rule> = config
-        .rules
+    let config = batten::loader::config::load(&common::committed_config_file("release-rehearsal"))
+        .expect("the committed config loads");
+    let selected: Vec<batten::config_model::Rule> = config
+        .rules()
         .iter()
         .filter(|rule| {
             rule.kind == RuleKind::Policy
@@ -126,15 +132,22 @@ fn the_release_rules_are_clean_one_release_ahead() {
         "the selection carries the row that held v0.0.217: {:?}",
         selected.iter().map(|rule| &rule.id).collect::<Vec<_>>()
     );
-    let scratch = common::scratch("release-rehearsal");
+    let scratch = common::scratch_repo("release-rehearsal");
     copy_tracked(&root, &scratch);
+    // COMMITTED, AS THE CHECKOUT'S TREE IS (CLOUD-2904): the scratch is a
+    // repository of its own, so the copy is its HEAD and the release move below
+    // is the working change a release head makes over it.
+    common::git_in(&scratch, &["add", "-A"]);
+    common::git_in(&scratch, &["commit", "-q", "-m", "the committed tree"]);
     let next = move_to_next_release(&scratch);
     let scan = rules::run_static_over(
         &selected,
-        &config.provisions,
+        config.provisions(),
         batten::policy::Vocabulary::from(&config),
         &scratch,
         rules::RunOptions {
+            half: None,
+            keyed_bases: &[],
             checks: batten::policy::ModuleChecks::RunOverSelection,
             scope: &rules::Scope::Tree,
             surface: batten::facts::Surface::Check,

@@ -235,7 +235,7 @@ fn fixture(name: &str, capture: bool) -> (PathBuf, PathBuf) {
 fn check(dir: &Path, home: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).state_home(home).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]
@@ -541,7 +541,8 @@ fn a_mentioning_document_does_not_answer_for_the_key() {
 /// mutation of its predicate reaches this case. Before it, the module's
 /// `#MUTANT` row named a case that drove `input.tree.captured` through a probe
 /// and never installed the module, so its row could only survive.
-const CLAIM_MODULE: &str = include_str!("../../../../policy/claim-before-code.rego");
+static CLAIM_MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("claim-before-code.rego"));
 
 /// The repository's own `claim mint absent` row, over [`DECLARED_KEY`].
 fn claim_config() -> String {
@@ -582,7 +583,7 @@ fn claim_check(name: &str, record: &serde_json::Value) -> (String, String) {
         .build();
     let home = scratch(&format!("captured-claim-{name}-home"));
     write(&dir, "batten.toml", &claim_config());
-    write(&dir, "claim-before-code.rego", CLAIM_MODULE);
+    write(&dir, "claim-before-code.rego", CLAIM_MODULE.as_str());
     let store = home
         .join("data")
         .join(env!("CARGO_PKG_NAME"))

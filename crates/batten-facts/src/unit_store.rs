@@ -1,0 +1,1748 @@
+//! ONE EMBEDDED STORE, ONE RECORD SHAPE (CLOUD-2979).
+//!
+//! Every result the lap reuses — a step's receipt, a mutant's verdict, a
+//! reach record, a facts-cache entry — is the same thing: a unit of work with
+//! known inputs produced a result that can be reused. So every record is one
+//! row of one shape, `(kind, unit id, input digest) → (value, commit written
+//! at, sealed, exported)`, in one table per kind of one redb file.
+//!
+//! The file is opened in `ConcurrencyMode::MultiWriter`: every `batten step
+//! run`, hook call and sweep worker is its own process, and they write the same
+//! file at once, one write transaction at a time. Every commit is
+//! `Durability::Immediate`, the facts table included: a `Durability::None`
+//! commit is silently rolled back on the next open after an unclean close, so a
+//! killed writer would lose records it had reported as written.
+//!
+//! The module takes a path and never resolves one, and holds no git and no
+//! policy: which rows to keep is `record::prune_landed`'s decision in `batten`,
+//! handed in as a predicate over the `commit` column.
+
+use std::path::Path;
+
+use redb::{
+    Builder, ConcurrencyMode, Database, DatabaseError, Durability, ReadableDatabase, ReadableTable,
+    TableDefinition,
+};
+
+/// Step receipts, passes and the pending slot, keyed `<step id> 0x00 <content key>`.
+pub const STEP: &str = "step";
+/// A step's answer at a commit: a pointer at a `step` row (CLOUD-2972).
+pub const STEP_AT_COMMIT: &str = "step_at_commit";
+/// The commit and attribution ledgers.
+pub const COMMIT_CHECK: &str = "commit_check";
+/// A check's receipt slot, keyed by check, head and base.
+pub const CHECK_SLOT: &str = "check_slot";
+/// The facts cache: compiled policy, validated config, git roots.
+pub const FACTS: &str = "facts";
+/// The schema mutant verdict journal.
+pub const VERDICT: &str = "verdict";
+/// The reach store, one row per case.
+pub const REACH: &str = "reach";
+/// A reach case's witnessed function digests.
+pub const REACH_WITNESS: &str = "reach_witness";
+/// The per-case test journal.
+pub const TEST_CASE: &str = "test_case";
+/// The replay journal, one row per modified test.
+pub const REPLAY: &str = "replay";
+/// The mutate row record.
+pub const MUTATE_ROW: &str = "mutate_row";
+/// Each (step, branch) group's recency (CLOUD-2979): key `<step> 0x00
+/// <branch>`, value a stamp one above the highest in the table. Retention
+/// removes the group with the lowest stamp first; nothing here reads a clock.
+pub const GROUP: &str = "group";
+/// The environment variable a stage's command reads its step id from, and the
+/// step a row's origin records. Here, below both the lap's counters and the
+/// record, so neither crate module reaches the other for it.
+pub const STEP_ENV: &str = "BATTEN_STEP";
+/// One measured perf path (CLOUD-2784): key the digest of the base binary's
+/// digest, the head binary's digest and the path's id; value the pair's
+/// records. A path whose two binaries and id match is not measured again.
+pub const PERF: &str = "perf";
+/// A branch's claim receipt (CLOUD-1544): key its receipt file's name, value
+/// the receipt's text. A row, so the claim crosses containers as every unit
+/// does, with no branch-keyed ref to carry it.
+pub const CLAIM: &str = "claim";
+/// A spent override record (CLOUD-1544): key `<admission>.json`, value the
+/// record's JSON. A row, so an override spent in one container reads spent in
+/// the next and cannot be spent twice.
+pub const OVERRIDE: &str = "override";
+
+/// The value a deleted row holds (CLOUD-1544): deletion as data, so it
+/// crosses containers as every row does. A reader treats it as absent.
+pub const TOMBSTONE: &[u8] = b"\0tombstone\n";
+
+/// The suffix of a key's burial list: the digest of every body a tombstone
+/// under that key has buried, one per line, so a stale copy of a buried body
+/// pulled from any slot never revives it, whatever was minted since.
+pub const BURIED: &[u8] = b".buried";
+
+/// The tables whose rows can be replaced or deleted after they are written.
+/// Every other table's key names exactly one value, so a held key is final.
+pub const MUTABLE: &[&str] = &[CLAIM];
+
+/// Whether `key` is a burial list rather than a row.
+#[must_use]
+pub fn is_burial_list(key: &[u8]) -> bool {
+    key.ends_with(BURIED)
+}
+
+/// Whether `value` is a [`TOMBSTONE`].
+#[must_use]
+pub fn is_tombstone(value: &[u8]) -> bool {
+    value == TOMBSTONE
+}
+
+/// The burial-list key of `key`.
+fn buried_key(key: &[u8]) -> Vec<u8> {
+    [key, BURIED].concat()
+}
+
+/// A body's line in a burial list.
+fn burial(value: &[u8]) -> String {
+    blake3::hash(value).to_hex().to_string()
+}
+
+/// The lines of a burial list.
+fn burials(value: &[u8]) -> std::collections::BTreeSet<String> {
+    String::from_utf8_lossy(value)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every table. Export and import iterate this, so a listed table needs no
+/// other registration.
+pub const TABLES: &[&str] = &[
+    STEP,
+    STEP_AT_COMMIT,
+    COMMIT_CHECK,
+    CHECK_SLOT,
+    FACTS,
+    VERDICT,
+    REACH,
+    REACH_WITNESS,
+    TEST_CASE,
+    REPLAY,
+    MUTATE_ROW,
+    GROUP,
+    PERF,
+    CLAIM,
+    OVERRIDE,
+];
+
+/// The durability every write transaction commits with. redb already begins a
+/// write transaction `Immediate`; it is set again by name so the guarantee is
+/// stated where it is relied on, and the kill cases hold it.
+const COMMIT_DURABILITY: Durability = Durability::Immediate;
+
+/// The concurrency mode the store opens in. A function, so cargo-mutants'
+/// `Default::default()` mutant (redb's default is `ExclusiveWriter`) is the
+/// one `two_processes_write_the_store_at_once` kills.
+fn concurrency() -> ConcurrencyMode {
+    ConcurrencyMode::MultiWriter
+}
+
+const SEALED: u8 = 1;
+const EXPORTED: u8 = 2;
+/// The row carries the step and branch it was written under, after its commit
+/// (CLOUD-2979). A row without the bit reads as step `-`, branch `-`, so rows
+/// and chunks written before it decode unchanged.
+const ORIGIN: u8 = 4;
+/// The row carries the engine build and judging tool that minted it, after
+/// its origin (CLOUD-1544 V1). A row without the bit reads as [`NO_ORIGIN`].
+const MINTER: u8 = 8;
+
+/// The step and branch a row with no recorded origin reads as.
+pub const NO_ORIGIN: &str = "-";
+
+/// One stored record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The record's key within its table.
+    pub key: Vec<u8>,
+    /// The verdict or value.
+    pub value: Vec<u8>,
+    /// `HEAD` when the record was written; `-` for the facts table.
+    pub commit: String,
+    /// Set in the transaction that completes the record.
+    pub sealed: bool,
+    /// Set once the record is on the shared ref.
+    pub exported: bool,
+    /// The step the record was written under, or [`NO_ORIGIN`].
+    pub step: String,
+    /// The branch the record was written on, or [`NO_ORIGIN`].
+    pub branch: String,
+    /// The engine build and judging tool that minted the record, or
+    /// [`NO_ORIGIN`] (CLOUD-1544 V1).
+    pub minter: String,
+}
+
+/// The rows of one table written at one commit, ready to publish or just pulled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chunk {
+    /// The commit every row in the chunk was written at.
+    pub commit: String,
+    /// The keys the chunk carries, in order.
+    pub keys: Vec<Vec<u8>>,
+    /// The chunk's encoded rows, as `import` reads them.
+    pub bytes: Vec<u8>,
+}
+
+/// The store could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another process holds the file in `ExclusiveWriter` mode. Never retried.
+    AlreadyOpen,
+    /// Any other open failure.
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyOpen => f.write_str("the unit store is held open by another process"),
+            Self::Other(why) => write!(f, "the unit store could not be opened: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// A read or write against an open store failed.
+#[derive(Debug)]
+pub struct StoreError(String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unit store: {}", self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+fn fail(why: impl std::fmt::Display) -> StoreError {
+    StoreError(why.to_string())
+}
+
+/// An open unit store.
+pub struct Units {
+    db: Database,
+    /// The (step, branch) every `put` of this process stamps its rows with.
+    origin: std::sync::Mutex<Option<(String, String)>>,
+    /// The engine build and judging tool every `put` of this process stamps.
+    minter: std::sync::Mutex<Option<String>>,
+    /// The groups [`Units::used`] already stamped in this process.
+    used: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Called after every `put` commits (CLOUD-1544): the binary's drainer,
+    /// which publishes the row. `import` never calls it; an imported row is
+    /// already exported.
+    on_put: std::sync::Mutex<Option<fn()>>,
+}
+
+impl std::fmt::Debug for Units {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Units").finish_non_exhaustive()
+    }
+}
+
+/// Each store this process opened through [`open_shared`], by path.
+static SHARED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<Units>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The store at `path`, opened once per process and shared by every caller
+/// after: one file open however many reads a sweep makes, and never a second
+/// open of a file this process already holds. A cached store whose file has
+/// gone is dropped and opened afresh.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+    let mut shared = SHARED
+        .lock()
+        .map_err(|_| OpenError::Other("the shared store cache is poisoned".to_owned()))?;
+    if !path.is_file() {
+        shared.remove(path);
+    }
+    if let Some(units) = shared.get(path) {
+        return Ok(std::sync::Arc::clone(units));
+    }
+    let units = std::sync::Arc::new(open(path)?);
+    shared.insert(path.to_path_buf(), std::sync::Arc::clone(&units));
+    Ok(units)
+}
+
+/// Forget this process's open of the store at `path`, before its file is
+/// removed.
+pub fn forget_shared(path: &Path) {
+    if let Ok(mut shared) = SHARED.lock() {
+        shared.remove(path);
+    }
+}
+
+/// The unit store a reach directory holds for its own case records
+/// (CLOUD-2979): one `reach` row per finished case, keyed by the case's
+/// directory name, so the directory travels whole with its records.
+pub const REACH_FILE: &str = "units.redb";
+
+/// A verdict journal line's row key in the `verdict` table (CLOUD-2979): its
+/// key field, or `-` then the mutant's name for a line that has none, so a
+/// later verdict for the same key replaces the earlier one, as the last line
+/// for a key always won the journal's read.
+#[must_use]
+pub fn verdict_key(line: &str) -> String {
+    let mut fields = line.trim_end_matches('\n').split('\t');
+    let key = fields.next().unwrap_or_default();
+    if key == "-" {
+        let name = fields.nth(1).unwrap_or_default();
+        format!("-\t{name}")
+    } else {
+        key.to_owned()
+    }
+}
+
+/// A case record's files as one row value: each name then its bytes, each
+/// behind its `u32` little-endian length.
+#[must_use]
+pub fn pack_files(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (name, value) in files {
+        for part in [name.as_bytes(), value.as_slice()] {
+            bytes.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_le_bytes());
+            bytes.extend_from_slice(part);
+        }
+    }
+    bytes
+}
+
+/// [`pack_files`]'s inverse, or `None` for bytes it did not write.
+#[must_use]
+pub fn unpack_files(mut bytes: &[u8]) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+    fn take(bytes: &mut &[u8]) -> Option<Vec<u8>> {
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        let part = rest.get(..len)?.to_vec();
+        *bytes = rest.get(len..)?;
+        Some(part)
+    }
+    let mut files = std::collections::BTreeMap::new();
+    while !bytes.is_empty() {
+        let name = String::from_utf8(take(&mut bytes)?).ok()?;
+        let value = take(&mut bytes)?;
+        files.insert(name, value);
+    }
+    Some(files)
+}
+
+/// Opens or creates the store at `path`, in `MultiWriter` mode. Never retried:
+/// a file another process holds exclusively is `OpenError::AlreadyOpen` at once.
+///
+/// # Errors
+///
+/// `OpenError` when the store cannot be opened or created.
+pub fn open(path: &Path) -> Result<Units, OpenError> {
+    open_in(path, concurrency())
+}
+
+fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| OpenError::Other(e.to_string()))?;
+    }
+    let mut builder = Builder::new();
+    builder.set_concurrency_mode(mode);
+    match builder.create(path) {
+        Ok(db) => Ok(Units {
+            db,
+            origin: std::sync::Mutex::new(None),
+            minter: std::sync::Mutex::new(None),
+            used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            on_put: std::sync::Mutex::new(None),
+        }),
+        Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
+        Err(other) => Err(OpenError::Other(other.to_string())),
+    }
+}
+
+fn definition(table: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> {
+    TableDefinition::new(table)
+}
+
+/// A stored value: one flags byte, the commit's length as two bytes, the
+/// commit, then with [`ORIGIN`] the step and the branch each as two length
+/// bytes and the text, then the value.
+fn encode(
+    value: &[u8],
+    commit: &str,
+    flags: u8,
+    origin: Option<(&str, &str)>,
+    minter: Option<&str>,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(3 + commit.len() + value.len());
+    out.push(
+        flags
+            | if origin.is_some() { ORIGIN } else { 0 }
+            | if minter.is_some() { MINTER } else { 0 },
+    );
+    let mut text = |part: &str| {
+        let part = part.as_bytes();
+        let len = u16::try_from(part.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&part[..usize::from(len)]);
+    };
+    text(commit);
+    if let Some((step, branch)) = origin {
+        text(step);
+        text(branch);
+    }
+    if let Some(minter) = minter {
+        text(minter);
+    }
+    out.extend_from_slice(value);
+    out
+}
+
+/// The `GROUP` key of (step, branch).
+fn group_key(step: &str, branch: &str) -> Vec<u8> {
+    let mut key = step.as_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(branch.as_bytes());
+    key
+}
+
+/// The (step, branch) a `GROUP` key names.
+fn group_of(key: &[u8]) -> Option<(String, String)> {
+    let at = key.iter().position(|byte| *byte == 0)?;
+    let (step, branch) = key.split_at(at);
+    Some((
+        String::from_utf8_lossy(step).into_owned(),
+        String::from_utf8_lossy(&branch[1..]).into_owned(),
+    ))
+}
+
+/// A `GROUP` row's stamp.
+fn stamp_of(value: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(value.get(..8)?.try_into().ok()?))
+}
+
+/// Set (step, branch)'s stamp to one above the highest in `txn`'s `GROUP`
+/// table, as a row like any other so it exports and imports.
+fn stamp_group(txn: &redb::WriteTransaction, step: &str, branch: &str) -> Result<(), StoreError> {
+    let mut handle = txn.open_table(definition(GROUP)).map_err(fail)?;
+    let mut highest = 0;
+    for entry in handle.iter().map_err(fail)? {
+        let (key, value) = entry.map_err(fail)?;
+        if let Ok(row) = decode(key.value(), value.value()) {
+            highest = highest.max(stamp_of(&row.value).unwrap_or(0));
+        }
+    }
+    let stored = encode(&(highest + 1).to_le_bytes(), NO_ORIGIN, 0, None, None);
+    handle
+        .insert(group_key(step, branch).as_slice(), stored.as_slice())
+        .map_err(fail)?;
+    Ok(())
+}
+
+/// One length-prefixed text off the front of `rest`.
+fn text<'a>(rest: &mut &'a [u8], what: &str) -> Result<&'a [u8], StoreError> {
+    let [a, b, tail @ ..] = *rest else {
+        return Err(fail(format!(
+            "a stored row ends inside its {what}'s length"
+        )));
+    };
+    let len = usize::from(u16::from_le_bytes([*a, *b]));
+    if tail.len() < len {
+        return Err(fail(format!("a stored row's {what} runs past its end")));
+    }
+    let (part, after) = tail.split_at(len);
+    *rest = after;
+    Ok(part)
+}
+
+fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
+    let [flags, rest @ ..] = stored else {
+        return Err(fail("a stored row is shorter than its header"));
+    };
+    let mut rest = rest;
+    let commit = text(&mut rest, "commit")?;
+    let (step, branch) = if flags & ORIGIN != 0 {
+        (text(&mut rest, "step")?, text(&mut rest, "branch")?)
+    } else {
+        (NO_ORIGIN.as_bytes(), NO_ORIGIN.as_bytes())
+    };
+    let minter = if flags & MINTER != 0 {
+        text(&mut rest, "minter")?
+    } else {
+        NO_ORIGIN.as_bytes()
+    };
+    Ok(Row {
+        key: key.to_vec(),
+        value: rest.to_vec(),
+        commit: String::from_utf8_lossy(commit).into_owned(),
+        sealed: flags & SEALED != 0,
+        exported: flags & EXPORTED != 0,
+        step: String::from_utf8_lossy(step).into_owned(),
+        branch: String::from_utf8_lossy(branch).into_owned(),
+        minter: String::from_utf8_lossy(minter).into_owned(),
+    })
+}
+
+/// The engine build a minter names: `abc` of `engine abc tool lint`.
+#[must_use]
+pub fn minted_by(minter: &str) -> Option<&str> {
+    let mut words = minter.split(' ');
+    (words.next() == Some("engine"))
+        .then(|| words.next())
+        .flatten()
+}
+
+/// A row's minter to encode: `None` where it has none recorded.
+fn minter_of(row: &Row) -> Option<&str> {
+    (row.minter != NO_ORIGIN).then_some(row.minter.as_str())
+}
+
+/// A row's origin to encode: `None` where it has none recorded.
+fn origin_of(row: &Row) -> Option<(&str, &str)> {
+    (row.step != NO_ORIGIN || row.branch != NO_ORIGIN)
+        .then_some((row.step.as_str(), row.branch.as_str()))
+}
+
+impl Units {
+    /// Stamp every row this process puts from now on with `step` and `branch`
+    /// (CLOUD-2979): the binary supplies both, since this crate reads neither
+    /// git nor the environment. An imported row keeps its own.
+    pub fn set_origin(&self, step: &str, branch: &str) {
+        if let Ok(mut origin) = self.origin.lock() {
+            *origin = Some((step.to_owned(), branch.to_owned()));
+        }
+    }
+
+    /// Stamp every row this process puts from now on with `minter`, the
+    /// engine build and judging tool (CLOUD-1544 V1). An imported row keeps
+    /// its own.
+    pub fn set_minter(&self, minter: &str) {
+        if let Ok(mut held) = self.minter.lock() {
+            *held = Some(minter.to_owned());
+        }
+    }
+
+    fn write<T>(
+        &self,
+        table: &str,
+        body: impl FnOnce(&mut redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        let out = {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            body(&mut handle)?
+        };
+        txn.commit().map_err(fail)?;
+        Ok(out)
+    }
+
+    fn rows(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.iter().map_err(fail)? {
+            let (key, value) = entry.map_err(fail)?;
+            out.push(decode(key.value(), value.value())?);
+        }
+        Ok(out)
+    }
+
+    /// One row's value, or `None` when the table has no such key.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.row(table, key)?.map(|row| row.value))
+    }
+
+    /// One whole row, or `None` when the table has no such key.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn row(&self, table: &str, key: &[u8]) -> Result<Option<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(other) => return Err(fail(other)),
+        };
+        match handle.get(key).map_err(fail)? {
+            Some(stored) => Ok(Some(decode(key, stored.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Writes one row in one durable transaction, unsealed and unexported.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn put(
+        &self,
+        table: &str,
+        key: &[u8],
+        value: &[u8],
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        let origin = self.origin.lock().map_err(fail)?.clone();
+        let stored = encode(
+            value,
+            commit,
+            0,
+            origin
+                .as_ref()
+                .map(|(step, branch)| (step.as_str(), branch.as_str())),
+            self.minter.lock().map_err(fail)?.as_deref(),
+        );
+        // THE ROW AND ITS GROUP'S RECENCY IN ONE TRANSACTION (CLOUD-2979): a
+        // kill between them can never leave a row its group does not cover.
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            handle.insert(key, stored.as_slice()).map_err(fail)?;
+        }
+        if let Some((step, branch)) = &origin {
+            stamp_group(&txn, step, branch)?;
+        }
+        txn.commit().map_err(fail)?;
+        // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
+        // no caller can forget and none publishes the whole set at its end.
+        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+            notify();
+        }
+        Ok(())
+    }
+
+    /// [`Units::put`] for many rows in ONE durable transaction: each row is
+    /// stored exactly as `put` would store it, the group is stamped once, and
+    /// the publisher is woken once.
+    ///
+    /// **ONE COMMIT, NOT ONE PER ROW (CLOUD-3050).** A commit at
+    /// `COMMIT_DURABILITY` syncs the file. A mutate pull wrote each pulled
+    /// verdict through `put`, and a stack sample of a cold pull found every
+    /// frame in that per-row `sync_data`: one fsync per row, minutes of a
+    /// fresh lap before its first step. All rows land or none do, so a kill
+    /// mid-batch leaves the store as it was, and a re-pull writes them again.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn put_many(
+        &self,
+        table: &str,
+        rows: &[(&[u8], &[u8])],
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let origin = self.origin.lock().map_err(fail)?.clone();
+        let tag = origin
+            .as_ref()
+            .map(|(step, branch)| (step.as_str(), branch.as_str()));
+        let minter = self.minter.lock().map_err(fail)?.clone();
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            for (key, value) in rows {
+                let stored = encode(value, commit, 0, tag, minter.as_deref());
+                handle.insert(*key, stored.as_slice()).map_err(fail)?;
+            }
+        }
+        if let Some((step, branch)) = &origin {
+            stamp_group(&txn, step, branch)?;
+        }
+        txn.commit().map_err(fail)?;
+        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+            notify();
+        }
+        Ok(())
+    }
+
+    /// The rows of `table` not yet on the shared store, in key order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn unexported(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        Ok(self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| !row.exported)
+            .collect())
+    }
+
+    /// Call `notify` after every `put` this store commits from now on.
+    pub fn on_put(&self, notify: fn()) {
+        if let Ok(mut held) = self.on_put.lock() {
+            *held = Some(notify);
+        }
+    }
+
+    /// Mark the (step, branch) group used, once per process (CLOUD-2979): the
+    /// first time a process answers from a row of that group, it is the most
+    /// recent group; every later call is free, so a thousand reads write once.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn used(&self, step: &str, branch: &str) -> Result<(), StoreError> {
+        let group = (step.to_owned(), branch.to_owned());
+        if !self.used.lock().map_err(fail)?.insert(group) {
+            return Ok(());
+        }
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        stamp_group(&txn, step, branch)?;
+        txn.commit().map_err(fail)?;
+        Ok(())
+    }
+
+    /// The bytes the store holds, by redb's own statistic: never the file's
+    /// length, which a delete never shrinks (CLOUD-2979).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn stored_bytes(&self) -> Result<u64, StoreError> {
+        let txn = self.db.begin_write().map_err(fail)?;
+        let bytes = txn.stats().map_err(fail)?.stored_bytes();
+        txn.abort().map_err(fail)?;
+        Ok(bytes)
+    }
+
+    /// Remove every row of the (step, branch) group from every table, and the
+    /// group's own `GROUP` row, in one transaction: a kill leaves the group
+    /// whole or gone (CLOUD-2979). `keep` names keys that stay, by table.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn remove_group(
+        &self,
+        step: &str,
+        branch: &str,
+        keep: &dyn Fn(&str, &[u8]) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut doomed: Vec<(&str, Vec<u8>)> = Vec::new();
+        for table in TABLES.iter().filter(|table| **table != GROUP) {
+            for row in self.rows(table)? {
+                if row.step == step && row.branch == branch && !keep(table, &row.key) {
+                    doomed.push((table, row.key));
+                }
+            }
+        }
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        for (table, key) in &doomed {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            handle.remove(key.as_slice()).map_err(fail)?;
+        }
+        {
+            let mut handle = txn.open_table(definition(GROUP)).map_err(fail)?;
+            handle
+                .remove(group_key(step, branch).as_slice())
+                .map_err(fail)?;
+        }
+        txn.commit().map_err(fail)?;
+        Ok(())
+    }
+
+    /// Each group's stamp, by (step, branch).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn groups(&self) -> Result<std::collections::BTreeMap<(String, String), u64>, StoreError> {
+        Ok(self
+            .rows(GROUP)?
+            .into_iter()
+            .filter_map(|row| Some((group_of(&row.key)?, stamp_of(&row.value)?)))
+            .collect())
+    }
+
+    /// Every row of a table, in key order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn scan(&self, table: &str) -> Result<Vec<Row>, StoreError> {
+        self.rows(table)
+    }
+
+    /// Every row of a table whose key starts with `prefix`, in key order: one
+    /// range read, so a step's records are listed without the whole table
+    /// (CLOUD-3044).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn scan_prefix(&self, table: &str, prefix: &[u8]) -> Result<Vec<Row>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.range(prefix..).map_err(fail)? {
+            let (key, value) = entry.map_err(fail)?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            out.push(decode(key.value(), value.value())?);
+        }
+        Ok(out)
+    }
+
+    /// Marks these rows sealed, in one transaction. A key with no row is skipped.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn seal(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
+        self.set_flag(table, keys, SEALED)
+    }
+
+    /// Records that these rows are on the shared ref, after a successful swap.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn mark_exported(&self, table: &str, keys: &[&[u8]]) -> Result<(), StoreError> {
+        self.set_flag(table, keys, EXPORTED)
+    }
+
+    fn set_flag(&self, table: &str, keys: &[&[u8]], flag: u8) -> Result<(), StoreError> {
+        self.write(table, |handle| {
+            for key in keys {
+                let stored = match handle.get(*key).map_err(fail)? {
+                    Some(stored) => stored.value().to_vec(),
+                    None => continue,
+                };
+                let mut updated = stored;
+                if let Some(flags) = updated.first_mut() {
+                    *flags |= flag;
+                }
+                handle.insert(*key, updated.as_slice()).map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes one row. Deleting an absent key is not an error.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn delete(&self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.write(table, |handle| {
+            handle.remove(key).map_err(fail)?;
+            Ok(())
+        })
+    }
+
+    /// Remove, in one transaction, every row of `table` that engine build
+    /// `build` minted (CLOUD-1544 V2): a row whose minter reads
+    /// `engine <build> tool …`. A row another build minted, or one with no
+    /// minter recorded, stays. How many rows went.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn revoke(&self, table: &str, build: &str) -> Result<usize, StoreError> {
+        let doomed: Vec<Vec<u8>> = self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| minted_by(&row.minter) == Some(build))
+            .map(|row| row.key)
+            .collect();
+        if doomed.is_empty() {
+            return Ok(0);
+        }
+        self.write(table, |handle| {
+            for key in &doomed {
+                handle.remove(key.as_slice()).map_err(fail)?;
+            }
+            Ok(doomed.len())
+        })
+    }
+
+    /// Deletes, in one transaction, every row whose `commit` fails `keep`.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn retain(&self, table: &str, keep: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
+        let doomed: Vec<Vec<u8>> = self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| !keep(&row.commit))
+            .map(|row| row.key)
+            .collect();
+        if doomed.is_empty() {
+            return Ok(());
+        }
+        self.write(table, |handle| {
+            for key in &doomed {
+                handle.remove(key.as_slice()).map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The rows not yet exported, as one chunk per commit, in commit order.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn export(&self, table: &str) -> Result<Vec<Chunk>, StoreError> {
+        let mut by_commit: std::collections::BTreeMap<String, Vec<Row>> =
+            std::collections::BTreeMap::default();
+        for row in self.rows(table)?.into_iter().filter(|row| !row.exported) {
+            by_commit.entry(row.commit.clone()).or_default().push(row);
+        }
+        Ok(by_commit
+            .into_iter()
+            .map(|(commit, rows)| Chunk {
+                keys: rows.iter().map(|row| row.key.clone()).collect(),
+                bytes: encode_chunk(&rows),
+                commit,
+            })
+            .collect())
+    }
+
+    /// Delete `key` as data (CLOUD-1544): its held body joins the key's
+    /// burial list and the row becomes a [`TOMBSTONE`], both published like
+    /// any put. A key with no live row is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn bury(&self, table: &str, key: &[u8], commit: &str) -> Result<(), StoreError> {
+        let Some(held) = self.get(table, key)? else {
+            return Ok(());
+        };
+        if is_tombstone(&held) {
+            return Ok(());
+        }
+        let list = buried_key(key);
+        let mut lines = self.get(table, &list)?.map_or_default(|v| burials(&v));
+        lines.insert(burial(&held));
+        let joined: String = lines.iter().fold(String::new(), |mut acc, line| {
+            acc.push_str(line);
+            acc.push('\n');
+            acc
+        });
+        self.put(table, &list, joined.as_bytes(), commit)?;
+        self.put(table, key, TOMBSTONE, commit)
+    }
+
+    /// Settle a pulled row of a [`MUTABLE`] table against the held one, and
+    /// whether the store changed. No clock decides it, only what was buried:
+    ///
+    /// - a burial list is the union of both, so a burial is never forgotten;
+    /// - a pulled body this store has buried is ignored, so no stale copy in
+    ///   any slot revives it;
+    /// - a pulled tombstone replaces a held body it buries;
+    /// - a pulled body fills an absent key or replaces a tombstone;
+    /// - two different live bodies keep the held one.
+    ///
+    /// Burial lists are settled before the rows they guard when a caller
+    /// settles a slot's rows in key order, since `<key>.buried` sorts after
+    /// `<key>`: callers settle lists first (see [`is_burial_list`]).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn settle(&self, table: &str, pulled: &Row) -> Result<bool, StoreError> {
+        let held = self.row(table, &pulled.key)?;
+        if is_burial_list(&pulled.key) {
+            let mut lines = burials(&pulled.value);
+            let before = held.as_ref().map_or_default(|row| burials(&row.value));
+            if before.is_superset(&lines) {
+                return Ok(false);
+            }
+            lines.extend(before);
+            let joined: String = lines.iter().fold(String::new(), |mut acc, line| {
+                acc.push_str(line);
+                acc.push('\n');
+                acc
+            });
+            self.put(table, &pulled.key, joined.as_bytes(), &pulled.commit)?;
+            return Ok(true);
+        }
+        let buried = self
+            .get(table, &buried_key(&pulled.key))?
+            .map_or_default(|v| burials(&v));
+        let take = match held.as_ref().map(|row| row.value.as_slice()) {
+            None => is_tombstone(&pulled.value) || !buried.contains(&burial(&pulled.value)),
+            Some(held) if held == pulled.value.as_slice() => false,
+            Some(held) if is_tombstone(&pulled.value) => buried.contains(&burial(held)),
+            Some(held) if is_tombstone(held) => !buried.contains(&burial(&pulled.value)),
+            Some(_) => false,
+        };
+        if take {
+            let flags = EXPORTED | if pulled.sealed { SEALED } else { 0 };
+            let stored = encode(
+                &pulled.value,
+                &pulled.commit,
+                flags,
+                origin_of(pulled),
+                minter_of(pulled),
+            );
+            self.write(table, |handle| {
+                handle
+                    .insert(pulled.key.as_slice(), stored.as_slice())
+                    .map_err(fail)?;
+                Ok(())
+            })?;
+        }
+        Ok(take)
+    }
+
+    /// Writes a pulled chunk's rows, already marked exported, keeping their
+    /// commit and sealed flag.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn import(&self, table: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let rows = decode_chunk(bytes)?;
+        self.write(table, |handle| {
+            for row in &rows {
+                let flags = EXPORTED | if row.sealed { SEALED } else { 0 };
+                let stored = encode(
+                    &row.value,
+                    &row.commit,
+                    flags,
+                    origin_of(row),
+                    minter_of(row),
+                );
+                handle
+                    .insert(row.key.as_slice(), stored.as_slice())
+                    .map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A chunk is a sequence of `u32 key length, key, u32 stored length, stored`,
+/// all little-endian, where `stored` is the row's encoded value.
+fn encode_chunk(rows: &[Row]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in rows {
+        let flags = if row.sealed { SEALED } else { 0 };
+        let stored = encode(
+            &row.value,
+            &row.commit,
+            flags,
+            origin_of(row),
+            minter_of(row),
+        );
+        for part in [row.key.as_slice(), stored.as_slice()] {
+            let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(part);
+        }
+    }
+    out
+}
+
+/// One row as a chunk of one, the bytes the shared store keeps per row
+/// (CLOUD-1544): `import` reads it back.
+#[must_use]
+pub fn encode_row(row: &Row) -> Vec<u8> {
+    encode_chunk(std::slice::from_ref(row))
+}
+
+/// One exported row read back: what [`encode_row`] wrote, or `None` where the
+/// bytes are not one row (CLOUD-1544's shared retention reads each slot blob).
+#[must_use]
+pub fn decode_row(bytes: &[u8]) -> Option<Row> {
+    let mut rows = decode_chunk(bytes).ok()?;
+    (rows.len() == 1).then(|| rows.remove(0))
+}
+
+/// A [`GROUP`] row's (step, branch) and its recency stamp.
+#[must_use]
+pub fn group_stamp(row: &Row) -> Option<((String, String), u64)> {
+    Some((group_of(&row.key)?, stamp_of(&row.value)?))
+}
+
+fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
+    fn take<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
+        let Some((len, rest)) = bytes.split_first_chunk::<4>() else {
+            return Err(fail("a chunk ends inside a length"));
+        };
+        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(fail)?;
+        if rest.len() < len {
+            return Err(fail("a chunk ends inside a record"));
+        }
+        let (part, rest) = rest.split_at(len);
+        *bytes = rest;
+        Ok(part)
+    }
+    let mut rows = Vec::new();
+    while !bytes.is_empty() {
+        let key = take(&mut bytes)?;
+        let stored = take(&mut bytes)?;
+        rows.push(decode(key, stored)?);
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture that cannot be written is a broken test, not a reachable path"
+)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, Command, Stdio};
+
+    /// Marks a re-executed test binary as a child writer, naming its file.
+    const CHILD: &str = "BATTEN_UNIT_STORE_CHILD";
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays, and test-only: the subject is a process killed mid-write, so the child is spawned and killed as the process it is"
+    )]
+    fn child(case: &str, path: &Path) -> Child {
+        let case = format!(
+            "{}::{case}",
+            module_path!().trim_start_matches("batten_facts::")
+        );
+        Command::new(std::env::current_exe().expect("a unit-store fixture step"))
+            .args([
+                case.as_str(),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a unit-store fixture step")
+    }
+
+    /// Reads lines until `n` lines naming a committed transaction have arrived.
+    fn read_committed(out: &mut impl BufRead, n: usize) -> usize {
+        let mut seen = 0;
+        let mut line = String::new();
+        while seen < n {
+            line.clear();
+            if out.read_line(&mut line).expect("a unit-store fixture step") == 0 {
+                break;
+            }
+            if line.contains("committed ") {
+                seen += 1;
+            }
+        }
+        seen
+    }
+
+    fn child_path() -> Option<std::path::PathBuf> {
+        std::env::var_os(CHILD).map(Into::into)
+    }
+
+    fn key(n: usize) -> Vec<u8> {
+        format!("k{n:06}").into_bytes()
+    }
+
+    /// The child side of the kill cases: writes `big` or small values without
+    /// pause, printing one line per committed transaction.
+    fn write_forever(path: &Path, big: bool) {
+        let units = open(path).expect("a unit-store fixture step");
+        let mut out = std::io::stdout();
+        // Bounded far past what any case reads before its kill: a writer
+        // left running by a broken parent still ends.
+        for n in 0..1_000_000 {
+            let value = if big {
+                vec![u8::try_from(n % 251).expect("a unit-store fixture step"); 1 << 20]
+            } else {
+                format!("value {n}").into_bytes()
+            };
+            units
+                .put(STEP, &key(n), &value, "c0ffee")
+                .expect("a unit-store fixture step");
+            writeln!(out, "committed {n}").expect("a unit-store fixture step");
+            out.flush().expect("a unit-store fixture step");
+        }
+    }
+
+    #[test]
+    fn a_verdict_line_is_keyed_by_its_key_or_its_keyless_name() {
+        assert_eq!(verdict_key("k1\tcaught\tm1\n"), "k1");
+        assert_eq!(verdict_key("-\thanded\tm2\n"), "-\tm2");
+        assert_ne!(
+            verdict_key("-\thanded\tm2\n"),
+            verdict_key("-\thanded\tm3\n")
+        );
+    }
+
+    #[test]
+    fn a_packed_record_unpacks_to_the_same_files() {
+        let files: std::collections::BTreeMap<String, Vec<u8>> = [
+            ("case".to_owned(), b"name\tbin".to_vec()),
+            ("done".to_owned(), b"0".to_vec()),
+            ("empty".to_owned(), Vec::new()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(unpack_files(&pack_files(&files)), Some(files));
+        assert_eq!(unpack_files(&[1, 0, 0]), None, "a cut length is no record");
+    }
+
+    #[test]
+    #[ignore = "child writer for a_record_committed_before_a_kill_is_read_back_whole"]
+    fn child_writes_small_records() {
+        if let Some(path) = child_path() {
+            write_forever(&path, false);
+        }
+    }
+
+    #[test]
+    #[ignore = "child writer for a_kill_mid_write_leaves_no_partial_record"]
+    fn child_writes_large_records() {
+        if let Some(path) = child_path() {
+            write_forever(&path, true);
+        }
+    }
+
+    /// CLOUD-1544 V1: a row names the engine build and judging tool that
+    /// minted it, through export and import, its origin read intact before
+    /// it; a row put before any minter was set reads as `-`.
+    /// Fails by: the minter dropped on put or on import, or the minter read
+    /// as part of the value, or the origin misread around it.
+    #[test]
+    fn a_row_names_its_minter_through_export_and_import() {
+        let dir = crate::scratch::scratch("unit-store-minter");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units.put(STEP, b"bare", b"v0", "c0").expect("put bare");
+        units.set_origin("lint", "feature/x");
+        units.set_minter("engine abc tool lint");
+        units.put(STEP, b"kept", b"v1", "c1").expect("put minted");
+        let bare = units.row(STEP, b"bare").expect("read").expect("row");
+        assert_eq!(bare.minter, NO_ORIGIN);
+        let other = open(&crate::scratch::scratch("unit-store-minter-2").join("units.redb"))
+            .expect("open a second store");
+        for chunk in units.export(STEP).expect("export") {
+            other.import(STEP, &chunk.bytes).expect("import");
+        }
+        for store in [&units, &other] {
+            let kept = store.row(STEP, b"kept").expect("read").expect("row");
+            assert_eq!(
+                (
+                    kept.minter.as_str(),
+                    kept.step.as_str(),
+                    kept.branch.as_str(),
+                    kept.value.as_slice()
+                ),
+                (
+                    "engine abc tool lint",
+                    "lint",
+                    "feature/x",
+                    b"v1".as_slice()
+                )
+            );
+        }
+    }
+
+    /// CLOUD-1544 V2: revoking build `b` removes exactly `b`'s rows: a row
+    /// another build minted stays, so does one with no minter, and so does a
+    /// build whose name only starts with `b`.
+    /// Fails by: the build compared as a prefix, the minter's tool read as its
+    /// build, or a row with no minter removed.
+    #[test]
+    fn revoking_a_build_removes_exactly_its_rows() {
+        let dir = crate::scratch::scratch("unit-store-revoke");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units.put(STEP, b"none", b"v", "c").expect("put bare");
+        for (build, key) in [("b", b"of-b"), ("bb", b"of-x"), ("c", b"of-c")] {
+            units.set_minter(&format!("engine {build} tool b"));
+            units.put(STEP, key, b"v", "c").expect("put minted");
+        }
+        assert_eq!(units.revoke(STEP, "b").expect("revoke"), 1);
+        let left: Vec<Vec<u8>> = units
+            .scan(STEP)
+            .expect("scan")
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(left, [b"none".to_vec(), b"of-c".to_vec(), b"of-x".to_vec()]);
+        assert_eq!(minted_by("engine b tool lint"), Some("b"));
+        assert_eq!(minted_by("-"), None);
+    }
+
+    /// CLOUD-2979: a row carries the (step, branch) its process set, through
+    /// export and import; a row with none reads as `-`, `-`, and so does a
+    /// row stored before the flag existed.
+    /// Fails by: the origin dropped on put, on export or on import, or an
+    /// old row misread past its commit.
+    #[test]
+    fn a_row_carries_its_step_and_branch_and_an_old_row_reads_as_none() {
+        let dir = crate::scratch::scratch("unit-store-origin");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units
+            .put(STEP, b"bare", b"v0", "c0")
+            .expect("put without an origin");
+        units.set_origin("lint", "feature/x");
+        units
+            .put(STEP, b"kept", b"v1", "c1")
+            .expect("put with an origin");
+        let rows = units.scan(STEP).expect("scan");
+        let row = |key: &[u8]| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .expect("the row")
+                .clone()
+        };
+        assert_eq!(
+            (row(b"bare").step.as_str(), row(b"bare").branch.as_str()),
+            ("-", "-")
+        );
+        let kept = row(b"kept");
+        assert_eq!(
+            (
+                kept.step.as_str(),
+                kept.branch.as_str(),
+                kept.commit.as_str()
+            ),
+            ("lint", "feature/x", "c1")
+        );
+        assert_eq!(kept.value, b"v1");
+        let other = open(&crate::scratch::scratch("unit-store-origin-2").join("units.redb"))
+            .expect("open a second store");
+        for chunk in units.export(STEP).expect("export") {
+            other.import(STEP, &chunk.bytes).expect("import");
+        }
+        let moved = other.scan(STEP).expect("scan the copy");
+        let carried = moved
+            .iter()
+            .find(|row| row.key == b"kept")
+            .expect("carried");
+        assert_eq!(
+            (carried.step.as_str(), carried.branch.as_str()),
+            ("lint", "feature/x")
+        );
+        let old = decode(b"k", &[SEALED, 2, 0, b'c', b'9', b'v']).expect("an old row");
+        assert_eq!(
+            (old.commit.as_str(), old.value.as_slice(), old.step.as_str()),
+            ("c9", &b"v"[..], "-")
+        );
+    }
+
+    /// CLOUD-2979: a put stamps its group, and `used` stamps a group once per
+    /// process, each stamp one above the highest; a fresh process may stamp
+    /// again.
+    /// Fails by: `used` writing nothing, `used` writing on every call, or a
+    /// stamp that is not the new highest.
+    #[test]
+    fn a_group_is_stamped_by_its_put_and_once_per_process_by_use() {
+        let path = crate::scratch::scratch("unit-store-group").join("units.redb");
+        let units = open(&path).expect("open the store");
+        units.set_origin("lint", "a");
+        units.put(STEP, b"k", b"v", "c").expect("put");
+        let group = |name: (&str, &str), units: &Units| {
+            units
+                .groups()
+                .expect("groups")
+                .get(&(name.0.to_owned(), name.1.to_owned()))
+                .copied()
+        };
+        assert_eq!(group(("lint", "a"), &units), Some(1));
+        units.used("test", "b").expect("use");
+        assert_eq!(group(("test", "b"), &units), Some(2));
+        units.used("test", "b").expect("use again");
+        assert_eq!(group(("test", "b"), &units), Some(2), "once per process");
+        assert_eq!(
+            group(("lint", "a"), &units),
+            Some(1),
+            "another group untouched"
+        );
+        drop(units);
+        let later = open(&path).expect("reopen as another process would");
+        later.used("test", "b").expect("use in a new process");
+        assert_eq!(group(("test", "b"), &later), Some(3), "the new highest");
+    }
+
+    #[test]
+    fn a_record_committed_before_a_kill_is_read_back_whole() {
+        let dir = crate::scratch::scratch(
+            "unit-store-a_record_committed_before_a_kill_is_read_back_whole",
+        );
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_small_records", &path);
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
+        assert_eq!(read_committed(&mut out, 50), 50);
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
+        for n in 0..50 {
+            assert_eq!(
+                units
+                    .get(STEP, &key(n))
+                    .expect("a unit-store fixture step")
+                    .as_deref(),
+                Some(format!("value {n}").as_bytes()),
+                "record {n} reported committed did not read back whole",
+            );
+        }
+    }
+
+    #[test]
+    fn a_kill_mid_write_leaves_no_partial_record() {
+        let dir = crate::scratch::scratch("unit-store-a_kill_mid_write_leaves_no_partial_record");
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_large_records", &path);
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
+        let n = read_committed(&mut out, 5);
+        assert_eq!(n, 5);
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
+        let rows = units.scan(STEP).expect("a unit-store fixture step");
+        assert!(
+            rows.len() == n || rows.len() == n + 1,
+            "{} records after {n} reported commits",
+            rows.len(),
+        );
+        for row in rows {
+            assert_eq!(row.value.len(), 1 << 20, "a partial record read back");
+            assert!(
+                row.value.iter().all(|b| *b == row.value[0]),
+                "a torn record read back"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "child writer for two_processes_write_the_store_at_once"]
+    fn child_writes_alongside() {
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
+        let units = open(&path).expect("a unit-store fixture step");
+        let mut out = std::io::stdout();
+        writeln!(out, "opened").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
+        let mut go = String::new();
+        std::io::stdin()
+            .read_line(&mut go)
+            .expect("a unit-store fixture step");
+        for n in 0..100 {
+            units
+                .put(STEP, format!("child {n}").as_bytes(), b"c", "c0ffee")
+                .expect("a unit-store fixture step");
+        }
+        writeln!(out, "done").expect("a unit-store fixture step");
+    }
+
+    #[test]
+    fn two_processes_write_the_store_at_once() {
+        let dir = crate::scratch::scratch("unit-store-two_processes_write_the_store_at_once");
+        let path = dir.join("units.redb");
+        let mut writer = child("child_writes_alongside", &path);
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
+        let mut line = String::new();
+        while !line.contains("opened") {
+            line.clear();
+            assert_ne!(
+                out.read_line(&mut line).expect("a unit-store fixture step"),
+                0,
+                "the child never opened the store"
+            );
+        }
+        let units = open(&path).expect("a second process opens the store while the first holds it");
+        writeln!(
+            writer.stdin.as_mut().expect("a unit-store fixture step"),
+            "go"
+        )
+        .expect("a unit-store fixture step");
+        for n in 0..100 {
+            units
+                .put(STEP, format!("parent {n}").as_bytes(), b"p", "c0ffee")
+                .expect("a unit-store fixture step");
+        }
+        assert!(
+            writer.wait().expect("a unit-store fixture step").success(),
+            "the child writer failed"
+        );
+        assert_eq!(
+            units.scan(STEP).expect("a unit-store fixture step").len(),
+            200
+        );
+    }
+
+    #[test]
+    #[ignore = "child holder for an_exclusively_held_file_is_refused_at_once"]
+    fn child_holds_exclusively() {
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
+        let _held =
+            open_in(&path, ConcurrencyMode::ExclusiveWriter).expect("a unit-store fixture step");
+        let mut out = std::io::stdout();
+        writeln!(out, "opened").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
+        let mut rest = String::new();
+        let _ = std::io::stdin().read_line(&mut rest);
+    }
+
+    #[test]
+    fn an_exclusively_held_file_is_refused_at_once() {
+        let dir = crate::scratch::scratch("unit-store-an_exclusively_held_file_is_refused_at_once");
+        let path = dir.join("units.redb");
+        let mut holder = child("child_holds_exclusively", &path);
+        let mut out = BufReader::new(holder.stdout.take().expect("a unit-store fixture step"));
+        let mut line = String::new();
+        while !line.contains("opened") {
+            line.clear();
+            assert_ne!(
+                out.read_line(&mut line).expect("a unit-store fixture step"),
+                0,
+                "the holder never opened the store"
+            );
+        }
+        let refused = open(&path);
+        drop(holder.stdin.take());
+        holder.wait().expect("a unit-store fixture step");
+        assert!(
+            matches!(refused, Err(OpenError::AlreadyOpen)),
+            "got {refused:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "child writer for a_facts_entry_written_by_one_process_is_a_hit_in_another"]
+    fn child_writes_a_facts_entry() {
+        let path =
+            child_path().expect("run only as a child, with its store path in the environment");
+        let units = open(&path).expect("a unit-store fixture step");
+        units
+            .put(FACTS, b"policy", b"compiled", "-")
+            .expect("a unit-store fixture step");
+        let mut out = std::io::stdout();
+        writeln!(out, "committed facts").expect("a unit-store fixture step");
+        out.flush().expect("a unit-store fixture step");
+        let mut rest = String::new();
+        let _ = std::io::stdin().read_line(&mut rest);
+    }
+
+    #[test]
+    fn a_facts_entry_written_by_one_process_is_a_hit_in_another() {
+        let dir = crate::scratch::scratch(
+            "unit-store-a_facts_entry_written_by_one_process_is_a_hit_in_another",
+        );
+        let path = dir.join("facts.redb");
+        let mut writer = child("child_writes_a_facts_entry", &path);
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
+        assert_eq!(read_committed(&mut out, 1), 1);
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let units = open(&path).expect("a unit-store fixture step");
+        assert_eq!(
+            units
+                .get(FACTS, b"policy")
+                .expect("a unit-store fixture step")
+                .as_deref(),
+            Some(&b"compiled"[..])
+        );
+    }
+
+    #[test]
+    fn retain_deletes_exactly_the_rows_its_predicate_refuses() {
+        let dir = crate::scratch::scratch(
+            "unit-store-retain_deletes_exactly_the_rows_its_predicate_refuses",
+        );
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        for commit in ["aaa", "bbb", "ccc"] {
+            units
+                .put(REACH, commit.as_bytes(), b"v", commit)
+                .expect("a unit-store fixture step");
+        }
+        units
+            .retain(REACH, &|commit| commit != "bbb")
+            .expect("a unit-store fixture step");
+        let left: Vec<String> = units
+            .scan(REACH)
+            .expect("a unit-store fixture step")
+            .into_iter()
+            .map(|row| row.commit)
+            .collect();
+        assert_eq!(left, ["aaa", "ccc"]);
+    }
+
+    #[test]
+    fn a_sealed_row_reads_back_sealed() {
+        let dir = crate::scratch::scratch("unit-store-a_sealed_row_reads_back_sealed");
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        units
+            .put(REACH, b"one", b"v", "c")
+            .expect("a unit-store fixture step");
+        units
+            .put(REACH, b"two", b"v", "c")
+            .expect("a unit-store fixture step");
+        units
+            .seal(REACH, &[b"one"])
+            .expect("a unit-store fixture step");
+        assert!(
+            units
+                .row(REACH, b"one")
+                .expect("a unit-store fixture step")
+                .expect("a unit-store fixture step")
+                .sealed
+        );
+        assert!(
+            !units
+                .row(REACH, b"two")
+                .expect("a unit-store fixture step")
+                .expect("a unit-store fixture step")
+                .sealed
+        );
+    }
+
+    #[test]
+    fn an_exported_chunk_imports_whole_into_another_store() {
+        let dir = crate::scratch::scratch(
+            "unit-store-an_exported_chunk_imports_whole_into_another_store",
+        );
+        let one = open(&dir.join("one.redb")).expect("a unit-store fixture step");
+        one.put(VERDICT, b"a", b"killed", "c1")
+            .expect("a unit-store fixture step");
+        one.put(VERDICT, b"b", b"survived", "c2")
+            .expect("a unit-store fixture step");
+        one.seal(VERDICT, &[b"a"])
+            .expect("a unit-store fixture step");
+        let chunks = one.export(VERDICT).expect("a unit-store fixture step");
+        assert_eq!(
+            chunks.iter().map(|c| c.commit.as_str()).collect::<Vec<_>>(),
+            ["c1", "c2"]
+        );
+        let keys: Vec<&[u8]> = chunks
+            .iter()
+            .flat_map(|c| c.keys.iter().map(Vec::as_slice))
+            .collect();
+        one.mark_exported(VERDICT, &keys)
+            .expect("a unit-store fixture step");
+        assert!(
+            one.export(VERDICT)
+                .expect("a unit-store fixture step")
+                .is_empty(),
+            "an exported row exported twice"
+        );
+
+        let two = open(&dir.join("two.redb")).expect("a unit-store fixture step");
+        for chunk in &chunks {
+            two.import(VERDICT, &chunk.bytes)
+                .expect("a unit-store fixture step");
+        }
+        let a = two
+            .row(VERDICT, b"a")
+            .expect("a unit-store fixture step")
+            .expect("a unit-store fixture step");
+        assert_eq!(
+            (a.value.as_slice(), a.commit.as_str(), a.sealed, a.exported),
+            (&b"killed"[..], "c1", true, true)
+        );
+        assert!(
+            two.export(VERDICT)
+                .expect("a unit-store fixture step")
+                .is_empty(),
+            "an imported row exported again"
+        );
+    }
+
+    /// Wakes counted by [`put_many_stores_rows_exactly_as_put_does`]; no
+    /// other case registers this hook.
+    static WAKES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn count_wake() {
+        WAKES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// CLOUD-3050: `put_many` is `put` for many rows in one transaction.
+    /// Fails by: a row stored with another encoding, commit or origin than
+    /// `put` gives it; the group stamped once per row; the publisher woken
+    /// once per row, or not at all; an empty batch that writes or wakes.
+    #[test]
+    fn put_many_stores_rows_exactly_as_put_does() {
+        let dir = crate::scratch::scratch("unit-store-put-many");
+        let rows: [(&[u8], &[u8]); 3] = [(b"a", b"one"), (b"b", b"two"), (b"c", b"three")];
+
+        let single = open(&dir.join("single.redb")).expect("open the put store");
+        single.set_origin("lint", "feature/x");
+        for (key, value) in rows {
+            single.put(VERDICT, key, value, "c1").expect("put");
+        }
+
+        let many = open(&dir.join("many.redb")).expect("open the put_many store");
+        many.set_origin("lint", "feature/x");
+        many.on_put(count_wake);
+        let before = WAKES.load(std::sync::atomic::Ordering::SeqCst);
+        many.put_many(VERDICT, &rows, "c1").expect("put_many");
+        assert_eq!(
+            WAKES.load(std::sync::atomic::Ordering::SeqCst) - before,
+            1,
+            "the publisher is woken once for the batch"
+        );
+
+        assert_eq!(
+            many.scan(VERDICT).expect("scan the batch"),
+            single.scan(VERDICT).expect("scan the singles"),
+            "each row stored exactly as put stores it"
+        );
+        let stamp = |units: &Units| {
+            units
+                .groups()
+                .expect("groups")
+                .get(&("lint".to_owned(), "feature/x".to_owned()))
+                .copied()
+        };
+        assert_eq!(stamp(&many), Some(1), "the group is stamped once");
+
+        let woken = WAKES.load(std::sync::atomic::Ordering::SeqCst);
+        many.put_many(STEP, &[], "c2").expect("an empty batch");
+        assert_eq!(
+            WAKES.load(std::sync::atomic::Ordering::SeqCst),
+            woken,
+            "an empty batch wakes no one"
+        );
+        assert!(many.scan(STEP).expect("scan").is_empty());
+        assert_eq!(stamp(&many), Some(1), "an empty batch stamps nothing");
+    }
+
+    #[test]
+    fn an_unwritten_table_reads_as_empty() {
+        let dir = crate::scratch::scratch("unit-store-an_unwritten_table_reads_as_empty");
+        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        assert_eq!(
+            units.get(REPLAY, b"x").expect("a unit-store fixture step"),
+            None
+        );
+        assert!(
+            units
+                .scan(REPLAY)
+                .expect("a unit-store fixture step")
+                .is_empty()
+        );
+    }
+}

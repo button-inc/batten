@@ -30,7 +30,7 @@
 //!
 //! The bound, so nothing is read as stronger than it is: this proves the body
 //! propagates rather than replaces. It does not prove the engine returns `2` for a
-//! denial — `crates/batten/src/exit.rs`'s own table test owns that — and it cannot
+//! denial — `crates/batten-base/src/exit.rs`'s own table test owns that — and it cannot
 //! prove the two compose without a denying ruleset to run.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
@@ -51,32 +51,47 @@ fn task_body(name: &str) -> String {
     body
 }
 
-fn batten_check_body() -> String {
-    task_body("batten-check")
-}
-
-/// The `run` entries of `[tasks.batten-check]`, parsed: the body is an argv
-/// chain, so each entry is one command mise runs in order and stops on.
-fn batten_check_entries() -> Vec<String> {
-    let block = common::task_block("batten-check").expect("batten-check is a declared task");
-    let parsed: toml::Value = toml::from_str(&block).expect("a task block is a TOML table");
-    parsed["tasks"]["batten-check"]["run"]
-        .as_array()
-        .expect("batten-check's `run` is an argv chain")
+/// The `[[step]]` rows of the `batten-check` group in the committed config
+/// (CLOUD-2974): the wrapper task retired and its body became these rows, one
+/// argv each, which the lap runs as the group.
+fn batten_check_rows() -> Vec<toml::Table> {
+    common::committed_steps()
         .iter()
-        .map(|entry| entry.as_str().expect("each entry is a string").to_owned())
+        .filter_map(toml::Value::as_table)
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("batten-check"))
+        .cloned()
         .collect()
 }
 
-/// ANTI-VACUITY, and it is not ceremony: every assertion below is over a string
-/// this file located by scanning, so a rename of the table or of the literal
-/// delimiter would leave them all passing over an empty body.
+/// One `batten-check` row, by id.
+fn batten_check_row(id: &str) -> toml::Table {
+    batten_check_rows()
+        .into_iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .unwrap_or_else(|| panic!("`{id}` is a batten-check row"))
+}
+
+/// One `batten-check` row's `run` argv, by id.
+fn run_of(id: &str) -> Vec<String> {
+    batten_check_row(id)["run"]
+        .as_array()
+        .expect("a row's `run` is an argv")
+        .iter()
+        .map(|word| word.as_str().expect("each word is a string").to_owned())
+        .collect()
+}
+
+/// ANTI-VACUITY, and it is not ceremony: every assertion below is over rows
+/// this file located by reading the table, so a renamed group would leave them
+/// all passing over nothing.
 #[test]
 fn the_batten_check_body_was_found_at_all() {
-    let body = batten_check_body();
+    let rows = batten_check_rows();
     assert!(
-        body.contains("enforce"),
-        "the batten-check body invokes the engine"
+        rows.iter().any(|row| row["run"]
+            .as_array()
+            .is_some_and(|run| run.iter().any(|word| word.as_str() == Some("enforce")))),
+        "the batten-check group invokes the engine: {rows:?}"
     );
 }
 
@@ -88,16 +103,16 @@ fn the_batten_check_body_was_found_at_all() {
 /// (`input.tree.records`), captures, the forge's recorded answers. A record
 /// flipping to a deny value with no tracked change hit the receipt and skipped
 /// the gate. A `[[step]]` row can key only index entries, tool answers and
-/// arguments, so the honest cache for this step is none.
+/// arguments, so the honest cache for this step is none: the live half
+/// declares no `inputs`, a set that resolves to nothing keys nothing, and the
+/// row runs every lap (CLOUD-2974).
 #[test]
 fn the_engine_is_never_answered_from_a_step_receipt() {
-    let body = batten_check_body();
+    let live = batten_check_row("enforce-live");
     assert!(
-        !body.contains("step run batten-check")
-            && !body.contains("step check batten-check")
-            && !body.contains("step-receipt"),
-        "batten-check must not be receipt-gated: `enforce` reads record and capture \
-         stores outside the tracked tree, which no `[[step]]` row can key"
+        live.get("inputs").is_none(),
+        "enforce-live must not be receipt-gated: `enforce` reads record and capture \
+         stores outside the tracked tree, which no `[[step]]` row can key: {live:?}"
     );
 }
 
@@ -105,20 +120,23 @@ fn the_engine_is_never_answered_from_a_step_receipt() {
 /// the verdict, and it is refused by name rather than by a general pattern: this is
 /// the exact spelling the task carried, so a reader meeting a failure here sees what
 /// regressed.
+///
+/// A row's `run` is an argv the runner spawns (CLOUD-2974), so the guard can
+/// only come back inside a shell the row runs: each half must run the engine
+/// itself.
 #[test]
 fn the_engine_invocation_is_not_wrapped_in_a_replacing_guard() {
-    let body = batten_check_body();
-    let replacing_guard = body
-        .lines()
-        .map(str::trim)
-        .find(|line| line.contains("enforce") && line.starts_with("if !"));
-    assert!(
-        replacing_guard.is_none(),
-        "the batten-check body guards `enforce` with `if ! …; then exit 1; fi`, \
-         which replaces every non-zero code the engine emits with 1 — a policy \
-         denial (2) and an internal error (3) become indistinguishable. Capture \
-         the status and exit with it instead (CLOUD-1090)."
-    );
+    for id in ["enforce-tree", "enforce-live"] {
+        let run = run_of(id);
+        assert_eq!(
+            run.first().map(String::as_str),
+            Some("batten"),
+            "`{id}` runs a wrapper around `enforce`, which can replace every \
+             non-zero code the engine emits with 1 — a policy denial (2) and an \
+             internal error (3) become indistinguishable. Run the engine itself \
+             (CLOUD-1090): {run:?}"
+        );
+    }
 }
 
 /// The positive half, and it is what stops the assertion above being satisfiable by
@@ -128,18 +146,29 @@ fn the_engine_invocation_is_not_wrapped_in_a_replacing_guard() {
 /// "$verdict"`) existed only so a receipt could be written after a zero exit.
 /// With no receipt, the engine is the chain's TERMINATING entry, so its code is
 /// the task's with nothing after it to replace one.
+///
+/// CHANGED WITH 0c026130: the tree half is receipted behind `step run
+/// enforce-tree` and the live half is unreceipted, so the terminating entry is
+/// `enforce --half live` — still the bare engine, still last. The assertion is
+/// that the LAST entry is an unwrapped `enforce`, which is the property; the
+/// exact argv was incidental and is what moved.
+///
+/// CHANGED WITH CLOUD-2974: the task is gone and each half is its own row, so
+/// the live half's argv is the bare engine, with nothing after it to replace
+/// its code.
 #[test]
 fn the_engine_status_is_the_chains_last_entry_so_it_passes_through_unchanged() {
-    let entries = batten_check_entries();
     assert_eq!(
-        entries.last().map(String::as_str),
-        Some("cargo run --quiet -p batten -- enforce"),
-        "`enforce` must be the last entry, bare, so its code is the task's: {entries:?}"
-    );
-    let body = batten_check_body();
-    assert!(
-        !body.contains("verdict=$?") && !body.contains("|| true"),
-        "no shell remains between the engine and the task's exit to replace its code"
+        run_of("enforce-live"),
+        [
+            "batten",
+            "enforce",
+            "--half",
+            "live",
+            "--keyed-base",
+            "origin/main"
+        ],
+        "`enforce` must run bare, so its code is the step's"
     );
 }
 

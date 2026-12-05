@@ -29,9 +29,8 @@
 // port it", and this is that retirement: nothing new is written, the shell's
 // nineteen cases are mapped onto the module's own and the program goes.
 //
-// The program's `#MUTANT hedged-framing-passes` row does not move: the module
-// carries `hedge-unread` over the same conjunct, so the sweep keeps a live
-// mutation on the surviving surface rather than gaining an orphan.
+// The module carries `hedge-unread` over the same conjunct the program's row
+// covered, so the sweep keeps a live mutation on the surviving surface.
 // carried: mise-tasks/stop-posture-check.sh policy/stop-posture.rego kind:mechanism crates/batten/tests/it/stop_posture.rs
 // carried: tests/stop-posture-check.bats policy/stop-posture.rego kind:mechanism crates/batten/tests/it/stop_posture.rs
 // carried: "the first tell AGENTS.md names fires" policy/stop-posture.rego kind:mechanism
@@ -135,8 +134,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
-#[cfg(unix)]
 use std::fmt::Write as _;
 
 use std::fs;
@@ -275,7 +274,7 @@ fn install_modules(dir: &Path) {
 fn stop_payload(message: &str, active: bool) -> String {
     serde_json::json!({
         "hook_event_name": "Stop",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "stop_hook_active": active,
         "last_assistant_message": message,
     })
@@ -289,7 +288,7 @@ fn stop_payload(message: &str, active: bool) -> String {
 fn plan_mode_payload(message: &str) -> String {
     serde_json::json!({
         "hook_event_name": "Stop",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
         "last_assistant_message": message,
         "permission_mode": "plan",
@@ -408,6 +407,145 @@ fn completion_fixture(name: &str, diverge: bool) -> (PathBuf, PathBuf) {
     (repo, home)
 }
 
+/// A `--depth 1` clone of [`completion_fixture`]'s repository, landing on
+/// `origin/main`, with one local commit on `work` (CLOUD-2655). `main` carries
+/// two commits, so the clone's history stops at a boundary.
+fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
+    let (origin, home) = completion_fixture(name, false);
+    common::git_in(&origin, &["checkout", "-q", "main"]);
+    let config = fs::read_to_string(origin.join("batten.toml")).expect("config");
+    fs::write(
+        origin.join("batten.toml"),
+        config.replacen(
+            "must_land_on = \"main\"",
+            "must_land_on = \"origin/main\"",
+            1,
+        ),
+    )
+    .expect("write config");
+    common::git_in(&origin, &["add", "-A"]);
+    common::git_in(&origin, &["commit", "-q", "-m", "chore: land on origin"]);
+    let root = origin.parent().expect("fixture root").to_path_buf();
+    let url = format!("file://{}", origin.display());
+    common::git_in(
+        &root,
+        &[
+            "clone", "-q", "--depth", "1", "--branch", "main", &url, "clone",
+        ],
+    );
+    let repo = root.join("clone");
+    common::git_in(&repo, &["config", "user.name", "Fixture Author"]);
+    common::git_in(&repo, &["config", "user.email", "fixture@example.com"]);
+    common::git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    common::write(&repo, "src/b.rs", "pub fn added() {}\n");
+    common::git_in(&repo, &["add", "src/b.rs"]);
+    common::git_in(&repo, &["commit", "-q", "-m", "add b"]);
+    let session = fs::read_to_string(origin.join("session.jsonl")).expect("transcript");
+    common::write(&repo, "session.jsonl", &session);
+    (repo, home)
+}
+
+/// [`unlanded_fixture`] in a repository that declares `landed_by = "person"`
+/// (CLOUD-2656), with a bare remote holding `main`, and `work` pushed with `-u`
+/// when `pushed`.
+fn person_fixture(name: &str, pushed: bool) -> (PathBuf, PathBuf) {
+    let (repo, home) = unlanded_fixture(name);
+    let config = fs::read_to_string(repo.join("batten.toml")).expect("config");
+    fs::write(
+        repo.join("batten.toml"),
+        config.replacen(
+            "must_land_on = \"main\"",
+            "must_land_on = \"main\"\nlanded_by = \"person\"",
+            1,
+        ),
+    )
+    .expect("write config");
+    common::git_in(&repo, &["add", "batten.toml"]);
+    common::git_in(&repo, &["commit", "-q", "-m", "chore: a person merges"]);
+    let remote = repo.parent().expect("fixture root").join("remote.git");
+    batten::gitwrite::init_bare_on_main(&remote).expect("a bare remote");
+    common::git_in(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote.to_str().expect("utf-8 path"),
+        ],
+    );
+    common::git_in(&repo, &["push", "-q", "origin", "main"]);
+    if pushed {
+        common::git_in(&repo, &["push", "-q", "-u", "origin", "work"]);
+    }
+    (repo, home)
+}
+
+/// A PUSHED BRANCH IN A PERSON-MERGES REPOSITORY HEARS THE MERGE IS HELD
+/// (CLOUD-2656), and is not sent to `land`.
+#[test]
+fn a_person_landed_pushed_branch_hears_the_merge_is_held() {
+    let (repo, home) = person_fixture("stop-person-pushed", true);
+    let first = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    let said = stdout_of(&first);
+    assert!(said.contains("commit merge held"), "{said}");
+    assert!(!said.contains("batten land lap"), "{said}");
+}
+
+/// ...and its Stop is never refused (CLOUD-2656).
+#[test]
+fn a_person_landed_pushed_branch_is_not_refused() {
+    let (repo, home) = person_fixture("stop-person-pushed-free", true);
+    let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    let said = stdout_of(&stop());
+    assert!(said.contains("commit merge held"), "{said}");
+    let second = stop();
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+}
+
+/// AN UNPUSHED BRANCH IS REFUSED NAMING THE PUSH (CLOUD-2656): the agent's last
+/// step in a person-merges repository is the push, never `land`.
+#[test]
+fn a_person_landed_unpushed_branch_is_refused_naming_the_push() {
+    let (repo, home) = person_fixture("stop-person-unpushed", true);
+    common::write(&repo, "src/c.rs", "pub fn later() {}\n");
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-q", "-m", "add c"]);
+    let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    let first = stop();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "the first Stop is the advisory"
+    );
+    assert!(stdout_of(&first).contains("commit push missing"));
+    let second = stop();
+    let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert_eq!(second.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("commit push missing"), "{stderr}");
+    assert!(stderr.contains("git push"), "{stderr}");
+}
+
+/// A SHALLOW CLONE SAYS ONCE THAT IT COULD NOT LOOK (CLOUD-2655): the first
+/// signalled Stop names `commit ship unknown` and the unshallow, the second is
+/// silent, and neither refuses.
+#[test]
+fn a_shallow_clone_stop_says_once_it_could_not_look() {
+    let (repo, home) = shallow_completion_fixture("stop-shallow");
+    let first = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    let said = stdout_of(&first);
+    assert!(said.contains("commit ship unknown"), "{said}");
+    assert!(said.contains("git fetch --unshallow"), "{said}");
+    let second = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    assert_eq!(second.status.code(), Some(0), "{}", stdout_of(&second));
+    let again = stdout_of(&second);
+    assert!(!again.contains("commit ship unknown"), "{again}");
+}
+
 /// `batten hook` against an isolated state home, so the store this writes and
 /// reads is the fixture's own.
 fn hook_in(dir: &Path, home: &Path, payload: &str) -> Output {
@@ -419,7 +557,7 @@ fn hook_in(dir: &Path, home: &Path, payload: &str) -> Output {
     command
         .current_dir(dir)
         .args(["adjudicate", "--harness", "claude-code"])
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -430,7 +568,7 @@ fn hook_in(dir: &Path, home: &Path, payload: &str) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.wait_with_output().expect("run batten hook")
+    child.streamed_wait().expect("run batten hook")
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -465,7 +603,7 @@ fn the_hot_path_drops_the_modules_own_cases_and_policy_test_keeps_them() {
     let graded = batten()
         .current_dir(&dir)
         .args(["policy", "test"])
-        .output()
+        .streamed_output()
         .expect("run batten policy test");
     let report = String::from_utf8(graded.stdout).expect("stdout is UTF-8");
     assert_eq!(
@@ -700,7 +838,7 @@ fn a_tool_call_is_not_judged_by_the_end_of_turn_rule() {
     let dir = repo("stop-posture-pre-tool");
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "tool_name": "Bash",
         "tool_input": {"command": "echo one thing I would flag"},
     })
@@ -768,7 +906,7 @@ fn stop_with_transcript(dir: &Path, message: &str) -> String {
     fs::write(&transcript, "{}\n").expect("write transcript");
     serde_json::json!({
         "hook_event_name": "Stop",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
         "last_assistant_message": message,
         "transcript_path": transcript.display().to_string(),
@@ -798,6 +936,48 @@ fn a_stranded_finding_is_pointed_at_and_the_turn_still_ends() {
     assert!(stdout.contains("turn 12"), "the pointer travels: {stdout}");
     assert!(
         stdout.contains("hook.handler.finding-sink"),
+        "and so does the row that said it: {stdout}"
+    );
+}
+
+/// A stop row that REFUSES (exit 2) is demoted to the nudge, never dropped.
+/// Fails by: the deny arm read as saying nothing, so a refusing stop row's
+/// reason and its row id never reach the reader.
+#[test]
+fn a_refusing_stop_row_still_speaks() {
+    // The row runs `/bin/sh`, which a Windows runner does not have (CLOUD-113);
+    // the script is handed to it, so no execute bit and no unix-only API.
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = repo("stop-handler-deny");
+    let script = dir.join("deny-stub.sh");
+    fs::write(&script, "printf '%s\\n' 'refused for turn 14'\nexit 2\n").expect("write stub");
+    let config = dir.join("batten.toml");
+    let mut text = fs::read_to_string(&config).expect("read config");
+    let _ = write!(
+        text,
+        "\n[[hook.handler]]\nid = \"deny-sink\"\non = \"stop\"\nrun = [\"/bin/sh\", {:?}]\n",
+        script.display().to_string()
+    );
+    fs::write(&config, text).expect("declare the stop row");
+    let transcript = dir.join("session.jsonl");
+    fs::write(&transcript, "{}\n").expect("write transcript");
+    let payload = serde_json::json!({
+        "hook_event_name": "Stop",
+        "session_id": common::session_id("s-1"),
+        "stop_hook_active": false,
+        "last_assistant_message": "Landed and pushed.",
+        "transcript_path": transcript.display().to_string(),
+    });
+    let output = hook(&dir, &payload.to_string());
+    let stdout = stdout_of(&output);
+    assert!(
+        stdout.contains("refused for turn 14"),
+        "the reason travels: {stdout}"
+    );
+    assert!(
+        stdout.contains("hook.handler.deny-sink"),
         "and so does the row that said it: {stdout}"
     );
 }
@@ -891,16 +1071,15 @@ fn an_unreadable_transcript_manufactures_no_advisory() {
     );
 }
 
-/// THE BYPASS IS ONE HATCH FOR THE SET, exactly as the retired hook had it:
-/// these are five readings of one question, and a per-rule switch would let the
-/// surface be dismantled a rule at a time with nothing reporting it.
+/// NO VARIABLE SILENCES THE END-OF-TURN SURFACE (CLOUD-2984): the hatch that
+/// once did is gone, and setting its old name changes nothing.
 // UNIX-ONLY, per CLOUD-113: this case spawns a `#!/bin/sh` stub, and the
 // Windows ladder's third rung resolves the interpreter a shebang names — which
 // `/bin/sh` is not on a Windows runner. `bundle.rs` gates its whole suite for
 // exactly this reason. The rules above spawn nothing and stay cross-platform.
 #[cfg(unix)]
 #[test]
-fn the_stop_guard_bypass_silences_the_whole_surface() {
+fn the_stop_surface_cannot_be_silenced_by_a_variable() {
     let dir = repo("stop-bypass");
     stub(&dir, 1, "turn 12");
     let mut command = batten();
@@ -919,11 +1098,11 @@ fn the_stop_guard_bypass_silences_the_whole_surface() {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    let output = child.wait_with_output().expect("run batten hook");
+    let output = child.streamed_wait().expect("run batten hook");
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(
-        !stdout.contains("turn 12"),
-        "the hatch silences the set: {stdout}"
+        stdout.contains("turn 12"),
+        "the retired hatch silences nothing: {stdout}"
     );
 }
 
@@ -975,7 +1154,7 @@ fn unlanded_line(stdout: &str) -> Option<String> {
 fn prompt_payload(prompt: &str) -> String {
     serde_json::json!({
         "hook_event_name": "UserPromptSubmit",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "prompt": prompt,
     })
     .to_string()
@@ -1136,7 +1315,7 @@ fn a_land_just_started_excuses_one_stop() {
     let _ = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     let start = serde_json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "s-1",
+        "session_id": common::session_id("s-1"),
         "tool_name": "Bash",
         "tool_input": {"command": "mise run land", "run_in_background": true},
         "tool_response": {"backgroundTaskId": "b-1"},
@@ -1372,10 +1551,10 @@ fn verb_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
     command
         .current_dir(dir)
         .args(args)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    command.output().expect("run batten verb")
+    command.streamed_output().expect("run batten verb")
 }
 
 /// A SKIPPED SCAN HOLDS A RULE FINDING — IT DOES NOT RESOLVE IT (CLOUD-1480).
@@ -1508,11 +1687,28 @@ fn a_stop_whose_store_lock_is_held_elsewhere_still_speaks() {
         .write(true)
         .open(&lock_path)
         .expect("open the store's write lock");
-    fs4::FileExt::lock(&held).expect("hold the store's write lock");
+    held.try_lock()
+        .expect("hold the store's write lock, free in a fresh fixture");
+
+    // THE HOOK'S DRAIN IS JOINED BEFORE THE LOCK IS LET GO (CLOUD-2936). The
+    // Stop detaches a `state record` drain that tries this same lock after its
+    // scan. Released as soon as the hook returned, whether the drain found the
+    // lock held or free was a draw between its scan and this line: recorded
+    // twice over unchanged code, one run folded the journal and collected dead
+    // refs and the other did not. As this process's subreaper, the orphaned
+    // drain is re-parented here and waited for, so it always finds the lock
+    // held, which is the state the case is about.
+    #[cfg(target_os = "linux")]
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid()))
+        .expect("adopt the hook's detached drain");
 
     let output = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     let stdout = stdout_of(&output);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    // Every orphan adopted above, until none is left to wait for.
+    #[cfg(target_os = "linux")]
+    while let Ok(Some(_)) = rustix::process::wait(rustix::process::WaitOptions::empty()) {}
 
     drop(fs4::FileExt::unlock(&held));
 
@@ -1625,14 +1821,15 @@ fn a_filed_row_naming_the_diff_is_pointed_at_under_its_real_row_id() {
     );
 }
 
-/// The checklist re-evaluates OPEN rows: one the tracker last said was a
-/// duplicate is closed, and listing it asks for a groom it does not need.
+/// The filed-rows checklist is off (CLOUD-3002): it asked the agent to vouch,
+/// by number, for every row the branch filed, a question no gate decides. An
+/// open filed row naming no file in the diff draws no line at all.
+///
+/// Fails by: the Stop ladder printing `CLOUD-7 filed` or `issue list unclear`,
+/// which the rung did before it was switched off.
 #[test]
-fn a_closed_row_leaves_the_filed_checklist() {
-    use std::io::Write as _;
-    let dir = scratch("filed-row-closed");
-    let home = dir.join(".home");
-    fs::create_dir_all(&home).expect("a state home");
+fn a_stop_lists_no_filed_rows_for_a_by_number_answer() {
+    let dir = scratch("filed-row-no-checklist");
     common::init_repo(&dir);
     fs::write(dir.join("batten.toml"), format!("{CONFIG}{FILED_ROWS}")).expect("write config");
     fs::create_dir_all(dir.join("policy")).expect("policy dir");
@@ -1645,49 +1842,529 @@ fn a_closed_row_leaves_the_filed_checklist() {
     common::git_in(&dir, &["add", "-A"]);
     common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
     common::pin_origin_main(&dir);
+    common::write(&dir, "src/b.rs", "fn main() {}\n");
     let receipts = dir.join(".git/batten-receipts");
     fs::create_dir_all(&receipts).expect("receipts dir");
     fs::write(
         receipts.join("board-writes.main"),
-        "issue CLOUD-7 2099-01-01T00:00:00Z ready 0 - 0\n\
-         issue CLOUD-8 2099-01-01T00:00:00Z ready 0 - 0\n",
+        "issue CLOUD-7 2099-01-01T00:00:00Z ready 0 - 0\n",
     )
     .expect("write the board record");
-    // The tracker's answer for CLOUD-8, stored by the engine's own post-tool hook.
-    let read = serde_json::json!({
-        "hook_event_name": "PostToolUse",
-        "session_id": "filed-closed",
-        "tool_name": "mcp__tracker__get_issue",
-        "tool_input": {},
-        "tool_response": [{ "type": "text", "text": serde_json::json!({
-            "id": "CLOUD-8", "status": "Duplicate", "statusType": "duplicate",
-        }).to_string() }],
-    })
-    .to_string();
-    let mut command = common::batten();
-    command
-        .args(["adjudicate", "--harness", "claude-code"])
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let stdout = stdout_of(&hook(&dir, &stop_payload("Done.", false)));
+    assert!(
+        !stdout.contains("CLOUD-7 filed"),
+        "the open filed row is not listed: {stdout}"
+    );
+    assert!(
+        !stdout.contains("issue list unclear"),
+        "the checklist finding is not emitted: {stdout}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CLOUD-3003: the filed-row rung. One isolated reviewer labels each row the
+// claim filed; `punt` keeps the session building, `independent` goes to the
+// parent. The rung is on iff `[filed_rows] review_brief` is set.
+// ---------------------------------------------------------------------------
+
+const U1: &str = "2099-01-01T00:00:00Z";
+const U2: &str = "2099-01-02T00:00:00Z";
+
+/// A claimed repository declaring the filed rows, with the rung switched on
+/// when `brief` is set. `board` is the claim's `board-writes` record.
+fn filed_fixture(name: &str, brief: bool, board: &[String]) -> PathBuf {
+    let dir = scratch(name);
+    common::init_repo(&dir);
+    let switch = if brief {
+        "\n[filed_rows]\nreview_brief = \"brief.md\"\n"
+    } else {
+        ""
+    };
+    fs::write(
+        dir.join("batten.toml"),
+        format!("{CONFIG}{FILED_ROWS}{switch}"),
+    )
+    .expect("write config");
+    fs::create_dir_all(dir.join("policy")).expect("policy dir");
+    install_modules(&dir);
+    fs::copy(
+        common::at_root("policy/filed-here.rego"),
+        dir.join("policy/filed-here.rego"),
+    )
+    .expect("install the filed-here module");
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
+    common::pin_origin_main(&dir);
+    let receipts = dir.join(".git/batten-receipts");
+    fs::create_dir_all(&receipts).expect("receipts dir");
+    fs::write(receipts.join("claim.main"), "CLOUD-3003\n").expect("write claim");
+    write_claimed(&dir, "board-writes", board);
+    dir
+}
+
+fn claimed_path(dir: &Path, family: &str) -> PathBuf {
+    let git_dir = dir.join(".git");
+    let claim = batten::claim::claimed_token(&git_dir.join("batten-receipts"), "main")
+        .expect("the fixture is claimed");
+    batten::recorder::record_path(&git_dir, family, "main", Some(&claim))
+}
+
+fn write_claimed(dir: &Path, family: &str, lines: &[String]) {
+    let path = claimed_path(dir, family);
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    fs::write(path, format!("{}\n", lines.join("\n"))).expect("write record");
+}
+
+fn append_claimed(dir: &Path, family: &str, line: &str) {
+    let path = claimed_path(dir, family);
+    let mut body = fs::read_to_string(&path).unwrap_or_default();
+    body.push_str(line);
+    body.push('\n');
+    fs::write(path, body).expect("append record");
+}
+
+fn claimed_lines(dir: &Path, family: &str) -> Vec<String> {
+    fs::read_to_string(claimed_path(dir, family))
+        .unwrap_or_default()
+        .lines()
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// A board line for `key` at `updated`, with an obligations column naming
+/// `src/x.rs` when `obliged`.
+fn board_line(key: &str, updated: &str, obliged: bool) -> String {
+    let obligations = if obliged { "1:src/x.rs:build" } else { "0" };
+    format!("issue {key} {updated} ready 0 - 0 {obligations}")
+}
+
+/// The tokens of the `ask` lines, in order.
+fn ask_tokens(dir: &Path) -> Vec<String> {
+    claimed_lines(dir, "filed-row-asked")
+        .into_iter()
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split(' ').collect();
+            (columns.first() == Some(&"ask")).then(|| columns[1].to_owned())
+        })
+        .collect()
+}
+
+/// A Stop on `harness`, and everything it said on either stream.
+fn filed_stop(dir: &Path, harness: &str, active: bool) -> (Option<i32>, String) {
+    let home = dir.join("hook-home");
+    fs::create_dir_all(&home).expect("home dir");
+    let mut command = batten();
     common::state_home(&mut command, &home);
-    let mut child = command.spawn().expect("spawn the post-tool hook");
-    let _ = child
+    command
+        .current_dir(dir)
+        .args(["adjudicate", "--harness", harness])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn batten hook");
+    child
         .stdin
         .take()
         .expect("piped stdin")
-        .write_all(read.as_bytes());
-    let seeded = child.wait_with_output().expect("store the read");
-    assert_eq!(seeded.status.code(), Some(0), "{}", common::stderr(&seeded));
-
-    let stdout = stdout_of(&hook_in(&dir, &home, &stop_payload("Done.", false)));
-    assert!(
-        stdout.contains("CLOUD-7 filed"),
-        "the open row stays listed: {stdout}"
+        .write_all(stop_payload("Done.", active).as_bytes())
+        .expect("write payload");
+    let output = child.streamed_wait().expect("run batten hook");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
+    (output.status.code(), said)
+}
+
+fn claude_stop(dir: &Path, active: bool) -> (Option<i32>, String) {
+    filed_stop(dir, "claude-code", active)
+}
+
+#[test]
+fn with_no_brief_configured_the_rung_says_nothing() {
+    let dir = filed_fixture("filed-rung-off", false, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = claude_stop(&dir, false);
+    assert!(!said.contains("issue list unclear"), "{said}");
+    assert!(claimed_lines(&dir, "filed-row-asked").is_empty());
+}
+
+#[test]
+fn unasked_filed_rows_are_requested_once_under_one_token() {
+    let dir = filed_fixture(
+        "filed-rung-request",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+        ],
+    );
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
     assert!(
-        !stdout.contains("CLOUD-8 filed"),
-        "the duplicate is off the checklist: {stdout}"
+        said.contains("issue list unclear") && said.contains("review "),
+        "{said}"
+    );
+    let tokens = ask_tokens(&dir);
+    assert_eq!(tokens.len(), 2, "one ask per row");
+    assert_eq!(tokens[0], tokens[1], "one token for both");
+    claude_stop(&dir, false);
+    assert_eq!(
+        ask_tokens(&dir).len(),
+        2,
+        "the same row at the same updated is never asked twice"
+    );
+}
+
+#[test]
+fn the_request_states_this_hosts_delivery() {
+    let native = filed_fixture(
+        "filed-rung-native",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    let (_, said) = claude_stop(&native, false);
+    assert!(
+        said.contains("end with the JSON document as your final message"),
+        "{said}"
+    );
+    let shim = filed_fixture("filed-rung-shim", true, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = filed_stop(&shim, "gemini-cli", false);
+    assert!(said.contains("batten review submit"), "{said}");
+}
+
+#[test]
+fn a_continued_stop_speaks_this_rung_and_no_other() {
+    let dir = filed_fixture(
+        "filed-rung-continued",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+    assert!(
+        !said.contains("issue file same"),
+        "no other rung speaks: {said}"
+    );
+}
+
+#[test]
+fn a_continued_stop_with_no_dispatch_reads_every_row_as_punt() {
+    let dir = filed_fixture(
+        "filed-rung-no-dispatch",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+}
+
+#[test]
+fn a_continued_stop_after_the_dispatch_waits_once() {
+    let dir = filed_fixture("filed-rung-wait", true, &[board_line("CLOUD-7", U1, true)]);
+    claude_stop(&dir, false);
+    let token = ask_tokens(&dir).remove(0);
+    append_claimed(&dir, "filed-row-asked", &format!("dispatched {token}"));
+    let (code, said) = claude_stop(&dir, true);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("issue list unclear"), "{said}");
+    let waited: Vec<String> = claimed_lines(&dir, "filed-row-asked")
+        .into_iter()
+        .filter(|line| line.starts_with("waited"))
+        .collect();
+    assert_eq!(waited, vec![format!("waited {token}")]);
+}
+
+#[test]
+fn a_stop_after_the_wait_with_no_verdict_is_a_punt() {
+    let dir = filed_fixture(
+        "filed-rung-waited",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    let token = ask_tokens(&dir).remove(0);
+    append_claimed(&dir, "filed-row-asked", &format!("dispatched {token}"));
+    claude_stop(&dir, true);
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+}
+
+/// A labelled row: asked natively under `t1`, with a counting verdict.
+fn labelled(dir: &Path, key: &str, updated: &str, label: &str) {
+    append_claimed(
+        dir,
+        "filed-row-asked",
+        &format!("ask t1 {key} {updated} native"),
+    );
+    append_claimed(
+        dir,
+        "filed-row-review",
+        &format!("{key} {updated} {label} native"),
+    );
+}
+
+#[test]
+fn a_punt_row_refuses_the_stop_once_naming_its_first_obligation() {
+    let dir = filed_fixture("filed-rung-punt", true, &[board_line("CLOUD-7", U1, true)]);
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "refused once: {said}");
+}
+
+#[test]
+fn a_punt_row_with_no_path_is_named_with_a_dash() {
+    let dir = filed_fixture("filed-rung-dash", true, &[board_line("CLOUD-7", U1, false)]);
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 punt -"), "{said}");
+}
+
+#[test]
+fn one_message_carries_the_refusal_the_request_and_the_pointer() {
+    let dir = filed_fixture(
+        "filed-rung-three-parts",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+            board_line("CLOUD-9", U1, true),
+        ],
+    );
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    labelled(&dir, "CLOUD-9", U1, "independent");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(
+        said.matches("issue list unclear").count(),
+        1,
+        "one message: {said}"
+    );
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(
+        said.contains("review ") && said.contains("CLOUD-8"),
+        "{said}"
+    );
+    assert!(said.contains("CLOUD-9 independent -"), "{said}");
+}
+
+#[test]
+fn an_independent_row_is_named_once_with_its_parent() {
+    let dir = filed_fixture(
+        "filed-rung-independent",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    labelled(&dir, "CLOUD-7", U1, "independent");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 independent -"), "{said}");
+    assert!(said.contains("no parent session"), "{said}");
+    assert!(!said.contains("message the parent"), "{said}");
+    let (_, said) = claude_stop(&dir, false);
+    assert!(!said.contains("CLOUD-7 independent"), "named once: {said}");
+}
+
+#[test]
+fn independent_rows_alone_do_not_refuse_the_stop() {
+    let dir = filed_fixture(
+        "filed-rung-advice",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    labelled(&dir, "CLOUD-7", U1, "independent");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn an_edited_row_is_requested_again_under_a_new_token() {
+    let dir = filed_fixture(
+        "filed-rung-edited",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    claude_stop(&dir, false);
+    append_claimed(&dir, "board-writes", &board_line("CLOUD-7", U2, true));
+    claude_stop(&dir, false);
+    let tokens = ask_tokens(&dir);
+    assert_eq!(tokens.len(), 2, "asked again at the new updated");
+    assert_ne!(tokens[0], tokens[1], "under a new token");
+}
+
+#[test]
+fn a_host_with_no_delivery_reads_every_row_as_punt() {
+    let dir = filed_fixture("filed-rung-none", true, &[board_line("CLOUD-7", U1, true)]);
+    let (_, said) = filed_stop(&dir, "exit-code", false);
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(ask_tokens(&dir).is_empty(), "nothing is asked");
+}
+
+#[test]
+fn a_shim_line_is_not_a_verdict_for_a_natively_asked_row() {
+    let dir = filed_fixture(
+        "filed-rung-shim-line",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    append_claimed(
+        &dir,
+        "filed-row-asked",
+        &format!("ask t1 CLOUD-7 {U1} native"),
+    );
+    append_claimed(
+        &dir,
+        "filed-row-review",
+        &format!("CLOUD-7 {U1} independent shim"),
+    );
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 punt src/x.rs"), "{said}");
+    assert!(!said.contains("CLOUD-7 independent"), "{said}");
+}
+
+#[test]
+fn a_late_independent_after_a_said_punt_is_still_named() {
+    let dir = filed_fixture("filed-rung-late", true, &[board_line("CLOUD-7", U1, true)]);
+    append_claimed(
+        &dir,
+        "filed-row-asked",
+        &format!("ask t1 CLOUD-7 {U1} native"),
+    );
+    append_claimed(&dir, "filed-row-asked", &format!("said CLOUD-7 {U1} punt"));
+    append_claimed(
+        &dir,
+        "filed-row-review",
+        &format!("CLOUD-7 {U1} independent native"),
+    );
+    let (_, said) = claude_stop(&dir, false);
+    assert!(said.contains("CLOUD-7 independent -"), "{said}");
+}
+
+#[test]
+fn an_unwritable_receipt_refuses_no_stop() {
+    let dir = filed_fixture(
+        "filed-rung-unwritable",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    fs::create_dir_all(claimed_path(&dir, "filed-row-asked")).expect("a directory where it goes");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn off_claude_code_the_message_is_advice() {
+    let dir = filed_fixture("filed-rung-codex", true, &[board_line("CLOUD-7", U1, true)]);
+    let (code, said) = filed_stop(&dir, "codex-cli", false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("issue list unclear"), "{said}");
+}
+
+#[test]
+fn a_row_the_pr_body_closes_leaves_the_filed_set_and_its_sibling_is_still_refused() {
+    let dir = filed_fixture(
+        "filed-rung-closes",
+        true,
+        &[
+            board_line("CLOUD-7", U1, true),
+            board_line("CLOUD-8", U1, true),
+        ],
+    );
+    write_claimed(&dir, "pr-closes", &["closes 1:CLOUD-7".to_owned()]);
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+    let asked = claimed_lines(&dir, "filed-row-asked").join("\n");
+    assert!(
+        asked.contains("CLOUD-8") && !asked.contains("CLOUD-7"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_running_land_lets_the_filed_refusal_pass_and_the_next_stop_refuses() {
+    let dir = filed_fixture("filed-rung-land", true, &[board_line("CLOUD-7", U1, true)]);
+    let pid = std::process::id().to_string();
+    let mut acquire = batten();
+    acquire
+        .current_dir(&dir)
+        .args(["singleton", "acquire", "land", &pid])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp());
+    let held = acquire.streamed_output().expect("take the land lock");
+    assert!(held.status.success(), "the land lock is held");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        claimed_lines(&dir, "filed-row-asked").is_empty(),
+        "nothing written"
+    );
+    let mut release = batten();
+    release
+        .current_dir(&dir)
+        .args(["singleton", "release", "land"])
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp());
+    release.streamed_output().expect("drop the land lock");
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2), "{said}");
+}
+
+/// An earlier rung's refusal is the Stop's one refusal: the filed-row rung then
+/// writes nothing and says nothing (CLOUD-3003).
+///
+/// The first Stop on an unlanded claim is the unlanded advisory, and the
+/// filed-row rung asks for its review there. The second is the ignored
+/// pointer, which the unlanded rung refuses; the filed-row rung, which would
+/// otherwise read the undispatched request as a `punt`, leaves its receipt as
+/// it was.
+#[test]
+fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
+    let (repo, home) = unlanded_fixture("filed-rung-earlier-refusal");
+    let config = fs::read_to_string(repo.join("batten.toml")).expect("read config");
+    fs::write(
+        repo.join("batten.toml"),
+        format!("{config}{FILED_ROWS}\n[filed_rows]\nreview_brief = \"brief.md\"\n"),
+    )
+    .expect("write config");
+    fs::copy(
+        common::at_root("policy/filed-here.rego"),
+        repo.join("policy/filed-here.rego"),
+    )
+    .expect("install the filed-here module");
+    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let git_dir = repo.join(".git");
+    let receipts = git_dir.join("batten-receipts");
+    fs::create_dir_all(&receipts).expect("receipts dir");
+    fs::write(receipts.join("claim.work"), "CLOUD-3003\n").expect("write claim");
+    let claim = batten::claim::claimed_token(&receipts, "work").expect("claimed");
+    let record =
+        |family: &str| batten::recorder::record_path(&git_dir, family, "work", Some(&claim));
+    fs::write(
+        record("board-writes"),
+        format!("{}\n", board_line("CLOUD-7", U1, true)),
+    )
+    .expect("write the board record");
+    let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    stop();
+    let asked = fs::read_to_string(record("filed-row-asked")).unwrap_or_default();
+    assert!(asked.contains("ask "), "the first Stop asked: {asked}");
+    let second = stop();
+    let stderr = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(
+        stderr.contains("commit ship missing"),
+        "the unlanded rung refused this Stop: {stderr}"
+    );
+    assert!(!stderr.contains("issue list unclear"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(record("filed-row-asked")).unwrap_or_default(),
+        asked,
+        "the filed-row receipt is untouched"
     );
 }

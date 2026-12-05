@@ -55,7 +55,8 @@ command in your container** (CLOUD-2117); a mechanism awaited over the instance 
 hand; your landed work spared. Can do it, do it; can't, file it.
 
 **An override ask is ONE yes/no on the override, never a menu of routes**
-(CLOUD-680). It carries the refusing gate and its verdict string, what the gate
+(CLOUD-680), through the question tool, never chat (only its answer reaches
+`.batten/asked.jsonl`), one per subject the refusal names (CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
 asserts in a sentence, why the refusal should not stand here, the cost if you are
 wrong, and any part of the refusal you caused — then asks whether to override. A
 route reaching the same outcome with less of the gate applied is never offered as
@@ -111,9 +112,8 @@ run in the web sandbox — read `mem:github-access` before doubting.)
    `land` won't ready what your own gates refuse. Push early, fix after.
 2. **`mise run land`, backgrounded — the one step after pushing.** Each lap runs
    `verify` (mirrors CI, runs `linear-check`, refuses a branch stale on
-   `origin/main`), so neither is a prior step; a standalone `verify` iterates a
-   draft (CLOUD-2240). `land` readies after its push — a ready by hand buys only
-   draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
+   `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
+   its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
    it stops on a conflict, a failed `verify`, red CI or a spent lap budget. **When
    a stop says run it again, run it again.**
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes
@@ -132,11 +132,9 @@ to green — a red run means verify was skipped.
 **EVERY `mise` call is backgrounded** (`run_in_background`), **and so is anything
 else past ~2 minutes**. Gated — `sleep` is blocked, `task run blocked` the rest, and
 a foreground command is _killed_ at ~2 min. **No fast list, `alive` included.**
-**The exit notification IS the wake-up; waiting for it costs nothing.** A
-backgrounded task re-invokes you when it exits (measured 523/524, failures
-included), so the turn in between is the _designed_ state, not one to fill —
-**"idle" means a turn with NOTHING backgrounded**, and it is committed-and-pushed,
-never activity, that survives a reclaim. Manufacturing your own wake-ups with a
+**A running command never ends a turn** (CLOUD-3031): end one only to answer the
+operator or when no startable work remains; its exit notice never resumes a stopped agent. **"idle" is NOTHING backgrounded**; only
+committed-and-pushed survives a reclaim. Manufacturing your own wake-ups with a
 backgrounded `sleep N; tail log` duplicates it (490 in a session, 2 mattered); **A LOOP IS NO EXEMPTION** (CLOUD-1337) — EVERY sleep is refused, either posture. Live task? `mise run alive`.
 
 **Two habits defeat this silently, both failing green:** piping a `mise run` into a
@@ -158,7 +156,7 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    case escapes it, which `mutate` SHOWS and a surviving mutant refutes; an
    escape found later is owed to the gate, not to a note.
 3. **Gates decide, never estimate** — a command and an exit code over an object,
-   never a model verdict. _(house-style §5.)_
+   never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
 4. **Output is a pointer, never the payload** — a count, `path:line`, or boolean,
    never the content. _(house-style §6.)_
 5. **Exit codes and output follow one contract** — byte-stable, `0/1/2/3`, no

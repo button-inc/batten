@@ -140,6 +140,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -1520,9 +1521,9 @@ fn a_deny_gate_owes_a_replay_and_a_warn_gate_does_not() {
     // fires often stops the fleet, which is why the obligation attaches to `deny`
     // alone.
     //
-    // PRESENCE AND SHAPE ONLY, NEVER WHETHER THE NUMBER IS GOOD: judging an
-    // acceptable false-positive rate is a model verdict. The author reports; the
-    // reader decides.
+    // PRESENCE AND SHAPE ONLY, NEVER WHETHER THE NUMBER IS GOOD: a Ready block
+    // declares no threshold to compare it with. The author reports; the reader
+    // decides.
     let dir = pre_release("ready-replay");
 
     let unmeasured =
@@ -2047,7 +2048,7 @@ fn seed_response(dir: &Path, home: &Path, document: &serde_json::Value) {
 
     let envelope = serde_json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "ready-suite",
+        "session_id": common::session_id("ready-suite"),
         "tool_name": "mcp__tracker__get_issue",
         "tool_input": {},
         "tool_response": [{ "type": "text", "text": document.to_string() }],
@@ -2068,7 +2069,7 @@ fn seed_response(dir: &Path, home: &Path, document: &serde_json::Value) {
         .expect("piped stdin")
         .write_all(envelope.as_bytes())
         .expect("write the response");
-    let recorded = child.wait_with_output().expect("record the response");
+    let recorded = child.streamed_wait().expect("record the response");
     assert_eq!(
         recorded.status.code(),
         Some(0),
@@ -2146,7 +2147,7 @@ fn run_piped(command: &mut std::process::Command, input: &str) -> Output {
         .expect("piped stdin")
         .write_all(input.as_bytes())
         .expect("write stdin");
-    child.wait_with_output().expect("collect batten's output")
+    child.streamed_wait().expect("collect batten's output")
 }
 
 /// A clause label that lost its emphasis is STILL A CLAUSE (CLOUD-1330).
@@ -2230,4 +2231,218 @@ fn a_clause_free_block_still_hits_the_floor_and_prose_is_still_not_a_label() {
     let output = lint(&dir, &body);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(code(&output), 0, "nothing here is a violation: {stderr}");
+}
+
+// --- tree pointers (CLOUD-2969) ------------------------------------------------
+
+/// Run `git` in a fixture, failing the case on a non-zero exit.
+fn git_in(dir: &Path, args: &[&str]) {
+    common::git_in(dir, args);
+}
+
+/// A fixture holding `crates/demo/src/lib.rs` (three lines). With `origin`, an
+/// `origin/main` ref is created there and HEAD then moves ahead of it, adding
+/// `crates/demo/src/branch_only.rs` — a branch whose code the trunk lacks.
+fn pointer_repo(name: &str, origin: bool) -> PathBuf {
+    // `with_tasks`, so a claims row's `gate.task` resolves and a pass is a pass.
+    let dir = with_tasks(name);
+    std::fs::create_dir_all(dir.join("crates/demo/src")).expect("mkdir");
+    std::fs::write(dir.join("crates/demo/src/lib.rs"), "one\ntwo\nthree\n").expect("write");
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-q", "-m", "demo"]);
+    if origin {
+        git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(dir.join("crates/demo/src/branch_only.rs"), "x\n").expect("write");
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "branch moves ahead"]);
+    } else {
+        // `base_commit` may leave an `origin/main` behind; this fixture has none.
+        git_in(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    }
+    dir
+}
+
+/// A claims-dialect row whose object carries `extra` keys, and `body` in prose.
+fn pointer_row(body: &str, extra: &serde_json::Value) -> String {
+    let mut object = complete_claims();
+    for (key, value) in extra.as_object().expect("object") {
+        object[key] = value.clone();
+    }
+    payload(
+        &format!(
+            "{body}\n\n{}",
+            claims_block(&serde_json::to_string_pretty(&object).expect("encodable"))
+        ),
+        &[],
+    )
+}
+
+#[test]
+fn a_pointer_to_an_absent_path_is_noted_not_refused() {
+    // The owner's ruling (2 Dec): a line pointer is not a requirement, so a row
+    // is never held on one. The author is told, at the body line.
+    let dir = pointer_repo("ready-pointer-absent", false);
+    let output = lint(
+        &dir,
+        &pointer_row(
+            "See `crates/batten/tests/it/replay.rs:1`.",
+            &serde_json::json!({}),
+        ),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("pointer-unresolved 1"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stdout(&output).contains("replay.rs") && !stderr(&output).contains("replay.rs"),
+        "the path never reaches the note"
+    );
+}
+
+#[test]
+fn a_pointer_past_the_end_of_its_file_is_noted() {
+    let dir = pointer_repo("ready-pointer-past-end", false);
+    let fine = lint(
+        &dir,
+        &pointer_row("See `crates/demo/src/lib.rs:2-3`.", &serde_json::json!({})),
+    );
+    assert_eq!(code(&fine), 0, "{}", stderr(&fine));
+    assert!(!stdout(&fine).contains("pointer-"), "{}", stdout(&fine));
+    let output = lint(
+        &dir,
+        &pointer_row("See `crates/demo/src/lib.rs:2-4`.", &serde_json::json!({})),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("pointer-line-past-end 1"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_path_the_row_creates_is_not_noted() {
+    let dir = pointer_repo("ready-pointer-creates", false);
+    let output = lint(
+        &dir,
+        &pointer_row(
+            "Adds `crates/demo/src/new.rs`.",
+            &serde_json::json!({"creates": ["crates/demo/src/new.rs"]}),
+        ),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
+}
+
+#[test]
+fn a_tests_file_that_does_not_exist_yet_is_not_noted() {
+    let dir = pointer_repo("ready-pointer-tests-file", false);
+    let output = lint(
+        &dir,
+        &pointer_row(
+            "Cases in `crates/demo/tests/new.rs`.",
+            &serde_json::json!({"tests": [{"file": "crates/demo/tests/new.rs", "mutation": "cargo-mutants"}]}),
+        ),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
+}
+
+#[test]
+fn a_pointer_is_read_at_head_not_origin_main() {
+    // The checkout that will build the row is the tree it is read against: a
+    // branch's own code is not on the trunk yet.
+    let dir = pointer_repo("ready-pointer-ahead-of-main", true);
+    let branch = lint(
+        &dir,
+        &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
+    );
+    assert_eq!(code(&branch), 0, "{}", stderr(&branch));
+    assert!(!stdout(&branch).contains("pointer-"), "{}", stdout(&branch));
+    let nowhere = lint(
+        &dir,
+        &payload(&block("* See `crates/demo/src/nowhere.rs:1`."), &[]),
+    );
+    assert_eq!(code(&nowhere), 0, "{}", stderr(&nowhere));
+    assert!(
+        stdout(&nowhere).contains("pointer-unresolved"),
+        "{}",
+        stdout(&nowhere)
+    );
+}
+
+#[test]
+fn a_row_with_no_origin_main_is_read_at_head() {
+    let dir = pointer_repo("ready-pointer-head", false);
+    let present = lint(
+        &dir,
+        &payload(&block("* See `crates/demo/src/lib.rs:3`."), &[]),
+    );
+    assert_eq!(code(&present), 0, "{}", stderr(&present));
+    assert!(
+        !stdout(&present).contains("pointer-"),
+        "{}",
+        stdout(&present)
+    );
+    let absent = lint(
+        &dir,
+        &payload(&block("* See `crates/demo/src/branch_only.rs:1`."), &[]),
+    );
+    assert_eq!(code(&absent), 0, "{}", stderr(&absent));
+    assert!(
+        stdout(&absent).contains("pointer-unresolved"),
+        "{}",
+        stdout(&absent)
+    );
+}
+
+#[test]
+fn a_declared_ref_is_not_read() {
+    // The claims `ref` key is retired: a pinned commit is the tree state the
+    // ruling keeps out of a ticket. A bogus one changes nothing.
+    let dir = pointer_repo("ready-pointer-ref-ignored", false);
+    let output = lint(
+        &dir,
+        &pointer_row(
+            "See `crates/demo/src/lib.rs:1`.",
+            &serde_json::json!({"ref": "0123456789abcdef0123456789abcdef01234567"}),
+        ),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("pointer-"), "{}", stdout(&output));
+}
+
+#[test]
+fn a_ref_like_span_such_as_origin_main_is_not_a_pointer() {
+    let dir = pointer_repo("ready-pointer-ref-span", false);
+    let output = lint(
+        &dir,
+        &pointer_row("Rebase on `origin/main`.", &serde_json::json!({})),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn a_command_span_is_not_a_pointer() {
+    let dir = pointer_repo("ready-pointer-command", false);
+    let output = lint(
+        &dir,
+        &pointer_row(
+            "Run `mise run land` or `cat crates/x/y.rs`.",
+            &serde_json::json!({}),
+        ),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn a_bare_basename_is_not_judged() {
+    let dir = pointer_repo("ready-pointer-basename", false);
+    let output = lint(
+        &dir,
+        &pointer_row("See `replay.rs:1045` and `:12`.", &serde_json::json!({})),
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
 }

@@ -28,14 +28,16 @@
 # this file, and it is absent on purpose.
 #
 #MUTANT-OWNER CLOUD-989|the mutation applies and alters reachable code, and the case it names cannot observe the change — a downstream guard or a second arm masks it. That is a defect in the DECLARATION, which `SURVIVED` mis-attributes to the suite; CLOUD-989's fork is what reports it correctly, and these are the live instances its own acceptance says it lacked
+#MUTANT spend-declaration-unread|s@^\ttrim_space(reason) != ""$@\tfalse@|a_workflow_that_declares_its_spend_is_neither_leased_nor_rostered
 #MUTANT roster-may-miss-a-job|s@not job_in_roster(name)@false@|a_pull_request_job_missing_from_the_roster_is_refused
 #MUTANT roster-may-name-a-ghost|s@not roster_name_has_a_job(name)@false@|a_roster_name_matching_no_job_is_refused
 #MUTANT dependabot-may-return|s@not dependabot_absent@false@|a_returned_dependabot_config_is_refused
 #MUTANT cache-path-may-carry-the-base|s@^\tpath_varies_between_runs(step)$@\tfalse@|a_cached_path_carrying_an_expression_is_refused
 #MUTANT lander-may-not-abandon|s@not lander_calls_abandon@false@|a_lander_that_never_abandons_is_refused
-#MUTANT cover-may-be-asserted-unchecked|s@\tnot covering_holds(task, covering)@\tfalse@|a_declared_cover_whose_bodies_no_longer_hold_is_refused
-#MUTANT cover-may-skip-the-reach|s@\tlane_reaches(covering)@\ttrue@|a_covered_lane_verify_never_reaches_is_still_refused
-#MUTANT both-lanes-may-be-named|s@\tnames_the_covering_lane(list, covering)@\tfalse@|a_depends_list_naming_a_lane_and_its_cover_is_refused
+#MUTANT leg-may-go-unseen|s@^\tnot leg_reached(task, leg)$@\tfalse@|a_ci_leg_verify_never_runs_is_refused
+#MUTANT called-workflow-may-go-unseen|s@^\tcalls(caller, name) == path$@\tfalse@|a_task_a_called_workflow_runs_verify_does_not_is_refused
+#MUTANT include-legs-may-go-unseen|s@^\tsome entry in object.get(job, \["strategy", "matrix", "include"\], \[\])$@\tsome entry in []@|an_include_shaped_leg_verify_never_runs_is_refused
+#MUTANT a-delegated-task-may-reach-the-leg|s@^\tnot startswith(line, "mise run ")$@\ttrue@|a_leg_named_only_by_a_delegated_task_is_refused
 #MUTANT approximation-may-be-asserted-unchecked|s@\tapproximation_holds(task, entry)@\ttrue@|an_approximation_whose_bodies_no_longer_share_the_triple_is_refused
 #MUTANT approximation-may-skip-the-reach|s@\tlane_reaches(entry.by)@\ttrue@|an_approximator_verify_never_reaches_is_still_refused
 #MUTANT approximated-task-may-run-nowhere|s@\tnot approximated_task_runs_in_ci(task)@\tfalse@|a_declared_approximation_for_a_task_no_job_runs_is_refused
@@ -159,12 +161,55 @@ governed if input.tree.documents["mise.toml"].tasks.verify
 # program's stated reason: `verify` names its successor in exactly one place, a
 # third link would break this loudly, and an evaluator that followed `mise run`
 # calls transitively would be a second authority on the task graph mise owns.
-verify_text := concat("\n", [
+verify_named := concat("\n", [
 	task_run("verify"),
 	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify", "depends"], [])),
 	task_run("verify:gated"),
 	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify:gated", "depends"], [])),
+	# `verify:gated` is one ordered fan since CLOUD-2904, and its first member
+	# `verify:tiers` holds the `step graph run` line tiers 1 and 2 are; without
+	# this hop no group was found and every task those tiers run read CI-only.
+	task_run("verify:tiers"),
+	# The fan's second member, the dist leg (`dist:lap`, `sbom-binary`,
+	# `sbom-binary-check`), which `dist.yml` runs as jobs.
+	task_run("verify:dist"),
 ])
+
+# A STEP GRAPH IS WHAT THOSE BLOCKS RUN, TOO (CLOUD-2785). Tiers 1 and 2 moved
+# out of the `verify:gated` array into `[[step]]` rows that `step graph run
+# <group>` schedules, so a task those rows start is a task verify runs. One hop,
+# for the reason above: a `step graph run <group>` fragment in the text verify
+# runs names a group, and each row of that group contributes its `run` argv. A
+# row in a group no such line names contributes nothing.
+#
+# A LINE NAMES SEVERAL GROUPS SINCE CLOUD-2789 (`step graph run verify-1
+# verify-2=2 …`): every word before the first flag is a group, a `NAME=N`
+# bound read as its NAME.
+graph_groups contains group if {
+	some at in indexof_n(verify_named, "step graph run ")
+	line = split(substring(verify_named, at + count("step graph run "), -1), "\n")[0]
+	words := [trim(word, "\"") | some word in split(line, " ")]
+	some i, word in words
+	word != ""
+	not startswith(word, "-")
+	not flag_before(words, i)
+	group = split(word, "=")[0]
+}
+
+# Whether a flag comes before word `i` of a `step graph run` line.
+flag_before(words, i) if {
+	some j, earlier in words
+	j < i
+	startswith(earlier, "-")
+}
+
+graph_runs := [concat(" ", row.run) |
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.group in graph_groups
+	is_array(row.run)
+]
+
+verify_text := concat("\n", array.concat([verify_named], graph_runs))
 
 # --- the workflows ------------------------------------------------------------
 
@@ -174,11 +219,11 @@ workflow[path] := doc if {
 }
 
 triggers(path) := t if {
-	t := workflow[path].on
+	t = workflow[path].on
 	is_object(t)
 }
 
-on_pull_request(path) if _ := triggers(path).pull_request
+on_pull_request(path) if _ = triggers(path).pull_request
 
 # A check-run's name is the job's `name:`; a matrix leg gets the leg appended in
 # parentheses, which no committed text can expand. Comparison is therefore over
@@ -186,11 +231,22 @@ on_pull_request(path) if _ := triggers(path).pull_request
 # rots a hand-maintained list.
 base_name(name) := trim_space(split(name, "(")[0])
 
+# A WORKFLOW THAT DECLARES ITS SPEND (CLOUD-2903), as `ci-hygiene` reads it: a
+# workflow-level `env: CI_SPEND_AUTHORISED: "<why>"`, non-blank. Such a workflow
+# runs on every push, drafts included, and is not a landing check: the lease
+# would cancel exactly the runs it exists for, and the roster would make every
+# land wait on it. Read per workflow, never by name.
+spend_authorised(path) if {
+	reason := workflow[path].env.CI_SPEND_AUTHORISED
+	is_string(reason)
+	trim_space(reason) != ""
+}
+
 # The workflow a job calls with a job-level `uses: ./<path>`, as the key its
 # document is held under (CLOUD-2554). Such a job has no steps of its own: its
 # runs are the called workflow's jobs, named `<caller> / <callee job>`.
 calls(path, name) := callee if {
-	ref := workflow[path].jobs[name].uses
+	ref = workflow[path].jobs[name].uses
 	startswith(ref, "./")
 	callee := substring(ref, 2, -1)
 }
@@ -211,8 +267,23 @@ foreign_runner(runner) if startswith(runner, "windows-")
 
 foreign_runner(runner) if startswith(runner, "macos-")
 
+# A REUSABLE WORKFLOW RUNS ON THE PULL REQUEST ITS CALLER RUNS ON (CLOUD-2789).
+# `dist.yml` is `on: workflow_call` alone, and `rust.yml`, a `pull_request`
+# workflow, calls it with a job's `uses:`; read by its own trigger it ran on no
+# pull request, so its seven legs' tasks were invisible to the local-versus-CI
+# check while they gated every one. One hop, the depth this tree calls at: Rego
+# refuses a recursive rule, and a second hop is a clause of the same shape.
+runs_on_pull_request(path) if on_pull_request(path)
+
+runs_on_pull_request(path) if {
+	some caller, _ in workflow
+	on_pull_request(caller)
+	some name, _ in workflow[caller].jobs
+	calls(caller, name) == path
+}
+
 judged_job(path, name) if {
-	on_pull_request(path)
+	runs_on_pull_request(path)
 	not foreign_runner(object.get(workflow[path].jobs[name], "runs-on", ""))
 }
 
@@ -229,7 +300,7 @@ ci_task_used contains [path, task] if {
 	judged_job(path, name)
 	some step in workflow[path].jobs[name].steps
 	some fragment in regex.find_n(data.batten.patterns["mise-run-task"], step.run, -1)
-	task := split(fragment, " ")[2]
+	task = split(fragment, " ")[2]
 }
 
 violation contains {
@@ -240,9 +311,186 @@ violation contains {
 	governed
 	some [path, task] in ci_task_used
 	not contains(verify_text, task)
-	not covered_by_a_lane_verify_runs(task)
 	not approximated_by_a_lane_verify_runs(task)
 	not run_by_a_hook_step_verify_runs(task)
+}
+
+# --- by group, in both directions (CLOUD-2974) --------------------------------
+#
+# A JUDGED JOB RUNS GROUPS OF THE TABLE. A `run:` line that starts a check names
+# a group (`step graph run <group>…`), never a task or a single row. Setup and
+# the forge seal are not checks and are not judged here.
+
+# A TABLE WITH NO GROUP HAS NOTHING FOR A JOB TO CALL, so a job running a task
+# there is judged by `task run missing` alone.
+table_groups contains row.group if {
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	is_string(row.group)
+}
+
+exempt_job(name) if {
+	some entry in split(object.get(manifest_env, "CI_EXEMPT_CHECKS", ""), ",")
+	entry != ""
+	not endswith(entry, "*")
+	base_name(name) == trim_space(entry)
+}
+
+exempt_job(name) if {
+	some entry in split(object.get(manifest_env, "CI_EXEMPT_CHECKS", ""), ",")
+	endswith(entry, "*")
+	startswith(name, trim_suffix(entry, "*"))
+}
+
+job_name(path, key) := object.get(workflow[path].jobs[key], "name", key)
+
+# A JOB OF A CALLED WORKFLOW IS NAMED `<caller job> / <job>` on the forge, which
+# is the name `CI_EXEMPT_CHECKS` lists (`dist / dist (*`).
+exempt_job_at(path, key) if exempt_job(job_name(path, key))
+
+exempt_job_at(path, key) if {
+	some caller, _ in workflow
+	some caller_key, _ in workflow[caller].jobs
+	calls(caller, caller_key) == path
+	exempt_job(concat(" / ", [job_name(caller, caller_key), job_name(path, key)]))
+}
+
+judged_run contains [path, key, step.run] if {
+	some path, _ in workflow
+	some key, _ in workflow[path].jobs
+	judged_job(path, key)
+	not exempt_job_at(path, key)
+	some step in workflow[path].jobs[key].steps
+	is_string(step.run)
+}
+
+line_groups(line) := {split(word, "=")[0] |
+	at := indexof(line, "step graph run ")
+	at >= 0
+	words := [trim(w, "\"") | some w in split(split(substring(line, at + count("step graph run "), -1), "\n")[0], " ")]
+	some i, word in words
+	word != ""
+	not startswith(word, "-")
+	not flag_before(words, i)
+}
+
+# A `mise run <task>` whose task is setup (`build:debug`) or the engine itself
+# (`batten`, whose arguments are then the step), matched word by word.
+runs_a_setup_task(line) if {
+	words := split(line, " ")
+	some i, word in words
+	word == "mise"
+	words[i + 1] == "run"
+	words[i + 2] in {"build:debug", "batten"}
+}
+
+check_other_than_group(line) if {
+	regex.match(data.batten.patterns["mise-run-task"], line)
+	not runs_a_setup_task(line)
+}
+
+check_other_than_group(line) if contains(line, "step run ")
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "job table missing",
+	"subjects": [{"path": path}, {"artifact": key}],
+} if {
+	governed
+	count(table_groups) > 0
+	some [path, key, line] in judged_run
+	check_other_than_group(line)
+}
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "job table missing",
+	"subjects": [{"path": path}, {"artifact": group}],
+} if {
+	governed
+	some [path, _, line] in judged_run
+	some group in line_groups(line)
+	not group in table_groups
+}
+
+ci_groups contains group if {
+	some [_, _, line] in judged_run
+	some group in line_groups(line)
+}
+
+lap_only_groups := {trim_space(g) | some g in split(object.get(manifest_env, "LAP_ONLY_GROUPS", ""), ","); trim_space(g) != ""}
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "step run unseen",
+	"subjects": [{"artifact": group}],
+} if {
+	governed
+	some group in graph_groups
+	group in table_groups
+	not group in ci_groups
+	not group in lap_only_groups
+}
+
+# --- the legs of a task, not only its name (CLOUD-2789) -----------------------
+#
+# A NAME MATCH CANNOT SEE A MISSING LEG. `darwin-link` runs in CI as a matrix,
+# one leg per Darwin triple, and `verify` named it bare: the property above was
+# satisfied while only the task's default triple linked locally, so the Intel
+# leg went red in CI where no local gate looked. A leg here is a `matrix.target`
+# value a judged job hands to a task whose `usage` declares it, which is how a
+# task takes a triple; the clause asks that `verify` reach that leg — by name
+# with the leg, or bare where the task's own body names it.
+ci_task_leg contains [path, task, leg] if {
+	some path, _ in workflow
+	some name, job in workflow[path].jobs
+	judged_job(path, name)
+	some leg in matrix_targets(job)
+	some step in job.steps
+	contains(json.marshal(step), "matrix.target")
+	some fragment in regex.find_n(data.batten.patterns["mise-run-task"], step.run, -1)
+	task = split(fragment, " ")[2]
+	contains(object.get(input.tree.documents["mise.toml"].tasks, [task, "usage"], ""), leg)
+}
+
+leg_reached(task, leg) if contains(verify_text, sprintf("%s %s", [task, leg]))
+
+leg_reached(task, leg) if {
+	contains(verify_text, task)
+	some line in invocations(task)
+	contains(line, leg)
+}
+
+# A matrix's legs in either shape GitHub takes: a `target` list, or `include:`
+# entries each naming one (`dist.yml`'s shape), read alike.
+matrix_targets(job) := {leg |
+	some leg in object.get(job, ["strategy", "matrix", "target"], [])
+	is_string(leg)
+} | {leg |
+	some entry in object.get(job, ["strategy", "matrix", "include"], [])
+	leg := object.get(entry, "target", null)
+	is_string(leg)
+}
+
+# THE TASK'S OWN COMMANDS, NOT WHAT IT DELEGATES: a body line with its template
+# tags dropped, unless it is a `mise run` of another task. `darwin-link`'s
+# `target-ensure x86_64-apple-darwin` installs a triple and links nothing, so a
+# triple named only there is a leg the bare run never links (the independent
+# review's reproduction: an aarch64-only body passed).
+invocations(task) := {line |
+	some raw in split(task_run(task), "\n")
+	line := trim_space(concat("", regex.split(data.batten.patterns["mise-template-tag"], raw)))
+	line != ""
+	not startswith(line, "mise run ")
+}
+
+violation contains {
+	"rule": "job run other",
+	"verdict": "task run missing",
+	"subjects": [{"path": path}, {"artifact": sprintf("%s %s", [task, leg])}],
+} if {
+	governed
+	some [path, task, leg] in ci_task_leg
+	not leg_reached(task, leg)
 }
 
 # --- a task an hk step runs, where verify runs the hooks ----------------------
@@ -268,35 +516,10 @@ run_by_a_hook_step_verify_runs(task) if {
 	split(fragment, " ")[2] == task
 }
 
-# --- a task verify does not NAME may still be one verify RUNS -----------------
+# --- the task bodies and the lanes verify reaches ------------------------------
 #
-# THE PROPERTY IS "CI DISCOVERS NOTHING A FREE LOCAL RUN WOULD HAVE CAUGHT", and
-# the name search above is a PROXY for it. The proxy is wrong in one direction
-# that costs real time: two lanes where one is the other with a filter applied.
-# CI selects between them (`ci.yml`, on `steps.slow.outputs.needed`); a local
-# `verify` that named both would run every step of the narrow lane twice, once on
-# its own and once inside the wide one, and the wide lane is this repository's
-# single most expensive gate. So the manifest is asked the question the proxy was
-# standing in for: is there a lane verify runs of which this one is a subset.
-#
-# THE RELATION IS OVER TWO DECLARED BODIES, NEVER A WALK OF THE GRAPH. The header
-# refuses a reader that follows `mise run` transitively — "a second authority on
-# the task graph mise owns" — and that refusal stands here. Nothing below resolves
-# a task or expands a dependency chain: it reads two `run` strings that mise has
-# already written down and compares them. A shape this cannot see leaves the
-# relation FALSE and the original clause fires, which is the direction a miss must
-# fail in.
-#
-# THE PAIRS ARE DATA AND SMALL ON PURPOSE, like `maintained_ecosystems` above and
-# for the same reason: a claim of coverage cannot be detected as absent against an
-# open world, so the claim is stated and then CHECKED. The pair is not the gate —
-# it says which coverage this repository asserts, and `covering_holds` is what
-# makes the assertion earn itself against the bodies as they are today.
-#
-# `ci:quick` is `hk check --all --profile '!slow'`; `hooks`, which `ci` depends on
-# and `verify:gated` names, is `hk check --all`. Every step the profile selects,
-# the unfiltered run selects too.
-covering_lane := {"ci:quick": "hooks"}
+# THE `ci:quick` COVER IS RETIRED (CLOUD-2974): the lane is gone, and each CI job
+# runs its group whole, so no lane is a filtered copy of another.
 
 task_run(name) := body_text(object.get(input.tree.documents["mise.toml"].tasks, [name, "run"], ""))
 
@@ -312,34 +535,9 @@ body_text(run) := text if {
 	text := concat("\n", [entry | some entry in run; is_string(entry)])
 }
 
-# NARROWING IS A PREFIX, AND THE DIRECTION IS THE WHOLE SOUNDNESS OF IT. `covered`
-# holds when the COVERING body is a prefix of the covered one — the covered lane
-# invokes the same program, in the same words, and then adds arguments. The
-# reverse reading would admit a body that merely starts the same way and then
-# does something else entirely.
-#
-# PREFIX IS NECESSARY AND NOT SUFFICIENT, and this comment is where that is
-# admitted rather than glossed. An appended argument usually narrows and sometimes
-# WIDENS — `--all-features` is the standing counter-example — so the prefix alone
-# does not prove containment for an arbitrary pair. What makes it decisive HERE is
-# that the pair is declared: a human states the two lanes stand in this relation
-# and gives the reason, and this predicate is the sensor that the bodies still
-# bear it out. Adding a pair is a judgement; keeping one is mechanised. Do not
-# generalise this into an undeclared prefix rule over every task — that would
-# silently admit the widening case.
-covering_holds(task, covering) if {
-	narrowed := task_run(task)
-	full := task_run(covering)
-	narrowed != ""
-	full != ""
-	startswith(narrowed, full)
-	narrowed != full
-}
-
 # `verify` reaches a lane it NAMES, or one named in the `depends` of a task it
-# names. Exactly one level, which is the depth this tree has
-# (`verify:gated` -> `ci` -> `hooks`); a third link leaves this undefined and the
-# parity clause fires, rather than this quietly following the graph.
+# names. Exactly one level; a third link leaves this undefined and the parity
+# clause fires, rather than this quietly following the graph.
 lane_reaches(lane) if contains(verify_text, lane)
 
 lane_reaches(lane) if {
@@ -348,68 +546,28 @@ lane_reaches(lane) if {
 	lane in object.get(task, "depends", [])
 }
 
-covered_by_a_lane_verify_runs(task) if {
-	covering := covering_lane[task]
-	covering_holds(task, covering)
-	lane_reaches(covering)
+# AND A STEP ROW OF A GROUP THE LAP RUNS (CLOUD-2974): a lane that was a task is
+# a row now, and the lap reaches it through `step graph run`.
+lane_reaches(lane) if {
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.id == lane
+	row.group in graph_groups
 }
 
-# AND THE DUPLICATION ITSELF, which is the mechanism this relation SHIPS WITH
-# rather than the judgement it replaces. Permitting a narrowed lane to go unnamed
-# is only half the change; the other half is that naming BOTH is now a defect, and
-# nothing above notices it. A `depends` list carrying a lane and the lane that
-# covers it runs every step of the narrow one twice per lap — which is the cost
-# the relation exists to let this repository stop paying, and it would come
-# straight back the next time someone adds `ci:quick` to the list "to be sure".
-#
-# THE SUBJECT IS THE DEPENDS LIST, NOT THE PAIR. The pair is sound in both these
-# trees; what is wrong is a caller electing to run both members of it. So this
-# reads the one place that election is made.
-depends_of(name) := object.get(input.tree.documents["mise.toml"].tasks, [name, "depends"], [])
+# A lane's body: its task's, or its step row's `run` (CLOUD-2974).
+lane_body(name) := task_run(name) if task_run(name) != ""
 
-# The covering lane may be named DIRECTLY in the list, or reached through one it
-# names — `ci:quick` beside `ci` is the shape this repository actually had, and a
-# rule that only caught `ci:quick` beside `hooks` would have missed it entirely.
-names_the_covering_lane(list, covering) if covering in list
-
-names_the_covering_lane(list, covering) if {
-	some named in list
-	covering in depends_of(named)
-}
-
-violation contains {
-	"rule": "job run other",
-	"verdict": "task run duplicate",
-	"subjects": [{"path": "mise.toml"}, {"artifact": task}],
-} if {
-	governed
-	some task, covering in covering_lane
-	some caller in ["verify", "verify:gated"]
-	list := depends_of(caller)
-	task in list
-	names_the_covering_lane(list, covering)
-}
-
-# ANTI-VACUITY, and it is the half that keeps the data above from becoming a
-# permanent exemption. A declared pair whose bodies no longer stand in the
-# relation is a task exempted from parity for a reason that has stopped being
-# true — which is exactly the silent hole the pair was allowed in order to avoid.
-# It fires on a retired task, a renamed one, and a `ci:quick` respelled to
-# something `hooks` does not subsume.
-violation contains {
-	"rule": "job run other",
-	"verdict": "task cover stale",
-	"subjects": [{"path": "mise.toml"}, {"artifact": task}],
-} if {
-	governed
-	some task, covering in covering_lane
-	not covering_holds(task, covering)
+lane_body(name) := concat(" ", row.run) if {
+	task_run(name) == ""
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.id == name
+	is_array(row.run)
 }
 
 # --- a lane verify CANNOT run locally, approximated by one it can (CLOUD-1840) --
 #
 # A SECOND RELATION RATHER THAN A WIDENING OF THE FIRST, because it answers a
-# different question about the same premise. `covering_lane` above is about
+# different question about the same premise. the retired `ci:quick` cover was about
 # CONTAINMENT: one body is the other with a filter applied, so running the wide
 # one runs every step of the narrow one and naming both is waste. Nothing about
 # that shape fits here, which is why reusing it was tried and refused — see the
@@ -433,7 +591,7 @@ violation contains {
 # runnable by name. The same reasoning is why `windows` and `macos` keep their
 # jobs while taking the runner exemption.
 #
-# THE CLAIM IS STATED AND THEN CHECKED, exactly as `covering_lane` is and for the
+# THE CLAIM IS STATED AND THEN CHECKED, exactly as the retired `ci:quick` cover was, for the
 # same reason (see its own paragraph): a claim of coverage cannot be detected as
 # absent against an open world. Here the claim is that `cross-check` approximates
 # `test:musl`, and `over` names WHAT makes the approximation true — the triple
@@ -450,7 +608,7 @@ approximated_lane := {"test:musl": {"by": "cross-check", "over": "x86_64-unknown
 # only the exempted task would let `cross-check` drop the triple silently.
 approximation_holds(task, entry) if {
 	contains(task_run(task), entry.over)
-	contains(task_run(entry.by), entry.over)
+	contains(lane_body(entry.by), entry.over)
 }
 
 approximated_task_runs_in_ci(task) if {
@@ -465,13 +623,13 @@ approximated_task_runs_in_ci(task) if {
 # for a reason that has nothing to do with the gate. `rules/policy-modules.md`
 # names that trap: choose a mutation that discriminates.
 approximated_by_a_lane_verify_runs(task) if {
-	entry := approximated_lane[task]
+	entry = approximated_lane[task]
 	approximation_holds(task, entry)
 	lane_reaches(entry.by)
 }
 
 # ANTI-VACUITY, three ways a declared approximation stops being true. Same role as
-# `task cover stale` one clause up: the data above is allowed to exempt a lane
+# the retired `task cover stale`: the data above is allowed to exempt a lane
 # only for as long as the reason it was allowed still holds.
 violation contains {
 	"rule": "job run other",
@@ -520,6 +678,7 @@ roster_names contains base_name(trim_space(part)) if {
 job_display_names contains base_name(name) if {
 	some path, _ in workflow
 	on_pull_request(path)
+	not spend_authorised(path)
 	some key, job in workflow[path].jobs
 	not calls(path, key)
 	name := object.get(job, "name", key)
@@ -532,7 +691,7 @@ job_display_names contains base_name(sprintf("%s / %s", [caller, called])) if {
 	some path, _ in workflow
 	on_pull_request(path)
 	some key, job in workflow[path].jobs
-	callee := calls(path, key)
+	callee = calls(path, key)
 	caller := object.get(job, "name", key)
 	some ckey, cjob in workflow[callee].jobs
 	called := object.get(cjob, "name", ckey)
@@ -819,7 +978,7 @@ violation contains {
 # in that argument position at all, so the two mechanisms hold the same join
 # from opposite ends.
 abandon_reads_declaration if {
-	lines := input.tree.lines["crates/batten/src/lib.rs"]
+	lines = input.tree.lines["crates/batten/src/lib.rs"]
 	some i, j
 	contains(lines[i], "FanIn::from_workflow_path")
 	j >= i
@@ -884,7 +1043,7 @@ starts_with_the_lease(path, name) if {
 # A CALLING JOB SPENDS THROUGH ITS CALLEE (CLOUD-2554), so the lease must open
 # every job the called workflow runs; a caller has no steps of its own to carry it.
 starts_with_the_lease(path, name) if {
-	callee := calls(path, name)
+	callee = calls(path, name)
 	count(workflow[callee].jobs) > 0
 	every _, job in workflow[callee].jobs {
 		job.steps[0].name == lease_step_name
@@ -902,6 +1061,7 @@ violation contains {
 	some name, job in workflow[path].jobs
 	not job.needs
 	not starts_with_the_lease(path, name)
+	not spend_authorised(path)
 }
 
 # AND THE STEP MUST BE ALLOWED TO FAIL. The clause above matches the step's NAME,
@@ -1236,13 +1396,13 @@ release_path_poster := {
 }
 
 posts_release_path(step) if {
-	text := step_text(step)
+	text = step_text(step)
 	contains(text, "release path")
 	contains(text, "--post")
 }
 
 posts_release_path(step) if {
-	text := step_text(step)
+	text = step_text(step)
 	contains(text, "statuses/")
 	contains(text, "release-path")
 }
@@ -1470,7 +1630,7 @@ violation contains {
 	"subjects": [{"path": release_land}, {"artifact": "land checks out something other than main"}],
 } if {
 	release_path_adopted
-	job := workflow[release_land].jobs.land
+	job = workflow[release_land].jobs.land
 	not checks_out_main(job)
 }
 
@@ -1578,7 +1738,7 @@ violation contains {
 # before the server requires `release-path` no head pinning an unverified
 # release passes the one check it does require.
 final_sealed if {
-	ci := workflow[".github/workflows/ci.yml"]
+	ci = workflow[".github/workflows/ci.yml"]
 	some name in needs_of(ci.jobs.final)
 	some step in object.get(ci.jobs[name], "steps", [])
 	contains(step_text(step), "release path")
@@ -1702,9 +1862,14 @@ task_cargo contains trimmed if {
 # carry a third of its own.
 task_cargo contains cmd if {
 	some raw in split(task_run("test:cargo"), "\n")
-	parts := split(trim_space(raw), " step run test:cargo -- ")
+	parts := split(trim_space(raw), " step run test:cargo ")
 	count(parts) == 2
-	cmd := parts[1]
+
+	# The step's own options (`--shards N`, 649cc9ce4) sit before `--`; the
+	# statement is everything after it.
+	tail := split(concat("", [" ", parts[1]]), " -- ")
+	count(tail) == 2
+	cmd = tail[1]
 	startswith(cmd, "cargo ")
 }
 
@@ -1950,7 +2115,7 @@ test_a_release_leg_that_installs_everything_is_refused if {
 # ANTI-VACUITY. Without this the arm is satisfied by a clause refusing every
 # release leg, which is a gate that never passes.
 test_a_release_leg_that_names_its_tools_is_clean if {
-	narrowed := release_leg({"with": {"version": "2026.9.1", "install_args": "rust zig"}})
+	narrowed = release_leg({"with": {"version": "2026.9.1", "install_args": "rust zig"}})
 	found := violation with input as swap(".github/workflows/release-artifacts.yml", narrowed)
 	every f in found {
 		f.verdict != "job list loose"
@@ -1960,7 +2125,7 @@ test_a_release_leg_that_names_its_tools_is_clean if {
 # AN EMPTY STRING IS NOT A LIST. `mise-action` reads it as "install everything",
 # so a half-finished narrowing must not read as a finished one.
 test_an_empty_provisioning_list_is_refused if {
-	empty := release_leg({"with": {"version": "2026.9.1", "install_args": ""}})
+	empty = release_leg({"with": {"version": "2026.9.1", "install_args": ""}})
 	found := violation with input as swap(".github/workflows/release-artifacts.yml", empty)
 	some f in found
 	f.verdict == "job list loose"
@@ -2051,6 +2216,17 @@ test_a_wrapped_statement_yields_its_tail if {
 	count(violation) == 0 with input as swap("mise.toml", object.union(sound_manifest, {"tasks": wrapped}))
 }
 
+# STEP OPTIONS BEFORE `--` ARE THE WRAPPER'S, NEVER THE STATEMENT'S: the shipped
+# task passes `--shards` (649cc9ce4), and a parse that split on the bare
+# `step run test:cargo -- ` read no statement and refused the tree as unread.
+test_a_wrapped_statement_with_step_options_yields_its_tail if {
+	wrapped := object.union(
+		sound_manifest.tasks,
+		{"test:cargo": {"run": "cargo run --quiet -p batten -- step run test:cargo --shards 4 -- cargo nextest run --workspace"}},
+	)
+	count(violation) == 0 with input as swap("mise.toml", object.union(sound_manifest, {"tasks": wrapped}))
+}
+
 # AND IT IS STILL COMPARED: a foreign leg drifting from the wrapped tail refuses.
 test_a_foreign_leg_drifting_from_a_wrapped_statement_is_refused if {
 	wrapped := object.union(
@@ -2081,7 +2257,7 @@ hooked(hk_lines) := out if {
 		"on": {"pull_request": {"types": ["opened"]}},
 		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run smoke"}]}},
 	}
-	base := swap(".github/workflows/ci.yml", wf)
+	base = swap(".github/workflows/ci.yml", wf)
 	out := {"tree": object.union(base.tree, {"lines": object.union(base.tree.lines, {"hk.pkl": hk_lines})})}
 }
 
@@ -2099,6 +2275,105 @@ test_a_task_named_only_in_an_hk_comment_is_refused if {
 	f.verdict == "task run missing"
 }
 
+# A CI job linking two triples as matrix legs of `link`, which `verify:gated`
+# runs as `verify_runs`, and whose own body is `body`.
+legged(verify_runs, body) := legged_over({"target": ["a-darwin", "x-darwin"]}, verify_runs, body)
+
+# `legged` over the matrix `matrix`, in whichever shape it is spelled.
+legged_over(matrix, verify_runs, body) := out if {
+	wf := object.union(sound_workflow, {"jobs": object.union(sound_workflow.jobs, {"link": {
+		"name": "link (${{ matrix.target }})",
+		"runs-on": "ubuntu-latest",
+		"strategy": {"matrix": matrix},
+		"steps": [lease_first, {"run": "mise run link --", "env": {"T": "${{ matrix.target }}"}}],
+	}})})
+	gated := object.union(sound_manifest.tasks["verify:gated"], {"run": concat("\n", ["mise run lint", verify_runs])})
+	link := {"usage": "arg \"[target]\" {\n  choices \"a-darwin\" \"x-darwin\"\n}", "run": body}
+	tasks := object.union(sound_manifest.tasks, {"verify:gated": gated, "link": link})
+	base := swap(".github/workflows/ci.yml", wf)
+	docs := object.union(base.tree.documents, {"mise.toml": object.union(sound_manifest, {"tasks": tasks})})
+	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
+}
+
+# THE SHAPE `darwin-link` HAD: run bare, linking only the triple it defaulted to.
+test_a_ci_leg_verify_never_runs_is_refused if {
+	found := violation with input as legged("mise run link", "zigbuild --target {{usage.target}}")
+	some f in found
+	f.verdict == "task run missing"
+	some s in f.subjects
+	s.artifact == "link x-darwin"
+}
+
+# `dist.yml`'s SHAPE: legs as `include:` entries are legs all the same.
+test_an_include_shaped_leg_verify_never_runs_is_refused if {
+	include := {"include": [{"target": "a-darwin", "runner": "r"}, {"target": "x-darwin", "runner": "r"}]}
+	found := violation with input as legged_over(include, "mise run link", "zigbuild --target {{usage.target}}")
+	some f in found
+	f.verdict == "task run missing"
+	some s in f.subjects
+	s.artifact == "link x-darwin"
+}
+
+# THE REVIEW'S FALSE GREEN: the triple named only where another task installs
+# it, while the link itself builds the other one. The leg is never linked.
+test_a_leg_named_only_by_a_delegated_task_is_refused if {
+	body := "mise run target-ensure a-darwin\nmise run target-ensure x-darwin\nzigbuild --target a-darwin"
+	found := violation with input as legged("mise run link", body)
+	some f in found
+	f.verdict == "task run missing"
+	some s in f.subjects
+	s.artifact == "link x-darwin"
+}
+
+test_a_bare_run_whose_body_names_every_leg_reaches_them if {
+	found := violation with input as legged("mise run link", "zigbuild --target a-darwin --target x-darwin")
+	every f in found {
+		f.verdict != "task run missing"
+	}
+}
+
+test_a_leg_verify_names_with_the_task_is_reached if {
+	found := violation with input as legged("mise run link a-darwin\nmise run link x-darwin", "zigbuild --target {{usage.target}}")
+	every f in found {
+		f.verdict != "task run missing"
+	}
+}
+
+# A `trigger` workflow calling `reusable.yml`, whose one job runs `smoke`.
+called_by(trigger) := out if {
+	caller := {
+		"on": {trigger: {"types": ["opened"]}},
+		"jobs": {
+			"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first]},
+			"dist": {"uses": "./.github/workflows/reusable.yml"},
+		},
+	}
+	reusable := {
+		"on": {"workflow_call": {}},
+		"jobs": {"leg": {"name": "leg", "runs-on": "ubuntu-latest", "steps": [{"run": "mise run smoke"}]}},
+	}
+	base = swap(".github/workflows/ci.yml", caller)
+	docs := object.union(base.tree.documents, {".github/workflows/reusable.yml": reusable})
+	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
+}
+
+# THE SHAPE `dist.yml` HAS: called from a pull request, its tasks are CI's.
+test_a_task_a_called_workflow_runs_verify_does_not_is_refused if {
+	found := violation with input as called_by("pull_request")
+	some f in found
+	f.verdict == "task run missing"
+	some s in f.subjects
+	s.path == ".github/workflows/reusable.yml"
+}
+
+# Called only from a workflow no pull request triggers, it gates no pull request.
+test_a_workflow_called_off_the_pull_request_is_not_judged if {
+	found := violation with input as called_by("push")
+	every f in found {
+		f.verdict != "task run missing"
+	}
+}
+
 test_a_ci_task_verify_does_not_run_is_refused if {
 	wf := {
 		"on": {"pull_request": {"types": ["opened"]}},
@@ -2111,147 +2386,42 @@ test_a_ci_task_verify_does_not_run_is_refused if {
 	s.artifact == "smoke"
 }
 
-# --- a lane verify runs by containment rather than by name --------------------
+# --- a task verify runs through a step graph (CLOUD-2785) ---------------------
 
-# THE SUBTRACTION THIS RELATION EXISTS FOR. `ci:quick` is `hooks` with a profile
-# filter, so a `verify` that names both runs every non-slow step twice. Naming
-# only the wide lane has to stay parity-clean, or the duplication is load-bearing.
-test_a_ci_job_running_the_narrowed_lane_is_covered if {
+# A CI job running `smoke`, a `verify:gated` that runs `step graph run g`, and a
+# step row in group `group` whose `run` starts `smoke`.
+graph_reached(group) := out if {
 	wf := {
 		"on": {"pull_request": {"types": ["opened"]}},
-		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run ci:quick"}]}},
+		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run smoke"}]}},
 	}
-	found := violation with input as swap(".github/workflows/ci.yml", wf)
+	base = swap(".github/workflows/ci.yml", wf)
+	manifest = base.tree.documents["mise.toml"]
+	gated := object.union(object.get(manifest.tasks, "verify:gated", {}), {"run": ["batten step graph run g"]})
+	tasks := object.union(manifest.tasks, {"verify:gated": gated})
+	config := object.union(
+		object.get(base.tree.documents, "batten.toml", {}),
+		{"step": [{"id": "gate:smoke", "group": group, "run": ["mise", "run", "smoke"]}]},
+	)
+	docs := object.union(base.tree.documents, {"mise.toml": object.union(manifest, {"tasks": tasks}), "batten.toml": config})
+	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
+}
+
+test_a_ci_task_a_graph_group_verify_runs_starts_is_not_missing if {
+	found := violation with input as graph_reached("g")
 	every f in found {
 		f.verdict != "task run missing"
 	}
 }
 
-# THE REGRESSION THIS PR'S SUBTRACTION OWES A MECHANISM. Permitting the narrowed
-# lane to go unnamed is only half the change: naming BOTH is now the defect, and
-# nothing else in this module notices it. This is the shape `verify:gated` carried
-# — `ci` and `ci:quick` side by side, so every non-slow hk step ran twice a lap.
-test_a_depends_list_naming_a_lane_and_its_cover_is_refused if {
-	both := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint", "depends": ["ci", "ci:quick"]}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": both})
-	found := violation with input as swap("mise.toml", m)
-	some f in found
-	f.verdict == "task run duplicate"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
-}
-
-# REACHED THROUGH A NAMED TASK, NOT ONLY NAMED DIRECTLY. `ci:quick` sat beside
-# `ci`, and `ci` is what depends on `hooks` — a rule that only caught the pair
-# spelled `ci:quick` beside `hooks` would have missed the tree it was written for.
-# This is the case that pins the indirect arm.
-test_a_cover_reached_through_a_named_task_is_still_a_duplicate if {
-	found := violation with input as sound_input
-	every f in found {
-		f.verdict != "task run duplicate"
-	}
-
-	both := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint", "depends": ["ci", "ci:quick"]}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": both})
-	dup := violation with input as swap("mise.toml", m)
-	some f in dup
-	f.verdict == "task run duplicate"
-}
-
-# THE MIRROR: naming ONLY the wide lane is the shape this change moves the tree
-# to, and it must be silent. Without this the rule above could be one that fires
-# on every `depends` list carrying `ci`, which would refuse the fix along with the
-# defect.
-test_naming_only_the_covering_lane_is_clean if {
-	found := violation with input as sound_input
-	every f in found {
-		f.verdict != "task run duplicate"
-	}
-}
-
-# THE ANTI-VACUITY TERM FOR THE DATA. A declared pair is an exemption from
-# parity, and an exemption whose reason has stopped being true is the silent hole
-# the pair was permitted in order to avoid. Here `ci:quick` is respelled to a body
-# `hooks` does not subsume — the shape a lane gains when someone changes what it
-# runs and forgets it was claimed as covered.
-test_a_declared_cover_whose_bodies_no_longer_hold_is_refused if {
-	# NOT MERELY A DIFFERENT PROFILE: `hk check --all --profile slow` is still
-	# `hooks`' body with words appended, so it would satisfy the relation and this
-	# case would pass over a predicate that never fired. The drift that matters is
-	# a lane that stops being the same invocation at all.
-	drifted := object.union(sound_manifest.tasks, {"ci:quick": {"run": "cargo nextest run --workspace"}})
-	found := violation with input as swap("mise.toml", object.union(sound_manifest, {"tasks": drifted}))
-	some f in found
-	f.verdict == "task cover stale"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
-}
-
-# THE PREFIX HAS A DIRECTION. `hooks` must be a prefix of `ci:quick`, never the
-# other way about: a covering body that merely STARTS like the covered one proves
-# nothing about what the rest of it does. With the bodies swapped the assertion is
-# false and must be refused rather than read as coverage in either direction.
-test_the_covering_body_must_be_the_prefix_not_the_suffix if {
-	swapped := object.union(sound_manifest.tasks, {
-		"hooks": {"run": "hk check --all --profile '!slow'"},
-		"ci:quick": {"run": "hk check --all"},
-	})
-	found := violation with input as swap("mise.toml", object.union(sound_manifest, {"tasks": swapped}))
-	some f in found
-	f.verdict == "task cover stale"
-}
-
-# A RETIRED LANE IS A STALE COVER, not a vacuous pass. The pair names two tasks; a
-# manifest that no longer declares one of them cannot bear the relation out, and
-# reading an absent body as satisfied is how the exemption would outlive its
-# subject.
-test_a_cover_naming_a_task_the_manifest_dropped_is_refused if {
-	gone := object.remove(sound_manifest.tasks, ["ci:quick"])
-	found := violation with input as swap("mise.toml", object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": gone}))
-	some f in found
-	f.verdict == "task cover stale"
-}
-
-# CONTAINMENT IS NOT ENOUGH ON ITS OWN: the covering lane has to be one `verify`
-# ACTUALLY REACHES. `ci:quick` is still a subset of `hooks` here, but nothing
-# verify runs reaches `hooks` at all, so CI would be discovering a failure no local
-# run could have caught — which is the property, and it must still fire.
-test_a_covered_lane_verify_never_reaches_is_still_refused if {
-	# `object.union` is a DEEP merge, so unioning `{"run": ...}` over `verify:gated`
-	# would KEEP the `depends` that reaches `ci` and this case would be the sound
-	# tree wearing a different hat. The key has to be removed outright.
-	detached := object.union(
-		object.remove(sound_manifest.tasks, ["verify:gated"]),
-		{"verify:gated": {"run": "mise run lint"}},
-	)
-	m := object.union(object.remove(sound_manifest, ["tasks"]), {"tasks": detached})
-
-	# AND THE SAME DEEP MERGE ONE LEVEL UP: unioning a replacement `mise.toml` over
-	# `documents` merges it INTO the original, so `verify:gated` would get its
-	# `depends` back and this case would test the sound tree again. Both documents
-	# are removed before being put back.
-	docs := object.union(
-		object.remove(sound_input.tree.documents, ["mise.toml", ".github/workflows/ci.yml"]),
-		{
-			"mise.toml": m,
-			".github/workflows/ci.yml": {
-				"on": {"pull_request": {"types": ["opened"]}},
-				"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run ci:quick"}]}},
-			},
-		},
-	)
-	tree := object.union(object.remove(sound_input.tree, ["documents"]), {"documents": docs})
-	found := violation with input as {"tree": tree}
+# The same row in a group no `step graph run` line names starts nothing verify
+# runs, so the task is still CI-only.
+test_a_ci_task_in_a_group_nothing_runs_is_refused if {
+	found := violation with input as graph_reached("h")
 	some f in found
 	f.verdict == "task run missing"
-	some sub in f.subjects
-	sub.artifact == "ci:quick"
+	some s in f.subjects
+	s.artifact == "smoke"
 }
 
 # THE FOREIGN-RUNNER EXEMPTION, and it is an allowlist of foreign labels rather

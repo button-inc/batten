@@ -233,7 +233,7 @@ use common::{Fixture, run_with_stdin, stderr};
 /// the authority: a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(include_str!("../../../../batten.toml"));
+    let staged = Fixture::new(name).config(&common::committed_config());
     // The modules the committed config names, copied by ENUMERATION rather than by
     // name, and staged BEFORE the commit so they are tracked like the config is.
     //
@@ -1454,10 +1454,18 @@ fn a_read_result_mints_the_receipt_with_no_second_call() {
     // — `claim-check` at field 4, `finding-sink-check` at field 5 — pointed at
     // the same field it was pointed at before, and keeps the five the hand-run
     // `mise run issue-read-check` writes a receipt every consumer can read.
+    // A SEVENTH, APPENDED THE SAME WAY (CLOUD-2966): the owner rulings the
+    // body carries, `none` where it carries none, so every field above keeps
+    // its position.
     assert_eq!(
         fields.len(),
-        6,
-        "the task's five fields in its order, plus the compiled Ready verdict: {minted}"
+        7,
+        "the task's five fields in its order, plus the compiled Ready verdict and \
+         the rulings: {minted}"
+    );
+    assert_eq!(
+        fields[6], "none",
+        "this body carries no owner ruling: {minted}"
     );
     assert_eq!(fields[0], "CLOUD-1");
     assert_eq!(fields[1], "2026-08-25T04:42:01.650Z");
@@ -1607,15 +1615,13 @@ fn a_subject_that_is_not_a_safe_component_mints_nothing() {
             &format!(r#"{{"id":{encoded},"updatedAt":"2026-08-25T04:42:01.650Z"}}"#),
         );
     }
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-read."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-read."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "an unsafe subject mints nothing rather than a rewritten filename: {minted:?}"
@@ -1811,15 +1817,13 @@ fn a_detached_head_mints_nothing_rather_than_an_unkeyed_receipt() {
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
     let store = repo.join(".git/batten-receipts");
-    let minted: Vec<String> = std::fs::read_dir(&store)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("issue-search."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let minted: Vec<String> = std::fs::read_dir(&store).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("issue-search."))
+            .collect()
+    });
     assert!(
         minted.is_empty(),
         "a detached HEAD names no branch, so it mints nothing: {minted:?}"

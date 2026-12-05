@@ -51,7 +51,7 @@ use common::{Fixture, run, run_with_stdin, stderr, stdout};
 /// compile time, so a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
 fn repo(name: &str) -> PathBuf {
-    repo_with(name, include_str!("../../../../batten.toml"))
+    repo_with(name, &common::committed_config())
 }
 
 /// [`repo`] over `config` rather than the committed authority alone.
@@ -158,10 +158,12 @@ fn promoting_an_unready_row_is_refused_and_a_groomed_one_is_allowed() {
     read_the_row(&repo, UNREADY_BODY);
     let minted = receipt(&repo, "issue-read.CLOUD-1").expect("the read minted its own receipt");
     let fields: Vec<&str> = minted.trim().split(' ').collect();
+    // Plus the owner rulings (CLOUD-2966), appended after the verdict.
     assert_eq!(
         fields.len(),
-        6,
-        "the five fields the hand-run task writes, plus the verdict: {minted}"
+        7,
+        "the five fields the hand-run task writes, plus the verdict and the \
+         rulings: {minted}"
     );
     assert_eq!(
         fields[5], "unready",
@@ -353,23 +355,10 @@ fn a_uuid_id_fails_open_rather_than_denying() {
 // A ROW IS GROOMED BEFORE IT IS PROMOTED (CLOUD-2294).
 // ---------------------------------------------------------------------------
 
-/// The `groom` mint and its promotion row, as they will be committed once a
-/// release carries `key_from_input` and `key_shape`: the pinned engine refuses a
-/// config column it predates, so the committed authority cannot hold them yet.
-/// Appended to the committed rows, so every other promotion gate still applies.
+/// The promotion row, appended to the committed rows so every other promotion
+/// gate still applies. The `groom` mint it reads is committed (CLOUD-2965),
+/// so only the rule is appended: a second mint row would declare it twice.
 const GROOM_ROWS: &str = r#"
-[[mint]]
-name = "groom"
-tool = "Skill"
-selects_at = "skill"
-selects = "groom"
-key = "named"
-key_from_input = "args"
-key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
-requires = []
-mode = "replace"
-body = "{now}"
-
 [[rule]]
 id = "plan grade missing"
 kind = "receipt"
@@ -386,10 +375,7 @@ reason = "Run the `groom` skill with the row's key as its argument, then retry t
 "#;
 
 fn groomed_repo(name: &str) -> PathBuf {
-    repo_with(
-        name,
-        &format!("{}{GROOM_ROWS}", include_str!("../../../../batten.toml")),
-    )
+    repo_with(name, &format!("{}{GROOM_ROWS}", common::committed_config()))
 }
 
 /// The `groom` skill dispatched over `args`, answered as the live host answers.

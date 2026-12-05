@@ -31,9 +31,13 @@
 //! What the pin actually provides is the difference between the `PATH` it
 //! composes and the one this process already has: 49 names here, `bats` among
 //! them. Names in directories the ambient `PATH` already carries are excluded by
-//! construction — a program you would have reached anyway is not one the pin
-//! supplies, and `cargo` drops out for exactly that reason (its directory is
-//! ambient, and `no-bare-cargo` covers it by name).
+//! construction from the DIFFERENCE. The pin's own install directories are
+//! added back (`bin_paths`, CLOUD-2904): a pin can select a program rather
+//! than place it, and the Rust toolchain's directory is the rustup proxy
+//! directory the ambient `PATH` already carries, so the difference alone
+//! dropped `cargo`. The hook reads [`provided`], which falls back to the
+//! install store itself, so the preset holds where no record was minted and
+//! no cargo-only row is needed (CLOUD-2633).
 //!
 //! **Executable regular files only.** An install directory is often an extracted
 //! archive root, so `LICENSE`, `README.md`, `docs/` and `man/` sit beside the
@@ -84,6 +88,7 @@
 //! refuses where it cannot see becomes the reason work cannot proceed, and this
 //! one would refuse every program in the project.
 
+use crate::capture::Streamed as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -111,7 +116,7 @@ pub(crate) const STORE: &str = "batten-facts";
 /// The record's name inside [`STORE`].
 const RECORD: &str = "pinned-programs";
 
-/// The mediator this fact asks. One name, matching [`crate::rules::RequireVia`]'s
+/// The mediator this fact asks. One name, matching [`crate::config_model::RequireVia`]'s
 /// single variant — a second spelling of "which pin" is a second thing to drift.
 pub(crate) const MEDIATOR: &str = "mise";
 
@@ -163,8 +168,6 @@ pub(crate) type Stamps = Vec<(PathBuf, Option<String>)>;
 /// the same timestamp tick to show in its stamp (git's racy rule,
 /// `crate::cache::Stamp::racily_clean`). A record with no stamps is believed
 /// by its key alone.
-//MUTANT stamped-record-believes-racy|s@^    if racy {$@    if false {@|a_record_stamped_in_its_racy_window_is_hashed
-//MUTANT stamped-record-unstampable-as-absent|s@^    if stamps.iter().any(unstampable) {$@    if false {@|a_present_file_without_a_stamp_records_no_stamps
 pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
     // UNIX ONLY. Elsewhere a stamp carries no ctime (`crate::cache::stamp`), so
     // an in-place edit that keeps the length and restores the mtime — a
@@ -210,7 +213,6 @@ pub(crate) fn stamped_key(configs: &[PathBuf]) -> Option<(String, Stamps)> {
 }
 
 /// `before`, where nothing moved between it and `after`; otherwise no stamps.
-//MUTANT stamped-record-unsettled|s@^    if before == \*after {$@    if true {@|stamps_that_moved_around_the_read_are_not_recorded
 fn settled(before: Stamps, after: &Stamps) -> Stamps {
     if before == *after {
         before
@@ -227,10 +229,6 @@ fn settled(before: Stamps, after: &Stamps) -> Stamps {
 /// nothing had changed. Recorded stamps that equal the files' stamps now prove
 /// the same in a few `stat`s; anything else — no stamps, or any one moved — is
 /// today's answer, the key recomputed from the bytes.
-//MUTANT stamped-record-never-believed|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if false {@|a_record_whose_configs_are_unchanged_is_believed_without_reading
-//MUTANT stamped-record-ignores-stamps|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if !current.iter().any(unstampable) \&\& any_present {@|a_config_edited_after_the_record_is_a_miss
-//MUTANT stamped-record-believes-unstampable|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if current == *stamps \&\& any_present {@|a_config_reappearing_without_a_stamp_is_a_miss
-//MUTANT stamped-record-believes-nothing-present|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if current == *stamps \&\& !current.iter().any(unstampable) {@|a_record_over_only_absent_configs_is_a_miss
 pub(crate) fn still_keyed(configs: &[PathBuf], key: &str, stamps: &Stamps) -> bool {
     // A record with no stamps is believed by its key alone, so it pays no stats.
     if !stamps.is_empty() {
@@ -301,13 +299,12 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
 /// project with a manifest and no lockfile is a real project. Every member
 /// absent is a different answer, and is `None`: a key over nothing would file
 /// every project's set under one name.
-//MUTANT pinned-key-unframed-absence|s@^            Err(_) => owned.push((path_bytes, None)),$@            Err(_) => owned.push((path_bytes, Some(b"-".to_vec()))),@|an_absent_member_never_collides_with_a_present_one
 pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
     let mut owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     let mut any = false;
     for path in keyed_paths(configs) {
         let path_bytes = path.to_string_lossy().into_owned().into_bytes();
-        match std::fs::read(&path) {
+        match crate::fsio::read(&path) {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));
@@ -338,7 +335,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
 
 /// Where the record lives for `root`'s checkout.
 fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::git::git_dir(root)
+    crate::git::store_git_dir(root)
         .ok()
         .map(|dir| dir.join(STORE).join(RECORD))
 }
@@ -354,7 +351,7 @@ pub fn cached(root: &Path) -> PinnedFacts {
     let Some(path) = record_path(root) else {
         return Look::CouldNotLook;
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::fsio::read_to_string(path) else {
         return Look::CouldNotLook;
     };
     let Ok(record) = serde_json::from_str::<Record>(&text) else {
@@ -418,8 +415,6 @@ pub fn record_is_stale(root: &Path) -> bool {
 // on a predicate nobody wrote for it. The census reported it `uncovered` the
 // moment the opener widened — a row declared, swept by nothing — which is the
 // arm that would otherwise have read as coverage.
-//MUTANT-SUITE crates/batten/tests/it/pinned_programs.rs
-//MUTANT absent-record-unrepaired|s@^    record_exists(root) && matches!(cached(root), Look::CouldNotLook)$@    false@|an_absent_record_is_not_stale_and_says_so_separately
 
 /// Whether a record is on disk at all, whatever it says (CLOUD-1371).
 ///
@@ -508,10 +503,24 @@ pub fn repaired(root: &Path) -> PinnedFacts {
     // as absent for the rest of the session. That case is [`re_resolved`]'s, off
     // a spawn that has already failed, where the cost is bounded by rarity
     // instead of by this guard.
-    if !record_is_stale(root) {
+    if !(record_is_stale(root) || record_lapsed(root)) {
         return Look::CouldNotLook;
     }
     re_resolved(root)
+}
+
+/// Whether this checkout's record is absent where session setup has already
+/// filed facts beside it (CLOUD-2904): a mint that failed, not a tree that
+/// never had one.
+///
+/// Measured 4 Dec: `batten-facts/` held `task-argv` and no `pinned-programs`,
+/// so for the whole session `pin table other` refused nothing and a bare
+/// `jq` ran 1.7 against the pin's 1.8.2. The [`repaired`] guard skips an
+/// absent record because a fixture has none and asking there stormed the
+/// suite; a fixture has no [`STORE`] directory either, so the store's
+/// existence is what separates the two without a spawn.
+fn record_lapsed(root: &Path) -> bool {
+    record_path(root).is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -615,15 +624,12 @@ pub fn configs(root: &Path) -> Vec<PathBuf> {
     let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&out) else {
         return Vec::new();
     };
-    parsed
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    parsed.as_array().map_or_default(|rows| {
+        rows.iter()
+            .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
+            .map(PathBuf::from)
+            .collect()
+    })
 }
 
 /// Run the mediator and hand back its stdout, or `None` on any failure.
@@ -640,7 +646,11 @@ fn mediator(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .current_dir(root)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .streamed_output_keeping(crate::capture::Keep {
+            stdin: false,
+            stdout: true,
+            stderr: true,
+        })
         .ok()?;
     spawned.status.success().then_some(spawned.stdout)
 }
@@ -653,6 +663,92 @@ fn composed_path(root: &Path) -> Option<String> {
         .get("PATH")
         .and_then(serde_json::Value::as_str)
         .map(ToOwned::to_owned)
+}
+
+/// The programs the pin provides, as a mediated call reads them (CLOUD-2633):
+/// the minted record, else every program the mediator's install store holds.
+///
+/// THE STORE IS READ, NEVER ASKED, so this costs no spawn and has nothing to
+/// lapse. Measured 4 Dec: the session-start mint failed, the record was never
+/// written, and for the whole session `pin table other` refused nothing — a
+/// bare `jq` ran 1.7 against the pin's 1.8.2. A program the mediator installed
+/// is one it provides, whatever the record says; `cached` keeps its own
+/// meaning, minted or not, for `doctor`.
+#[must_use]
+pub fn provided(root: &Path) -> PinnedFacts {
+    match cached(root) {
+        Look::CouldNotLook => {
+            let installed = installed_programs(&installs_dir());
+            if installed.is_empty() {
+                Look::CouldNotLook
+            } else {
+                Look::Is(installed)
+            }
+        }
+        known => known,
+    }
+}
+
+/// The mediator's install store: `$MISE_DATA_DIR/installs`, else
+/// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
+fn installs_dir() -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    var("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share").join(MEDIATOR)))
+        .unwrap_or_default()
+        .join("installs")
+}
+
+/// Every executable an install store holds: under `<tool>/<version>/`, its
+/// `bin/`, and one level of subdirectory with its own `bin/` — the depths the
+/// store's archives extract to (`.mise-bins/`, `cargo-dist-<target>/`). A
+/// version that is a link (Rust's is the rustup proxy directory) is followed.
+fn installed_programs(installs: &Path) -> BTreeSet<String> {
+    programs_in(&install_dirs(installs))
+}
+
+/// Every directory the install store keeps programs in: each tool version's
+/// own directory and its `bin/`, one level of nesting deep.
+fn install_dirs(installs: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map_or_default(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
+        })
+    };
+    for tool in children(installs) {
+        for version in children(&tool) {
+            dirs.push(version.join("bin"));
+            for nested in children(&version) {
+                dirs.push(nested.join("bin"));
+                dirs.push(nested);
+            }
+            dirs.push(version);
+        }
+    }
+    dirs
+}
+
+/// The directories the mediator installs its tools' programs into, one per
+/// line of its `bin-paths` answer; empty when it cannot say.
+fn bin_paths(root: &Path) -> Vec<PathBuf> {
+    mediator(root, &["bin-paths"]).map_or_default(|out| listed_dirs(&out))
+}
+
+/// One directory per non-empty line. Pure, for [`added_directories`]'s reason.
+fn listed_dirs(out: &[u8]) -> Vec<PathBuf> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Resolve the set by asking the mediator.
@@ -670,7 +766,17 @@ fn resolve(root: &Path) -> PinnedFacts {
     if added.is_empty() {
         return Look::CouldNotLook;
     }
-    let programs = programs_in(&added);
+    // PLUS EVERY DIRECTORY THE PIN INSTALLS A TOOL INTO, AMBIENT OR NOT
+    // (CLOUD-2904). The difference alone missed every program a pin selects
+    // rather than places: the Rust toolchain's bin directory is the rustup
+    // proxy directory the ambient `PATH` already carries, and the pin chooses
+    // the toolchain through the environment, so `cargo` dropped out and a
+    // cargo-only shape row stood in for this preset. The difference still
+    // decides could-not-look above, and still catches what the pin puts on
+    // `PATH` without installing (the submodule runner in the header).
+    let mut dirs = added;
+    dirs.extend(bin_paths(root));
+    let programs = programs_in(&dirs);
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
@@ -735,9 +841,10 @@ fn executable(path: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// CLOUD-2315: an absent member and a present member holding the absence
     /// token's bytes are two different keys. Unframed, both concatenated to the
     /// same material, so a record keyed over one answered for the other.
@@ -1026,6 +1133,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An absent record beside other filed facts is a lapsed mint, and one
+    /// with no store at all is a tree that never had one (CLOUD-2904).
+    ///
+    /// Fails by: the lapse unread (the gate off for a whole session after one
+    /// failed mint), or a fixture with no store read as lapsed (the spawn storm
+    /// the narrowing exists to prevent).
+    #[test]
+    fn an_absent_record_beside_filed_facts_is_lapsed() {
+        let root = crate::scratch::scratch("pinned-lapsed");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        assert!(!record_lapsed(&root), "no store: a fixture, not a lapse");
+        let store = record_path(&root)
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .expect("the store");
+        std::fs::create_dir_all(&store).expect("store");
+        std::fs::write(store.join("task-argv"), "").expect("a sibling fact");
+        assert!(
+            record_lapsed(&root),
+            "a store with no record: a failed mint"
+        );
+        std::fs::write(store.join(RECORD), "").expect("the record");
+        assert!(!record_lapsed(&root), "a record on disk is not lapsed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every program the install store holds is provided, at the depths its
+    /// archives extract to, through a linked version (CLOUD-2633).
+    ///
+    /// Fails by: a linked version unread (Rust's toolchain, the one pinned
+    /// program also on the ambient `PATH`, dropping out again), a nested
+    /// archive's binary missed, or a non-executable named as a program.
+    #[test]
+    fn the_install_store_names_every_program_it_holds() {
+        let root = crate::scratch::scratch("pinned-installs");
+        let installs = root.join("installs");
+        let exe = |path: &Path| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, "").expect("file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+        };
+        exe(&installs.join("aqua-jqlang-jq/1.8.2/jq"));
+        exe(&installs.join("aqua-x-cov/0.9.2/.mise-bins/cargo-llvm-cov"));
+        exe(&installs.join("node/22.0.0/bin/node"));
+        exe(&root.join("cargo-home/bin/cargo"));
+        std::fs::write(installs.join("node/22.0.0/LICENSE"), "").expect("license");
+        std::fs::create_dir_all(installs.join("rust")).expect("rust");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("cargo-home/bin"), installs.join("rust/1.100.1"))
+            .expect("link");
+        let names = installed_programs(&installs);
+        for name in ["jq", "cargo-llvm-cov", "node", "cargo"] {
+            assert!(names.contains(name), "{name} missing from {names:?}");
+        }
+        assert!(!names.contains("LICENSE"), "a non-executable is no program");
+        assert!(installed_programs(&root.join("absent")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_difference_is_what_the_pin_adds() {
         let added = added_directories("/pin/bin:/usr/bin:/tests/bats/bin", "/usr/bin");
@@ -1037,9 +1207,41 @@ mod tests {
 
     #[test]
     fn an_ambient_directory_is_never_added() {
-        // `cargo`'s directory is on both here, which is why the fact does not
-        // carry cargo and `no-bare-cargo` still does.
+        // `cargo`'s directory is on both here, so the difference alone never
+        // carries it: [`bin_paths`] is what does (CLOUD-2904).
         assert!(added_directories("/root/.cargo/bin", "/root/.cargo/bin:/usr/bin").is_empty());
+    }
+
+    /// The pin's install directories reach the set even where ambient: the
+    /// Rust toolchain's is the rustup proxy directory both `PATH`s carry.
+    ///
+    /// Fails by: an ambient install directory dropped from the set (the
+    /// cargo-only row standing in for the preset again), or a blank line read
+    /// as a directory.
+    #[test]
+    fn an_install_directory_counts_though_ambient() {
+        let dirs = listed_dirs(b"/root/.cargo/bin\n\n  /pin/tool/bin  \n");
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/root/.cargo/bin"),
+                PathBuf::from("/pin/tool/bin")
+            ]
+        );
+        let root = std::env::temp_dir().join(format!("pinned-install-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let cargo = bin.join("cargo");
+        std::fs::write(&cargo, "").expect("cargo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let mut dirs = added_directories("/pin/bin", "/pin/bin");
+        dirs.extend(listed_dirs(bin.to_string_lossy().as_bytes()));
+        assert!(programs_in(&dirs).contains("cargo"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

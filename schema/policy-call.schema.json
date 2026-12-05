@@ -15,10 +15,137 @@
           ]
         },
         "command": {},
+        "commit-stamp": {
+          "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. Always an array: empty where nothing was judged or the directories could not be placed, which `commit-unplaced` tells apart.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "denied_half": {
+                "enum": [
+                  "none",
+                  "author",
+                  "committer",
+                  "both"
+                ],
+                "type": "string"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "placed": {
+                "type": "boolean"
+              },
+              "signer_refused": {
+                "type": "boolean"
+              },
+              "unresolved": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "commit-unplaced": {
+          "description": "True where the call runs a commit-creating git program in a directory that could not be placed (a `cd` the engine cannot follow, or a command that does not parse), so where a commit lands is unknown.",
+          "type": "boolean"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "event": {
           "type": "string"
         },
         "final-message": {},
+        "forge": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "event": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "number": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repo": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "home": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "enum": [
+            "disposable",
+            "machine"
+          ],
+          "type": "string"
+        },
+        "lap-held": {
+          "description": "Each write of this call that lands in the checkout a live `land` lap holds (`input.facts[\"land-live\"]`): `{\"path\": <target as written>}` for a write tool's or an output redirection's target, `{\"git\": <subcommand>}` for a git program acting there. Judged by the checkout the write lands in, never by its path prefix, so a clone nested inside the lap's directory is not the lap's. NULL while no lap is live, or where the writes could not be placed.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "git": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "operation": {
           "type": "string"
         },
@@ -45,22 +172,91 @@
                   "null"
                 ]
               },
+              "global-options": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "mediated": {
                 "type": "boolean"
               },
               "name": {
                 "type": "string"
               },
+              "nested": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "opaque": {
+                "type": "boolean"
+              },
               "program": {
                 "type": "string"
               },
               "reads-only": {
                 "type": "boolean"
+              },
+              "receipted": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              },
+              "subcommand": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tasks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "trusted": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "via": {
+                "enum": [
+                  null,
+                  "script",
+                  "cargo run",
+                  "step run",
+                  "ci step",
+                  "exec",
+                  "task"
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "type": "object"
           },
           "type": "array"
+        },
+        "roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "run-in-background": {
           "type": [
@@ -73,6 +269,13 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "assigns": {
+                "description": "Every assignment the segment's programs run under, as `NAME=value` with quotes resolved, wrappers included: read per line (a later line of a newline-joined segment keeps its own prefix) and through `env -S`, whose string is split into the command. The value rides with the name, because an inert name can carry a value that is not (`GIT_PAGER=./x`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "construct": {
                 "additionalProperties": false,
                 "properties": {
@@ -97,6 +300,18 @@
               "raw": {
                 "type": "string"
               },
+              "redirect-writes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "redirects": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "terminator": {
                 "type": [
                   "string",
@@ -112,9 +327,210 @@
             },
             "type": "object"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "step-programs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arguments": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "batten-effect": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "global-options": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "mediated": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "nested": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "opaque": {
+                "type": "boolean"
+              },
+              "program": {
+                "type": "string"
+              },
+              "reads-only": {
+                "type": "boolean"
+              },
+              "receipted": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              },
+              "subcommand": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": "string"
+              },
+              "tasks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "trusted": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "via": {
+                "enum": [
+                  null,
+                  "script",
+                  "cargo run",
+                  "step run",
+                  "ci step",
+                  "exec",
+                  "task"
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "stop-repeat": {},
+        "task-programs": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arguments": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "batten-effect": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "global-options": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "mediated": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "nested": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "opaque": {
+                "type": "boolean"
+              },
+              "program": {
+                "type": "string"
+              },
+              "reads-only": {
+                "type": "boolean"
+              },
+              "receipted": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "string"
+              },
+              "subcommand": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": "string"
+              },
+              "tasks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "trusted": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "via": {
+                "enum": [
+                  null,
+                  "script",
+                  "cargo run",
+                  "step run",
+                  "ci step",
+                  "exec",
+                  "task"
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "tool": {
           "type": "string"
         },
@@ -130,10 +546,102 @@
         "agent-sourced": {
           "description": "Fact::AgentSourced -- what a command the AGENT ran said (CLOUD-776), or null."
         },
-        "dispatch-cleared": {
-          "description": "Fact::DispatchCleared (CLOUD-1978). TRUE when this call is a session-management method (`create_session`, `send_message`) whose prompt's SHA-256 has BOTH a passing `batten lint brief` receipt and the owner's approval receipt; FALSE for any other call or any prompt missing either receipt; NULL when the receipt store could not be located. Keyed by the prompt's own bytes, so a prompt edited after approval is false. A boolean and nothing else: no byte of the prompt reaches this document.",
+        "budgeted": {
+          "description": "Fact::Budgeted (CLOUD-2661) -- each `[budget.*]` set this write would change, by name, with whether the call breaches a ceiling it grows past; null when no set selects the call. Counts only, never content.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "breach": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "breach"
+            ],
+            "type": "object"
+          },
           "type": [
-            "boolean",
+            "array",
+            "null"
+          ]
+        },
+        "dispatch-brief": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
+          "properties": {
+            "clean": {
+              "type": "boolean"
+            },
+            "missing": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "unrunnable": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "clean",
+            "missing",
+            "unrunnable"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "dispatch-revision": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`, and when this clone could not answer (no repository, or a walk past its commit budget), which a module reads as unproven.",
+          "properties": {
+            "known": {
+              "type": "boolean"
+            },
+            "pushed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "known",
+            "pushed"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "dispatch-row": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "unread",
+                "unready",
+                "ungroomed",
+                "stale",
+                "ready"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "state"
+          ],
+          "type": [
+            "object",
             "null"
           ]
         },
@@ -147,8 +655,119 @@
             "null"
           ]
         },
+        "install-pending": {
+          "description": "Fact::InstallPending (CLOUD-2840). The session's setup task, read from the task registry: `state` is `undispatched` (SessionStart prepared setup and the agent has not dispatched it: no record, `pid` null), `running`, `ok`, `failed` or `crashed` (the task's own last phase, or a pid gone without one), `task` its registry name and `pid` its pid. `pending` lists this call's command-position programs that resolve to nothing on PATH, resolve under the environment manager's install root, or are the manager itself -- what the task may still be installing -- and is empty once the task's install phase said `ok`, when nothing is resolved at all; before dispatch it is resolved too, so a read naming a shim is not admitted. `dispatch` is the one command the agent runs to start the task, `dispatching` whether this call is exactly that command, and `background` whether this host can run it as a background task (where it cannot, the inline dispatch is the one it can make). NULL when SessionStart prepared no setup or the registry could not be read.",
+          "properties": {
+            "background": {
+              "type": "boolean"
+            },
+            "dispatch": {
+              "type": "string"
+            },
+            "dispatching": {
+              "type": "boolean"
+            },
+            "pending": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "pid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "enum": [
+                "undispatched",
+                "running",
+                "ok",
+                "failed",
+                "crashed"
+              ]
+            },
+            "task": {
+              "type": "string"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "keys": {
           "description": "Fact::Keys -- the tracker-key evidence, or null for could-not-look."
+        },
+        "land-live": {
+          "description": "Fact::LandLive (CLOUD-2781, CLOUD-2789). The absolute root of a checkout this call WRITES in (a program's directory as its own options move it, an output redirection's target, a write tool's target) whose singleton lock a live `land` lap holds under the per-worktree git dir, by the same reading `land` uses to refuse a second lap (`task::singleton_holder`: the lock names a pid and that pid exists). NULL when no such lap is live or the lock could not be read. A path and nothing else: a module judges an absolute target by whether it lies under it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner-quote": {
+          "additionalProperties": false,
+          "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
+          "properties": {
+            "markers": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unfound": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "markers",
+            "unfound"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "pathspec-status": {
+          "additionalProperties": false,
+          "description": "Fact::PathspecStatus (CLOUD-2684) -- one entry per pathspec of every `git checkout`/`git restore` program in the call, or null when the call has none or one cannot be placed. `path` is repo-relative; `literal` is false for `.`, pathspec magic, a glob or a directory; `tracked` that the index holds a path under it; `clean` that HEAD, the index and the worktree agree there. Paths only, never content.",
+          "properties": {
+            "pathspecs": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clean": {
+                    "type": "boolean"
+                  },
+                  "literal": {
+                    "type": "boolean"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "tracked": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "path",
+                  "literal",
+                  "tracked",
+                  "clean"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "pathspecs"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "pinned-programs": {
           "description": "Fact::Pinned (CLOUD-1028) -- the program NAMES the project's pin puts on PATH, sorted, or null for could-not-look. Names only: what a program is for, and every byte it would print, is somebody else's fact.",
@@ -213,14 +832,103 @@
             "null"
           ]
         },
+        "row-rulings": {
+          "additionalProperties": false,
+          "description": "Fact::RowRulings (CLOUD-2966). For a pre-tool `save_issue` naming its row by key in `id`: `recorded` counts the owner-ruling markers the row's `issue-read` receipt holds (one per marker, duplicates kept), `kept` the size of the multiset intersection of those digests with the digests of the markers in the call's `description` (equal to `recorded` when the call carries no `description`), and `patch` whether the call carries a partial description edit. NULL with no receipt, or when the receipt records no marker or could not read the body.",
+          "properties": {
+            "kept": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "patch": {
+              "type": "boolean"
+            },
+            "recorded": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "recorded",
+            "kept",
+            "patch"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "session-parent": {
+          "additionalProperties": false,
+          "description": "Fact::SessionParent (CLOUD-3000). Whether this session's own parent record (`session_setup::parent_record`, written from the session's `get_session` payload) names a parent: `parent` true when it names one, false when it names none. NULL when the session has no record or the call's envelope carries no session id.",
+          "properties": {
+            "parent": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "parent"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "shell-introduced": {
+          "additionalProperties": false,
+          "description": "Fact::ShellIntroduced (CLOUD-2335) -- whether this call's write authors shell into the repository. `look` is is, is-not or could-not-look; `reason` is shell-path (the write creates an absent file at a shell path) or shebang (line 1 would name a shell and does not on disk) when `look` is is, else null. A token, never the content; the path is `call.writes`.",
+          "properties": {
+            "look": {
+              "enum": [
+                "is",
+                "is-not",
+                "could-not-look"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "enum": [
+                "shell-path",
+                "shebang",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "look",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "state-repo": {
+          "description": "Fact::StateRepo (CLOUD-2939). Null unless BATTEN_STATE_REPO is set, the config does not declare `[receipt] state_repo_optional`, and ref discovery on the state repository answered 401, 403 or 404: then `state` is `unattached`, `status` that answer and `repository` the variable's value. Never a transport failure, which is could-not-look and holds nothing.",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "unattached"
+              ]
+            },
+            "status": {
+              "type": "integer"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "stop": {
           "description": "Fact::Stop -- the end-of-turn facts."
         },
         "tasks": {
           "description": "Fact::Tasks (CLOUD-856). Task NAME -> its normalised argv as a word list, or null where the task exists and is not a single command -- a pipeline, a sequence, a multi-line body. Those two are different answers and a name ABSENT from the map is a third: the task is not defined. Read from a receipt minted OUTSIDE the mediated call, at session start, so this path parses no manifest, invokes no runner, probes no binary and walks no tree. The receipt's key is recomputed from the manifest as it stands, so a record about a manifest that has since moved does not answer -- null for the whole fact, never a task table trusted a little. Also null for an unwritten record, a schema this build does not read, and one past the size cap; a guard comparing against an empty table would permit every substitution it exists to refuse."
-        },
-        "waived": {
-          "description": "Fact::Waived -- the rules a live waiver suppresses, with each claimed expiry."
         }
       },
       "type": "object"

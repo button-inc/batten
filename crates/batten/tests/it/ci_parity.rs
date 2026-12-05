@@ -180,7 +180,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -420,7 +421,7 @@ const RENOVATE: &str = r#"{
 "#;
 
 fn sound(name: &str) -> PathBuf {
-    let root = common::scratch(&format!("ci-parity-{name}"));
+    let root = common::scratch_repo(&format!("ci-parity-{name}"));
     common::write(&root, ".github/workflows/ci.yml", WORKFLOW);
     common::write(&root, ".github/workflows/land.yml", LANDER);
     common::write(&root, "mise.toml", MANIFEST);
@@ -460,7 +461,7 @@ fn this_repository_is_clean_today() {
     // reason `findings_declared_by` states; the scratch name is this case's own,
     // because nextest runs each case in its own process and a shared name is a
     // wipe under another process's read.
-    let only = common::scratch("ci-parity-vocabulary-real-tree");
+    let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(
@@ -571,6 +572,104 @@ fn a_ci_task_verify_does_not_run_is_refused() {
     assert!(
         !findings(&root).is_empty(),
         "a task CI runs that verify does not should be refused"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// By group, in both directions (CLOUD-2974).
+// ---------------------------------------------------------------------------
+
+/// A sound tree whose step table has one group `g`, which `verify:tiers` runs;
+/// `musl` is exempt; `env` lines are added to the manifest's `[env]`, and `ci`'s
+/// `mise run lint` line becomes `ci_line`.
+fn grouped(name: &str, env: &str, ci_line: &str) -> PathBuf {
+    let root = sound(name);
+    let config = std::fs::read_to_string(root.join("batten.toml")).unwrap_or_default();
+    common::write(
+        &root,
+        "batten.toml",
+        &format!("{config}\n[[step]]\nid = \"x\"\ngroup = \"g\"\nrun = [\"true\"]\n"),
+    );
+    let manifest = MANIFEST
+        .replace(
+            "NEXTEST_PROFILE = \"default\"\n",
+            &format!("NEXTEST_PROFILE = \"default\"\nCI_EXEMPT_CHECKS = \"musl\"\n{env}"),
+        )
+        .replace(
+            "[tasks.\"verify:gated\"]\n",
+            "[tasks.\"verify:tiers\"]\nrun = \"cargo run -p batten -- step graph run g\"\n\n[tasks.\"verify:gated\"]\n",
+        );
+    common::write(&root, "mise.toml", &manifest);
+    common::write(
+        &root,
+        ".github/workflows/ci.yml",
+        &WORKFLOW.replace("      - run: mise run lint\n", ci_line),
+    );
+    root
+}
+
+/// Fails by: a judged job running a task of its own admitted once the table
+/// declares groups.
+#[test]
+fn a_job_running_a_task_of_its_own_is_refused() {
+    let root = grouped("own-task", "", "      - run: mise run lint\n");
+    let raised = verdicts_raised(&root);
+    assert!(
+        raised.iter().any(|v| v == "job table missing"),
+        "{raised:?}"
+    );
+}
+
+/// Fails by: a job's `step graph run` of a group no row is in admitted.
+#[test]
+fn a_job_naming_a_group_the_table_lacks_is_refused() {
+    let root = grouped(
+        "absent-group",
+        "",
+        "      - run: mise run batten -- step graph run g nope\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        raised.iter().any(|v| v == "job table missing"),
+        "{raised:?}"
+    );
+}
+
+/// Fails by: a group the lap runs and no CI job runs admitted.
+#[test]
+fn a_lap_group_no_job_runs_is_refused() {
+    let root = grouped("lap-only", "", "      - run: mise run build:debug\n");
+    let raised = verdicts_raised(&root);
+    assert!(raised.iter().any(|v| v == "step run unseen"), "{raised:?}");
+}
+
+/// Fails by: `LAP_ONLY_GROUPS` not read, so a declared lap-only group refused.
+#[test]
+fn a_declared_lap_only_group_passes() {
+    let root = grouped(
+        "lap-only-declared",
+        "LAP_ONLY_GROUPS = \"g\"\n",
+        "      - run: mise run build:debug\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(!raised.iter().any(|v| v == "step run unseen"), "{raised:?}");
+}
+
+/// Fails by: a setup line, or the engine running a group, read as a check
+/// outside the table.
+#[test]
+fn a_setup_line_passes() {
+    let root = grouped(
+        "setup",
+        "",
+        "      - run: mise run build:debug\n      - run: mise run batten -- step graph run g\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        !raised
+            .iter()
+            .any(|v| v == "job table missing" || v == "step run unseen"),
+        "{raised:?}"
     );
 }
 
@@ -1031,6 +1130,27 @@ fn a_pull_request_job_missing_from_the_roster_is_refused() {
     assert!(
         raised.iter().any(|v| v == "job list missing"),
         "a pull_request job missing from the roster should be refused: {raised:?}"
+    );
+}
+
+/// A workflow declaring its spend (`CI_SPEND_AUTHORISED`) is a publisher, not a
+/// landing check: its jobs need no lease step and no roster entry (CLOUD-2903).
+#[test]
+fn a_workflow_that_declares_its_spend_is_neither_leased_nor_rostered() {
+    let root = sound("spend-declared");
+    common::write(
+        &root,
+        ".github/workflows/publish.yml",
+        "name: publish\non:\n  pull_request:\n    types: [opened]\nenv:\n  \
+         CI_SPEND_AUTHORISED: \"publishes each head\"\njobs:\n  publish:\n    \
+         name: publish\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo publish\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        !raised
+            .iter()
+            .any(|v| v == "job list missing" || v == "lease guard absent"),
+        "a declared spend is neither leased nor rostered: {raised:?}"
     );
 }
 
@@ -1638,7 +1758,7 @@ fn a_prefix_named_only_in_a_job_condition_is_not_a_scope() {
 
 #[test]
 fn a_tree_with_no_verify_task_is_not_this_rows_business() {
-    let root = common::scratch("ci-parity-absent");
+    let root = common::scratch_repo("ci-parity-absent");
     install_module(&root);
     assert!(
         findings(&root).is_empty(),

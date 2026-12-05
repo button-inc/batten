@@ -53,6 +53,7 @@
 //! only through a clearly explained question whose presented text and selected
 //! answer are recorded, which is what [`admissions`] now decides over.
 
+use crate::rules::RuleKindExt as _;
 use std::fmt;
 use std::path::Path;
 
@@ -60,9 +61,12 @@ use anyhow::Result;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::config::{self, Config};
+use crate::config;
+use crate::config_model::Config;
+use crate::findings::line_of;
 use crate::severity::RuleSeverity;
 use crate::trust;
+use crate::trust_pin;
 
 /// Where in `batten.toml` a smell sits.
 ///
@@ -121,7 +125,12 @@ impl Smell {
     /// so one weakening has one pointer whichever verb reports it.
     #[must_use]
     pub fn line_text(&self) -> String {
-        format!("{}:{} {}", config::CONFIG_FILE, self.at, self.id)
+        format!(
+            "{}:{} {}",
+            crate::config_model::CONFIG_FILE,
+            self.at,
+            self.id
+        )
     }
 }
 
@@ -161,13 +170,6 @@ pub enum SmellId {
     EmptyScopeSet,
     /// A rule that is present but switched off.
     RuleDisabled,
-    /// A waiver whose `rule` no `[[rule]]` declares: it suppresses nothing, and
-    /// reads in the file as an exemption someone is relying on (CLOUD-208).
-    WaiverNamesNoRule,
-    /// A waiver whose expiry has passed. It has already stopped suppressing —
-    /// this is the alarm that says so, rather than leaving a dead row in the
-    /// file forever.
-    WaiverExpired,
     /// A policy bundle whose composed rule set will not resolve: two complete
     /// rules conflicting, or a cycle (CLOUD-647).
     ///
@@ -188,12 +190,6 @@ pub enum SmellId {
     /// green is what this row was opened about, and without this smell the two
     /// above pass on a gate that analysed nothing.
     PolicyModuleUnswept,
-    /// A waiver over a rule whose `kind` mints no [`crate::rules::Finding`], so
-    /// [`crate::waiver::apply`] never sees one to suppress (CLOUD-293). The
-    /// third dead-suppression shape, and the one that survives both the others:
-    /// the rule exists, so `waiver-names-no-rule` is satisfied, and the expiry
-    /// is in the future, so `waiver-expired` is too.
-    WaiverUnreachableKind,
     /// A row the loader could not resolve and dropped (CLOUD-1428).
     ///
     /// **This is the verb CI runs seeing the drop at all.** The file loading
@@ -220,6 +216,11 @@ pub enum SmellId {
     TestExpectationChanged,
     /// A base test that HEAD deleted (`batten test replay`).
     TestRemoved,
+    /// An `engine` pin some top-level key other than `version` precedes
+    /// ([`crate::engine::pin_out_of_order`]). The pin is still read and
+    /// followed; the file is invalid until the key is moved to its head, where
+    /// every load reads it in a few lines.
+    PinOutOfOrder,
     /// A base-ref comparison smell, delegating to the kind [`trust`] already
     /// enumerates.
     Weakening(trust::WeakeningKind),
@@ -238,17 +239,15 @@ const UNITS: &[SmellId] = &[
     SmellId::EmptyUnlandedSet,
     SmellId::EmptyScopeSet,
     SmellId::RuleDisabled,
-    SmellId::WaiverNamesNoRule,
-    SmellId::WaiverExpired,
     SmellId::PolicySetUnresolvable,
     SmellId::PolicyModuleUnswept,
-    SmellId::WaiverUnreachableKind,
     SmellId::RowUnresolved,
     SmellId::RemedyUndeclared,
     SmellId::ReasonUnclassed,
     SmellId::DeferralReversed,
     SmellId::TestExpectationChanged,
     SmellId::TestRemoved,
+    SmellId::PinOutOfOrder,
 ];
 
 impl SmellId {
@@ -264,17 +263,15 @@ impl SmellId {
             SmellId::EmptyUnlandedSet => "empty-unlanded-set",
             SmellId::EmptyScopeSet => "empty-scope-set",
             SmellId::RuleDisabled => "rule-disabled",
-            SmellId::WaiverNamesNoRule => "waiver-names-no-rule",
-            SmellId::WaiverExpired => "waiver-expired",
             SmellId::PolicySetUnresolvable => "policy-set-unresolvable",
             SmellId::PolicyModuleUnswept => "policy-module-unswept",
-            SmellId::WaiverUnreachableKind => "waiver-unreachable-kind",
             SmellId::RowUnresolved => "config-row-unresolved",
             SmellId::RemedyUndeclared => "remedy-undeclared",
             SmellId::ReasonUnclassed => "fix-reason-unclassed",
             SmellId::DeferralReversed => "deferral-reversible",
             SmellId::TestExpectationChanged => "test-expectation-changed",
             SmellId::TestRemoved => "test-removed",
+            SmellId::PinOutOfOrder => "engine-pin-out-of-order",
             SmellId::Weakening(kind) => kind.as_str(),
             SmellId::Drift(drift) => drift.as_str(),
         }
@@ -296,13 +293,6 @@ impl SmellId {
             }
             SmellId::EmptyScopeSet => "A `scope` set is declared in the config and covers nothing.",
             SmellId::RuleDisabled => "A rule is present in the config but switched off.",
-            SmellId::WaiverNamesNoRule => {
-                "A waiver names a rule no `[[rule]]` declares, so it suppresses nothing while \
-                 reading as an exemption."
-            }
-            SmellId::WaiverExpired => {
-                "A waiver's expiry has passed, so it has already stopped suppressing."
-            }
             SmellId::PolicySetUnresolvable => {
                 "A policy bundle's composed rule set will not resolve: two complete rules \
                  conflict, or there is a cycle."
@@ -311,12 +301,10 @@ impl SmellId {
                 "A module inside an enabled bundle was never entered by the whole-set sweep, so \
                  nothing in it was analysed."
             }
-            SmellId::WaiverUnreachableKind => {
-                "A waiver covers a rule whose `kind` mints no finding, so there is never one to \
-                 suppress."
-            }
             SmellId::RowUnresolved => {
-                "The loader could not resolve a row and dropped it, so the gate it declares is off."
+                "The loader could not resolve a row and dropped it, so the gate it declares is off. \
+                 Where the row needs engine code newer than the pin: push the engine change first, \
+                 move the pin to a build that carries it, then push the config."
             }
             SmellId::RemedyUndeclared => {
                 "A rule declares neither `fix` nor `no_fix_reason`, so it condemns without saying \
@@ -334,6 +322,10 @@ impl SmellId {
                 "A base test that HEAD's code no longer satisfies, or that will not build there."
             }
             SmellId::TestRemoved => "A base test that HEAD deleted.",
+            SmellId::PinOutOfOrder => {
+                "The `engine` pin is not at the head of the config: a top-level key other than \
+                 `version` precedes it. Move the `engine` line to directly under `version`."
+            }
             SmellId::Weakening(kind) => kind.definition(),
             SmellId::Drift(drift) => drift.definition(),
         }
@@ -407,7 +399,7 @@ impl serde::Serialize for SmellId {
 ///
 /// The located view and the parsed config must describe the same rows in the
 /// same order, because the pairing below is positional.
-/// [`config::Unresolvable::row_index`] is the row's ordinal in the source, which
+/// [`crate::config_model::Unresolvable::row_index`] is the row's ordinal in the source, which
 /// is precisely the index to remove.
 ///
 /// **A KEY DROP REMOVES NO ROW, and `row_index` is what says so.** The two
@@ -418,7 +410,7 @@ impl serde::Serialize for SmellId {
 fn without_unresolvable<T>(
     rows: Vec<T>,
     section: &str,
-    dropped: &[config::Unresolvable],
+    dropped: &[crate::config_model::Unresolvable],
 ) -> Vec<T> {
     rows.into_iter()
         .enumerate()
@@ -448,14 +440,12 @@ struct Located {
     scope: Option<Spanned<Vec<String>>>,
     #[serde(default, rename = "rule")]
     rules: Vec<LocatedRule>,
-    #[serde(default, rename = "waiver")]
-    waivers: Vec<LocatedWaiver>,
 }
 
 /// A rule's span, located by its `id`, plus the one column a smell reads.
 ///
 /// `severity` is **optional here** and must stay so: a `judge` row is refused
-/// that column outright ([`crate::rules::RuleKind::permits`]), so a required
+/// that column outright ([`crate::config_model::RuleKind::permits`]), so a required
 /// field made this whole view unparseable for any config carrying one — `config
 /// lint` answered exit 1 with serde's "missing field severity" on a config the
 /// real loader accepts. This mirror exists only to recover spans `config::parse`
@@ -470,122 +460,6 @@ struct LocatedRule {
     fix: Option<String>,
     #[serde(default)]
     no_fix_reason: Option<String>,
-}
-
-/// A waiver's span, located by the one field a smell has to name: the rule it
-/// waives. `expires` is read as a plain string — [`config::parse`] above has
-/// already refused an unparseable one, so this view never has to re-decide it.
-#[derive(Debug, Deserialize)]
-struct LocatedWaiver {
-    rule: Spanned<String>,
-    expires: String,
-    #[serde(default)]
-    path: Option<String>,
-}
-
-/// The dead-suppression diagnostics over the `[[waiver]]` table (CLOUD-208).
-///
-/// **Its own function because [`smells`] is at clippy's line ceiling** and this
-/// loop is the self-contained half: it reads the waiver table, the rules those
-/// waivers name, the predicate ids the bundles publish, and the date — nothing
-/// else in `smells` and nothing after it. Splitting it moves no verdict and no
-/// ordering, because the caller extends at the position the loop occupied and
-/// the whole list is sorted afterwards anyway.
-fn waiver_smells(
-    text: &str,
-    located: &Located,
-    config: &Config,
-    bundles: &[crate::policy::Bundle],
-    today: crate::waiver::Date,
-) -> Vec<Smell> {
-    let mut found = Vec::new();
-    for (waiver, parsed) in located.waivers.iter().zip(&config.waivers) {
-        let at = Where::Line(line_of(text, waiver.rule.span().start));
-        match config
-            .rules
-            .iter()
-            .find(|rule| rule.id == *waiver.rule.get_ref())
-        {
-            // A PREDICATE ID IS A WAIVABLE NAME TOO, and reading only `rules`
-            // here inverted this smell for every policy rule whose module
-            // publishes an id of its own (CLOUD-1553).
-            //
-            // `waiver::apply` filters FINDINGS, and a policy finding carries the
-            // predicate id rather than the row's. Measured on this repository:
-            // `rule = "issue file same"` suppressed and was refused here,
-            // while `rule = "filed-here"` was clean here and suppressed nothing —
-            // so no value satisfied both halves, and the one this smell blessed
-            // was the dead one. That is precisely the "exemption someone is
-            // relying on" CLOUD-208 opened it to catch, produced by the catcher.
-            //
-            // The bundles are already in hand for the caller's set analysis, so
-            // this acquires nothing: `Bundle::declared` is the module's own
-            // published set, the same authority `attribute` resolves a
-            // violation's id against. Reading it rather than re-deriving from the
-            // module source keeps one authority over what a bundle declares.
-            None if bundles
-                .iter()
-                .any(|bundle| bundle.declared().contains(waiver.rule.get_ref())) => {}
-            // COULD-NOT-LOOK, and it is the same inversion one level down.
-            //
-            // The bundles are loaded by `run` and are EMPTY when a module will not
-            // load — a config judged away from its own tree is the reachable case,
-            // and `cli.rs`'s `repo_with_committed_config` fixtures are exactly
-            // that: the committed `batten.toml` without `policy/*.rego` beside it.
-            // With no bundle to ask, a predicate id is indistinguishable from a
-            // typo, so reporting one would go back to refusing the spelling that
-            // suppresses — the defect the arm above exists to remove.
-            //
-            // Narrow on purpose: it abstains only where the config DECLARES a
-            // policy rule and nothing resolved, so a config with no policy rules
-            // at all keeps the smell's full reach, which is the corpus CLOUD-208
-            // opened it for.
-            None if bundles.is_empty()
-                && config
-                    .rules
-                    .iter()
-                    .any(|rule| rule.kind == crate::rules::RuleKind::Policy) => {}
-            None => found.push(Smell {
-                at: at.clone(),
-                id: SmellId::WaiverNamesNoRule,
-            }),
-            // The rule exists and still cannot be waived: `apply` filters
-            // findings, and this kind mints none (`waiver::reaches` says which,
-            // and says it once — this module must not carry a second list that
-            // can disagree with the filter it describes).
-            //
-            // Located by key rather than line, which is what carries the
-            // unreachable kind alongside the waiver's identity in one pointer —
-            // `host_drift` composes a `Where::Key` for the same reason. The key is
-            // distinct per waiver, so two of them cannot collapse under `dedup`
-            // (CLOUD-233).
-            Some(rule) if !crate::waiver::reaches(rule.kind) => found.push(Smell {
-                at: Where::Key(format!("{} {}", parsed.key(), rule.kind.as_str())),
-                id: SmellId::WaiverUnreachableKind,
-            }),
-            Some(_) => {}
-        }
-        // The expiry is a date, and `today` is the injected input the module docs
-        // in `crate::waiver` explain: the smell list for a given config is a
-        // function of (bytes, date), never of when the process happened to start.
-        if crate::waiver::Date::parse(&waiver.expires).is_ok_and(|expiry| expiry < today) {
-            found.push(Smell {
-                at,
-                id: SmellId::WaiverExpired,
-            });
-        }
-        // `path` is read but not linted: whether a glob matches anything is a
-        // question about the tree, not about this file, and answering it here
-        // would be the runtime diagnostic the caller's comment names.
-        let _ = &waiver.path;
-    }
-    found
-}
-
-/// Convert a byte offset into a 1-based line number.
-pub(crate) fn line_of(text: &str, offset: usize) -> usize {
-    text.get(..offset)
-        .map_or(1, |prefix| prefix.matches('\n').count() + 1)
 }
 
 /// Every smell in `text`, sorted.
@@ -603,7 +477,6 @@ pub fn smells(
     text: &str,
     source: &str,
     base: Option<&Config>,
-    today: crate::waiver::Date,
     bundles: &[crate::policy::Bundle],
 ) -> Result<Vec<Smell>> {
     // Parse through the real loader first, so a malformed config produces the
@@ -613,6 +486,18 @@ pub fn smells(
         toml::from_str(text).map_err(|err| config::config_error(source, text, &err))?;
 
     let mut found = Vec::new();
+
+    // THE PIN HEADS THE FILE, after only `version`. A buried pin still parses
+    // and is still followed — never a load error, or the engine that must read
+    // it to get out of the way could not — but the file is refused here until
+    // the key moves up, because its place is what keeps every load's read of it
+    // to a few lines.
+    if let Some(line) = crate::engine::pin_out_of_order(text) {
+        found.push(Smell {
+            at: Where::Line(line),
+            id: SmellId::PinOutOfOrder,
+        });
+    }
 
     // A DEFERRAL WHOSE CONDITION NOW HOLDS (CLOUD-759). Reported here rather than
     // as a rule of its own because the subject IS `batten.toml` — the row is the
@@ -631,8 +516,7 @@ pub fn smells(
     // invariant the pairing states, using the pointer the loader already wrote
     // rather than a second derivation of it.
     let located = Located {
-        rules: without_unresolvable(located.rules, "rule", &config.unresolvable),
-        waivers: without_unresolvable(located.waivers, "waiver", &config.unresolvable),
+        rules: without_unresolvable(located.rules, "rule", config.unresolvable()),
         ..located
     };
 
@@ -640,7 +524,7 @@ pub fn smells(
     // verb a pipeline runs. Located by section and index rather than by line:
     // the row's own text is still in the file, but pointing INTO it would be
     // pointing at a key this build cannot name (rule 4).
-    for row in &config.unresolvable {
+    for row in config.unresolvable() {
         found.push(Smell {
             at: Where::Key(row.line()),
             id: SmellId::RowUnresolved,
@@ -667,7 +551,7 @@ pub fn smells(
     // A rule at `allow` is configured off (CLOUD-61): it reads as a gate in the
     // file and is not one. Legal, and occasionally deliberate — which is exactly
     // why it deserves to be named rather than left to be noticed.
-    for (rule, parsed) in located.rules.iter().zip(&config.rules) {
+    for (rule, parsed) in located.rules.iter().zip(config.rules()) {
         // An absent `severity` is a judge row, which cannot be at `allow` because
         // it cannot carry the column at all — so it is not "configured off", it is
         // a kind with no on/off axis. Reporting it here would name every judge row
@@ -765,13 +649,6 @@ pub fn smells(
     // one behind `config lint` would put a spawning path behind a verb the derived
     // read-only allowlist pins as `read`. Filed rather than smuggled in.
     //
-    // The located view is paired with the parsed one by position: both
-    // deserialize the same `[[waiver]]` array from the same bytes, in order, so
-    // index `i` is one row seen two ways. That pairing is what lets a pointer
-    // reuse `Waiver::key`'s single rendering instead of re-deriving `rule` and
-    // `path` into a second spelling of the same identity.
-    found.extend(waiver_smells(text, &located, &config, bundles, today));
-
     // `judge-over-protected-unstated` used to live here (CLOUD-135). It is gone
     // with the key it asked about: protected content now refuses the whole
     // invocation, so there is no longer a question for a config to leave
@@ -798,6 +675,44 @@ pub fn smells(
     Ok(found)
 }
 
+/// Every policy rule the WORKING config registers, loaded from the working tree
+/// in one load (CLOUD-2840): the registry, the claims and the module texts all
+/// come from one source, so the cross-rule checks compare like with like. A rule
+/// whose sources are absent from the tree is left unloaded
+/// (`policy::Sourcing::TreeWherePresent`), and then the set has a gap: no
+/// bundles are returned, so the set-level smells abstain as they do for a load
+/// they could not make (`WaiverNamesNoRule`'s could-not-look arm), rather than
+/// answering for a partial set.
+///
+/// NEVER AT `base_ref`, and not per rule either. The base ref exists for the
+/// config-to-config weakening diff (`trust::weakenings`); the modules this lint
+/// judges are the ones this config runs. Reading a rule's module at the base
+/// judged an ADDED module not at all and a MODIFIED one by its old text, against
+/// the working `[[verdict]]` table (#1276's `egress-fencing.rego` refused for a
+/// verdict its new text no longer raises); mixing the two sources compared a
+/// base module's claims with a tree module's. So `engine gate`, which asks this
+/// verb under the pinned release, cannot pass any module, added or modified,
+/// that release cannot load: the install gate calling the library, absent on main.
+fn loaded_from_tree(
+    dir: &Path,
+    config: &crate::config_model::Config,
+) -> Result<Vec<crate::policy::Bundle>> {
+    let bundles = crate::policy::load_from(
+        dir,
+        config.rules(),
+        crate::policy::Vocabulary::from(config),
+        crate::policy::ModuleChecks::Run,
+        None,
+        crate::policy::Sourcing::TreeWherePresent,
+    )?;
+    let whole = config
+        .rules()
+        .iter()
+        .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
+        .all(|rule| crate::policy::sources_in_tree(dir, rule));
+    Ok(if whole { bundles } else { Vec::new() })
+}
+
 /// Lint the config in `dir`, with `base_ref` naming the trusted base when the
 /// caller wants the comparison smells too.
 ///
@@ -805,16 +720,16 @@ pub fn smells(
 ///
 /// Returns a [`crate::UsageError`] (→ exit `1`) when the working config or the
 /// base-ref config cannot be read or parsed.
-pub fn run(dir: &Path, base_ref: Option<&str>, today: crate::waiver::Date) -> Result<Vec<Smell>> {
-    let path = dir.join(config::CONFIG_FILE);
+pub fn run(dir: &Path, base_ref: Option<&str>) -> Result<Vec<Smell>> {
+    let path = dir.join(crate::config_model::CONFIG_FILE);
     // THE BASE REF IS LOADED FIRST, and the order is the contract rather than a
     // style choice (CLOUD-719). A ref this binary cannot read stays exit `1`
     // whatever the working tree looks like, so it must be asked before the
     // working file's absence can route anywhere.
     let base = base_ref
-        .map(|reference| trust::load_base(dir, reference))
+        .map(|reference| trust_pin::load_base(dir, reference, crate::config::parse_base))
         .transpose()?;
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::fsio::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             // THE MAXIMAL WEAKENING IS A VERDICT, NOT A USAGE ERROR. Deleting
@@ -841,7 +756,7 @@ pub fn run(dir: &Path, base_ref: Option<&str>, today: crate::waiver::Date) -> Re
                 )));
             };
             let mut found: Vec<Smell> =
-                trust::weakenings(base, &config::Config::declaring_nothing())
+                trust::weakenings(base, &crate::config_model::Config::declaring_nothing())
                     .into_iter()
                     .map(|w| Smell {
                         at: Where::Key(w.key),
@@ -859,31 +774,109 @@ pub fn run(dir: &Path, base_ref: Option<&str>, today: crate::waiver::Date) -> Re
     // reading the working file and the base ref, so it owns this too.
     //
     // A bundle that will not LOAD is a different fault from one that will not
-    // RESOLVE, and it is already refused with its own message by
-    // `policy::load` — an unreadable module, an undeclared id, a colliding one.
-    // Reaching that refusal here would replace a specific diagnostic with a
-    // generic smell, so a load failure yields no bundles and the set analysis
-    // reports nothing about a set it never saw.
-    let bundles = config::parse(&text, &path.display().to_string())
-        .ok()
-        .map(|config| {
-            crate::policy::load(
-                dir,
-                &config.rules,
-                crate::policy::Vocabulary::from(&config),
-                crate::policy::ModuleChecks::Run,
-                base_ref,
-            )
-        })
-        .and_then(std::result::Result::ok)
-        .unwrap_or_default();
-    smells(
-        &text,
-        &path.display().to_string(),
-        base.as_ref(),
-        today,
-        &bundles,
-    )
+    // RESOLVE, and `policy::load` names it with its own message — an
+    // unreadable module, an undeclared id, a colliding one, a call to a
+    // function this engine does not carry. THAT MESSAGE IS THE VERDICT, never a
+    // generic smell and never silence (CLOUD-2840): `engine gate` asks this verb
+    // under the pinned release, and a swallowed load error passed a module the
+    // pinned engine could not evaluate — `data.batten.library.read_only`
+    // under v0.0.221 — so every mediated call in that tree was then refused
+    // `engine-cannot-adjudicate`. A config that will not PARSE has no bundles
+    // to load; `smells` refuses it below with its own message.
+    let bundles = match config::parse(&text, &path.display().to_string()) {
+        Err(_) => Vec::new(),
+        Ok(config) => loaded_from_tree(dir, &config)?,
+    };
+    let found = smells(&text, &path.display().to_string(), base.as_ref(), &bundles)?;
+    // A MOVE IS NOT A WEAKENING (CLOUD-2789). The kinds below compare paths by
+    // their spelling, so a file moved between crates reads as a path removed or
+    // a glob changed although the gate covers exactly the same files. Only a
+    // finding a move fully explains is dropped; one that changes what is
+    // covered still reaches the owner.
+    let (Some(base), Some(reference)) = (base.as_ref(), base_ref) else {
+        return Ok(found);
+    };
+    let Ok(working) = config::parse(&text, &path.display().to_string()) else {
+        return Ok(found);
+    };
+    let Ok(moves) = crate::git::moves_since(dir, reference) else {
+        return Ok(found);
+    };
+    if moves.is_empty() {
+        return Ok(found);
+    }
+    let tracked = crate::git::tracked_paths(dir).unwrap_or_default();
+    Ok(found
+        .into_iter()
+        .filter(|smell| !explained_by_moves(smell, base, &working, &moves, &tracked))
+        .collect())
+}
+
+/// Whether `smell` is a path comparison that the branch's file moves fully
+/// explain (CLOUD-2789).
+///
+/// - `landing-path-removed` for a path that moved, whose new path the working
+///   list declares: the lease reads the same file.
+/// - `rule-predicate-changed` on a path-selecting column (`glob`, `sources`,
+///   `*_sources`) whose old and new selectors pick EXACTLY the same tracked
+///   files, each file judged by the old selector at the path it had before the
+///   move ([`crate::git::unmoved`]). A widening that also covers a file the old
+///   one did not is still reported: this equates, it never ranks.
+fn explained_by_moves(
+    smell: &Smell,
+    base: &crate::config_model::Config,
+    working: &crate::config_model::Config,
+    moves: &std::collections::BTreeMap<String, String>,
+    tracked: &std::collections::BTreeSet<String>,
+) -> bool {
+    let (Where::Key(key), SmellId::Weakening(kind)) = (&smell.at, &smell.id) else {
+        return false;
+    };
+    match kind {
+        trust::WeakeningKind::LandingPathRemoved => key
+            .strip_prefix("lease.landing_paths[")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|old| moves.get(old))
+            .is_some_and(|new| trust::landing_paths(working).contains(new)),
+        trust::WeakeningKind::RulePredicateChanged => {
+            let Some((id, column)) = key
+                .strip_prefix("rule[")
+                .and_then(|rest| rest.split_once("]."))
+            else {
+                return false;
+            };
+            if !(column == "glob" || column == "sources" || column.ends_with("_sources")) {
+                return false;
+            }
+            let selectors =
+                |config: &crate::config_model::Config| -> Option<Vec<crate::selector::Selector>> {
+                    let rule = config.rules().iter().find(|rule| rule.id == id)?;
+                    let value = serde_json::to_value(rule).ok()?.get(column)?.clone();
+                    let globs: Vec<String> = match value {
+                        serde_json::Value::String(glob) => vec![glob],
+                        serde_json::Value::Array(items) => items
+                            .into_iter()
+                            .map(|item| item.as_str().map(str::to_owned))
+                            .collect::<Option<_>>()?,
+                        _ => return None,
+                    };
+                    globs
+                        .iter()
+                        .map(|glob| crate::selector::Selector::new(glob).ok())
+                        .collect()
+                };
+            let (Some(was), Some(now)) = (selectors(base), selectors(working)) else {
+                return false;
+            };
+            let any = |selectors: &[crate::selector::Selector], path: &str| {
+                selectors.iter().any(|selector| selector.matches(path))
+            };
+            tracked
+                .iter()
+                .all(|path| any(&was, &crate::git::unmoved(path, moves)) == any(&now, path))
+        }
+        _ => false,
+    }
 }
 
 /// Compare the committed `[ci]` against a host ruleset payload (CLOUD-54).
@@ -913,7 +906,7 @@ pub fn host_drift(
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer)?;
         buffer
     } else {
-        std::fs::read_to_string(source).map_err(|err| {
+        crate::fsio::read_to_string(source).map_err(|err| {
             crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
         })?
     };
@@ -941,7 +934,7 @@ pub fn host_drift(
         let Some(committed) = resolved.host.as_ref() else {
             return Err(crate::UsageError::raise(format!(
                 "--host-rules was handed a repository object, but {} declares no [host] table",
-                config::CONFIG_FILE
+                crate::config_model::CONFIG_FILE
             )));
         };
         return Ok(crate::ci::host_drift(committed, &host)
@@ -957,7 +950,7 @@ pub fn host_drift(
     let Some(committed) = resolved.ci.as_ref() else {
         return Err(crate::UsageError::raise(format!(
             "--host-rules asked for a comparison, but {} declares no [ci] table",
-            config::CONFIG_FILE
+            crate::config_model::CONFIG_FILE
         )));
     };
 
@@ -987,7 +980,7 @@ pub fn host_drift(
 /// direction for a gate that adds refusals: a deferral is raised only when the
 /// tree can show its condition holds.
 fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
-    if config.deferrals.is_empty() {
+    if config.deferrals().is_empty() {
         return Vec::new();
     }
     // Resolved BESIDE THE CONFIG, never against the process's directory: `config
@@ -998,7 +991,7 @@ fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
         return Vec::new();
     };
     config
-        .deferrals
+        .deferrals()
         .iter()
         .filter(|deferral| match deferral.fact {
             crate::deferral::Fact::RustVersion => {
@@ -1020,7 +1013,7 @@ fn workspace_rust_version(source: &str) -> Option<String> {
         .parent()
         .unwrap_or(std::path::Path::new("."))
         .join("Cargo.toml");
-    let manifest = std::fs::read_to_string(beside).ok()?;
+    let manifest = crate::fsio::read_to_string(beside).ok()?;
     // `toml::from_str`, never `str::parse`: the `FromStr` impl reads a single
     // VALUE and rejects a document at its first table header, so parsing a
     // manifest that way silently yields `None` and the gate reports nothing.
@@ -1192,16 +1185,9 @@ pub fn admissions(smells: &[Smell], ledger: &crate::asked::Ledger) -> Vec<(Smell
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::waiver::Date;
-
-    /// A fixed date, so a lint verdict never depends on when the suite ran — the
-    /// point of `waiver`'s injected-date design, exercised here.
-    fn today() -> Date {
-        Date::parse("2026-08-10").unwrap()
-    }
 
     fn ids(text: &str) -> Vec<&'static str> {
-        smells(text, "test", None, today(), &[])
+        smells(text, "test", None, &[])
             .unwrap()
             .into_iter()
             .map(|smell| smell.id.as_str())
@@ -1233,7 +1219,7 @@ mod tests {
     }
 
     /// The two weakening ids these cases key on, spelled once.
-    const WAIVER_ADDED: SmellId = SmellId::Weakening(trust::WeakeningKind::WaiverAdded);
+    const RULE_REMOVED: SmellId = SmellId::Weakening(trust::WeakeningKind::RuleRemoved);
     const PREDICATE_CHANGED: SmellId =
         SmellId::Weakening(trust::WeakeningKind::RulePredicateChanged);
 
@@ -1252,9 +1238,6 @@ mod tests {
     const EMPTY_UNLANDED_SET: &str = SmellId::EmptyUnlandedSet.as_str();
     const EMPTY_SCOPE_SET: &str = SmellId::EmptyScopeSet.as_str();
     const RULE_DISABLED: &str = SmellId::RuleDisabled.as_str();
-    const WAIVER_NAMES_NO_RULE: &str = SmellId::WaiverNamesNoRule.as_str();
-    const WAIVER_EXPIRED: &str = SmellId::WaiverExpired.as_str();
-    const WAIVER_UNREACHABLE_KIND: &str = SmellId::WaiverUnreachableKind.as_str();
     const REMEDY_UNDECLARED: &str = SmellId::RemedyUndeclared.as_str();
     const REASON_UNCLASSED: &str = SmellId::ReasonUnclassed.as_str();
     const DEFERRAL_REVERSED: &str = SmellId::DeferralReversed.as_str();
@@ -1412,7 +1395,7 @@ mod tests {
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml");
         let text = "version = 1\n\n[[deferral]]\nissue = \"CLOUD-1\"\nfact = \"rust-version\"\n\
                     reaches = \"1.0\"\nreason = \"the pin is what reverses it\"\n";
-        let found = smells(text, beside_the_workspace_manifest, None, today(), &[]).unwrap();
+        let found = smells(text, beside_the_workspace_manifest, None, &[]).unwrap();
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert!(ids.contains(&"deferral-reversible"), "got: {ids:?}");
 
@@ -1420,14 +1403,7 @@ mod tests {
         // the assertion above is about the comparison rather than about any
         // declared deferral.
         let unreached = text.replace("reaches = \"1.0\"", "reaches = \"99.0\"");
-        let quiet = smells(
-            &unreached,
-            beside_the_workspace_manifest,
-            None,
-            today(),
-            &[],
-        )
-        .unwrap();
+        let quiet = smells(&unreached, beside_the_workspace_manifest, None, &[]).unwrap();
         assert!(quiet.is_empty(), "got: {quiet:?}");
     }
 
@@ -1441,19 +1417,20 @@ mod tests {
         let dir = crate::scratch::scratch("lint-run").join("tree");
         std::fs::create_dir_all(&dir).expect("the fixture directory");
         std::fs::write(
-            dir.join(config::CONFIG_FILE),
+            dir.join(crate::config_model::CONFIG_FILE),
             "version = 1\nprotected = []\n",
         )
         .expect("the fixture config");
 
-        let found = run(&dir, None, today()).expect("the config is readable");
+        let found = run(&dir, None).expect("the config is readable");
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert_eq!(ids, vec!["empty-protected-set"]);
 
         // Anti-vacuity: a config with nothing to say reports nothing, so the
         // assertion above is not "anything non-empty".
-        std::fs::write(dir.join(config::CONFIG_FILE), "version = 1\n").expect("a clean config");
-        assert!(run(&dir, None, today()).expect("still readable").is_empty());
+        std::fs::write(dir.join(crate::config_model::CONFIG_FILE), "version = 1\n")
+            .expect("a clean config");
+        assert!(run(&dir, None).expect("still readable").is_empty());
     }
 
     /// [`host_drift`] reads the payload beside the config and reports what the
@@ -1472,7 +1449,7 @@ mod tests {
         std::fs::write(&payload, RULES).expect("the fixture payload");
         // A projection claiming a check the host's ruleset does not require.
         std::fs::write(
-            dir.join(config::CONFIG_FILE),
+            dir.join(crate::config_model::CONFIG_FILE),
             "version = 1\n\n[ci]\nrequired_checks = [\"a-check-the-host-never-heard-of\"]\n",
         )
         .expect("the fixture config");
@@ -1486,7 +1463,7 @@ mod tests {
         // Anti-vacuity: a projection naming exactly what the ruleset requires
         // reports nothing, so the assertion above is about the comparison.
         std::fs::write(
-            dir.join(config::CONFIG_FILE),
+            dir.join(crate::config_model::CONFIG_FILE),
             "version = 1\n\n[ci]\nrequired_checks = [\"final\"]\n",
         )
         .expect("the agreeing config");
@@ -1499,22 +1476,22 @@ mod tests {
     fn nothing_asked_refuses_whatever_a_commit_says() {
         // THE #962 SHAPE. A trailer is no longer an input at all, so the only
         // way to state this case is a branch that asked nothing.
-        let found = [smell(WAIVER_ADDED, "waiver[x]")];
+        let found = [smell(RULE_REMOVED, "rule[x]")];
         let admitted = admissions(&found, &crate::asked::Ledger::Added(Vec::new()));
         assert_eq!(admitted[0].1, Admission::Refused(Cause::NotAsked));
     }
 
     #[test]
     fn an_admitting_answer_naming_the_pair_admits_it() {
-        let found = [smell(WAIVER_ADDED, "waiver[x]")];
-        let admitted = admissions(&found, &answered("waiver-added waiver[x]", "Admit"));
+        let found = [smell(RULE_REMOVED, "rule[x]")];
+        let admitted = admissions(&found, &answered("rule-removed rule[x]", "Admit"));
         assert_eq!(admitted[0].1, Admission::Asked);
     }
 
     #[test]
     fn a_refusing_answer_admits_nothing() {
-        let found = [smell(WAIVER_ADDED, "waiver[x]")];
-        let admitted = admissions(&found, &answered("waiver-added waiver[x]", "Refuse"));
+        let found = [smell(RULE_REMOVED, "rule[x]")];
+        let admitted = admissions(&found, &answered("rule-removed rule[x]", "Refuse"));
         assert_eq!(
             admitted[0].1,
             Admission::Refused(Cause::AnsweredWithoutAdmit)
@@ -1547,14 +1524,14 @@ mod tests {
     #[test]
     fn an_answer_is_keyed_to_the_smell_and_the_key_together() {
         // Answering one weakening must not licence another of its kind.
-        let found = [smell(WAIVER_ADDED, "waiver[x]")];
-        let admitted = admissions(&found, &answered("waiver-added waiver[y]", "Admit"));
+        let found = [smell(RULE_REMOVED, "rule[x]")];
+        let admitted = admissions(&found, &answered("rule-removed rule[y]", "Admit"));
         assert_eq!(admitted[0].1, Admission::Refused(Cause::NotAsked));
     }
 
     #[test]
     fn a_rewritten_ledger_admits_nothing() {
-        let found = [smell(WAIVER_ADDED, "waiver[x]")];
+        let found = [smell(RULE_REMOVED, "rule[x]")];
         let admitted = admissions(&found, &crate::asked::Ledger::Rewritten);
         assert_eq!(admitted[0].1, Admission::Refused(Cause::LedgerRewritten));
     }
@@ -1565,7 +1542,7 @@ mod tests {
         // pair is refused for the ORDER, never as unasked, so the repair is
         // restoring the base lines rather than asking each pair again.
         let found = [
-            smell("waiver-added", "waiver[x]"),
+            smell("rule-removed", "rule[x]"),
             smell("rule-predicate-changed", "rule[r].tools"),
         ];
         let admitted = admissions(&found, &crate::asked::Ledger::Rewritten);
@@ -1585,17 +1562,17 @@ mod tests {
     #[test]
     fn each_pair_prints_its_verdict_and_only_a_rewrite_names_the_repair() {
         let found = [
-            smell("waiver-added", "waiver[x]"),
+            smell("rule-removed", "rule[x]"),
             smell("rule-predicate-changed", "rule[r].tools"),
         ];
         let answered = admission_lines(&admissions(
             &found,
-            &answered("waiver-added waiver[x]", "Admit"),
+            &answered("rule-removed rule[x]", "Admit"),
         ));
         assert_eq!(
             answered,
             [
-                "config-lint: admitted waiver-added waiver[x] (asked)",
+                "config-lint: admitted rule-removed rule[x] (asked)",
                 "config-lint: refused rule-predicate-changed rule[r].tools (not-asked)",
             ],
             "no repair line: the ledger was not rewritten"
@@ -1605,7 +1582,7 @@ mod tests {
         assert_eq!(
             rewritten,
             [
-                "config-lint: refused waiver-added waiver[x] (ledger-rewritten)".to_owned(),
+                "config-lint: refused rule-removed rule[x] (ledger-rewritten)".to_owned(),
                 format!(
                     "config-lint: {} must begin with every base line, in order; restore \
                      them ahead of this branch's lines rather than asking again",
@@ -1621,10 +1598,10 @@ mod tests {
         // verdict over the set. Collapsing them here would make one unasked
         // weakening hide which of the others were answered.
         let found = [
-            smell(WAIVER_ADDED, "waiver[x]"),
+            smell(RULE_REMOVED, "rule[x]"),
             smell(PREDICATE_CHANGED, "rule[r].tools"),
         ];
-        let admitted = admissions(&found, &answered("waiver-added waiver[x]", "Admit"));
+        let admitted = admissions(&found, &answered("rule-removed rule[x]", "Admit"));
         assert_eq!(admitted[0].1, Admission::Asked);
         assert_eq!(admitted[1].1, Admission::Refused(Cause::NotAsked));
     }
@@ -1669,7 +1646,7 @@ mod tests {
     #[test]
     fn a_smell_carries_the_line_its_key_sits_on() {
         let text = "version = 1\n\nprotected = []\n";
-        let found = smells(text, "test", None, today(), &[]).unwrap();
+        let found = smells(text, "test", None, &[]).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].at,
@@ -1686,7 +1663,7 @@ mod tests {
             "base",
         )
         .unwrap();
-        let found = smells("version = 1\n", "test", Some(&base), today(), &[]).unwrap();
+        let found = smells("version = 1\n", "test", Some(&base), &[]).unwrap();
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert!(ids.contains(&"protected-removed"), "got: {ids:?}");
         assert!(ids.contains(&"strictness-lowered"), "got: {ids:?}");
@@ -1698,13 +1675,161 @@ mod tests {
         // the conversion must not trade that key for a line number the working
         // file may not even have. `batten.toml:0` pointed nowhere.
         let base = config::parse("version = 1\nprotected = [\"a\"]\n", "base").unwrap();
-        let found = smells("version = 1\n", "test", Some(&base), today(), &[]).unwrap();
+        let found = smells("version = 1\n", "test", Some(&base), &[]).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].at, Where::Key("protected[a]".to_owned()));
         assert_eq!(
             found[0].line_text(),
             "batten.toml:protected[a] protected-removed"
         );
+    }
+
+    /// Fails by: a glob widened only to follow a moved file still charged as a
+    /// weakening, or a glob that ALSO covers a file the old one did not, or
+    /// stops covering one, dropped as a move.
+    #[test]
+    fn a_glob_that_only_follows_a_move_is_not_a_weakening() {
+        let rule = |glob: &str| {
+            format!(
+                "version = 1\n[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"{glob}\"\npattern = \"x\"\nseverity = \"deny\"\nscope = \"tree\"\n"
+            )
+        };
+        let base = config::parse(&rule("crates/a/src/**/*.rs"), "base").unwrap();
+        let moves = std::collections::BTreeMap::from([(
+            "crates/a/src/x.rs".to_owned(),
+            "crates/b/src/x.rs".to_owned(),
+        )]);
+        let tracked: std::collections::BTreeSet<String> = [
+            "crates/a/src/kept.rs",
+            "crates/b/src/x.rs",
+            "crates/b/src/new.rs",
+            "crates/c/src/other.rs",
+            "docs.md",
+        ]
+        .map(str::to_owned)
+        .into();
+        let judged = |glob: &str| {
+            let working = config::parse(&rule(glob), "test").unwrap();
+            let found = smells(&rule(glob), "test", Some(&base), &[]).unwrap();
+            let changed = found
+                .iter()
+                .find(|smell| smell.id.as_str() == "rule-predicate-changed")
+                .unwrap_or_else(|| panic!("{glob}: the spelling did change"));
+            explained_by_moves(changed, &base, &working, &moves, &tracked)
+        };
+        assert!(
+            judged("crates/{a,b}/src/**/*.rs"),
+            "follows the move exactly"
+        );
+        assert!(
+            !judged("crates/**/*.rs"),
+            "also covers crates/c/src/other.rs"
+        );
+        assert!(
+            !judged("crates/b/src/**/*.rs"),
+            "drops crates/a/src/kept.rs"
+        );
+        assert!(
+            !judged("{crates/{a,b}/src/**/*.rs,*.md}"),
+            "also covers docs.md"
+        );
+    }
+
+    /// Fails by: an array-valued selector column (`sources`) read as no
+    /// selector at all, so a list that only follows a move is still charged.
+    #[test]
+    fn a_sources_list_that_only_follows_a_move_is_not_a_weakening() {
+        let rule = |sources: &str| {
+            format!(
+                "version = 1\n[[rule]]\nid = \"r\"\nkind = \"policy\"\nscope = \"tree\"\n\
+                 sources = {sources}\nbundle = \"policy/set\"\nseverity = \"deny\"\n\
+                 no_fix_reason = \"class 3 (x): y\"\n"
+            )
+        };
+        let base = config::parse(&rule("[\"crates/a/src/**/*.rs\"]"), "base").unwrap();
+        let working = config::parse(&rule("[\"crates/{a,b}/src/**/*.rs\"]"), "test").unwrap();
+        let moves = std::collections::BTreeMap::from([(
+            "crates/a/src/x.rs".to_owned(),
+            "crates/b/src/x.rs".to_owned(),
+        )]);
+        let tracked: std::collections::BTreeSet<String> =
+            ["crates/a/src/kept.rs", "crates/b/src/x.rs", "docs.md"]
+                .map(str::to_owned)
+                .into();
+        let changed = smell(
+            SmellId::Weakening(trust::WeakeningKind::RulePredicateChanged),
+            "rule[r].sources",
+        );
+        assert!(explained_by_moves(
+            &changed, &base, &working, &moves, &tracked
+        ));
+    }
+
+    /// Fails by: `run`'s move filter inverted, keeping only the findings a
+    /// move explains and dropping every other one.
+    #[test]
+    fn run_drops_only_the_findings_a_move_explains() {
+        let dir = crate::scratch::scratch("lint-run-moves");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        let rule = |glob: &str, extra: &str| {
+            format!(
+                "version = 1\n{extra}[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"{glob}\"\n\
+                 pattern = \"x\"\nseverity = \"deny\"\nscope = \"tree\"\n\
+                 no_fix_reason = \"class 3 (x): y\"\n"
+            )
+        };
+        let config = crate::config_model::CONFIG_FILE;
+        std::fs::create_dir_all(dir.join("crates/a/src")).unwrap();
+        std::fs::create_dir_all(dir.join("crates/b/src")).unwrap();
+        std::fs::write(dir.join(config), rule("crates/a/src/**/*.rs", "")).unwrap();
+        std::fs::write(dir.join("crates/a/src/x.rs"), "x").unwrap();
+        std::fs::write(dir.join("crates/a/src/kept.rs"), "k").unwrap();
+        let paths = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        crate::gitwrite::commit_paths(
+            &dir,
+            &paths(&[config, "crates/a/src/x.rs", "crates/a/src/kept.rs"]),
+            "base",
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join("crates/a/src/x.rs")).unwrap();
+        std::fs::write(dir.join("crates/b/src/x.rs"), "x").unwrap();
+        std::fs::write(
+            dir.join(config),
+            rule("crates/{a,b}/src/**/*.rs", "protected = []\n"),
+        )
+        .unwrap();
+        crate::gitwrite::commit_paths(
+            &dir,
+            &paths(&[config, "crates/b/src/x.rs", "crates/a/src/kept.rs"]),
+            "move",
+        )
+        .unwrap();
+        let found = run(&dir, Some("HEAD~1")).unwrap();
+        let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
+        assert!(ids.contains(&EMPTY_PROTECTED_SET), "{ids:?}");
+        assert!(!ids.contains(&"rule-predicate-changed"), "{ids:?}");
+    }
+
+    /// Fails by: a landing path dropped only because its file moved, to a path
+    /// the working list declares, still charged as a weakening; or one moved
+    /// somewhere the list does not declare dropped as a move.
+    #[test]
+    fn a_landing_path_that_only_follows_a_move_is_not_a_weakening() {
+        let lease = |paths: &str| format!("version = 1\n[lease]\nlanding_paths = [{paths}]\n");
+        let base = config::parse(&lease("\"a.sh\", \"b.rs\""), "base").unwrap();
+        let tracked = std::collections::BTreeSet::new();
+        let judged = |paths: &str, to: &str| {
+            let moves = std::collections::BTreeMap::from([("b.rs".to_owned(), to.to_owned())]);
+            let working = config::parse(&lease(paths), "test").unwrap();
+            let found = smells(&lease(paths), "test", Some(&base), &[]).unwrap();
+            let removed = found
+                .iter()
+                .find(|smell| smell.id.as_str() == "landing-path-removed")
+                .unwrap_or_else(|| panic!("{paths}: b.rs was dropped"));
+            explained_by_moves(removed, &base, &working, &moves, &tracked)
+        };
+        assert!(judged("\"a.sh\", \"c.rs\"", "c.rs"), "follows the move");
+        assert!(!judged("\"a.sh\"", "c.rs"), "the new path is not declared");
     }
 
     #[test]
@@ -1733,7 +1858,7 @@ mod tests {
             rule("one", "warn"),
             rule("two", "warn")
         );
-        let found = smells(&working, "test", Some(&base), today(), &[]).unwrap();
+        let found = smells(&working, "test", Some(&base), &[]).unwrap();
         let lowered: Vec<&Smell> = found
             .iter()
             .filter(|smell| smell.id == SmellId::Weakening(trust::WeakeningKind::SeverityLowered))
@@ -1757,208 +1882,21 @@ mod tests {
         // simply cannot answer the comparison question, and must not report a
         // clean answer to it.
         let text = "version = 1\n";
-        assert!(smells(text, "test", None, today(), &[]).unwrap().is_empty());
+        assert!(smells(text, "test", None, &[]).unwrap().is_empty());
     }
 
     #[test]
     fn the_report_is_sorted_and_so_byte_stable() {
         let text = "version = 1\nunlanded = []\nscope = []\nprotected = []\n";
-        let found = smells(text, "test", None, today(), &[]).unwrap();
+        let found = smells(text, "test", None, &[]).unwrap();
         let mut sorted = found.clone();
         sorted.sort();
         assert_eq!(found, sorted);
     }
 
-    /// A config with one live rule, plus whatever waiver rows the case needs.
-    fn with_waivers(waivers: &str) -> String {
-        format!(
-            "version = 1\n\n[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n\
-             pattern = \"x\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n{waivers}"
-        )
-    }
-
-    fn waiver_row(rule: &str, expires: &str) -> String {
-        format!("\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"{expires}\"\n")
-    }
-
-    #[test]
-    fn a_waiver_naming_no_declared_rule_is_a_smell() {
-        // The dead-suppression case computable from this file alone: it reads as
-        // an exemption someone relies on and suppresses nothing.
-        let text = with_waivers(&waiver_row("typo", "2099-01-01"));
-        assert_eq!(ids(&text), vec![WAIVER_NAMES_NO_RULE]);
-        // And the live rule's own waiver is not a smell.
-        let clean = with_waivers(&waiver_row("r", "2099-01-01"));
-        assert!(ids(&clean).is_empty());
-    }
-
-    #[test]
-    fn a_lapsed_waiver_is_a_smell_and_the_date_is_the_input() {
-        let text = with_waivers(&waiver_row("r", "2026-08-09"));
-        assert_eq!(ids(&text), vec![WAIVER_EXPIRED]);
-        // The same bytes, judged on a date before the expiry, are clean — which is
-        // §6 holding with a clock in the design: the verdict is a function of
-        // (bytes, date) and of nothing else.
-        let earlier = smells(&text, "test", None, Date::parse("2026-01-01").unwrap(), &[]).unwrap();
-        assert!(earlier.is_empty());
-    }
-
-    #[test]
-    fn the_waiver_pointer_names_the_line_the_rule_key_sits_on() {
-        let text = with_waivers(&waiver_row("typo", "2099-01-01"));
-        let found = smells(&text, "test", None, today(), &[]).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].line_text(), "batten.toml:12 waiver-names-no-rule");
-        assert!(
-            !found[0].line_text().contains("tracked"),
-            "the pointer must never carry the justification text"
-        );
-    }
-
-    #[test]
-    fn two_dead_waivers_of_one_kind_both_survive_dedup() {
-        // CLOUD-233's bug, in the shape a new smell could reintroduce it: two
-        // waivers of one kind must be located distinctly or `dedup` eats the
-        // second, and "the more a config was weakened, the more was swallowed".
-        let text = with_waivers(&format!(
-            "{}{}",
-            waiver_row("typo-one", "2099-01-01"),
-            waiver_row("typo-two", "2099-01-01")
-        ));
-        assert_eq!(
-            ids(&text),
-            vec![WAIVER_NAMES_NO_RULE, WAIVER_NAMES_NO_RULE],
-            "both must be reported, at their own lines"
-        );
-    }
-
-    #[test]
-    fn one_waiver_can_carry_both_smells() {
-        // Dead in two ways at once, and each is separately actionable — reporting
-        // only the first would hide the other after a fix.
-        let text = with_waivers(&waiver_row("typo", "2020-01-01"));
-        let mut found = ids(&text);
-        found.sort_unstable();
-        assert_eq!(found, vec![WAIVER_EXPIRED, WAIVER_NAMES_NO_RULE]);
-    }
-
-    /// A config declaring one `judge` rule, plus whatever waiver rows follow.
-    ///
-    /// `judge` is the one kind left outside [`crate::waiver::reaches`] since
-    /// CLOUD-610, so it is the only fixture this smell can be exercised with. It
-    /// reads no `severity` — a judge row is refused that column, which is exactly
-    /// why it can decide nothing and why a waiver over it suppresses nothing.
-    fn with_judge_rule(waivers: &str) -> String {
-        format!(
-            "version = 1\n\n[[rule]]\nid = \"intentional\"\nkind = \"judge\"\n\
-             glob = \"**/*.rs\"\ncriteria = \"does this read as intentional\"\n\
-             tier = \"advisory\"\nno_fix_reason = \"class 3 (a person's answer): answered by a person\"\n{waivers}"
-        )
-    }
-
-    /// A config declaring one `shape` rule, plus whatever waiver rows follow.
-    ///
-    /// A shape row reads no `glob` — it matches a mediated command line — so it
-    /// is spelled out rather than reusing [`with_waivers`]'s forbid row.
-    fn with_shape_rule(waivers: &str) -> String {
-        format!(
-            "version = 1\n\n[[rule]]\nid = \"no-merge\"\nkind = \"shape\"\n\
-             scope = \"mediated_call\"\npattern = \"gh pr merge\"\n\
-             reason = \"land by fast-forward\"\nseverity = \"deny\"\n{waivers}"
-        )
-    }
-
-    #[test]
-    fn a_waiver_over_a_kind_that_can_decide_nothing_is_a_smell() {
-        // The rule exists and the expiry is live, so neither sibling smell fires
-        // — and the waiver still suppresses nothing, because a judge row mints no
-        // finding for `apply` to filter and renders no `Decision` for the hook to
-        // suppress.
-        let text = with_judge_rule(&waiver_row("intentional", "2099-01-01"));
-        assert_eq!(ids(&text), vec![WAIVER_UNREACHABLE_KIND]);
-    }
-
-    #[test]
-    fn the_unreachable_pointer_names_the_waiver_and_the_kind() {
-        let text = with_judge_rule(&waiver_row("intentional", "2099-01-01"));
-        let found = smells(&text, "test", None, today(), &[]).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].line_text(),
-            "batten.toml:waiver[intentional] judge waiver-unreachable-kind"
-        );
-        assert!(
-            !found[0].line_text().contains("tracked"),
-            "the pointer must never carry the justification text"
-        );
-        assert!(
-            !found[0].line_text().contains("intentional\""),
-            "nor the criteria the waived rule judges by"
-        );
-    }
-
-    #[test]
-    fn a_waiver_over_a_reachable_kind_is_not_the_smell() {
-        // The half that keeps the lint worth reading: it must not fire on every
-        // waiver in the file. `forbid` mints findings, so its waiver is live.
-        let text = with_waivers(&waiver_row("r", "2099-01-01"));
-        assert!(ids(&text).is_empty());
-    }
-
-    #[test]
-    fn a_waiver_over_a_mediated_kind_stopped_being_the_smell_with_cloud_610() {
-        // The retirement CLOUD-610 bought, asserted rather than assumed: the flip
-        // is one line in `waiver::reaches` and this is the surface that proves the
-        // set was READ from there and not restated here. A `shape` row is now
-        // waivable, because `hook::adjudicate` consults the same table.
-        let text = with_shape_rule(&waiver_row("no-merge", "2099-01-01"));
-        assert!(ids(&text).is_empty());
-    }
-
-    #[test]
-    fn a_narrowed_and_a_whole_rule_waiver_of_one_kind_both_survive_dedup() {
-        // CLOUD-233's shape again: two waivers of ONE rule are located by the
-        // same line, so a line-keyed pointer would collapse them. The waiver key
-        // distinguishes them by the path they narrow to.
-        let text = with_judge_rule(&format!(
-            "{}\n[[waiver]]\nrule = \"intentional\"\nreason = \"tracked\"\n\
-             expires = \"2099-01-01\"\npath = \"vendor/**\"\n",
-            waiver_row("intentional", "2099-01-01")
-        ));
-        let found = smells(&text, "test", None, today(), &[]).unwrap();
-        assert_eq!(
-            found.iter().map(Smell::line_text).collect::<Vec<_>>(),
-            vec![
-                "batten.toml:waiver[intentional] judge waiver-unreachable-kind",
-                "batten.toml:waiver[intentional][vendor/**] judge waiver-unreachable-kind",
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unreachable_waiver_that_also_lapsed_carries_both_smells() {
-        // Separately actionable, and reported separately: fixing the expiry must
-        // not hide the fact that the row could never have applied.
-        let text = with_judge_rule(&waiver_row("intentional", "2020-01-01"));
-        let mut found = ids(&text);
-        found.sort_unstable();
-        assert_eq!(found, vec![WAIVER_EXPIRED, WAIVER_UNREACHABLE_KIND]);
-    }
-
-    #[test]
-    fn adding_a_waiver_reaches_the_lint_as_a_base_ref_weakening() {
-        // The added-direction weakening arrives through the one definition of
-        // "weakened" rather than a second copy in this module.
-        let base = config::parse(&with_waivers(""), "base").unwrap();
-        let working = with_waivers(&waiver_row("r", "2099-01-01"));
-        let found = smells(&working, "test", Some(&base), today(), &[]).unwrap();
-        let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
-        assert!(ids.contains(&"waiver-added"), "got: {ids:?}");
-    }
-
     #[test]
     fn a_malformed_config_is_a_usage_error() {
-        let err = smells("version = 1\nnot toml\n", "test", None, today(), &[]).unwrap_err();
+        let err = smells("version = 1\nnot toml\n", "test", None, &[]).unwrap_err();
         assert!(err.downcast_ref::<crate::UsageError>().is_some());
     }
 
@@ -1966,27 +1904,22 @@ mod tests {
     /// index removing a row here, so the positional pairing slips.
     #[test]
     fn only_this_sections_dropped_rows_leave_the_located_view() {
-        let row = |section: &str, index: usize| config::Unresolvable {
+        let row = |section: &str, index: usize| crate::config_model::Unresolvable {
             section: section.to_owned(),
-            unit: config::Unit::Row { id: None, index },
+            unit: crate::config_model::Unit::Row { id: None, index },
         };
         let dropped = [
             row("rule", 1),
             row("waiver", 0),
-            config::Unresolvable {
+            crate::config_model::Unresolvable {
                 section: "rule".to_owned(),
-                unit: config::Unit::Key("x".to_owned()),
+                unit: crate::config_model::Unit::Key("x".to_owned()),
             },
         ];
         assert_eq!(
             without_unresolvable(vec!["a", "b", "c"], "rule", &dropped),
             ["a", "c"]
         );
-    }
-
-    #[test]
-    fn a_waiver_expiring_today_has_not_lapsed() {
-        assert!(ids(&with_waivers(&waiver_row("r", "2026-08-10"))).is_empty());
     }
 
     /// Fails by: a remedy-less rule, or an unclassed reason, not named.
@@ -2012,21 +1945,21 @@ mod tests {
     fn run_lints_the_working_file_and_tells_absence_from_a_failed_read() {
         let dir = crate::scratch::scratch("lint-run");
         std::fs::write(
-            dir.join(config::CONFIG_FILE),
+            dir.join(crate::config_model::CONFIG_FILE),
             "version = 1\nprotected = []\n",
         )
         .unwrap();
-        let found = run(&dir, None, today()).unwrap();
+        let found = run(&dir, None).unwrap();
         assert_eq!(
             found.iter().map(|smell| smell.id).collect::<Vec<_>>(),
             [EMPTY_PROTECTED_SET]
         );
         let absent = crate::scratch::scratch("lint-run-absent");
-        let err = run(&absent, None, today()).unwrap_err();
+        let err = run(&absent, None).unwrap_err();
         assert!(format!("{err:#}").contains("no config found"), "{err:#}");
         let unreadable = crate::scratch::scratch("lint-run-unreadable");
-        std::fs::create_dir_all(unreadable.join(config::CONFIG_FILE)).unwrap();
-        let err = run(&unreadable, None, today()).unwrap_err();
+        std::fs::create_dir_all(unreadable.join(crate::config_model::CONFIG_FILE)).unwrap();
+        let err = run(&unreadable, None).unwrap_err();
         assert!(!format!("{err:#}").contains("no config found"), "{err:#}");
     }
 
@@ -2038,13 +1971,13 @@ mod tests {
             "[workspace]\nmembers = []\n\n[workspace.package]\nrust-version = \"1.80\"\n",
         )
         .unwrap();
-        let source = dir.join(config::CONFIG_FILE);
+        let source = dir.join(crate::config_model::CONFIG_FILE);
         assert_eq!(
             workspace_rust_version(&source.to_string_lossy()).as_deref(),
             Some("1.80")
         );
         let elsewhere = crate::scratch::scratch("lint-rust-version-absent");
-        let source = elsewhere.join(config::CONFIG_FILE);
+        let source = elsewhere.join(crate::config_model::CONFIG_FILE);
         assert_eq!(workspace_rust_version(&source.to_string_lossy()), None);
     }
 
@@ -2057,7 +1990,7 @@ mod tests {
                     no_fix_reason = \"class 3 (x): y\"\nbogus = 1\n\n\
                     [[rule]]\nid = \"kept\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n\
                     pattern = \"x\"\nseverity = \"deny\"\n";
-        let found = smells(text, "test", None, today(), &[]).unwrap();
+        let found = smells(text, "test", None, &[]).unwrap();
         let lines: Vec<String> = found.iter().map(Smell::line_text).collect();
         assert!(
             lines.contains(&"batten.toml:13 remedy-undeclared".to_owned()),
@@ -2080,41 +2013,71 @@ mod tests {
             "package batten.f\nimport rego.v1\n\nf(x) := x\n",
         )
         .unwrap();
-        let text = format!(
+        let text = String::from(
             "version = 1\n\n[[rule]]\nid = \"waived row\"\nkind = \"policy\"\n\
              scope = \"tree\"\nline_sources = [\"batten.toml\"]\nbundle = \"policy/set\"\n\
-             severity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n{}",
-            waiver_row("filed-here", "2099-01-01")
+             severity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
         );
         (dir, text)
+    }
+
+    /// CLOUD-2789: a POLICY rule whose module is absent from the tree leaves a
+    /// gap in the set, so no bundle is returned for the set-level smells to
+    /// answer over; with every module present, the set loads whole.
+    ///
+    /// Fails by: the gap read off the NON-policy rules, so a set missing one
+    /// policy module is answered for as if it were whole.
+    #[test]
+    fn a_policy_module_absent_from_the_tree_returns_no_bundle() {
+        let dir = crate::scratch::scratch("lint-loaded-from-tree-gap");
+        std::fs::create_dir_all(dir.join("policy")).unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(
+                dir.join(format!("policy/{name}.rego")),
+                format!("package batten.{name}\nimport rego.v1\n\nrules contains \"{name}-id\"\n"),
+            )
+            .unwrap();
+        }
+        let row = |name: &str| {
+            format!(
+                "[[rule]]\nid = \"{name} row\"\nkind = \"policy\"\nscope = \"tree\"\n\
+                 line_sources = [\"batten.toml\"]\nmodule = \"policy/{name}.rego\"\n\
+                 severity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n\n"
+            )
+        };
+        let loaded = |names: &[&str]| {
+            let text = names
+                .iter()
+                .fold(String::from("version = 1\n\n"), |text, name| {
+                    text + &row(name)
+                });
+            loaded_from_tree(&dir, &config::parse(&text, "test").unwrap()).unwrap()
+        };
+        assert_eq!(loaded(&["a", "b"]).len(), 2, "every module present");
+        assert!(loaded(&["a", "absent"]).is_empty(), "one module absent");
     }
 
     /// Fails by: a predicate id the bundle publishes refused as a typo; the
     /// abstention over an unloaded bundle dropped; or the set analysis located
     /// at a row that is not the bundle's own.
     #[test]
-    fn a_bundles_published_id_is_waivable_and_its_dark_module_is_named_at_its_row() {
+    fn a_bundles_published_id_loads_and_its_dark_module_is_named_at_its_row() {
         let (dir, text) = bundle_tree("lint-bundle-waiver");
         let config = config::parse(&text, "test").unwrap();
         let bundles = crate::policy::load(
             &dir,
-            &config.rules,
+            config.rules(),
             crate::policy::Vocabulary::from(&config),
             crate::policy::ModuleChecks::Run,
             None,
         )
         .unwrap();
         assert!(bundles[0].declared().contains("filed-here"));
-        let found = smells(&text, "test", None, today(), &bundles).unwrap();
+        let found = smells(&text, "test", None, &bundles).unwrap();
         let lines: Vec<String> = found.iter().map(Smell::line_text).collect();
         assert_eq!(lines, ["batten.toml:4 policy-module-unswept"]);
-        // Judged away from its tree, nothing loads: the id cannot be told from
-        // a typo, so the waiver is not refused as one.
-        assert!(
-            smells(&text, "test", None, today(), &[])
-                .unwrap()
-                .is_empty()
-        );
+        // Judged away from its tree, nothing loads, so nothing is reported.
+        assert!(smells(&text, "test", None, &[]).unwrap().is_empty());
     }
 
     /// Fails by: a deferral whose condition the tree now shows held, unreported.
@@ -2128,8 +2091,8 @@ mod tests {
         .unwrap();
         let text = "version = 1\n\n[[deferral]]\nissue = \"TEST-1\"\nfact = \"rust-version\"\n\
                     reaches = \"1.80\"\nreason = \"waits on the pin\"\n";
-        let source = dir.join(config::CONFIG_FILE);
-        let found = smells(text, &source.to_string_lossy(), None, today(), &[]).unwrap();
+        let source = dir.join(crate::config_model::CONFIG_FILE);
+        let found = smells(text, &source.to_string_lossy(), None, &[]).unwrap();
         assert_eq!(
             found.iter().map(|smell| smell.id).collect::<Vec<_>>(),
             [DEFERRAL_REVERSED]
@@ -2163,5 +2126,3 @@ mod tests {
 
 // `config lint` over the compiled binary: the host-rules payload a path names,
 // and the located view a dropped row must not shift.
-//MUTANT-SUITE crates/batten/tests/it/config_lint.rs
-//MUTANT host-rules-path-unread|s@^    let payload = if source == "-" {$@    let payload = if true {@|a_linear_history_rule_the_config_denies_is_drift

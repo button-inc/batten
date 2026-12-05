@@ -58,12 +58,11 @@
 # is none here to leak, and only a path this repository tracks can reach the
 # overlap column at all.
 #MUTANT-SUITE crates/batten/tests/it/filed_here.rs
-#MUTANT unrefined-row-unread|s@^\tlatest\[id\].verdict == "unready"$@\tfalse@|an_unready_create_stops_the_lap
 #MUTANT closing-row-still-priced|s@^\tnot id in closes$@\ttrue@|a_row_the_pr_closes_is_exempt
 #MUTANT blocked-recorder-still-priced|s@^\tnot closes_unreadable$@\ttrue@|a_blocked_closes_recorder_withholds_the_proximity_refusal
 #MUTANT left-open-arm-unpartitioned|s@^\tcites_only(id)$@\ttrue@|a_row_recorded_after_the_base_whose_sec1_names_the_diff_still_refuses
 #MUTANT left-open-judges-an-unread-body|s@^\tbody_read$@\ttrue@|an_unread_pr_body_leaves_the_set_unjudged
-#MUTANT older-body-still-exempts|s@^\traw := measured_closes\[count(measured_closes) - 1\]$@\tsome raw in measured_closes@|a_key_dropped_from_the_latest_body_exempts_nothing
+#MUTANT older-body-still-exempts|s@^\traw = measured_closes\[count(measured_closes) - 1\]$@\tsome raw in measured_closes@|a_key_dropped_from_the_latest_body_exempts_nothing
 #MUTANT unread-fetch-measured|s@^\tcolumns\[1\] != "-"$@\ttrue@|a_newest_unread_fetch_keeps_the_earlier_exemption
 #MUTANT nothing-read-as-zero|s@^\tcontains(columns\[1\], ":")$@\ttrue@|a_measured_nothing_exempts_no_row_named_zero
 #MUTANT blocked-outranks-measured|s@^\tcount(measured_closes) == 0$@\ttrue@|a_measured_body_outranks_a_blocked_fetch
@@ -78,8 +77,6 @@
 package batten.filed_here
 
 import rego.v1
-
-rules contains "issue file unclear"
 
 rules contains "issue file same"
 
@@ -96,9 +93,13 @@ lines := input.tree.records["board-writes"]
 # THE TAIL COLUMNS ARE OPTIONAL BY CONSTRUCTION. A record written by an older
 # recorder is shorter, so a column past its end reads `-` and passes — a branch is
 # never refused for a question its recorder could not ask.
-column(columns, at) := value if {
-	value := columns[at]
-} else := "-"
+#
+# TWO DEFINITIONS, NO `else` (#1276): regorus 0.15's bytecode drops an `else`
+# after a body indexing by a variable. A column is a string, never `false`, so
+# `not` reads only that the index is out of range.
+column(columns, at) := columns[at]
+
+column(columns, at) := "-" if not columns[at]
 
 # Every `issue` line, keyed by its position so a later reading can supersede an
 # earlier one.
@@ -129,7 +130,7 @@ entry[at] := row if {
 # mechanism, so it is simply the current one.
 latest[id] := row if {
 	some at, row in entry
-	id := row.id
+	id = row.id
 	at == max({other | some other, candidate in entry; candidate.id == id})
 }
 
@@ -168,7 +169,7 @@ changed contains path if {
 # kept exempting a row an older body closed and the latest dropped: the PR no
 # longer lands it, and the exemption is the fail-open direction.
 closes contains key if {
-	raw := measured_closes[count(measured_closes) - 1]
+	raw = measured_closes[count(measured_closes) - 1]
 
 	# THE SAME TRIMMED SPLIT `measured_closes` decided on, so a line it counts
 	# as measured is never parsed into different columns here.
@@ -206,17 +207,9 @@ body_read if {
 	count(measured_closes) > 0
 }
 
-# `filed-unrefined`: a row this branch created was never groomed to Ready.
-#
-# `ready` passes and so does `-`; only the tracker's own `unready` refuses.
-violation contains {
-	"rule": "issue file unclear",
-	"verdict": "issue file unclear",
-	"subjects": [{"artifact": id}],
-} if {
-	some id
-	latest[id].verdict == "unready"
-}
+# `filed-unrefined` (a row this branch created was never groomed to Ready) is
+# judged by `policy/filed-unrefined.rego` under its own `[[rule]]`, so the
+# pre-edit guard can price it alone (CLOUD-3003).
 
 # The overlap column is `<count>,<path>...`, and only a count with at least one
 # path after it is a reading to judge. `-` is could-not-look and `0` is a
@@ -254,9 +247,9 @@ overlapping[id] := hits if {
 # side missing skips the arm rather than deciding on it: could-not-look
 # manufactures neither a pass nor a refusal.
 predates_the_branch(id) if {
-	base := delta["base-date"]
+	base = delta["base-date"]
 	is_string(base)
-	updated := latest[id].updated
+	updated = latest[id].updated
 	updated != "-"
 	updated < base
 }
@@ -270,12 +263,110 @@ predates_the_branch(id) if {
 # `-` is could-not-look and leaves the row judged as before, so a record from an
 # older recorder is never silently exempted.
 cites_only(id) if {
-	packed := latest[id].sec1
+	packed = latest[id].sec1
 	packed != "-"
 	count({path |
 		some path in named_paths(packed)
 		path in changed
 	}) == 0
+}
+
+# A ROW AN ISOLATED REVIEWER LABELLED `independent` LEAVES THE LAND GATE
+# (CLOUD-3003). The label is the reviewer's, never the gated session's: it is
+# read from `filed-row-review`, and it COUNTS only where its source column
+# equals the delivery the pair was asked under in `filed-row-asked`, so a
+# natively asked row cannot be labelled through the shim verb. The first
+# counting line for a pair wins.
+#
+# FRESH ONLY AT THE ROW'S NEWEST `updated`: an edited row re-records itself in
+# `board-writes`, which moves `latest[id].updated` past the label's, and the
+# label stops exempting it. Absent, stale or from the other delivery reads as
+# `punt` — the row stays priced.
+asked_delivery(id, updated) := deliveries[0] if {
+	deliveries := [columns[4] |
+		some raw in input.tree.records["filed-row-asked"]
+		columns := split(trim_space(raw), " ")
+		count(columns) == 5
+		columns[0] == "ask"
+		columns[2] == id
+		columns[3] == updated
+	]
+	count(deliveries) > 0
+}
+
+counting_labels(id, updated) := [columns[2] |
+	delivery := asked_delivery(id, updated)
+	some raw in input.tree.records["filed-row-review"]
+	columns := split(trim_space(raw), " ")
+	count(columns) == 4
+	columns[0] == id
+	columns[1] == updated
+	columns[3] == delivery
+]
+
+independent(id) if {
+	labels := counting_labels(id, latest[id].updated)
+	labels[0] == "independent"
+}
+
+# `with_diff` over one row naming the diff, plus the two review records.
+labelled(review, asked) := {"tree": {
+	"records": {
+		"board-writes": ["issue CLOUD-1 2026-02-01T00:00:00Z ready 1,src/a.rs - 1,src/a.rs"],
+		"pr-closes": ["closes 0"],
+		"filed-row-review": review,
+		"filed-row-asked": asked,
+	},
+	"base-delta": {"added": ["src/a.rs"], "edited": [], "deleted": [], "code-changed": [], "base-date": "2026-01-01T00:00:00Z"},
+}}
+
+test_a_fresh_independent_label_exempts_the_row if {
+	count(violation) == 0 with input as labelled(
+		["CLOUD-1 2026-02-01T00:00:00Z independent native"],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+}
+
+test_a_stale_label_is_a_punt if {
+	some v in violation with input as labelled(
+		["CLOUD-1 2026-01-15T00:00:00Z independent native"],
+		["ask t1 CLOUD-1 2026-01-15T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+test_an_absent_label_is_a_punt if {
+	some v in violation with input as labelled([], ["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"])
+	v.verdict == "issue file same"
+}
+
+test_a_label_for_another_row_exempts_nothing if {
+	some v in violation with input as labelled(
+		["CLOUD-2 2026-02-01T00:00:00Z independent native"],
+		["ask t1 CLOUD-2 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+test_a_label_from_another_delivery_than_the_ask_does_not_count if {
+	some v in violation with input as labelled(
+		["CLOUD-1 2026-02-01T00:00:00Z independent shim"],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
+}
+
+# THE FIRST COUNTING LINE WINS: a later `independent` after a counting `punt`
+# exempts nothing.
+test_a_later_label_does_not_override_the_first if {
+	some v in violation with input as labelled(
+		[
+			"CLOUD-1 2026-02-01T00:00:00Z punt native",
+			"CLOUD-1 2026-02-01T00:00:00Z independent native",
+		],
+		["ask t1 CLOUD-1 2026-02-01T00:00:00Z native"],
+	)
+	v.verdict == "issue file same"
 }
 
 # `filed-over-own-diff`: a row this branch filed names code this branch has open.
@@ -293,6 +384,7 @@ violation contains {
 	not closes_unreadable
 	not predates_the_branch(id)
 	not cites_only(id)
+	not independent(id)
 }
 
 # THE RECORDER THAT SUPPLIES `closes` COULD NOT RUN (CLOUD-1126).
@@ -366,6 +458,7 @@ violation contains {
 	not id in closes
 	not predates_the_branch(id)
 	cites_only(id)
+	not independent(id)
 }
 
 # The predicate's own tests. The SILENT cases are the load-bearing half: every
@@ -378,11 +471,6 @@ with_diff(record, closes_record, changed_paths, base) := {"tree": {
 	"records": {"board-writes": record, "pr-closes": closes_record},
 	"base-delta": {"added": changed_paths, "edited": [], "deleted": [], "code-changed": [], "base-date": base},
 }}
-
-test_an_unready_row_is_refused if {
-	some v in violation with input as board(["issue CLOUD-1 2026-01-01T00:00:00Z unready - - -"])
-	v.verdict == "issue file unclear"
-}
 
 # The class's first route: a row closed after it was filed carries the tracker's
 # own closed status as its latest verdict, which is not `unready`.
@@ -485,7 +573,7 @@ test_a_newest_unread_fetch_keeps_the_earlier_exemption if {
 # A NEWEST `closes 0` IS A MEASURED NOTHING: no key, and the older body's
 # exemption is gone.
 test_a_latest_body_closing_nothing_exempts_nothing if {
-	doc := with_diff(
+	doc = with_diff(
 		["issue CLOUD-1 2026-02-01T00:00:00Z ready 1,src/a.rs - 1,src/a.rs"],
 		["closes 1:CLOUD-1", "closes 0"],
 		["src/a.rs"],
@@ -678,12 +766,12 @@ test_an_unresolvable_base_date_still_judges_the_row if {
 }
 
 # BOTH REFUSALS AT ONCE, because neither subsumes the other.
-test_a_row_can_earn_both_refusals if {
+test_an_unrefined_row_over_the_diff_earns_only_the_proximity_refusal_here if {
 	verdicts := {v.verdict | some v in violation} with input as with_diff(
 		["issue CLOUD-1 2026-02-01T00:00:00Z unready 1,src/a.rs - 1,src/a.rs"],
 		["closes 0"],
 		["src/a.rs"],
 		"2026-01-01T00:00:00Z",
 	)
-	verdicts == {"issue file unclear", "issue file same"}
+	verdicts == {"issue file same"}
 }

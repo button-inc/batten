@@ -67,6 +67,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   # WHAT MAKES THE CACHE-WARM JOB'S `install_args` BIND, and it is worth 163
   # seconds (CLOUD-840). mise auto-installs a missing tool when a task runs or
   # when `mise exec` needs one, both default true — so every `cargo`/`rustc`
@@ -87,7 +91,7 @@ env:
   # push-triggered.
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
-  # Restores locked installs, which `[settings] lockfile = false` turns off
+  # Keeps locked installs, which `[settings] lockfile = false` turned off before CLOUD-2881,
   # along with the install-time write it exists to deny (CLOUD-223). A runner
   # should install locked, and its checkout is disposable, so a write here
   # costs nothing; the clone being protected is a developer's.
@@ -384,7 +388,7 @@ jobs:
       # Compile only when there is nothing to restore, as every warm job here
       # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
       # target's artifacts.
-      - run: mise run cross-check
+      - run: mise run batten -- step graph run cross
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
           DOCTOR_TARGETS: x86_64-pc-windows-gnu
@@ -488,7 +492,7 @@ jobs:
       # Compile only when there is nothing to restore, as every warm job here
       # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
       # target's artifacts.
-      - run: mise run batten -- ci step --arg-env DOCTOR_TARGETS -- mise run darwin-link --
+      - run: mise run batten -- step graph run darwin-link
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
           DOCTOR_TARGETS: ${{ matrix.target }}

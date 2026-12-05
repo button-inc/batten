@@ -59,425 +59,13 @@
 //! Every comparison is key-local and order-independent, so the report is a
 //! deterministic function of the two configs and nothing else.
 
+use crate::rules::RuleExt as _;
 use std::collections::BTreeSet;
-use std::path::Path;
 
-use anyhow::Result;
-
-use crate::UsageError;
-use crate::config::{self, Config, Strictness};
-use crate::git;
-use crate::rules::{Rule, RuleKind};
+use crate::config_model::{Config, Strictness};
+use crate::config_model::{Rule, RuleKind};
 use crate::severity::RuleSeverity;
-use crate::waiver;
-
-/// Load the committed authority from a git ref instead of the working tree.
-///
-/// The strict reading, and the one every caller that must not degrade keeps:
-/// both unreadable states collapse into one refusal. [`load`] is the same read
-/// with the states returned as values, for the two callers that implement §4's
-/// lifecycle.
-///
-/// # Errors
-///
-/// Returns a [`crate::UsageError`] (→ exit `1`) when the ref is unknown, the
-/// config is absent at that ref, or it fails to parse — every one a statement
-/// about the *invocation*, never a policy verdict.
-pub fn load_base(dir: &Path, reference: &str) -> Result<Config> {
-    match load(dir, reference, OfflineFallback::Refuse)? {
-        Load::Loaded(loaded) => Ok(loaded.config),
-        Load::RefUnreachable { reference } => Err(UsageError::raise(format!(
-            "cannot resolve {reference} in this repository"
-        ))),
-        Load::AbsentAtRef { reference } => Err(UsageError::raise(format!(
-            "{} is absent at {reference}",
-            config::CONFIG_FILE
-        ))),
-    }
-}
-
-/// Where the config a run was judged by actually came from.
-///
-/// Modelled on [`crate::git::Evidence`]: every variant that means "this config
-/// governed the run" names what proves it, and [`Provenance::Pin`] cannot be
-/// spelled without a [`PinEvidence`] — so "degraded, holding no pin" is not a
-/// state this type can represent. [`Pin::verify`] is the only constructor of
-/// that evidence, and it is private to this module.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Provenance {
-    /// Read from the ref the caller named, at `commit`.
-    Ref { reference: String, commit: String },
-    /// Served from the last validated config, because the ref was unreachable
-    /// and `[trust] offline_fallback` said it may be.
-    Pin(PinEvidence),
-}
-
-/// What a served pin is, and what proves it is the config it claims to be.
-///
-/// The digest is [`crate::identity::surface_fingerprint`] over the one pinned
-/// file — `epoch`'s own hashing, so the pin is checked with the construction
-/// this crate already uses for config bytes rather than a second one. It is
-/// **self-verification**: it catches truncation and corruption between the run
-/// that minted the pin and the run that serves it.
-///
-/// It is deliberately **not** a defence against an attacker who can write
-/// `state_home`, who could recompute the digest over bytes of their choosing.
-/// Closing that is §8's signed content-addressed reference, filed separately;
-/// stating the residual here is what keeps a later reader from mistaking this
-/// for the stronger property.
-///
-/// **The fields are private, and that is the guarantee rather than tidiness.**
-/// Public fields would make this constructible from a literal by anyone, so
-/// [`Provenance::Pin`] would be spellable out of thin air and the promise above
-/// would be prose. [`Pin::verify`] is the only place one is built, exactly as
-/// `git::verdict` is the only place a [`crate::git::Verdict`] is;
-/// `the_pin_evidence_cannot_be_forged` is the source-level gate on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinEvidence {
-    /// The ref this pin was minted for. A pin is served only for the same one.
-    reference: String,
-    /// The commit the pinned bytes were read from.
-    commit: String,
-    /// The digest that verified them, as an opaque token.
-    digest: String,
-}
-
-impl PinEvidence {
-    /// The ref this pin answers for.
-    #[must_use]
-    pub fn reference(&self) -> &str {
-        &self.reference
-    }
-
-    /// The commit the pinned bytes came from.
-    #[must_use]
-    pub fn commit(&self) -> &str {
-        &self.commit
-    }
-
-    /// The digest that verified the pinned bytes.
-    ///
-    /// An opaque token, never the bytes it covers (non-negotiable rule 4).
-    #[must_use]
-    pub fn digest(&self) -> &str {
-        &self.digest
-    }
-}
-
-/// A config that governed a run, and the proof of where it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loaded {
-    pub config: Config,
-    pub provenance: Provenance,
-}
-
-/// The outcome of loading the base-ref authority.
-///
-/// The shape CLOUD-720 exists to reach: `git::show` already told the two
-/// unreadable states apart, but `Result<Config>` destroyed the distinction at
-/// this boundary, and last-known-good is built entirely on it.
-///
-/// **Only [`Load::RefUnreachable`] may degrade.** A ref that resolves and
-/// declares no `batten.toml` is [`Load::AbsentAtRef`] and refuses in every
-/// configuration — otherwise a branch pointing `--config-from` at a config-less
-/// ref picks its own policy, the exact substitution the flag exists to defeat.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Load {
-    /// A config governs the run; its [`Provenance`] says which source it is.
-    ///
-    /// Boxed because a whole [`Config`] dwarfs the two refusal arms, and every
-    /// caller of [`load`] pays the enum's size on the path where the ref was
-    /// unreachable too.
-    Loaded(Box<Loaded>),
-    /// The revspec does not resolve here, and no pin was served — either
-    /// because the key is off, or because there is no valid pin for this ref.
-    RefUnreachable { reference: String },
-    /// The ref resolves and carries no `batten.toml`. Never degrades.
-    AbsentAtRef { reference: String },
-}
-
-/// Whether this call is permitted to answer an unreachable ref from a pin.
-///
-/// A parameter rather than a config read inside [`load`], because the answer is
-/// a property of the *call site*: `config epoch --config-from` reads bytes for
-/// every `[epoch] tracked` path and a pin carrying one file cannot answer for
-/// it, so that caller passes [`OfflineFallback::Refuse`] regardless of what any
-/// config says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OfflineFallback {
-    /// An unreachable ref refuses. The default everywhere.
-    Refuse,
-    /// An unreachable ref may be answered from a valid pin, if
-    /// `[trust] offline_fallback` is on in the pinned config.
-    Permitted,
-}
-
-/// Load the base-ref authority, with the two unreadable states as values.
-///
-/// On a readable ref this also **mints nothing**: writing the pin is the job of
-/// the run that reaches a verdict ([`record_pin`]), not of the load, because a
-/// config that loaded and then failed the run proved less than "validated".
-///
-/// # Errors
-///
-/// Returns a [`crate::UsageError`] (→ exit `1`) when the ref resolves to
-/// something unreadable, when the config at it fails to parse, or when a pin
-/// exists for this ref and cannot be honoured — see [`Pin::verify`] for why an
-/// unreadable *pin* is loud where an unreadable cache is silent.
-pub fn load(dir: &Path, reference: &str, fallback: OfflineFallback) -> Result<Load> {
-    match git::read_at(dir, reference, config::CONFIG_FILE)? {
-        git::BaseBlob::Found { text, commit } => {
-            // `parse_base`, never `parse`: a ref carries the config the engine
-            // of its day accepted, and a key THIS build has retired must not
-            // make the whole comparison unreadable (`config::RETIRED_KEYS`).
-            let config =
-                config::parse_base(&text, &format!("{reference}:{}", config::CONFIG_FILE))?;
-            Ok(Load::Loaded(Box::new(Loaded {
-                config,
-                provenance: Provenance::Ref {
-                    reference: reference.to_owned(),
-                    commit,
-                },
-            })))
-        }
-        // The one state §4 lets degrade. Everything below still has to hold:
-        // the call site must permit it, a pin must exist for THIS ref, it must
-        // verify, and the pinned config must itself declare the key.
-        git::BaseBlob::RefUnreachable { reference } => {
-            if fallback == OfflineFallback::Refuse {
-                return Ok(Load::RefUnreachable { reference });
-            }
-            let Some(pin) = Pin::read(dir, &reference)? else {
-                return Ok(Load::RefUnreachable { reference });
-            };
-            let (config, evidence) = pin.verify(&reference)?;
-            // THE PINNED CONFIG'S OWN KEY DECIDES, not the working tree's. The
-            // working tree is the change under review; letting it authorise the
-            // fallback would be the branch choosing to be judged offline, which
-            // is the substitution `--config-from` exists to defeat.
-            if !offline_fallback(&config) {
-                return Ok(Load::RefUnreachable { reference });
-            }
-            Ok(Load::Loaded(Box::new(Loaded {
-                config,
-                provenance: Provenance::Pin(evidence),
-            })))
-        }
-        // Never degrades, in any configuration. There is no branch here to add
-        // one to, which is the point of splitting the states rather than adding
-        // a flag to one.
-        git::BaseBlob::AbsentAtRef { reference, .. } => Ok(Load::AbsentAtRef { reference }),
-    }
-}
-
-/// Is `[trust] offline_fallback` on in this config?
-///
-/// An absent `[trust]` table is the strict answer, so the default and the
-/// missing table agree by construction rather than by two matching literals.
-#[must_use]
-pub fn offline_fallback(config: &Config) -> bool {
-    config
-        .trust
-        .as_ref()
-        .is_some_and(|trust| trust.offline_fallback)
-}
-
-/// The pin's file name inside the per-repository state directory.
-///
-/// Beside `epoch.json` and `store.json`, and deliberately **not** part of
-/// CLOUD-232's cache contract: same directory, different file, different
-/// failure semantics. The epoch cache may fail silently because an optimization
-/// that can refuse the answer is a defect; a pinned *policy* is the inverse.
-const PIN_FILE: &str = "trust-pin.json";
-
-/// The pin format's version. An unrecognised value is refused, not ignored.
-const PIN_SCHEMA: u32 = 1;
-
-/// The last validated base-ref config, as it sits on disk.
-///
-/// One ref per pin, named inside the record rather than encoded in the file
-/// name: a ref is `/`-separated and turning one into a filename would invent a
-/// sanitisation scheme, and a pin minted for `origin/main` must not answer for
-/// `origin/release`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct Pin {
-    schema: u32,
-    reference: String,
-    commit: String,
-    digest: String,
-    config: String,
-}
-
-impl Pin {
-    /// This repository's pin file, or `None` when no state directory resolves.
-    ///
-    /// Canonicalized first for `epoch::cache_path`'s reason: callers reach here
-    /// with `Path::new(".")`, whose final component is `None`, so
-    /// [`crate::state::derive_repo_name`] would refuse it.
-    fn path(dir: &Path) -> Option<std::path::PathBuf> {
-        let absolute = std::fs::canonicalize(dir).ok()?;
-        crate::state::repo_state_dir(&absolute)
-            .ok()
-            .map(|state| state.join(PIN_FILE))
-    }
-
-    /// The pin recorded for `reference`, if there is one.
-    ///
-    /// **Absent is `None`; unreadable is an error.** The asymmetry is the whole
-    /// difference from the epoch cache one file over: a missing pin means this
-    /// clone has never validated that ref, which is an ordinary state that
-    /// resolves to a refusal. A pin that exists and cannot be read is a
-    /// *policy* artifact this run cannot account for, and skipping it would
-    /// turn a corrupt file into a silent strict-mode run — safe here, but the
-    /// same code path is what a later reader would copy.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`crate::UsageError`] (→ exit `1`) when the file exists and
-    /// cannot be read or parsed.
-    fn read(dir: &Path, reference: &str) -> Result<Option<Self>> {
-        let Some(path) = Self::path(dir) else {
-            return Ok(None);
-        };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => {
-                return Err(UsageError::raise(format!(
-                    "the offline config pin at {} cannot be read",
-                    path.display()
-                )));
-            }
-        };
-        let pin: Pin = serde_json::from_str(&text).map_err(|_| {
-            UsageError::raise(format!(
-                "the offline config pin at {} is not a pin this build can read",
-                path.display()
-            ))
-        })?;
-        // A pin minted for another ref is not this ref's answer, and a pin from
-        // a schema this build does not know is not readable. Both are ABSENT
-        // rather than corrupt: nothing was tampered with, there is simply no
-        // pin here for this question.
-        if pin.schema != PIN_SCHEMA || pin.reference != reference {
-            return Ok(None);
-        }
-        Ok(Some(pin))
-    }
-
-    /// Check the pinned bytes against their digest and parse them.
-    ///
-    /// The only constructor of [`PinEvidence`], which is what makes
-    /// [`Provenance::Pin`] unspellable without a pin that verified — the same
-    /// construction `git::verdict` uses to keep a landed verdict from existing
-    /// without its evidence.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`crate::UsageError`] (→ exit `1`) when the digest does not
-    /// match the bytes, or when the bytes do not parse as a config. Both refuse
-    /// rather than falling through to the strict path: a pin that fails its own
-    /// check is a fact about this clone's state that the operator has to see.
-    fn verify(self, reference: &str) -> Result<(Config, PinEvidence)> {
-        let computed = pin_digest(&self.config);
-        if computed != self.digest {
-            return Err(UsageError::raise(format!(
-                "the offline config pin for {reference} does not match its digest"
-            )));
-        }
-        let config = config::parse_base(&self.config, &format!("pin:{reference}"))?;
-        Ok((
-            config,
-            PinEvidence {
-                reference: self.reference,
-                commit: self.commit,
-                digest: self.digest,
-            },
-        ))
-    }
-}
-
-/// The digest a pin is verified against: `epoch`'s hashing over the one file.
-///
-/// [`crate::identity::surface_fingerprint`] rather than a bare `sha256`, so the
-/// pin is checked with the domain-tagged construction this crate already uses
-/// for config bytes. It coincides with `config_epoch` only for the default
-/// `[epoch] tracked` list; it is used here as a self-integrity check, never as
-/// an epoch.
-fn pin_digest(config: &str) -> String {
-    crate::identity::surface_fingerprint(&[(
-        config::CONFIG_FILE.to_owned(),
-        config.as_bytes().to_vec(),
-    )])
-    .to_hex()
-}
-
-/// Record the config a run was judged by, so a later run with an unreachable
-/// ref has a last-known-good to serve.
-///
-/// Called by the run that **reached a verdict**, never by the load: "validated"
-/// is scoped to what a single run already proved, and a config that parsed and
-/// then failed the run proved less than that.
-///
-/// Two things it deliberately does not do. It does not mint from a run that was
-/// itself served from a pin — that would let one validation refresh itself
-/// forever — and it does not fail the run it is called from. The second is the
-/// only place this shares the epoch cache's posture, and for a different
-/// reason: the verdict is already computed and correct, so refusing to publish
-/// it over a full disk would discard an answer to protect a future one.
-pub fn record_pin(dir: &Path, loaded: &Loaded) {
-    let Provenance::Ref { reference, commit } = &loaded.provenance else {
-        return;
-    };
-    let Ok(text) = toml::to_string(&loaded.config) else {
-        return;
-    };
-    let Some(path) = Pin::path(dir) else { return };
-    let Some(parent) = path.parent() else { return };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let pin = Pin {
-        schema: PIN_SCHEMA,
-        reference: reference.clone(),
-        commit: commit.clone(),
-        digest: pin_digest(&text),
-        config: text,
-    };
-    let Ok(json) = serde_json::to_string_pretty(&pin) else {
-        return;
-    };
-    // Temp file plus rename inside the state directory, the construction
-    // `store::write_record` uses: a concurrent reader sees the old pin or the
-    // new one, never a torn one — which `Pin::read` would refuse loudly.
-    let temp = parent.join(format!("{PIN_FILE}.{}.tmp", std::process::id()));
-    if crate::durable::replace(&temp, format!("{json}\n")).is_err() {
-        return;
-    }
-    if std::fs::rename(&temp, &path).is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-}
-
-/// The one line a run served from a pin writes, on the messaging channel.
-///
-/// Shaped like [`config::DEFAULTS_NOTE`]: it names the consequence and the fix,
-/// it is exactly one line, and it goes only to stderr. stdout stays the findings
-/// channel and must be byte-identical to the run that read the ref, which is
-/// also why no `-J` field pairs with this. A silent degrade is what this exists
-/// to make impossible.
-#[must_use]
-pub fn pinned_note(evidence: &PinEvidence) -> String {
-    let commit = evidence.commit();
-    format!(
-        "{} is unreachable; judging by the last validated config, pinned at {} — fetch the ref to \
-         judge by it again",
-        evidence.reference(),
-        &commit[..commit.len().min(12)]
-    )
-}
+use crate::trust_pin::offline_fallback;
 
 /// What kind of weakening a [`Weakening`] is, as a stable identifier.
 ///
@@ -500,29 +88,6 @@ pub enum WeakeningKind {
     RuleRemoved,
     /// A rule survives at a lower severity rank.
     SeverityLowered,
-    /// A waiver the base did not carry (CLOUD-208) — the one *added*-direction
-    /// weakening, because a waiver suppresses findings the base ref would report.
-    ///
-    /// Reported whether or not it has expired: a lapsed waiver suppresses nothing
-    /// today and the pointer would then depend on the date the comparison ran,
-    /// which §6 forbids. The expiry is what the *run* evaluates; whether the diff
-    /// added a suppression is a property of the two files alone.
-    WaiverAdded,
-    /// A waiver's expiry moved later, extending a suppression the base ref had
-    /// bounded (CLOUD-721).
-    ///
-    /// The identity in [`crate::waiver::Waiver::key`] deliberately omits
-    /// `expires`, so a base waiver lapsed in 2020 and a working one live until
-    /// 2099 are the *same* key and [`added_entries`] sees nothing — while the
-    /// second suppresses every finding of its rule and the first suppresses
-    /// none. Extending a dead waiver is the canonical way to weaken a
-    /// suppression, and this is the key that exists to catch it.
-    ///
-    /// `WaiverAdded`'s note about dates does not reach this: that one is about
-    /// judging one waiver against *today*, where a clock would make the pointer
-    /// depend on the run's date. This compares one file's `expires` against the
-    /// other's, which is date-independent and byte-stable.
-    WaiverExpiryExtended,
     /// A rule's predicate changed while its id and severity stayed put — a glob
     /// narrowed, a pattern rewritten, an exclusion added.
     ///
@@ -630,7 +195,7 @@ pub enum WeakeningKind {
     /// is the whole reason this kind exists.** A mint WRITES the receipt a
     /// `receipt` rule demands. So a branch that adds one does not remove a gate,
     /// it satisfies one automatically: a row that used to require a deliberate act
-    /// now passes on the mere fact that some tool was called. That is `WaiverAdded`
+    /// now passes on the mere fact that some tool was called. That is an added exemption
     /// on a different surface — presence lowers the bar — and reading it in the
     /// usual direction would report the safe move and miss the dangerous one.
     MintAdded,
@@ -745,6 +310,15 @@ pub enum WeakeningKind {
     /// notices. Removal is legitimate when the decision is DISCHARGED or its
     /// condition restated, and both are things a reviewer should see said.
     DeferralUnwatched,
+    /// A stage the authority's lap ran and this tree's lap no longer does
+    /// (CLOUD-2998), comparing the EFFECTIVE compositions: an empty `[[stage]]`
+    /// list is the shipped one, so replacing it with a list that drops a stage
+    /// is the same weakening as deleting that stage's row.
+    StageRemoved,
+    /// The `[filed_rows]` table the authority declared and this tree no longer
+    /// does (CLOUD-3003): absent, the Stop rung lists nothing and says nothing,
+    /// so the isolated review of a claim's filed rows stops running.
+    FiledRowsUnreviewed,
     /// The merge-method constraint admits a method it did not, or stopped
     /// constraining methods at all.
     CiMergeMethodAdded,
@@ -786,6 +360,9 @@ pub enum WeakeningKind {
     /// (CLOUD-896). Same direction as the two below: smaller is stricter, and an
     /// absent ceiling is unenforced rather than zero.
     AdvisoryCeilingRaised,
+    /// A `[lap_ceiling]` value rose, or stopped being declared (CLOUD-2993).
+    /// Same direction: smaller is stricter.
+    LapCeilingRaised,
     /// The `[hook_output]` session ceiling rose, or stopped being declared
     /// (CLOUD-417). Same direction again.
     HookOutputCeilingRaised,
@@ -847,7 +424,7 @@ pub enum WeakeningKind {
     OfflineFallbackEnabled,
     /// A `protected_readers` entry the base did not carry (CLOUD-1141).
     ///
-    /// The ADDED direction, like `WaiverAdded` and for the same reason: a reader
+    /// The ADDED direction, as an added exemption is: a reader
     /// is an allow, so declaring one turns a refusal into a pass. Every other
     /// path set here weakens by losing an entry; this one weakens by gaining
     /// one, which is why it needs its own kind rather than riding
@@ -880,25 +457,6 @@ pub enum WeakeningKind {
     /// there is no local file that could add one. This comparison is between two
     /// committed refs, where an added row is a tightening like any other.
     StartupRowRemoved,
-    /// A `[[perf.exempt]]` row was ADDED, or an existing one raised its ratio or
-    /// pushed its expiry out, so an invocation path may now get slower without
-    /// the gate refusing it (CLOUD-1163 unit 10).
-    ///
-    /// **The direction is the opposite of every other row in this table, which is
-    /// why it needs saying.** Elsewhere a REMOVED entry is the weakening — a
-    /// dropped `[[verb]]`, a dropped protected path. Here the table is a list of
-    /// EXEMPTIONS, so adding to it is what lowers a bar and removing from it
-    /// tightens. A comparison that reused `removed_entries` would have reported
-    /// the tightening and passed the weakening.
-    ///
-    /// **Appended rather than placed beside `ReadyCutoverRelaxed`**, which is
-    /// where it belongs by subject and not by compatibility: this enum carries no
-    /// `repr`, so a variant inserted among its neighbours shifts every later
-    /// discriminant and `semver` reports the whole tail as moved. Measured on this
-    /// change's first draft — 24 kinds reported shifted, from `ProvisionRemoved`
-    /// to `StartupRowRemoved`. `cli::Command` states the same rule for the same
-    /// reason.
-    PerfExemptionAdded,
     /// A path is gone from `lease.landing_paths`, so the staleness read asks
     /// about less of the landing mechanism than it did (CLOUD-1148 §2).
     ///
@@ -968,8 +526,8 @@ pub enum WeakeningKind {
     /// whose bodies this repository has judged hostile to its own landing
     /// contract, so dropping a row can only return one of them to service.
     ///
-    /// **Appended rather than placed beside its subject**, which this enum's own
-    /// `PerfExemptionAdded` comment explains and this variant obeys: no `repr`,
+    /// **Appended rather than placed beside its subject**: this enum carries no
+    /// `repr`,
     /// so a variant inserted among its neighbours shifts every later discriminant
     /// and `semver` reports the whole tail as moved.
     WiringDisarmRemoved,
@@ -1026,7 +584,7 @@ pub enum WeakeningKind {
     /// another is a runtime fact about two programs, not something two parsed
     /// configs can settle (non-negotiable rule 3).
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepGateRemoved,
     /// A `[[board.sweep]]` gate's `abstains` gained an exit the base ref's did
     /// not carry (CLOUD-843).
@@ -1041,7 +599,7 @@ pub enum WeakeningKind {
     /// `refuses` is NOT this kind: the exit it drops falls to could-not-look,
     /// which is the stricter lane, so that edit tightens.
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepAbstentionAdded,
     /// A `[[board.sweep]]` gate's `refuses` gained an exit the base ref's row
     /// classified in NEITHER lane (CLOUD-843).
@@ -1057,7 +615,7 @@ pub enum WeakeningKind {
     /// An exit the base row ABSTAINED on and the working row refuses is not this
     /// kind: a refusal outranks an abstention, so that move answers louder.
     ///
-    /// **Appended, never inserted**, for `PerfExemptionAdded`'s reason.
+    /// **Appended, never inserted**, because the enum carries no `repr`.
     BoardSweepRefusalWidened,
     /// `[census.shell]` stopped reaching somewhere it reached, or set apart a
     /// file it did not (CLOUD-1994).
@@ -1068,9 +626,17 @@ pub enum WeakeningKind {
     /// command key or unit header removed, or a whole manifest dropped is a home
     /// the ban no longer reads — and an exempt glob ADDED is a file it no longer
     /// refuses. The exempt half is the added direction because that list is
-    /// exemptions, `PerfExemptionAdded`'s reason one table over; it is compared
-    /// only where the base declared a census at all, because a census ARRIVING is
-    /// the ban starting to apply, which is a tightening.
+    /// exemptions, where adding is what lowers a bar; the homes and
+    /// the exempt list are compared only where the base declared a census.
+    ///
+    /// Two more widen what the ban admits (CLOUD-2628), and both are compared
+    /// against a base with no census too, since the ban judges presence there:
+    /// the EFFECTIVE mode moving from presence to migrate (`mode = "migrate"`
+    /// or a non-empty legacy `exempt`), keyed `census.shell.mode[migrate]`; and
+    /// a `[[census.shell.generated]]` entry whose `(path, check)` pair the base
+    /// did not carry, keyed `census.shell.generated[<path>]`. A legacy census
+    /// moving to a declared `mode = "migrate"` is migrate to migrate, no
+    /// weakening.
     ///
     /// Appended, for the `Ord` reason its neighbours give.
     ShellCensusNarrowed,
@@ -1110,7 +676,7 @@ pub enum WeakeningKind {
 impl WeakeningKind {
     /// Every kind, so anything ranging over the vocabulary is derived rather
     /// than re-typed — the idiom [`crate::effect::Effect::ALL`] and
-    /// [`crate::outputs::Watched::ALL`] already use.
+    /// [`crate::config_model::Watched::ALL`] already use.
     ///
     /// [`CENSUS`] reads this: a kind added here without a field claiming it, or
     /// claimed by two fields, fails the census rather than sitting unattributed.
@@ -1121,8 +687,6 @@ impl WeakeningKind {
         WeakeningKind::UnlandedRemoved,
         WeakeningKind::RuleRemoved,
         WeakeningKind::SeverityLowered,
-        WeakeningKind::WaiverAdded,
-        WeakeningKind::WaiverExpiryExtended,
         WeakeningKind::RulePredicateChanged,
         WeakeningKind::MinVersionLowered,
         WeakeningKind::EpochPathRemoved,
@@ -1146,6 +710,8 @@ impl WeakeningKind {
         WeakeningKind::RegisterRemoved,
         WeakeningKind::ProvisionRemoved,
         WeakeningKind::DeferralUnwatched,
+        WeakeningKind::StageRemoved,
+        WeakeningKind::FiledRowsUnreviewed,
         WeakeningKind::HostSettingUnprojected,
         WeakeningKind::CiMergeCheckRemoved,
         WeakeningKind::CiMergeMethodAdded,
@@ -1158,6 +724,7 @@ impl WeakeningKind {
         WeakeningKind::TranscriptHarnessRemoved,
         WeakeningKind::ForgeCredentialsRemoved,
         WeakeningKind::AdvisoryCeilingRaised,
+        WeakeningKind::LapCeilingRaised,
         WeakeningKind::HookOutputCeilingRaised,
         WeakeningKind::HookRepeatsRaised,
         WeakeningKind::RefusalCeilingRaised,
@@ -1174,7 +741,6 @@ impl WeakeningKind {
         WeakeningKind::OfflineFallbackEnabled,
         WeakeningKind::ProtectedReaderAdded,
         WeakeningKind::VocabularyAbandoned,
-        WeakeningKind::PerfExemptionAdded,
         WeakeningKind::LandingPathRemoved,
         WeakeningKind::VerifiedCheckRemoved,
         WeakeningKind::FastForwardLaneAdded,
@@ -1206,8 +772,6 @@ impl WeakeningKind {
             WeakeningKind::UnlandedRemoved => "unlanded-removed",
             WeakeningKind::RuleRemoved => "rule-removed",
             WeakeningKind::SeverityLowered => "severity-lowered",
-            WeakeningKind::WaiverAdded => "waiver-added",
-            WeakeningKind::WaiverExpiryExtended => "waiver-expiry-extended",
             WeakeningKind::RulePredicateChanged => "rule-predicate-changed",
             WeakeningKind::MinVersionLowered => "min-version-lowered",
             WeakeningKind::EpochPathRemoved => "epoch-path-removed",
@@ -1227,7 +791,6 @@ impl WeakeningKind {
             WeakeningKind::BoardSweepRefusalWidened => "board-sweep-refusal-widened",
             WeakeningKind::ShellCensusNarrowed => "shell-census-narrowed",
             WeakeningKind::ReadyCutoverRelaxed => "ready-cutover-relaxed",
-            WeakeningKind::PerfExemptionAdded => "perf-exemption-added",
             WeakeningKind::VerbRemoved => "verb-removed",
             WeakeningKind::PatternRemoved => "pattern-removed",
             WeakeningKind::VerdictOverrideAdded => "verdict-override-added",
@@ -1248,6 +811,8 @@ impl WeakeningKind {
             WeakeningKind::ProvisionRemoved => "provision-removed",
             WeakeningKind::HostSettingUnprojected => "host-setting-unprojected",
             WeakeningKind::DeferralUnwatched => "deferral-unwatched",
+            WeakeningKind::StageRemoved => "stage-removed",
+            WeakeningKind::FiledRowsUnreviewed => "filed-rows-unreviewed",
             WeakeningKind::CiMergeCheckRemoved => "ci-merge-check-removed",
             WeakeningKind::CiMergeMethodAdded => "ci-merge-method-added",
             WeakeningKind::CiLinearHistoryDropped => "ci-linear-history-dropped",
@@ -1263,6 +828,7 @@ impl WeakeningKind {
             WeakeningKind::TaskRelaunchRemoved => "task-relaunch-removed",
             WeakeningKind::TaskLifetimeFloorRaised => "task-lifetime-floor-raised",
             WeakeningKind::AdvisoryCeilingRaised => "advisory-ceiling-raised",
+            WeakeningKind::LapCeilingRaised => "lap-ceiling-raised",
             WeakeningKind::HookOutputCeilingRaised => "hook-output-ceiling-raised",
             WeakeningKind::HookRepeatsRaised => "hook-repeats-raised",
             WeakeningKind::RefusalCeilingRaised => "refusal-ceiling-raised",
@@ -1300,10 +866,6 @@ impl WeakeningKind {
     const UNLANDED_REMOVED: &'static str = "An `unlanded` entry is gone.";
     const RULE_REMOVED: &'static str = "A whole rule is gone.";
     const SEVERITY_LOWERED: &'static str = "A rule survives at a lower severity rank.";
-    const WAIVER_ADDED: &'static str =
-        "A waiver the base ref did not carry, suppressing findings that ref would report.";
-    const WAIVER_EXPIRY_EXTENDED: &'static str =
-        "A waiver's expiry moved later, extending a suppression the base ref had bounded.";
     const RULE_PREDICATE_CHANGED: &'static str =
         "A rule's predicate changed while its id and severity stayed put.";
     const MIN_VERSION_LOWERED: &'static str =
@@ -1342,8 +904,6 @@ impl WeakeningKind {
         "`[census.shell]` stopped reaching somewhere it reached, or set apart a file it did not.";
     const READY_CUTOVER_RELAXED: &'static str = "The prose-dialect cutover moved later, or stopped being declared, so Ready blocks that \
          owed the claims object no longer do.";
-    const PERF_EXEMPTION_ADDED: &'static str = "A `[[perf.exempt]]` row was added, or an existing one raised its ratio or pushed its \
-         expiry out.";
     const VERB_REMOVED: &'static str = "A `[[verb]]` row is gone, so a mutating tool call is no longer mediated at the \
          `PreToolUse` boundary.";
     const PATTERN_REMOVED: &'static str =
@@ -1381,6 +941,10 @@ impl WeakeningKind {
         "A `[host]` key the authority projected and this tree no longer does.";
     const DEFERRAL_UNWATCHED: &'static str =
         "A `[[deferral]]` row the authority declared and this tree no longer does.";
+    const STAGE_REMOVED: &'static str =
+        "A stage the authority's lap ran and this tree's lap no longer does.";
+    const FILED_ROWS_UNREVIEWED: &'static str =
+        "The `[filed_rows]` review the authority declared is gone, so Stop reviews no filed row.";
     const CI_MERGE_CHECK_REMOVED: &'static str =
         "A required check is gone from the `[ci]` projection.";
     const CI_MERGE_METHOD_ADDED: &'static str = "The merge-method constraint admits a method it did not, or stopped constraining methods \
@@ -1411,6 +975,8 @@ impl WeakeningKind {
          lived longer before it forces a relaunch.";
     const ADVISORY_CEILING_RAISED: &'static str =
         "The `[advisory]` channel ceiling rose, or stopped being declared.";
+    const LAP_CEILING_RAISED: &'static str =
+        "A `[lap_ceiling]` value rose, or stopped being declared.";
     const HOOK_OUTPUT_CEILING_RAISED: &'static str =
         "The `[hook_output]` session ceiling rose, or stopped being declared.";
     const HOOK_REPEATS_RAISED: &'static str =
@@ -1455,8 +1021,6 @@ impl WeakeningKind {
             WeakeningKind::UnlandedRemoved => Self::UNLANDED_REMOVED,
             WeakeningKind::RuleRemoved => Self::RULE_REMOVED,
             WeakeningKind::SeverityLowered => Self::SEVERITY_LOWERED,
-            WeakeningKind::WaiverAdded => Self::WAIVER_ADDED,
-            WeakeningKind::WaiverExpiryExtended => Self::WAIVER_EXPIRY_EXTENDED,
             WeakeningKind::RulePredicateChanged => Self::RULE_PREDICATE_CHANGED,
             WeakeningKind::MinVersionLowered => Self::MIN_VERSION_LOWERED,
             WeakeningKind::EpochPathRemoved => Self::EPOCH_PATH_REMOVED,
@@ -1476,7 +1040,6 @@ impl WeakeningKind {
             WeakeningKind::BoardSweepRefusalWidened => Self::BOARD_SWEEP_REFUSAL_WIDENED,
             WeakeningKind::ShellCensusNarrowed => Self::SHELL_CENSUS_NARROWED,
             WeakeningKind::ReadyCutoverRelaxed => Self::READY_CUTOVER_RELAXED,
-            WeakeningKind::PerfExemptionAdded => Self::PERF_EXEMPTION_ADDED,
             WeakeningKind::VerbRemoved => Self::VERB_REMOVED,
             WeakeningKind::PatternRemoved => Self::PATTERN_REMOVED,
             WeakeningKind::VerdictOverrideAdded => Self::VERDICT_OVERRIDE_ADDED,
@@ -1497,6 +1060,8 @@ impl WeakeningKind {
             WeakeningKind::ProvisionRemoved => Self::PROVISION_REMOVED,
             WeakeningKind::HostSettingUnprojected => Self::HOST_SETTING_UNPROJECTED,
             WeakeningKind::DeferralUnwatched => Self::DEFERRAL_UNWATCHED,
+            WeakeningKind::StageRemoved => Self::STAGE_REMOVED,
+            WeakeningKind::FiledRowsUnreviewed => Self::FILED_ROWS_UNREVIEWED,
             WeakeningKind::CiMergeCheckRemoved => Self::CI_MERGE_CHECK_REMOVED,
             WeakeningKind::CiMergeMethodAdded => Self::CI_MERGE_METHOD_ADDED,
             WeakeningKind::CiLinearHistoryDropped => Self::CI_LINEAR_HISTORY_DROPPED,
@@ -1512,6 +1077,7 @@ impl WeakeningKind {
             WeakeningKind::TaskRelaunchRemoved => Self::TASK_RELAUNCH_REMOVED,
             WeakeningKind::TaskLifetimeFloorRaised => Self::TASK_LIFETIME_FLOOR_RAISED,
             WeakeningKind::AdvisoryCeilingRaised => Self::ADVISORY_CEILING_RAISED,
+            WeakeningKind::LapCeilingRaised => Self::LAP_CEILING_RAISED,
             WeakeningKind::HookOutputCeilingRaised => Self::HOOK_OUTPUT_CEILING_RAISED,
             WeakeningKind::HookRepeatsRaised => Self::HOOK_REPEATS_RAISED,
             WeakeningKind::RefusalCeilingRaised => Self::REFUSAL_CEILING_RAISED,
@@ -1565,6 +1131,14 @@ pub struct FieldCoverage {
 /// census until somebody decides. A hand-kept list of *fields* would drift on the
 /// next key added, which is the defect rather than a second copy of it.
 pub const CENSUS: &[FieldCoverage] = &[
+    FieldCoverage {
+        field: "retention",
+        coverage: Coverage::NotPolicyBearing(
+            "`[records] budget` bounds the local unit store's size (CLOUD-2979). Removing a \
+             record only makes a unit run again, never changes a verdict, so no value of it \
+             weakens a gate: a smaller budget costs time, a larger one disk.",
+        ),
+    },
     FieldCoverage {
         field: "unresolvable",
         coverage: Coverage::NotPolicyBearing(
@@ -1667,7 +1241,9 @@ pub const CENSUS: &[FieldCoverage] = &[
     },
     FieldCoverage {
         field: "perf",
-        coverage: Coverage::Compared(&[WeakeningKind::PerfExemptionAdded]),
+        coverage: Coverage::NoMonotoneReading(
+            "CLOUD-2973 removed `[[perf.exempt]]`: the latency budget is compared by `perf latency` itself",
+        ),
     },
     FieldCoverage {
         field: "unlanded",
@@ -1801,9 +1377,12 @@ pub const CENSUS: &[FieldCoverage] = &[
     // renamed key, so losing either is a silence. The rest of the table is still
     // not policy-bearing, for the reason this row used to give whole: a
     // `[[mcp.source]]` row names the file an endpoint and its headers are
-    // resolved from, and a `[[mcp.result]]` row decides what reaches the CALLER
-    // of `mcp call` — no gate reads either, and the authority they are read from
+    // resolved from, and no gate reads it, and the authority they are read from
     // is guarded structurally, the key being absent from `OverrideConfig`.
+    // `session_server` (CLOUD-2888) gains no weakening kind either: it names
+    // the server the setup task asks for this session's parent, and removing
+    // it can only turn a `parent` annotation into `unverified`, which tells the
+    // child a message is data — the safe direction, never a silence.
     FieldCoverage {
         field: "mcp",
         coverage: Coverage::Compared(&[WeakeningKind::McpPermissionAliasRemoved]),
@@ -1825,10 +1404,9 @@ pub const CENSUS: &[FieldCoverage] = &[
     },
     FieldCoverage {
         field: "waivers",
-        coverage: Coverage::Compared(&[
-            WeakeningKind::WaiverAdded,
-            WeakeningKind::WaiverExpiryExtended,
-        ]),
+        coverage: Coverage::NotPolicyBearing(
+            "CLOUD-2973 removed the waiver table; the field exists only so a load refusal can name it",
+        ),
     },
     FieldCoverage {
         field: "budget",
@@ -1848,6 +1426,10 @@ pub const CENSUS: &[FieldCoverage] = &[
         coverage: Coverage::Compared(&[WeakeningKind::AdvisoryCeilingRaised]),
     },
     FieldCoverage {
+        field: "lap_ceiling",
+        coverage: Coverage::Compared(&[WeakeningKind::LapCeilingRaised]),
+    },
+    FieldCoverage {
         field: "hook_output",
         coverage: Coverage::Compared(&[
             WeakeningKind::HookOutputCeilingRaised,
@@ -1857,6 +1439,14 @@ pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
         field: "must_land_on",
         coverage: Coverage::Compared(&[WeakeningKind::MustLandOnRemoved]),
+    },
+    FieldCoverage {
+        field: "landed_by",
+        coverage: Coverage::NoMonotoneReading(
+            "who takes the last step is a fact about the repository's process (CLOUD-2656): \
+             `person` drops the refusal of a pushed branch, `agent` sends an agent to a merge a \
+             person-merges repository forbids, so neither direction is a raise",
+        ),
     },
     FieldCoverage {
         field: "hook",
@@ -1876,6 +1466,14 @@ pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
         field: "deferrals",
         coverage: Coverage::Compared(&[WeakeningKind::DeferralUnwatched]),
+    },
+    FieldCoverage {
+        field: "stages",
+        coverage: Coverage::Compared(&[WeakeningKind::StageRemoved]),
+    },
+    FieldCoverage {
+        field: "filed_rows",
+        coverage: Coverage::Compared(&[WeakeningKind::FiledRowsUnreviewed]),
     },
     FieldCoverage {
         field: "host",
@@ -1965,6 +1563,15 @@ pub const CENSUS: &[FieldCoverage] = &[
     FieldCoverage {
         field: "mutate",
         coverage: Coverage::Compared(&[WeakeningKind::MutateGateRemoved]),
+    },
+    FieldCoverage {
+        field: "land",
+        coverage: Coverage::NoMonotoneReading(
+            "`[land] verify` names ONE argv, the lap's verify gate, and a command is not an \
+             ordering: a different argv is a different gate, not a lower bar. What stops a \
+             weaker one is that a lap's verify receipt is keyed by the argv it ran, and \
+             `$LAND_VERIFY` already overrides it the same way (CLOUD-3044).",
+        ),
     },
     FieldCoverage {
         field: "task",
@@ -2085,7 +1692,7 @@ impl Weakening {
     pub fn line(&self) -> String {
         format!(
             "{}:{} {}→{}",
-            config::CONFIG_FILE,
+            crate::config_model::CONFIG_FILE,
             self.key,
             self.base,
             self.working
@@ -2126,8 +1733,8 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // Options, or removing the key would read as no change while lowering the
     // floor.
     let (base_strictness, working_strictness) = (
-        base.strictness.unwrap_or_default(),
-        working.strictness.unwrap_or_default(),
+        base.strictness_raw().unwrap_or_default(),
+        working.strictness_raw().unwrap_or_default(),
     );
     if working_strictness < base_strictness {
         found.push(Weakening::new(
@@ -2140,7 +1747,9 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     // `false < true` is the ordering "tighten" is defined over for the promotion
     // setting, exactly as `resolve` clamps it.
-    if base.fail_on_warning.unwrap_or(false) && !working.fail_on_warning.unwrap_or(false) {
+    if base.fail_on_warning_raw().unwrap_or(false)
+        && !working.fail_on_warning_raw().unwrap_or(false)
+    {
         found.push(Weakening::new(
             WeakeningKind::PromotionDisabled,
             "fail_on_warning",
@@ -2153,8 +1762,8 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // branch would make its own files editable without the gate noticing.
     found.extend(removed_entries(
         WeakeningKind::ProtectedRemoved,
-        &base.protected,
-        &working.protected,
+        base.protected_raw(),
+        working.protected_raw(),
         "protected",
     ));
     // THE ADDED DIRECTION, because this set grants rather than guards
@@ -2191,16 +1800,16 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // rather than "is it empty", and serde's default collapses absent and empty
     // into one `Vec` — a config-surface change rather than a line here.
     let reader_key = |name: &String| format!("protected_readers[{name}]");
-    if !base.protected_readers.is_empty() {
+    if !base.protected_readers_raw().is_empty() {
         found.extend(added_entries(
             WeakeningKind::ProtectedReaderAdded,
             &base
-                .protected_readers
+                .protected_readers_raw()
                 .iter()
                 .map(reader_key)
                 .collect::<Vec<_>>(),
             &working
-                .protected_readers
+                .protected_readers_raw()
                 .iter()
                 .map(reader_key)
                 .collect::<Vec<_>>(),
@@ -2209,33 +1818,14 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // Same shape: a path no longer declared unlanded stops being flagged.
     found.extend(removed_entries(
         WeakeningKind::UnlandedRemoved,
-        &base.unlanded,
-        &working.unlanded,
+        base.unlanded_raw(),
+        working.unlanded_raw(),
         "unlanded",
     ));
     // `scope` is deliberately absent from this list — §8 counts narrowing scope
     // as *tightening*, so a removed scope entry is not a weakening.
 
-    found.extend(rule_weakenings(&base.rules, &working.rules));
-
-    // The added direction (CLOUD-208). A waiver the base does not carry is a
-    // suppression the branch introduced, which is the one shape where "the
-    // working tree has more" means "the bar is lower". Keyed by
-    // `crate::waiver::Waiver::key`, so a whole-rule waiver and a path-narrowed
-    // one are distinct entries rather than one that swallows the other.
-    found.extend(added_entries(
-        WeakeningKind::WaiverAdded,
-        &base
-            .waivers
-            .iter()
-            .map(waiver::Waiver::key)
-            .collect::<Vec<_>>(),
-        &working
-            .waivers
-            .iter()
-            .map(waiver::Waiver::key)
-            .collect::<Vec<_>>(),
-    ));
+    found.extend(rule_weakenings(base.rules_raw(), working.rules_raw()));
 
     // Everything below arrived with CLOUD-721, in `Config`'s own declaration
     // order. Which keys are compared at all is no longer a matter of what
@@ -2276,9 +1866,9 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// else would have separated a comparison from the reason written beside it.
 fn fact_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let mut found = Vec::new();
-    for base_fact in &base.facts {
+    for base_fact in base.facts_raw() {
         let Some(working_fact) = working
-            .facts
+            .facts_raw()
             .iter()
             .find(|candidate| candidate.name == base_fact.name)
         else {
@@ -2446,10 +2036,10 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let arms_only = |name: &str| {
         let deny = crate::severity::RuleSeverity::Deny;
         let armed = working
-            .rules
+            .rules_raw()
             .iter()
             .any(|rule| rule.while_marker.as_deref() == Some(name) && rule.severity() == deny);
-        let read = working.rules.iter().any(|rule| {
+        let read = working.rules_raw().iter().any(|rule| {
             rule.checks
                 .iter()
                 .flatten()
@@ -2465,8 +2055,8 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // never, changed never — and a branch could disarm a refusal unseen. And its
     // direction is the writer's inverted: removing a marker a deny row reads is
     // exactly what lowers that bar, so the exemption above cannot apply to it.
-    let key = |mint: &crate::mint::Declared| {
-        if mint.mode == crate::mint::MintMode::Clear {
+    let key = |mint: &crate::config_model::MintDeclared| {
+        if mint.mode == crate::config_model::MintMode::Clear {
             format!("mint[{}:clear]", mint.name)
         } else {
             format!("mint[{}]", mint.name)
@@ -2474,16 +2064,18 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     };
     found.extend(added_entries(
         WeakeningKind::MintAdded,
-        &ids(base.mints.iter().map(key)),
+        &ids(base.mints_raw().iter().map(key)),
         &ids(working
-            .mints
+            .mints_raw()
             .iter()
-            .filter(|mint| mint.mode == crate::mint::MintMode::Clear || !arms_only(&mint.name))
+            .filter(|mint| {
+                mint.mode == crate::config_model::MintMode::Clear || !arms_only(&mint.name)
+            })
             .map(key)),
     ));
-    for base_mint in &base.mints {
+    for base_mint in base.mints_raw() {
         if let Some(working_mint) = working
-            .mints
+            .mints_raw()
             .iter()
             .find(|candidate| key(candidate) == key(base_mint))
             && working_mint != base_mint
@@ -2506,100 +2098,37 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found
 }
 
-/// The `[ready]` cutovers, compared as one class.
-///
-/// **BOTH CUTOVERS, ONE COMPARISON.** `[ready]` carries two independent ratchets
-/// (CLOUD-472 added the second), and they are the same class of weakening: an
-/// instant moved LATER, or dropped entirely, exempts rows that were owed
-/// something. A per-field block would be this one copied, and the copy is what
-/// goes stale when a third cutover lands — so the FIELD is data here and the
-/// comparison is written once.
-///
-/// Split out of [`entry_weakenings`] rather than inlined because the second
-/// cutover took that function past its declared line budget, which is the budget
-/// working: a function accumulating one self-contained block per config key is
-/// exactly what it exists to interrupt.
-/// The accepted-regression table (CLOUD-1163 unit 10).
-///
-/// **ADDED rather than removed, which is the opposite of every other table
-/// here.** This one is a list of EXEMPTIONS: a new row lets an invocation path
-/// get slower without the gate refusing it, and a row that raised its ratio or
-/// pushed its expiry out does the same thing to a path that already had one.
-/// Removing a row TIGHTENS and is not reported — so [`removed_entries`], which
-/// every neighbour uses, would have reported the tightening and passed the
-/// weakening.
-///
-/// A pushed-out expiry at an unchanged ratio counts, and it is the half that
-/// would otherwise go unnoticed: an acceptance is a ratio AND a date, so renewing
-/// one silently is how a dated decision becomes permanent.
-fn perf_exemption_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
-    let rows = |config: &Config| {
-        config
-            .perf
-            .as_ref()
-            .map(|perf| perf.exempt.clone())
-            .unwrap_or_default()
-    };
-    let was = rows(base);
-    let mut found = Vec::new();
-    for now in rows(working) {
-        let from = match was.iter().find(|row| row.path == now.path) {
-            // A path with no row before: the whole exemption is new.
-            None => Some("-".to_owned()),
-            // A path that had one: only a RAISED ratio or a LATER expiry is a
-            // weakening. The date compares as text, which is exact for
-            // `YYYY-MM-DD`; the ratio needs a parse, and an unparseable one
-            // cannot reach here because `Perf::validate` refuses the table.
-            Some(row) => {
-                let raised = now
-                    .ratio
-                    .parse::<f64>()
-                    .ok()
-                    .zip(row.ratio.parse::<f64>().ok())
-                    .is_some_and(|(now, was)| now > was);
-                (raised || now.expires > row.expires)
-                    .then(|| format!("{} until {}", row.ratio, row.expires))
-            }
-        };
-        if let Some(from) = from {
-            found.push(Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                format!("perf.exempt.{}", now.path),
-                from,
-                format!("{} until {}", now.ratio, now.expires),
-            ));
-        }
-    }
-    found
-}
-
 /// The shell census's declarations, compared as the ban reads them (CLOUD-1994).
 ///
 /// Every home is keyed so a removal names what stopped being read: a workflow
 /// glob by itself, a manifest's command key as `path:key`, its unit header as
 /// `path:header`. The exempt list is compared in the ADDED direction, and only
-/// where the base declared a census — see [`WeakeningKind::ShellCensusNarrowed`].
+/// where the base declared a census; the effective mode and the generated table
+/// are compared against any base — see [`WeakeningKind::ShellCensusNarrowed`].
 fn shell_census_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let kind = WeakeningKind::ShellCensusNarrowed;
     let shell = |config: &Config| {
         config
-            .census
+            .census_raw()
             .as_ref()
             .and_then(|census| census.shell.clone())
     };
-    let keys = |census: &crate::census::ShellCensus| -> Vec<String> {
+    let keys = |census: &crate::config_model::ShellCensus| -> Vec<String> {
         census
             .manifests
             .iter()
+            // A carrier's fields, or the row's own keys: a manifest's `run`
+            // reads the same whether its row names `keys = ["run"]` or the
+            // `mise-task` carrier (CLOUD-2627), so the change is no narrowing.
             .flat_map(|manifest| {
                 manifest
-                    .keys
-                    .iter()
+                    .fields()
+                    .into_iter()
                     .map(move |key| format!("{}:{key}", manifest.path))
             })
             .collect()
     };
-    let units = |census: &crate::census::ShellCensus| -> Vec<String> {
+    let units = |census: &crate::config_model::ShellCensus| -> Vec<String> {
         census
             .manifests
             .iter()
@@ -2611,23 +2140,60 @@ fn shell_census_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
             })
             .collect()
     };
-    let exempt = |census: &crate::census::ShellCensus| -> Vec<String> {
+    let exempt = |census: &crate::config_model::ShellCensus| -> Vec<String> {
         census
             .exempt
             .iter()
             .map(|glob| format!("census.shell.exempt[{glob}]"))
             .collect()
     };
-    let Some(was) = shell(base) else {
-        return Vec::new();
+    // THE TWO ADMISSIONS, compared before the early return below: a base with
+    // no census is judged for presence, so a head that migrates or admits a
+    // generated file is the ban reaching less (CLOUD-2628).
+    let mut found = Vec::new();
+    let migrating = |census: Option<&crate::config_model::ShellCensus>| {
+        census.is_some_and(crate::config_model::ShellCensus::migrating)
     };
-    let now = shell(working).unwrap_or_default();
-    let mut found = removed_entries(
+    let (was_shell, now_shell) = (shell(base), shell(working));
+    if !migrating(was_shell.as_ref()) && migrating(now_shell.as_ref()) {
+        found.push(Weakening::new(
+            kind,
+            "census.shell.mode[migrate]",
+            "absent",
+            "present",
+        ));
+    }
+    let pairs =
+        |census: Option<&crate::config_model::ShellCensus>| -> BTreeSet<(String, Option<String>)> {
+            census.map_or_default(|census| {
+                census
+                    .generated
+                    .iter()
+                    .map(|entry| (entry.path.clone(), entry.check.clone()))
+                    .collect()
+            })
+        };
+    let was_pairs = pairs(was_shell.as_ref());
+    for (path, check) in pairs(now_shell.as_ref()) {
+        if !was_pairs.contains(&(path.clone(), check)) {
+            found.push(Weakening::new(
+                kind,
+                format!("census.shell.generated[{path}]"),
+                "absent",
+                "present",
+            ));
+        }
+    }
+    let Some(was) = was_shell else {
+        return found;
+    };
+    let now = now_shell.unwrap_or_default();
+    found.extend(removed_entries(
         kind,
         &was.workflows,
         &now.workflows,
         "census.shell.workflows",
-    );
+    ));
     found.extend(removed_entries(
         kind,
         &keys(&was),
@@ -2649,19 +2215,19 @@ fn cutover_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     const CUTOVERS: &[Cutover] = &[
         ("ready.prose_dialect_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.prose_dialect_required_from.clone())
         }),
         ("ready.pressure_test_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.pressure_test_required_from.clone())
         }),
         ("ready.prior_art_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.prior_art_required_from.clone())
         }),
@@ -2701,8 +2267,8 @@ fn cutover_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn traversal_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::TraversalRemoved,
-        &ids(base.traversals.iter().map(|row| row.id.clone())),
-        &ids(working.traversals.iter().map(|row| row.id.clone())),
+        &ids(base.traversals_raw().iter().map(|row| row.id.clone())),
+        &ids(working.traversals_raw().iter().map(|row| row.id.clone())),
         "traversal",
     )
 }
@@ -2714,8 +2280,8 @@ fn traversal_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn register_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::RegisterRemoved,
-        &ids(base.registers.iter().map(|row| row.id.clone())),
-        &ids(working.registers.iter().map(|row| row.id.clone())),
+        &ids(base.registers_raw().iter().map(|row| row.id.clone())),
+        &ids(working.registers_raw().iter().map(|row| row.id.clone())),
         "register",
     )
 }
@@ -2726,8 +2292,14 @@ fn register_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn record_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::RecordRemoved,
-        &ids(base.records.iter().map(|family| family.record.clone())),
-        &ids(working.records.iter().map(|family| family.record.clone())),
+        &ids(base
+            .records_raw()
+            .iter()
+            .map(|family| family.record.clone())),
+        &ids(working
+            .records_raw()
+            .iter()
+            .map(|family| family.record.clone())),
         "record",
     )
 }
@@ -2814,7 +2386,6 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // `policy/filed-here.rego` takes of a tracker stamp.
     found.extend(cutover_weakenings(base, working));
 
-    found.extend(perf_exemption_weakenings(base, working));
     found.extend(mutate_gate_weakenings(base, working));
     found.extend(task_weakenings(base, working));
 
@@ -2894,7 +2465,7 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     // The naming grammar (CLOUD-1284). Declared-then-absent only, per
     // `VocabularyAbandoned`.
-    if !base.vocabulary.is_empty() && working.vocabulary.is_empty() {
+    if !base.vocabulary_raw().is_empty() && working.vocabulary_raw().is_empty() {
         found.push(Weakening {
             kind: WeakeningKind::VocabularyAbandoned,
             key: "vocabulary".to_owned(),
@@ -2910,8 +2481,8 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // trivial thing and then accept it.
     found.extend(removed_entries(
         WeakeningKind::FactRemoved,
-        &ids(base.facts.iter().map(|fact| fact.name.clone())),
-        &ids(working.facts.iter().map(|fact| fact.name.clone())),
+        &ids(base.facts_raw().iter().map(|fact| fact.name.clone())),
+        &ids(working.facts_raw().iter().map(|fact| fact.name.clone())),
         "fact",
     ));
     found.extend(fact_weakenings(base, working));
@@ -2922,8 +2493,8 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     found.extend(removed_entries(
         WeakeningKind::MarkerRemoved,
-        &ids(base.markers.iter().map(|marker| marker.id.clone())),
-        &ids(working.markers.iter().map(|marker| marker.id.clone())),
+        &ids(base.markers_raw().iter().map(|marker| marker.id.clone())),
+        &ids(working.markers_raw().iter().map(|marker| marker.id.clone())),
         "marker",
     ));
     found.extend(traversal_weakenings(base, working));
@@ -2931,14 +2502,14 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(record_weakenings(base, working));
     found.extend(removed_entries(
         WeakeningKind::ExecPatternRemoved,
-        &ids(base.exec_patterns.iter().map(|row| row.id.clone())),
-        &ids(working.exec_patterns.iter().map(|row| row.id.clone())),
+        &ids(base.exec_patterns_raw().iter().map(|row| row.id.clone())),
+        &ids(working.exec_patterns_raw().iter().map(|row| row.id.clone())),
         "exec_pattern",
     ));
     found.extend(removed_entries(
         WeakeningKind::ProvisionRemoved,
-        &ids(base.provisions.iter().map(|row| row.name.clone())),
-        &ids(working.provisions.iter().map(|row| row.name.clone())),
+        &ids(base.provisions_raw().iter().map(|row| row.name.clone())),
+        &ids(working.provisions_raw().iter().map(|row| row.name.clone())),
         "provision",
     ));
 
@@ -3000,26 +2571,34 @@ fn declared_entries_removed(base: &Config, working: &Config) -> Vec<Weakening> {
 /// there is, and a dropped table means different things to different gates.
 fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let mut found = Vec::new();
-    // The escape hatch's second direction (CLOUD-721): the key pairs the two
-    // files, and the expiry inside it is what the pairing was blind to.
-    found.extend(waiver_expiry_weakenings(&base.waivers, &working.waivers));
-
     found.extend(budget_weakenings(
-        base.budget.as_ref(),
-        working.budget.as_ref(),
+        base.budget_raw().as_ref(),
+        working.budget_raw().as_ref(),
     ));
 
     found.extend(refusal_weakenings(
-        base.refusal.as_ref(),
-        working.refusal.as_ref(),
+        base.refusal_raw().as_ref(),
+        working.refusal_raw().as_ref(),
     ));
 
     // One table over, one direction (CLOUD-896).
     found.extend(ceiling_raised(
         WeakeningKind::AdvisoryCeilingRaised,
         "advisory.max_tokens",
-        base.advisory.as_ref().map(|channel| channel.max_tokens),
-        working.advisory.as_ref().map(|channel| channel.max_tokens),
+        base.advisory_raw()
+            .as_ref()
+            .map(|channel| channel.max_tokens),
+        working
+            .advisory_raw()
+            .as_ref()
+            .map(|channel| channel.max_tokens),
+    ));
+
+    // Every lap ceiling the base declares, unit by unit (CLOUD-2993). A base
+    // without a scenario's table compares nothing, which is how the table lands.
+    found.extend(lap_ceiling_weakenings(
+        base.lap_ceiling_raw(),
+        working.lap_ceiling_raw(),
     ));
 
     // And the session ceiling (CLOUD-417), which is TWO comparisons over one
@@ -3030,20 +2609,30 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(ceiling_raised(
         WeakeningKind::HookOutputCeilingRaised,
         "hook_output.max_tokens",
-        base.hook_output.as_ref().map(|hooks| hooks.max_tokens),
-        working.hook_output.as_ref().map(|hooks| hooks.max_tokens),
+        base.hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_tokens),
+        working
+            .hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_tokens),
     ));
     found.extend(ceiling_raised(
         WeakeningKind::HookRepeatsRaised,
         "hook_output.max_repeats",
-        base.hook_output.as_ref().map(|hooks| hooks.max_repeats),
-        working.hook_output.as_ref().map(|hooks| hooks.max_repeats),
+        base.hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_repeats),
+        working
+            .hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_repeats),
     ));
 
     // `must_land_on` gone leaves `worktree status` with no target — exit 1, and
     // a gate that cannot judge. A *changed* ref is not compared: two trunk names
     // cannot be ranked without knowing which repository they belong to.
-    if base.must_land_on.is_some() && working.must_land_on.is_none() {
+    if base.must_land_on_raw().is_some() && working.must_land_on_raw().is_none() {
         found.push(Weakening::new(
             WeakeningKind::MustLandOnRemoved,
             "must_land_on",
@@ -3052,13 +2641,22 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         ));
     }
 
+    found.extend(table_weakenings(base, working));
+    found
+}
+
+/// The tables' half of [`scalar_weakenings`]: entries removed or added, and the
+/// ceilings and fallbacks a table carries. Split off so neither half passes
+/// the line limit once the config's parts are read through accessors.
+fn table_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let mut found = Vec::new();
     found.extend(declared_entries_removed(base, working));
 
     // The three `[sbom]` keys that set a bar (CLOUD-843). The comparison lives
     // beside the table it reads, where the producer's mutation rows reach it.
     found.extend(crate::sbom::weakenings(
-        base.sbom.as_ref(),
-        working.sbom.as_ref(),
+        base.sbom_raw().as_ref(),
+        working.sbom_raw().as_ref(),
     ));
 
     // The gates the board sweep runs (CLOUD-843). A gate gone is a question the
@@ -3130,20 +2728,30 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         ));
     }
 
-    found.extend(ci_weakenings(base.ci.as_ref(), working.ci.as_ref()));
-    found.extend(host_weakenings(base.host.as_ref(), working.host.as_ref()));
+    found.extend(ci_weakenings(
+        base.ci_raw().as_ref(),
+        working.ci_raw().as_ref(),
+    ));
+    found.extend(host_weakenings(
+        base.host_raw().as_ref(),
+        working.host_raw().as_ref(),
+    ));
     found.extend(deferral_weakenings(base, working));
+    found.extend(lap_weakenings(base, working));
     found.extend(attribution_weakenings(
-        base.attribution.as_ref(),
-        working.attribution.as_ref(),
+        base.attribution_raw().as_ref(),
+        working.attribution_raw().as_ref(),
     ));
     found.extend(defects_weakenings(
-        base.defects.as_ref(),
-        working.defects.as_ref(),
+        base.defects_raw().as_ref(),
+        working.defects_raw().as_ref(),
     ));
 
     found.extend(transcript_weakenings(base, working));
-    found.extend(mcp_weakenings(base.mcp.as_ref(), working.mcp.as_ref()));
+    found.extend(mcp_weakenings(
+        base.mcp_raw().as_ref(),
+        working.mcp_raw().as_ref(),
+    ));
 
     found
 }
@@ -3151,7 +2759,7 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// Each server `config` governs under any exposed name, with the addresses that
 /// select it: a `permission_aliases` entry some `endpoint_contains` row declares.
 fn governed_aliases(
-    config: Option<&crate::mcp::McpConfig>,
+    config: Option<&crate::config_model::McpConfig>,
 ) -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let mut governed = std::collections::BTreeMap::new();
     let Some(config) = config else {
@@ -3176,11 +2784,9 @@ fn governed_aliases(
 /// Keyed on the effective governed set rather than on the list, so deleting the
 /// alias, deleting its selector and deleting `[mcp]` report the same key: each
 /// leaves `mcp grant --guard` silent on a renamed key the base ref refused.
-//MUTANT-SUITE crates/batten/src/trust.rs
-//MUTANT mcp-alias-loss-unseen|s@^    for (alias, needles) in governed_aliases(base) {$@    for (alias, needles) in governed_aliases(None) {@|losing_a_governed_mcp_name_is_a_weakening
 fn mcp_weakenings(
-    base: Option<&crate::mcp::McpConfig>,
-    working: Option<&crate::mcp::McpConfig>,
+    base: Option<&crate::config_model::McpConfig>,
+    working: Option<&crate::config_model::McpConfig>,
 ) -> Vec<Weakening> {
     let now = governed_aliases(working);
     let mut found = Vec::new();
@@ -3209,12 +2815,11 @@ fn mcp_weakenings(
 /// comparing them has them adjacent.
 /// The `[forge] nothing_graded` statuses `working` declares and `base` does not,
 /// ascending (CLOUD-2080).
-//MUTANT-SUITE crates/batten/src/trust.rs
-//MUTANT nothing-graded-unchecked|s@^        if !before.contains(\&status) {$@        if false {@|widening_nothing_graded_is_a_weakening
 fn nothing_graded_added(base: &Config, working: &Config) -> Vec<u16> {
     // The EFFECTIVE lists, so an absent key (the documented default) and the
     // same list declared explicitly are one reading.
-    let declared = |config: &Config| crate::rest::effective_nothing_graded(config.forge.as_ref());
+    let declared =
+        |config: &Config| crate::rest::effective_nothing_graded(config.forge_raw().as_ref());
     let before = declared(base);
     let mut added = Vec::new();
     for status in declared(working) {
@@ -3237,7 +2842,7 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // as could-not-look is how the gates go quiet without anything saying so.
     let declared_forge = |config: &Config| {
         config
-            .forge
+            .forge_raw()
             .as_ref()
             .is_some_and(|table| !table.credential_names.is_empty())
     };
@@ -3282,8 +2887,12 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // than one that drops the path, and names a file while reading nothing.
     // Keyed on the effective value for the reason the path arm is: deleting
     // `[transcript]` and blanking its `harness` are one fact.
-    let declared_harness =
-        |config: &Config| config.transcript.as_ref().and_then(|table| table.harness);
+    let declared_harness = |config: &Config| {
+        config
+            .transcript_raw()
+            .as_ref()
+            .and_then(|table| table.harness)
+    };
     if declared_harness(base).is_some() && declared_harness(working).is_none() {
         found.push(Weakening::new(
             WeakeningKind::TranscriptHarnessRemoved,
@@ -3299,7 +2908,7 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// The `epoch.tracked` set, or an empty one when the table is absent.
 fn tracked_paths(config: &Config) -> Vec<String> {
     config
-        .epoch
+        .epoch_raw()
         .as_ref()
         .map_or_else(Vec::new, |epoch| epoch.tracked.clone())
 }
@@ -3315,7 +2924,7 @@ fn tracked_paths(config: &Config) -> Vec<String> {
 /// that is what comparing effective sets does.
 fn verified_by(config: &Config) -> Vec<String> {
     config
-        .receipt
+        .receipt_raw()
         .as_ref()
         .map(|receipt| receipt.verified_by.clone())
         .filter(|declared| !declared.is_empty())
@@ -3332,9 +2941,10 @@ fn verified_by(config: &Config) -> Vec<String> {
 /// Absent and empty reach the same value on purpose: both are could-not-look to
 /// [`crate::lease::decide`], so a comparison that told them apart would report a
 /// weakening where the reader sees no change in posture.
-fn landing_paths(config: &Config) -> Vec<String> {
+#[must_use]
+pub fn landing_paths(config: &Config) -> Vec<String> {
     config
-        .lease
+        .lease_raw()
         .as_ref()
         .map_or_else(Vec::new, |lease| lease.landing_paths.clone())
 }
@@ -3342,7 +2952,7 @@ fn landing_paths(config: &Config) -> Vec<String> {
 /// The prefixes `fast_forward_lane` declines to judge.
 fn fast_forward_branches(config: &Config) -> Vec<String> {
     config
-        .lease
+        .lease_raw()
         .as_ref()
         .map_or_else(Vec::new, |lease| lease.fast_forward_branches.clone())
 }
@@ -3355,7 +2965,7 @@ fn fast_forward_branches(config: &Config) -> Vec<String> {
 /// `verb[git push]` reads as the call it un-gates.
 fn verb_entries(config: &Config) -> Vec<String> {
     config
-        .verbs
+        .verbs_raw()
         .iter()
         .map(|row| match row.subcommand.as_deref() {
             None => row.verb.clone(),
@@ -3369,7 +2979,11 @@ fn verb_entries(config: &Config) -> Vec<String> {
 /// The **id** and never the expression: a removal is identified by the name a
 /// module references, which is also what keeps this a pointer (rule 4).
 fn pattern_entries(config: &Config) -> Vec<String> {
-    config.patterns.iter().map(|row| row.id.clone()).collect()
+    config
+        .patterns_raw()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
 }
 
 /// Every `[[verdict]]` class that declares an `override` route, paired with the
@@ -3391,13 +3005,13 @@ fn pattern_entries(config: &Config) -> Vec<String> {
 /// whose only route is an override, never one with two.
 fn verdict_override_conditions(config: &Config) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = config
-        .verdicts
+        .verdicts_raw()
         .iter()
         .flat_map(|entry| {
             entry
                 .routes
                 .iter()
-                .filter(|route| route.kind == crate::verdict::RouteKind::Override)
+                .filter(|route| route.kind == crate::preset_catalog::RouteKind::Override)
                 .map(move |route| {
                     (
                         entry.id.clone(),
@@ -3435,22 +3049,29 @@ fn ids(entries: impl Iterator<Item = String>) -> Vec<String> {
 /// question that two parsed configs cannot answer honestly — a changed `check`
 /// may be stricter or looser, and only running both would say which.
 fn startup_ids(config: &Config) -> Vec<String> {
-    config.startup.iter().map(|row| row.id.clone()).collect()
+    config
+        .startup_raw()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
 }
 
 /// The declared disarm targets, which are what identifies a `[[wiring.disarm]]`
 /// row: the table carries no id, and the path is the subject.
 fn disarm_paths(config: &Config) -> Vec<String> {
-    config.wiring.as_ref().map_or_else(Vec::new, |wiring| {
-        wiring.disarm.iter().map(|row| row.path.clone()).collect()
-    })
+    config
+        .wiring_raw()
+        .as_ref()
+        .map_or_else(Vec::new, |wiring| {
+            wiring.disarm.iter().map(|row| row.path.clone()).collect()
+        })
 }
 
 /// The board sweep's gate names, which are what identifies a `[[board.sweep]]`
 /// row: the name is what the report prints and what an operator reads a lane
 /// against.
 fn sweep_gate_names(config: &Config) -> Vec<String> {
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board.sweep.iter().map(|gate| gate.name.clone()).collect()
     })
 }
@@ -3463,7 +3084,7 @@ fn sweep_gate_names(config: &Config) -> Vec<String> {
 /// the base set.
 fn sweep_abstentions(config: &Config, ran: &Config) -> Vec<String> {
     let known = sweep_gate_names(ran);
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board
             .sweep
             .iter()
@@ -3505,7 +3126,7 @@ where
     I: Iterator<Item = &'a i32>,
 {
     let known = sweep_gate_names(ran);
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board
             .sweep
             .iter()
@@ -3518,7 +3139,7 @@ where
 }
 
 fn handler_ids(config: &Config) -> Vec<String> {
-    config.hook.as_ref().map_or_else(Vec::new, |hook| {
+    config.hook_raw().as_ref().map_or_else(Vec::new, |hook| {
         hook.handlers
             .iter()
             .map(|handler| handler.id.clone())
@@ -3527,7 +3148,7 @@ fn handler_ids(config: &Config) -> Vec<String> {
 }
 
 fn raw_classes(config: &Config) -> Vec<String> {
-    config.judge.as_ref().map_or_else(Vec::new, |judge| {
+    config.judge_raw().as_ref().map_or_else(Vec::new, |judge| {
         judge
             .raw
             .iter()
@@ -3539,7 +3160,7 @@ fn raw_classes(config: &Config) -> Vec<String> {
 /// The effective assembled-payload ceiling: the declared one, or the engine's.
 fn payload_ceiling(config: &Config) -> usize {
     config
-        .judge
+        .judge_raw()
         .as_ref()
         .and_then(|judge| judge.max_payload_bytes)
         .unwrap_or(crate::judge::DEFAULT_MAX_PAYLOAD_BYTES)
@@ -3548,7 +3169,7 @@ fn payload_ceiling(config: &Config) -> usize {
 /// The effective per-capture ceiling: the declared one, or the engine's.
 fn capture_ceiling(config: &Config) -> usize {
     config
-        .design
+        .design_raw()
         .as_ref()
         .and_then(|design| design.max_capture_bytes)
         .unwrap_or(crate::design::DEFAULT_MAX_CAPTURE_BYTES)
@@ -3557,7 +3178,7 @@ fn capture_ceiling(config: &Config) -> usize {
 /// The effective transcript path, or `None` when the table or the key is absent.
 fn transcript_path(config: &Config) -> Option<&str> {
     config
-        .transcript
+        .transcript_raw()
         .as_ref()
         .and_then(|table| table.path.as_deref())
 }
@@ -3588,6 +3209,32 @@ fn ceiling_raised(
     }
 }
 
+/// Every `[lap_ceiling.<scenario>]` value the base declares that the working
+/// config raised or stopped declaring (CLOUD-2993), through [`ceiling_raised`].
+fn lap_ceiling_weakenings(
+    base: &std::collections::BTreeMap<String, crate::config_model::LapCeiling>,
+    working: &std::collections::BTreeMap<String, crate::config_model::LapCeiling>,
+) -> Vec<Weakening> {
+    let wide = |value: Option<u64>| value.map(|value| usize::try_from(value).unwrap_or(usize::MAX));
+    let mut found = Vec::new();
+    for (scenario, declared) in base {
+        let head = working.get(scenario).cloned().unwrap_or_default();
+        for (unit, was, now) in [
+            ("steps", declared.steps, head.steps),
+            ("cases", declared.cases, head.cases),
+            ("mutants", declared.mutants, head.mutants),
+        ] {
+            found.extend(ceiling_raised(
+                WeakeningKind::LapCeilingRaised,
+                &format!("lap_ceiling.{scenario}.{unit}"),
+                wide(was),
+                wide(now),
+            ));
+        }
+    }
+    found
+}
+
 /// Entries rendered as their own key paths, for [`added_entries`].
 fn keyed(key: &str, entries: &[String]) -> Vec<String> {
     entries
@@ -3604,9 +3251,9 @@ fn keyed(key: &str, entries: &[String]) -> Vec<String> {
 /// rather than "no opinion". An unparseable version cannot reach here: the same
 /// parse that produced these configs refuses it.
 fn min_version_weakening(base: &Config, working: &Config) -> Option<Weakening> {
-    let declared = base.min_batten_version.as_deref()?;
+    let declared = base.min_batten_version_raw().as_deref()?;
     let floor = semver::Version::parse(declared).ok()?;
-    match working.min_batten_version.as_deref() {
+    match working.min_batten_version_raw().as_deref() {
         None => Some(Weakening::new(
             WeakeningKind::MinVersionLowered,
             "min_batten_version",
@@ -3614,46 +3261,19 @@ fn min_version_weakening(base: &Config, working: &Config) -> Option<Weakening> {
             "absent",
         )),
         Some(candidate) => match semver::Version::parse(candidate) {
-            Ok(parsed) if parsed < floor => Some(Weakening::new(
-                WeakeningKind::MinVersionLowered,
-                "min_batten_version",
-                declared,
-                candidate,
-            )),
+            // PRECEDENCE (CLOUD-2906): a pre-release of the floor lowers it, and
+            // build metadata never does.
+            Ok(parsed) if crate::version::precedence(&parsed, &floor).is_lt() => {
+                Some(Weakening::new(
+                    WeakeningKind::MinVersionLowered,
+                    "min_batten_version",
+                    declared,
+                    candidate,
+                ))
+            }
             _ => None,
         },
     }
-}
-
-/// Waivers whose expiry the working tree pushed further out.
-///
-/// Paired by [`crate::waiver::Waiver::key`], which is the identity two waivers
-/// may not share — and which deliberately omits `expires`, so this comparison is
-/// exactly the blind spot that identity leaves: same rule, same path, a date
-/// moved from lapsed to live suppresses everything the base ref reported and
-/// [`added_entries`] sees no new key at all.
-///
-/// Date-independent, so §6 holds: one file's `expires` against the other's,
-/// never against today. A malformed expiry is refused at load, so a pair that
-/// cannot both be parsed is unreachable through the loader and is skipped rather
-/// than guessed at.
-fn waiver_expiry_weakenings(base: &[waiver::Waiver], working: &[waiver::Waiver]) -> Vec<Weakening> {
-    base.iter()
-        .filter_map(|row| {
-            let other = working.iter().find(|other| other.key() == row.key())?;
-            let (Ok(from), Ok(to)) = (row.expiry(), other.expiry()) else {
-                return None;
-            };
-            (to > from).then(|| {
-                Weakening::new(
-                    WeakeningKind::WaiverExpiryExtended,
-                    format!("{}.expires", row.key()),
-                    row.expires.clone(),
-                    other.expires.clone(),
-                )
-            })
-        })
-        .collect()
 }
 
 /// The `[refusal]` ceilings, one comparison per rendering arm (CLOUD-1637).
@@ -3673,8 +3293,8 @@ fn waiver_expiry_weakenings(base: &[waiver::Waiver], working: &[waiver::Waiver])
 /// `too_many_lines` refused — and the shape [`budget_weakenings`] below already
 /// sets for a table whose weakenings are more than one comparison.
 fn refusal_weakenings(
-    base: Option<&crate::refusal::Ceiling>,
-    working: Option<&crate::refusal::Ceiling>,
+    base: Option<&crate::config_model::Ceiling>,
+    working: Option<&crate::config_model::Ceiling>,
 ) -> Vec<Weakening> {
     let mut found: Vec<Weakening> = Vec::new();
     found.extend(ceiling_raised(
@@ -3694,8 +3314,8 @@ fn refusal_weakenings(
 
 /// Budget sets removed, files or embedded declarations dropped, ceilings raised.
 fn budget_weakenings(
-    base: Option<&crate::budget::Budget>,
-    working: Option<&crate::budget::Budget>,
+    base: Option<&crate::config_model::Budget>,
+    working: Option<&crate::config_model::Budget>,
 ) -> Vec<Weakening> {
     let mut found = Vec::new();
     let Some(base) = base else {
@@ -3749,7 +3369,7 @@ fn budget_weakenings(
 }
 
 /// Each embedded declaration as one entry: the document, then the key in it.
-fn embedded_entries(set: &crate::budget::BudgetSet) -> Vec<String> {
+fn embedded_entries(set: &crate::config_model::BudgetSet) -> Vec<String> {
     set.embedded
         .iter()
         .map(|decl| format!("{}#{}", decl.path, decl.key))
@@ -3770,7 +3390,7 @@ fn embedded_entries(set: &crate::budget::BudgetSet) -> Vec<String> {
 fn deferral_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let issues = |config: &Config| -> Vec<String> {
         config
-            .deferrals
+            .deferrals_raw()
             .iter()
             .map(|deferral| deferral.issue.clone())
             .collect()
@@ -3780,6 +3400,59 @@ fn deferral_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         &issues(base),
         &issues(working),
         "deferral",
+    )
+}
+
+/// What the lap and its Stop review stopped doing: [`stage_weakenings`] and
+/// [`filed_rows_weakenings`], one call so `weakenings` stays under its line
+/// ceiling.
+fn lap_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let mut found = stage_weakenings(base, working);
+    found.extend(filed_rows_weakenings(base, working));
+    found
+}
+
+/// Each stage the base's lap ran that the working tree's lap no longer does
+/// (CLOUD-2998), over the EFFECTIVE compositions ([`crate::pipeline::Pipeline::load`]):
+/// an empty `[[stage]]` list is the shipped composition, so a list replacing
+/// it that drops a stage is caught as surely as a deleted row. Keyed on the
+/// step a row dispatches, which is the stage's identity; reordering or
+/// re-flagging a stage reports nothing.
+fn stage_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let steps = |config: &Config| -> Vec<String> {
+        crate::pipeline::Pipeline::load(
+            config.stages_raw(),
+            crate::preset_catalog::LANDING_COMPOSITION,
+        )
+        .steps
+        .iter()
+        .map(|row| format!("{:?}", row.step))
+        .collect()
+    };
+    removed_entries(
+        WeakeningKind::StageRemoved,
+        &steps(base),
+        &steps(working),
+        "stage",
+    )
+}
+
+/// The `[filed_rows]` table the base declared and the working tree does not
+/// (CLOUD-3003): removing it switches the Stop rung's review off. A changed
+/// brief path is not a weakening; the table's absence is.
+fn filed_rows_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let declared = |config: &Config| -> Vec<String> {
+        config
+            .filed_rows_raw()
+            .iter()
+            .map(|_| String::from("filed_rows"))
+            .collect()
+    };
+    removed_entries(
+        WeakeningKind::FiledRowsUnreviewed,
+        &declared(base),
+        &declared(working),
+        "table",
     )
 }
 
@@ -3888,12 +3561,13 @@ fn ci_weakenings(base: Option<&crate::ci::Ci>, working: Option<&crate::ci::Ci>) 
 /// reviewer needs. The gate refuses an absent table loudly on its own (exit 1),
 /// which is a second signal rather than a reason for this one to stay quiet.
 ///
-/// The `identity` beneath the lists is not compared: which name and email a
-/// repository holds itself accountable to is that repository's own decision, and
-/// two identities cannot be ranked.
+/// The `identity` beneath the lists is not compared, and its REMOVAL is not a
+/// weakening (CLOUD-2659): who answers for a commit is resolved at run time from
+/// the person making it, never from a committed name, so the table is no longer
+/// a repository's decision and its absence ranks below nothing.
 fn attribution_weakenings(
-    base: Option<&crate::attribution::Attribution>,
-    working: Option<&crate::attribution::Attribution>,
+    base: Option<&crate::config_model::Attribution>,
+    working: Option<&crate::config_model::Attribution>,
 ) -> Vec<Weakening> {
     let mut found = Vec::new();
     let Some(base) = base else {
@@ -3915,11 +3589,11 @@ fn attribution_weakenings(
         &keyed("attribution.trailer_allow", &base.trailer_allow),
         &keyed("attribution.trailer_allow", candidate),
     ));
-    found
+    found // the identity is not compared (CLOUD-2659)
 }
 
 /// The three deny lists, keyed as `batten.toml` spells them.
-fn deny_lists(attribution: &crate::attribution::Attribution) -> [(&'static str, &Vec<String>); 3] {
+fn deny_lists(attribution: &crate::config_model::Attribution) -> [(&'static str, &Vec<String>); 3] {
     [
         ("attribution.identity_deny", &attribution.identity_deny),
         ("attribution.trailer_deny", &attribution.trailer_deny),
@@ -3934,8 +3608,8 @@ fn deny_lists(attribution: &crate::attribution::Attribution) -> [(&'static str, 
 /// deleting the table is a silent deactivation rather than a loud refusal. A
 /// class *added* admits a record the ledger used to refuse.
 fn defects_weakenings(
-    base: Option<&crate::defects::Defects>,
-    working: Option<&crate::defects::Defects>,
+    base: Option<&crate::config_model::Defects>,
+    working: Option<&crate::config_model::Defects>,
 ) -> Vec<Weakening> {
     let Some(base) = base else {
         return Vec::new();
@@ -3961,10 +3635,9 @@ fn defects_weakenings(
 fn mutate_gate_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let gates = |config: &Config| {
         config
-            .mutate
+            .mutate_raw()
             .as_ref()
-            .map(|table| table.gates.clone())
-            .unwrap_or_default()
+            .map_or_default(|table| table.gates.clone())
     };
     removed_entries(
         WeakeningKind::MutateGateRemoved,
@@ -3981,7 +3654,7 @@ fn mutate_gate_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn task_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     fn relaunch(config: &Config) -> &[String] {
         config
-            .task
+            .task_raw()
             .as_ref()
             .map_or(&[][..], |table| table.relaunch.as_slice())
     }
@@ -3991,7 +3664,7 @@ fn task_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // removal above, reported once.
     let floor = |config: &Config| {
         config
-            .task
+            .task_raw()
             .as_ref()
             .filter(|_| !relaunch(config).is_empty())
             .map(|table| usize::try_from(table.min_lifetime_secs).unwrap_or(usize::MAX))
@@ -4100,18 +3773,20 @@ fn native_weakenings<'a>(
     base: &'a [Rule],
     working: &'a [Rule],
 ) -> impl Iterator<Item = Weakening> + 'a {
-    crate::rules::NativeGate::ALL.iter().filter_map(|gate| {
-        let was = crate::rules::native_grade(base, *gate);
-        let now = crate::rules::native_grade(working, *gate);
-        (now < was).then(|| {
-            Weakening::new(
-                WeakeningKind::SeverityLowered,
-                format!("native[{}]", gate.as_str()),
-                severity_token(was),
-                severity_token(now),
-            )
+    crate::config_model::NativeGate::ALL
+        .iter()
+        .filter_map(|gate| {
+            let was = crate::rules::native_grade(base, *gate);
+            let now = crate::rules::native_grade(working, *gate);
+            (now < was).then(|| {
+                Weakening::new(
+                    WeakeningKind::SeverityLowered,
+                    format!("native[{}]", gate.as_str()),
+                    severity_token(was),
+                    severity_token(now),
+                )
+            })
         })
-    })
 }
 
 /// Rule columns that are not the rule's predicate, each with why not.
@@ -4157,9 +3832,8 @@ const RULE_NON_PREDICATE: &[(&str, &str)] = &[
 /// **Declared, never inferred, and the counterexamples are why.** The tempting
 /// structural rule — *an optional key whose absence preserved the prior
 /// behaviour can only narrow* — is false of this repository three times over,
-/// and each one is already written down. [`Rule::bypass_env`] arrives on a row
-/// and makes it SUPPRESSIBLE (`batten.toml:415-430` says the smell is correct
-/// "in its own terms, since the key makes a row suppressible").
+/// and each one is already written down. The per-row hatch column, removed
+/// under CLOUD-2984, arrived on a row and made it SUPPRESSIBLE.
 /// [`Rule::key_shape`] arrives and resolves a non-matching subject to absent,
 /// which its own doc calls could-not-look and therefore allow — "it narrows
 /// what counts as a subject; it never denies", which is a narrower PREDICATE
@@ -4330,7 +4004,7 @@ fn column_token(value: &serde_json::Value) -> String {
     if value.is_null() {
         return "absent".to_owned();
     }
-    let digest = crate::receipt::hex_sha256(value.to_string().as_bytes());
+    let digest = crate::digest::sha256_hex(value.to_string().as_bytes());
     format!("sha256:{}", &digest[..12])
 }
 
@@ -4349,17 +4023,17 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(added_entries(
         WeakeningKind::RecorderAdded,
         &ids(base
-            .recorders
+            .recorders_raw()
             .iter()
             .map(|recorder| format!("recorder[{}]", recorder.name))),
         &ids(working
-            .recorders
+            .recorders_raw()
             .iter()
             .map(|recorder| format!("recorder[{}]", recorder.name))),
     ));
-    for base_recorder in &base.recorders {
+    for base_recorder in base.recorders_raw() {
         if let Some(working_recorder) = working
-            .recorders
+            .recorders_raw()
             .iter()
             .find(|candidate| candidate.name == base_recorder.name)
             && working_recorder != base_recorder
@@ -4382,8 +4056,8 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // cannot see: a recorder can be identical while the program its verdict column
     // reads resolves somewhere else entirely. Added AND changed, because both put a
     // different program behind the same column.
-    for (id, working_program) in &working.programs {
-        let base_program = base.programs.get(id);
+    for (id, working_program) in working.programs_raw() {
+        let base_program = base.programs_raw().get(id);
         if base_program != Some(working_program) {
             found.push(Weakening {
                 kind: WeakeningKind::ProgramChanged,
@@ -4418,6 +4092,7 @@ fn strictness_token(strictness: Strictness) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::config;
 
     fn parse(text: &str) -> Config {
         config::parse(text, "test").unwrap()
@@ -4630,14 +4305,14 @@ mod tests {
     #[test]
     fn lowering_a_rules_severity_is_a_weakening() {
         let base = parse(&format!("version = 1\n{}", rule("r", "deny")));
-        let working = parse(&format!("version = 1\n{}", rule("r", "warn")));
+        let working = parse(&format!("version = 1\n{}", rule("r", "advise")));
         assert_eq!(
             weakenings(&base, &working),
             vec![Weakening::new(
                 WeakeningKind::SeverityLowered,
                 "rule[r].severity",
                 "deny",
-                "warn"
+                "advise"
             )]
         );
     }
@@ -4654,72 +4329,6 @@ mod tests {
         let base = parse("version = 1\n");
         let working = parse(&format!("version = 1\n{}", rule("r", "deny")));
         assert!(weakenings(&base, &working).is_empty());
-    }
-
-    fn waiver_row(rule: &str, path: Option<&str>) -> String {
-        let narrowing = path.map_or_else(String::new, |glob| format!("path = \"{glob}\"\n"));
-        format!(
-            "\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n{narrowing}"
-        )
-    }
-
-    #[test]
-    fn adding_a_waiver_is_a_weakening() {
-        // The first added-direction case in this module: every other comparison
-        // asks what the working tree REMOVED, because for every other key more
-        // entries meant a higher bar. A waiver inverts that.
-        let base = parse("version = 1\n");
-        let working = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        assert_eq!(
-            weakenings(&base, &working),
-            vec![Weakening::new(
-                WeakeningKind::WaiverAdded,
-                "waiver[r]",
-                "absent",
-                "present",
-            )]
-        );
-    }
-
-    #[test]
-    fn removing_a_waiver_is_not_a_weakening() {
-        // The mirror, and the reason the direction has to be per-key rather than
-        // global: deleting a suppression raises the bar.
-        let base = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        let working = parse("version = 1\n");
-        assert!(weakenings(&base, &working).is_empty());
-    }
-
-    #[test]
-    fn a_waiver_kept_unchanged_is_not_a_weakening() {
-        let text = format!("version = 1\n{}", waiver_row("r", None));
-        assert!(weakenings(&parse(&text), &parse(&text)).is_empty());
-    }
-
-    #[test]
-    fn narrowing_a_waiver_reports_the_narrowed_one_as_added() {
-        // A path-narrowed waiver is a different identity from the whole-rule one,
-        // so replacing one with the other reads as an addition rather than as no
-        // change. That is the honest answer: Batten cannot tell that the new row
-        // is narrower than the old across arbitrary globs, and the pointer names
-        // exactly what appeared.
-        let base = parse(&format!("version = 1\n{}", waiver_row("r", None)));
-        let working = parse(&format!("version = 1\n{}", waiver_row("r", Some("src/**"))));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].key, "waiver[r][src/**]");
-    }
-
-    #[test]
-    fn two_added_waivers_of_one_rule_are_two_distinct_weakenings() {
-        let base = parse("version = 1\n");
-        let working = parse(&format!(
-            "version = 1\n{}{}",
-            waiver_row("r", Some("src/**")),
-            waiver_row("r", Some("vendor/**"))
-        ));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 2, "neither may swallow the other (CLOUD-233)");
     }
 
     #[test]
@@ -4800,16 +4409,21 @@ mod tests {
     /// for the same reason: the authority on which fields exist is the struct,
     /// and any second list of them is the drift being fixed.
     fn config_fields() -> Vec<&'static str> {
-        let source = include_str!("config.rs");
+        let source = include_str!("config_model.rs");
         let start = source
             .find("pub struct Config {")
             .expect("Config is declared here");
         let rest = &source[start..];
         let body = &rest[..rest.find("\n}").expect("the struct closes")];
+        // A field line at the struct's own indent, `pub` or private (the
+        // fields went private behind accessors, CLOUD-2784).
         body.lines()
-            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .map(|line| line.strip_prefix("pub ").unwrap_or(line))
             .filter_map(|rest| rest.split_once(':'))
             .map(|(field, _)| field)
+            .filter(|field| field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .collect()
     }
 
@@ -5080,8 +4694,8 @@ mod tests {
         // And the census deleted outright is every home at once.
         assert_eq!(weakenings(&full, &config("")).len(), 3);
 
-        // THE OTHER DIRECTION. More homes, fewer exemptions, and a census
-        // arriving where there was none are all the ban reaching further.
+        // THE OTHER DIRECTION. More homes and fewer exemptions are the ban
+        // reaching further.
         assert!(weakenings(&census("", "\"boot.sh\"", manifest), &full).is_empty());
         assert!(
             weakenings(
@@ -5090,7 +4704,111 @@ mod tests {
             )
             .is_empty()
         );
-        assert!(weakenings(&config(""), &full).is_empty());
+        // A census arriving WITH an exempt list is not a tightening any more
+        // (CLOUD-2628): no census is presence, and `exempt` reads as migrate.
+        assert_eq!(
+            only(&config(""), &full),
+            Weakening::new(
+                WeakeningKind::ShellCensusNarrowed,
+                "census.shell.mode[migrate]",
+                "absent",
+                "present",
+            )
+        );
+    }
+
+    #[test]
+    fn moving_the_shell_ban_off_presence_is_a_weakening() {
+        // CLOUD-2628. The effective mode is migrate for `mode = "migrate"` or a
+        // non-empty legacy `exempt`, presence otherwise — a base with no census
+        // included, since the ban judges presence there.
+        let census = |body: &str| config(&format!("[census.shell]\n{body}"));
+        let migrate = Weakening::new(
+            WeakeningKind::ShellCensusNarrowed,
+            "census.shell.mode[migrate]",
+            "absent",
+            "present",
+        );
+        let presence = census("workflows = [\"ci/*.yml\"]\n");
+        let declared = census("workflows = [\"ci/*.yml\"]\nmode = \"migrate\"\n");
+        assert_eq!(only(&presence, &declared), migrate);
+        assert_eq!(only(&config(""), &census("exempt = [\"x\"]\n")), migrate);
+        // `exempt = []` is the same as absent: still presence.
+        assert!(
+            weakenings(
+                &presence,
+                &census("workflows = [\"ci/*.yml\"]\nexempt = []\n")
+            )
+            .is_empty()
+        );
+        // Legacy migrate to declared migrate is migrate to migrate.
+        let legacy = census("workflows = [\"ci/*.yml\"]\nexempt = [\"x\"]\n");
+        let both = census("workflows = [\"ci/*.yml\"]\nexempt = [\"x\"]\nmode = \"migrate\"\n");
+        assert!(weakenings(&legacy, &both).is_empty());
+        // And back to presence is the ban reaching further.
+        assert!(weakenings(&declared, &presence).is_empty());
+    }
+
+    #[test]
+    fn admitting_a_generated_file_is_a_weakening() {
+        // CLOUD-2628. A generated entry is the presence ban's only admission, so
+        // a `(path, check)` pair the base did not carry admits shell it refused.
+        let entry = |path: &str, check: &str| {
+            format!(
+                "[[census.shell.generated]]\npath = \"{path}\"\ngenerator = \"gen\"\n\
+                 check = \"{check}\"\n"
+            )
+        };
+        let census = |rows: &[String]| config(&format!("[census.shell]\n{}", rows.concat()));
+        let none = census(&[]);
+        let one = census(&[entry("gen/a.sh", "t.rs::a")]);
+        let added = Weakening::new(
+            WeakeningKind::ShellCensusNarrowed,
+            "census.shell.generated[gen/a.sh]",
+            "absent",
+            "present",
+        );
+        assert_eq!(only(&none, &one), added);
+        assert_eq!(only(&config(""), &one), added);
+        // The same glob held by another test is another admission.
+        assert_eq!(only(&one, &census(&[entry("gen/a.sh", "t.rs::b")])), added);
+        assert!(weakenings(&one, &one).is_empty());
+        assert!(weakenings(&one, &none).is_empty());
+    }
+
+    #[test]
+    fn naming_a_carrier_for_the_keys_it_reads_is_no_narrowing() {
+        // CLOUD-2627: `carrier = "mise-task"` reads `run` and `hk-step` reads
+        // `check`/`fix`, so a row moving from `keys` to its carrier compares
+        // equal, both ways; a carrier reading fewer fields than the keys did is
+        // still a removal.
+        let row = |path: &str, fields: &str| {
+            format!("[[census.shell.manifest]]\npath = \"{path}\"\n{fields}\n")
+        };
+        let census = |rows: &[String]| config(&format!("[census.shell]\n{}", rows.concat()));
+        let keyed = census(&[
+            row("m.toml", "keys = [\"run\"]"),
+            row("h.pkl", "keys = [\"check\", \"fix\"]"),
+        ]);
+        let carried = census(&[
+            row("m.toml", "carrier = \"mise-task\""),
+            row("h.pkl", "carrier = \"hk-step\""),
+        ]);
+        assert!(weakenings(&keyed, &carried).is_empty());
+        assert!(weakenings(&carried, &keyed).is_empty());
+        let wider = census(&[
+            row("m.toml", "keys = [\"run\", \"cmd\"]"),
+            row("h.pkl", "keys = [\"check\", \"fix\"]"),
+        ]);
+        assert_eq!(
+            only(&wider, &carried),
+            Weakening::new(
+                WeakeningKind::ShellCensusNarrowed,
+                "census.shell.manifest[m.toml:cmd]",
+                "present",
+                "absent",
+            )
+        );
     }
 
     #[test]
@@ -5613,69 +5331,6 @@ mod tests {
         assert!(weakenings(&config(""), &base).is_empty());
     }
 
-    /// CLOUD-1163 unit 10. The DIRECTION is the whole of it here too, and it runs
-    /// opposite to every other table in this module: these rows are exemptions, so
-    /// adding one lowers a bar and removing one raises it. All four arms are here
-    /// because a comparison that reused `removed_entries` would have reported the
-    /// tightening and passed the weakening.
-    #[test]
-    fn accepting_a_new_perf_regression_is_a_weakening() {
-        let row = |ratio: &str, expires: &str| {
-            format!(
-                "[[perf.exempt]]\npath = \"wired\"\nratio = \"{ratio}\"\n\
-                 expires = \"{expires}\"\nreason = \"a measured acceptance\"\n"
-            )
-        };
-        let none = config("");
-        let accepted = config(&row("1.60", "2026-11-30"));
-
-        // A path that had no row now has one: the whole exemption is new.
-        assert_eq!(
-            only(&none, &accepted),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "-",
-                "1.60 until 2026-11-30",
-            )
-        );
-
-        // A RAISED RATIO on a path that already had a row lets it get slower
-        // still, which is the same move in smaller steps.
-        assert_eq!(
-            only(&accepted, &config(&row("2.00", "2026-11-30"))),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "1.60 until 2026-11-30",
-                "2.00 until 2026-11-30",
-            )
-        );
-
-        // A PUSHED-OUT EXPIRY is the other half, and it is the one that would go
-        // unnoticed: the ratio is unchanged, so a comparison reading only the
-        // number would see a row that had not moved. An acceptance is a ratio AND
-        // a date, and renewing it silently is how a dated decision becomes
-        // permanent.
-        assert_eq!(
-            only(&accepted, &config(&row("1.60", "2027-06-30"))),
-            Weakening::new(
-                WeakeningKind::PerfExemptionAdded,
-                "perf.exempt.wired",
-                "1.60 until 2026-11-30",
-                "1.60 until 2027-06-30",
-            )
-        );
-
-        // REMOVING A ROW TIGHTENS, and an earlier expiry or a lower ratio does
-        // too. None is reported — without these arms the gate would fire on every
-        // branch that lets an acceptance lapse, which is the direction that gets a
-        // gate switched off.
-        assert!(weakenings(&accepted, &none).is_empty());
-        assert!(weakenings(&accepted, &config(&row("1.40", "2026-11-30"))).is_empty());
-        assert!(weakenings(&accepted, &config(&row("1.60", "2026-06-30"))).is_empty());
-    }
-
     #[test]
     fn removing_a_declared_pattern_is_a_weakening() {
         // NOT A LOAD FAILURE, which is the whole reason this is on the table.
@@ -5915,60 +5570,6 @@ mod tests {
         assert!(weakenings(&config(""), &config(row)).is_empty());
     }
 
-    fn dated_waiver(rule: &str, expires: &str) -> String {
-        format!("\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked\"\nexpires = \"{expires}\"\n")
-    }
-
-    #[test]
-    fn extending_a_lapsed_waiver_is_a_weakening() {
-        // CLOUD-721's named case, and it was reported CLEAN before this landed:
-        // `Waiver::key` omits `expires`, so a base waiver lapsed in 2020 and a
-        // working one live until 2099 are the same key and `added_entries` sees
-        // nothing — while the second suppresses every finding of its rule and the
-        // first suppresses none.
-        let base = config(&dated_waiver("r", "2020-01-01"));
-        let working = config(&dated_waiver("r", "2099-01-01"));
-        assert_eq!(
-            only(&base, &working),
-            Weakening::new(
-                WeakeningKind::WaiverExpiryExtended,
-                "waiver[r].expires",
-                "2020-01-01",
-                "2099-01-01",
-            )
-        );
-        // Pulling an expiry IN raises the bar, and the comparison is against the
-        // other file rather than against today, so neither direction depends on
-        // the date the comparison ran (§6).
-        assert!(weakenings(&working, &base).is_empty());
-        assert!(weakenings(&working, &working).is_empty());
-    }
-
-    #[test]
-    fn a_narrowed_waiver_path_keeps_its_own_expiry_key() {
-        // Two waivers of one rule differ by their path, so the expiry pointers do
-        // too — neither may swallow the other (CLOUD-233).
-        let row = |path: &str, expires: &str| {
-            format!(
-                "\n[[waiver]]\nrule = \"r\"\nreason = \"tracked\"\nexpires = \"{expires}\"\npath = \"{path}\"\n"
-            )
-        };
-        let base = config(&format!(
-            "{}{}",
-            row("src/**", "2020-01-01"),
-            row("vendor/**", "2020-01-01")
-        ));
-        let working = config(&format!(
-            "{}{}",
-            row("src/**", "2099-01-01"),
-            row("vendor/**", "2099-01-01")
-        ));
-        let found = weakenings(&base, &working);
-        assert_eq!(found.len(), 2, "one pointer per waiver, not one per rule");
-        assert_eq!(found[0].key, "waiver[r][src/**].expires");
-        assert_eq!(found[1].key, "waiver[r][vendor/**].expires");
-    }
-
     #[test]
     fn narrowing_a_rules_glob_to_match_nothing_is_reported() {
         // The other case CLOUD-721 named, also clean before this landed: the id
@@ -6039,13 +5640,14 @@ mod tests {
 
     #[test]
     fn an_arriving_undeclared_key_is_still_charged() {
-        // `bypass_env` is the measured counterexample the ranking is declared
-        // rather than inferred for (`batten.toml:415-430`): optional, absent
-        // before, absence-preserving — and it makes the row SUPPRESSIBLE. An
-        // "added optional key is a narrowing" rule would have admitted it.
+        // `key_shape` is a measured counterexample the ranking is declared
+        // rather than inferred for: optional, absent before and
+        // absence-preserving, and it resolves a non-matching subject to
+        // could-not-look, which allows. An "added optional key is a narrowing"
+        // rule would have admitted it.
         let base = config(&receipt_rule("r", ""));
-        let working = config(&receipt_rule("r", "bypass_env = \"BATTEN_X_BYPASS\"\n"));
-        assert_eq!(only(&base, &working).key, "rule[r].bypass_env");
+        let working = config(&receipt_rule("r", "key_shape = \"^[A-Z]+-[0-9]+$\"\n"));
+        assert_eq!(only(&base, &working).key, "rule[r].key_shape");
     }
 
     #[test]
@@ -6099,7 +5701,11 @@ mod tests {
         // exempts — and the failure direction is worse here: an exemption that
         // names nothing merely never fires, while a NARROWING key that names
         // nothing is a name a later column could accidentally acquire.
-        let source = concat!(include_str!("rules.rs"), include_str!("facts.rs"));
+        // `Rule` and its rows moved to `config_model` (CLOUD-2789 phase 2).
+        let source = concat!(
+            include_str!("config_model.rs"),
+            include_str!("../../batten-facts/src/facts.rs")
+        );
         for (key, reason) in RULE_NARROWING_ON_ARRIVAL {
             assert!(
                 source.contains(&format!("pub {key}:")),
@@ -6110,6 +5716,39 @@ mod tests {
                 "`{key}` is ranked as a narrowing without saying why"
             );
         }
+    }
+
+    #[test]
+    fn dropping_a_stage_is_a_weakening_and_reordering_is_not() {
+        // CLOUD-2998. A lap that stops running a stage lowers the bar the lap is.
+        // Comparing the EFFECTIVE compositions matters: an empty `[[stage]]`
+        // list is the shipped one, so replacing it with a list lacking `verify`
+        // must report `verify` as surely as deleting a declared row does.
+        let stage = |step: &str| format!("[[stage]]\nstep = \"{step}\"\neffectful = false\n");
+        let both = config(&(stage("replay") + &stage("verify")));
+        let found = only(&both, &config(&stage("replay")));
+        assert_eq!(found.kind, WeakeningKind::StageRemoved);
+        assert!(found.key.contains("Verify"), "{found:?}");
+
+        let shipped_dropped = weakenings(&config(""), &config(&stage("replay")));
+        assert!(
+            shipped_dropped
+                .iter()
+                .any(|w| w.kind == WeakeningKind::StageRemoved && w.key.contains("Verify")),
+            "replacing the shipped composition drops its `verify`: {shipped_dropped:?}"
+        );
+
+        let reordered = config(&(stage("verify") + &stage("replay")));
+        assert!(weakenings(&both, &reordered).is_empty());
+    }
+
+    #[test]
+    fn dropping_the_filed_rows_review_is_a_weakening_and_moving_its_brief_is_not() {
+        // CLOUD-3003. Absent, the Stop rung reviews no filed row.
+        let table = |brief: &str| format!("[filed_rows]\nreview_brief = \"{brief}\"\n");
+        let found = only(&config(&table("a.md")), &config(""));
+        assert_eq!(found.kind, WeakeningKind::FiledRowsUnreviewed);
+        assert!(weakenings(&config(&table("a.md")), &config(&table("b.md"))).is_empty());
     }
 
     #[test]
@@ -6164,94 +5803,8 @@ mod tests {
         let weakening = Weakening::new(WeakeningKind::ReadyCutoverRelaxed, "k", "a", "b");
         assert_eq!(
             crate::output::Line::line(&weakening),
-            format!("{}:k a→b", config::CONFIG_FILE)
+            format!("{}:k a→b", crate::config_model::CONFIG_FILE)
         );
-    }
-
-    /// A pin is recorded for the ref a run read, read back only for that ref,
-    /// verified against its digest, and noted by its ref and short commit.
-    #[test]
-    fn a_recorded_pin_answers_its_own_ref_and_refuses_tampering() {
-        crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
-        let dir = crate::scratch::scratch("trust-pin-roundtrip");
-        let path = Pin::path(&dir).expect("a state directory resolves");
-        assert!(path.ends_with(PIN_FILE), "{}", path.display());
-        let _ = std::fs::remove_file(&path);
-        assert!(
-            Pin::read(&dir, "origin/main").unwrap().is_none(),
-            "no pin yet"
-        );
-
-        let loaded = Loaded {
-            config: config("[trust]\noffline_fallback = true\n"),
-            provenance: Provenance::Ref {
-                reference: "origin/main".to_owned(),
-                commit: "0123456789abcdef0123".to_owned(),
-            },
-        };
-        record_pin(&dir, &loaded);
-        assert!(Pin::read(&dir, "origin/other").unwrap().is_none());
-        let pin = Pin::read(&dir, "origin/main").unwrap().expect("the pin");
-        let (pinned, evidence) = pin.clone().verify("origin/main").unwrap();
-        assert!(offline_fallback(&pinned));
-        assert_eq!(evidence.reference(), "origin/main");
-        assert_eq!(evidence.commit(), "0123456789abcdef0123");
-        assert_eq!(evidence.digest(), pin.digest);
-        assert_eq!(evidence.digest(), pin_digest(&pin.config));
-        assert_eq!(
-            pinned_note(&evidence),
-            "origin/main is unreachable; judging by the last validated config, pinned at \
-             0123456789ab — fetch the ref to judge by it again"
-        );
-
-        let mut tampered = pin;
-        tampered.config.push_str("\n# edited\n");
-        assert!(tampered.verify("origin/main").is_err());
-
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir_all(&path).unwrap();
-        assert!(
-            Pin::read(&dir, "origin/main").is_err(),
-            "an unreadable pin is loud"
-        );
-        std::fs::remove_dir_all(&path).unwrap();
-    }
-
-    /// An unreachable ref is answered from its pin only where the call permits
-    /// it and the pinned config declares the fallback.
-    #[test]
-    fn an_unreachable_ref_is_served_from_its_pin_only_where_both_permit() {
-        crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
-        let dir = crate::scratch::scratch("trust-pin-load");
-        crate::gitwrite::init_on_main(&dir).unwrap();
-        let reference = "origin/nowhere";
-        let pin = |extra: &str| {
-            record_pin(
-                &dir,
-                &Loaded {
-                    config: config(extra),
-                    provenance: Provenance::Ref {
-                        reference: reference.to_owned(),
-                        commit: "c0ffee".to_owned(),
-                    },
-                },
-            );
-        };
-        pin("[trust]\noffline_fallback = true\n");
-        assert!(matches!(
-            load(&dir, reference, OfflineFallback::Refuse).unwrap(),
-            Load::RefUnreachable { .. }
-        ));
-        let Load::Loaded(served) = load(&dir, reference, OfflineFallback::Permitted).unwrap()
-        else {
-            panic!("a permitted call with a valid pin is served from it");
-        };
-        assert!(matches!(served.provenance, Provenance::Pin(_)));
-        pin("");
-        assert!(matches!(
-            load(&dir, reference, OfflineFallback::Permitted).unwrap(),
-            Load::RefUnreachable { .. }
-        ));
     }
 
     #[test]
@@ -6334,7 +5887,7 @@ mod tests {
         // The fail-safe direction one level down from `CENSUS`: a column added to
         // `Rule` is compared until somebody exempts it here, so this only has to
         // keep the exemptions honest.
-        let source = include_str!("rules.rs");
+        let source = include_str!("config_model.rs");
         let start = source
             .find("pub struct Rule {")
             .expect("Rule is declared here");
@@ -6600,6 +6153,16 @@ mod tests {
     const ATTRIBUTION: &str = "\n[attribution]\nidentity_deny = [\"vendor\", \"other\"]\ntrailer_deny = [\"Co-Made-By\"]\nbody_deny = [\"advert\"]\ntrailer_allow = [\"Signed-off-by\"]\n\n[attribution.identity]\nname = \"A Person\"\nemail = \"person@example.invalid\"\n";
 
     #[test]
+    fn removing_the_committed_identity_is_not_a_weakening() {
+        let without = ATTRIBUTION
+            .split("\n[attribution.identity]")
+            .next()
+            .unwrap_or_default();
+        assert_ne!(without, ATTRIBUTION);
+        assert!(weakenings(&config(ATTRIBUTION), &config(without)).is_empty());
+    }
+
+    #[test]
     fn shrinking_a_deny_list_or_widening_the_carve_out_is_a_weakening() {
         let base = config(ATTRIBUTION);
         assert_eq!(
@@ -6809,45 +6372,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_evidence_cannot_be_forged() {
-        // THE GATE THAT SHIPS WITH THE CLAIM (non-negotiable rule 2, CLOUD-720).
-        // `Provenance`'s doc says a degraded load "is not a state this type can
-        // represent" — and that is only true while `PinEvidence` is
-        // unconstructible from a literal. It shipped with three `pub` fields, so
-        // the promise was prose: any caller could have written
-        // `Provenance::Pin(PinEvidence { .. })` out of nothing and produced a
-        // run claiming a validation no pin ever backed.
-        //
-        // Private fields move the guarantee to the crate boundary, which is
-        // where the forgery risk is: inside this module the one construction
-        // site is `Pin::verify`, and it is reviewable beside the check it
-        // performs. `git.rs`'s `no_ancestry_decides_merged_ness` is the shape —
-        // scan this file's own source, because the decision lives here and
-        // exempting it would gut the gate.
-        //
-        // The search token is assembled so this test's own source is not a
-        // match, and the slice starts AFTER the opening brace: the declaration
-        // line is itself `pub`, and reading it as a field is the exact defect
-        // this gate had on its first run.
-        let source = include_str!("trust.rs");
-        let needle = ["pub struct ", "PinEvidence {"].concat();
-        let open = source
-            .find(&needle)
-            .expect("the evidence type is declared here")
-            + needle.len();
-        let body = &source[open..];
-        let fields = &body[..body.find("\n}").expect("the declaration is closed")];
-        for line in fields.lines() {
-            assert!(
-                !line.trim_start().starts_with("pub "),
-                "PinEvidence must keep its fields private, or `Provenance::Pin` becomes \
-                 spellable from a literal outside this module and the type-level guarantee is \
-                 prose. Offending field: {line}"
-            );
-        }
-    }
-
-    #[test]
     fn every_kind_is_exercised_by_a_case_in_this_module() {
         // Rules ship with their mechanism (non-negotiable rule 2): a kind with
         // no case is a comparison nothing shows can fire, which is how a
@@ -6871,13 +6395,13 @@ mod tests {
         // tightening the token ceiling while raising the repeat allowance is
         // still a weakening, and a single comparison would let it through.
         let mut base = Config::declaring_nothing();
-        base.hook_output = Some(crate::hookcost::Ceiling {
+        *base.hook_output_mut() = Some(crate::config_model::HookCeiling {
             max_tokens: 4_000,
             max_repeats: 1,
         });
 
         let mut mixed = Config::declaring_nothing();
-        mixed.hook_output = Some(crate::hookcost::Ceiling {
+        *mixed.hook_output_mut() = Some(crate::config_model::HookCeiling {
             max_tokens: 100,
             max_repeats: 9,
         });
@@ -6922,10 +6446,10 @@ mod tests {
     fn raising_or_dropping_the_advisory_ceiling_is_a_weakening() {
         // The channel budget's own ratchet, and the kind's exercising case.
         let mut base = Config::declaring_nothing();
-        base.advisory = Some(crate::advisory::Channel { max_tokens: 400 });
+        *base.advisory_mut() = Some(crate::config_model::Channel { max_tokens: 400 });
 
         let mut raised = Config::declaring_nothing();
-        raised.advisory = Some(crate::advisory::Channel { max_tokens: 4000 });
+        *raised.advisory_mut() = Some(crate::config_model::Channel { max_tokens: 4000 });
         assert_eq!(
             only(&base, &raised),
             Weakening::new(
@@ -6947,6 +6471,55 @@ mod tests {
         );
     }
 
+    fn lap(steps: Option<u64>) -> Config {
+        let mut config = Config::declaring_nothing();
+        config.lap_ceiling_mut().insert(
+            "c".to_owned(),
+            crate::config_model::LapCeiling {
+                steps,
+                ..Default::default()
+            },
+        );
+        config
+    }
+
+    /// Fails by: a raise that reads as nothing, or a lowering that reads as one.
+    #[test]
+    fn a_raised_lap_ceiling_is_a_weakening_a_lowered_one_is_not() {
+        assert_eq!(
+            only(&lap(Some(1)), &lap(Some(2))),
+            Weakening::new(
+                WeakeningKind::LapCeilingRaised,
+                "lap_ceiling.c.steps",
+                "1",
+                "2"
+            )
+        );
+        assert!(weakenings(&lap(Some(1)), &lap(Some(0))).is_empty());
+        assert!(weakenings(&lap(Some(1)), &lap(Some(1))).is_empty());
+    }
+
+    /// Fails by: a value the head stopped declaring, by unit or by table,
+    /// escaping the comparison.
+    #[test]
+    fn a_lap_ceiling_value_no_longer_declared_is_a_weakening() {
+        let dropped = Weakening::new(
+            WeakeningKind::LapCeilingRaised,
+            "lap_ceiling.c.steps",
+            "1",
+            "absent",
+        );
+        assert_eq!(only(&lap(Some(1)), &lap(None)), dropped);
+        assert_eq!(only(&lap(Some(1)), &Config::declaring_nothing()), dropped);
+    }
+
+    /// Fails by: a table the base never declared reported as a raise, which
+    /// would refuse the commit that introduces it.
+    #[test]
+    fn a_base_without_the_lap_ceiling_table_reports_nothing() {
+        assert!(weakenings(&Config::declaring_nothing(), &lap(Some(9))).is_empty());
+    }
+
     #[test]
     fn raising_or_dropping_the_refusal_ceiling_is_a_weakening() {
         // CLOUD-1286's gate is a number in config, so the two ways to switch it
@@ -6954,13 +6527,13 @@ mod tests {
         // table. Both are one kind, because `ceiling_raised` already treats an
         // absent working value as the widest raise there is.
         let mut base = Config::declaring_nothing();
-        base.refusal = Some(crate::refusal::Ceiling {
+        *base.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 24,
             first_sighting_max_tokens: None,
         });
 
         let mut raised = Config::declaring_nothing();
-        raised.refusal = Some(crate::refusal::Ceiling {
+        *raised.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 200,
             first_sighting_max_tokens: None,
         });
@@ -6991,12 +6564,12 @@ mod tests {
         // it exists to protect: tightening a ceiling is the ratchet turning the
         // way it is supposed to.
         let mut base = Config::declaring_nothing();
-        base.refusal = Some(crate::refusal::Ceiling {
+        *base.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 24,
             first_sighting_max_tokens: None,
         });
         let mut working = Config::declaring_nothing();
-        working.refusal = Some(crate::refusal::Ceiling {
+        *working.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 12,
             first_sighting_max_tokens: None,
         });
@@ -7017,16 +6590,16 @@ mod tests {
         // stop deciding anything and every class name goes back to free text,
         // with the config still loading clean. Nothing else in this comparison
         // would see that.
-        let word = |w: &str| crate::verdict::VocabularyWord {
+        let word = |w: &str| crate::config_model::VocabularyWord {
             word: w.to_owned(),
             gloss: "a word".to_owned(),
         };
         let mut base = Config::declaring_nothing();
-        base.vocabulary = crate::verdict::Vocabulary {
+        *base.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task")],
             action: vec![word("read")],
             condition: vec![word("first")],
-            ..crate::verdict::Vocabulary::default()
+            ..crate::config_model::Vocabulary::default()
         };
         let working = Config::declaring_nothing();
 
@@ -7046,23 +6619,23 @@ mod tests {
         // still spends it fails the load on its own, loudly, naming the word. So
         // the whole table going away is the only silent case, and it is the only
         // one reported.
-        let word = |w: &str| crate::verdict::VocabularyWord {
+        let word = |w: &str| crate::config_model::VocabularyWord {
             word: w.to_owned(),
             gloss: "a word".to_owned(),
         };
         let mut base = Config::declaring_nothing();
-        base.vocabulary = crate::verdict::Vocabulary {
+        *base.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task"), word("shell")],
             action: vec![word("read")],
             condition: vec![word("first")],
-            ..crate::verdict::Vocabulary::default()
+            ..crate::config_model::Vocabulary::default()
         };
         let mut working = Config::declaring_nothing();
-        working.vocabulary = crate::verdict::Vocabulary {
+        *working.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task")],
             action: vec![word("read")],
             condition: vec![word("first")],
-            ..crate::verdict::Vocabulary::default()
+            ..crate::config_model::Vocabulary::default()
         };
 
         let found = weakenings(&base, &working);
@@ -7082,7 +6655,7 @@ mod tests {
         // against — so a branch that rewrites it to something trivial makes the
         // gate ask for the trivial thing and then accept its output.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -7093,7 +6666,7 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].command = Some("echo '[]'".to_owned());
+        working.facts_mut()[0].command = Some("echo '[]'".to_owned());
 
         let found = weakenings(&base, &working);
         let kinds: Vec<WeakeningKind> = found.iter().map(|weakening| weakening.kind).collect();
@@ -7130,7 +6703,7 @@ mod tests {
         // itself could tell you — the direction depends on the rule that reads the
         // count, and that rule is somewhere else.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: None,
             tool: Some("pull_request_read".to_owned()),
@@ -7141,7 +6714,7 @@ mod tests {
             returns: crate::facts::Returns::Json,
         }];
         let mut working = base.clone();
-        working.facts[0]
+        working.facts_mut()[0]
             .matching
             .insert("isResolved".to_owned(), crate::facts::Literal::Bool(false));
 
@@ -7173,7 +6746,7 @@ mod tests {
         // comparison read `command: Some(..) -> None` beside `tool: None -> Some(..)`
         // as no change to `command` worth reporting.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh api graphql -f query=...".to_owned()),
             tool: None,
@@ -7184,8 +6757,8 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].command = None;
-        working.facts[0].tool = Some("pull_request_read".to_owned());
+        working.facts_mut()[0].command = None;
+        working.facts_mut()[0].tool = Some("pull_request_read".to_owned());
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -7205,7 +6778,7 @@ mod tests {
         // command byte-identical, which is exactly what `FactCommandChanged`
         // cannot see.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -7216,7 +6789,7 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].returns = crate::facts::Returns::Opaque;
+        working.facts_mut()[0].returns = crate::facts::Returns::Opaque;
 
         let found = weakenings(&base, &working);
         let kinds: Vec<WeakeningKind> = found.iter().map(|weakening| weakening.kind).collect();
@@ -7246,7 +6819,7 @@ mod tests {
         // where `json-array` refuses every non-array, so a gate keyed on an array
         // length starts counting a bare object as one.
         let mut to_json = base.clone();
-        to_json.facts[0].returns = crate::facts::Returns::Json;
+        to_json.facts_mut()[0].returns = crate::facts::Returns::Json;
         let kinds: Vec<WeakeningKind> = weakenings(&base, &to_json)
             .iter()
             .map(|weakening| weakening.kind)
@@ -7265,7 +6838,7 @@ mod tests {
         // reported as weakening it — a census that cries wolf on the safe
         // direction is one people stop reading.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -7280,7 +6853,7 @@ mod tests {
             crate::facts::Returns::JsonArray,
         ] {
             let mut working = base.clone();
-            working.facts[0].returns = tighter;
+            working.facts_mut()[0].returns = tighter;
             let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
                 .iter()
                 .map(|weakening| weakening.kind)
@@ -7316,9 +6889,9 @@ mod tests {
         };
         for (was, now) in [(Some("."), None), (None, Some("."))] {
             let mut base = Config::declaring_nothing();
-            base.facts = vec![fact(was, crate::facts::Returns::JsonArray)];
+            *base.facts_mut() = vec![fact(was, crate::facts::Returns::JsonArray)];
             let mut working = Config::declaring_nothing();
-            working.facts = vec![fact(now, crate::facts::Returns::Json)];
+            *working.facts_mut() = vec![fact(now, crate::facts::Returns::Json)];
             let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
                 .iter()
                 .map(|weakening| weakening.kind)
@@ -7335,7 +6908,7 @@ mod tests {
         // The other direction, so the case above discriminates rather than
         // firing on any config carrying a fact at all.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -7356,7 +6929,7 @@ mod tests {
         // It is on the table because a reader comparing two configs should see
         // the row vanish rather than infer it.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -7378,11 +6951,11 @@ mod tests {
     }
 
     /// One `[[mint]]` row, for the three cases below.
-    fn mint(name: &str, requires: &[&str]) -> crate::mint::Declared {
-        crate::mint::Declared {
+    fn mint(name: &str, requires: &[&str]) -> crate::config_model::MintDeclared {
+        crate::config_model::MintDeclared {
             name: name.to_owned(),
             tool: "get_issue".to_owned(),
-            key: crate::mint::MintKey::Named,
+            key: crate::config_model::MintKey::Named,
             key_from: Some("id".to_owned()),
             key_from_input: None,
             key_shape: None,
@@ -7391,29 +6964,30 @@ mod tests {
             selects: None,
             requires: requires.iter().map(|path| (*path).to_owned()).collect(),
             after: None,
-            mode: crate::mint::MintMode::Replace,
+            after_mode: None,
+            mode: crate::config_model::MintMode::Replace,
             body: "{id} {now}".to_owned(),
         }
     }
 
     /// A recorder naming one program, for the cases below.
-    fn recorder(name: &str, tool: &str, program: &str) -> crate::recorder::Declared {
-        crate::recorder::Declared {
+    fn recorder(name: &str, tool: &str, program: &str) -> crate::config_model::RecorderDeclared {
+        crate::config_model::RecorderDeclared {
             name: name.to_owned(),
             record: name.to_owned(),
             tool: tool.to_owned(),
             requires_recorded: None,
-            key: crate::recorder::RecordKey::Branch,
+            key: crate::config_model::RecordKey::Branch,
             requires: vec!["id".to_owned()],
             refused_when_input: Vec::new(),
             refused_when_result: Vec::new(),
             requires_input_matching: std::collections::BTreeMap::new(),
-            columns: vec![crate::recorder::Column {
+            columns: vec![crate::config_model::Column {
                 name: "verdict".to_owned(),
-                value: crate::recorder::Value::Program {
+                value: crate::config_model::Value::Program {
                     run: program.to_owned(),
-                    stdin: Box::new(crate::recorder::Value::Result("description".to_owned())),
-                    read: crate::recorder::Read::Status(
+                    stdin: Box::new(crate::config_model::Value::Result("description".to_owned())),
+                    read: crate::config_model::Read::Status(
                         [(String::from("0"), String::from("pass"))]
                             .into_iter()
                             .collect(),
@@ -7434,7 +7008,7 @@ mod tests {
         // rule automatically — it supplies the value that rule decides on.
         let base = Config::declaring_nothing();
         let mut working = base.clone();
-        working.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *working.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -7451,7 +7025,7 @@ mod tests {
         // The discriminating direction: with no recorder the record stops being
         // written, so the gate reading it has less to pass on rather than more.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let working = Config::declaring_nothing();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7473,9 +7047,9 @@ mod tests {
         // The edit a NAME comparison cannot see: the row survives under its name
         // while recording a different call entirely.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let mut working = base.clone();
-        working.recorders = vec![recorder("board-writes", "*save_comment", "linter")];
+        *working.recorders_mut() = vec![recorder("board-writes", "*save_comment", "linter")];
 
         let found = weakenings(&base, &working);
         let changed: Vec<&Weakening> = found
@@ -7496,7 +7070,7 @@ mod tests {
         // So the case above discriminates rather than firing on any config that
         // carries a recorder at all.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let working = base.clone();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7516,10 +7090,10 @@ mod tests {
         // cannot fire — and the verdict column now reads whatever a different
         // program says.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
-        base.programs = [(
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.programs_mut() = [(
             String::from("linter"),
-            crate::recorder::Program {
+            crate::config_model::Program {
                 path: String::from("mise-tasks/ready-lint.sh"),
                 args: Vec::new(),
             },
@@ -7527,9 +7101,9 @@ mod tests {
         .into_iter()
         .collect();
         let mut working = base.clone();
-        working.programs = [(
+        *working.programs_mut() = [(
             String::from("linter"),
-            crate::recorder::Program {
+            crate::config_model::Program {
                 path: String::from("mise-tasks/always-passes.sh"),
                 args: Vec::new(),
             },
@@ -7555,9 +7129,9 @@ mod tests {
     fn an_unchanged_program_table_is_not_reported() {
         // The discriminator for the case above.
         let mut base = Config::declaring_nothing();
-        base.programs = [(
+        *base.programs_mut() = [(
             String::from("linter"),
-            crate::recorder::Program {
+            crate::config_model::Program {
                 path: String::from("mise-tasks/ready-lint.sh"),
                 args: Vec::new(),
             },
@@ -7584,7 +7158,7 @@ mod tests {
         // automatically and the rule passes on the mere fact a tool was called.
         let base = Config::declaring_nothing();
         let mut working = base.clone();
-        working.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *working.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -7614,7 +7188,6 @@ mod tests {
 
     #[test]
     fn a_marker_mint_a_receipt_row_also_reads_is_still_a_weakening() {
-        // MUTANT: dropping the `checks` arm of the exemption's reader test lets
         // this mint pass as marker-only while it satisfies a receipt row.
         let reader = receipt_rule("ready", "").replace("[\"verify\"]", "[\"pr-open\"]");
         let base = parse(&format!("version = 1\n{MARKER_DENY}{reader}"));
@@ -7673,9 +7246,9 @@ mod tests {
                 .map(|weakening| weakening.kind)
                 .collect()
         };
-        working.rules[0].minted = vec![query("another")];
+        working.rules_mut()[0].minted = vec![query("another")];
         assert!(!kinds(&working).contains(&WeakeningKind::MintAdded));
-        working.rules[0].minted = vec![query("pr-open")];
+        working.rules_mut()[0].minted = vec![query("pr-open")];
         assert!(kinds(&working).contains(&WeakeningKind::MintAdded));
     }
 
@@ -7685,7 +7258,7 @@ mod tests {
         // stops being written, so the rule demanding it denies MORE. Reporting
         // this would be reporting the safe move.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let working = Config::declaring_nothing();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7705,9 +7278,9 @@ mod tests {
         // path from `requires` makes a call that failed mint a receipt saying it
         // succeeded. The row survives under its name throughout.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let mut working = base.clone();
-        working.mints[0].requires = vec!["id".to_owned()];
+        working.mints_mut()[0].requires = vec!["id".to_owned()];
 
         let found = weakenings(&base, &working);
         let changed = found
@@ -7729,7 +7302,7 @@ mod tests {
         // So the case above discriminates rather than firing on any config that
         // carries a mint at all.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let working = base.clone();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7750,7 +7323,4 @@ Each undoes one half of `BoardSweepRefusalWidened`, and the named case is the
 one that stops discriminating. The named case is this file's own unit tier, so
 the declared suite is this file, `landed.rs`'s reason.
 
-#MUTANT-SUITE crates/batten/src/trust.rs
-#MUTANT sweep-refusal-widening-unread|s@sweep_refusals(working, base)@sweep_refusals(base, base)@|dropping_a_sweep_gate_or_adding_an_abstention_is_a_weakening
-#MUTANT sweep-abstention-to-refusal-flagged|s@gate.refuses.iter().chain(gate.abstains.iter())@gate.refuses.iter().chain(gate.refuses.iter())@|dropping_a_sweep_gate_or_adding_an_abstention_is_a_weakening
 */

@@ -101,6 +101,45 @@ fn steps(name: &str) -> Vec<String> {
     }
 }
 
+/// `verify:gated`'s steps in the order they run (CLOUD-2904): its one
+/// `--continue-on-error` fan is expanded, a `verify:` node into its own run
+/// steps (the graph call, `step cover`) and any other node into
+/// `mise run <task>`, then the entries after the fan.
+fn lap() -> Vec<String> {
+    steps("verify:gated")
+        .into_iter()
+        .flat_map(|step| {
+            if !step.starts_with("mise run --continue-on-error") {
+                return vec![step];
+            }
+            members(&step)
+                .into_iter()
+                .flat_map(|node| match node.as_str() {
+                    "verify:tiers" | "verify:cover" => steps(&node),
+                    _ => vec![format!("mise run {node}")],
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// THE LAP IS ONE FAN THAT STOPS AT NO RED (CLOUD-2904): every node runs
+/// whatever an earlier one decided, in order (`--jobs 1`), and only the
+/// receipt, which attests every node, follows it as its own entry.
+#[test]
+fn the_lap_is_one_ordered_fan_and_the_receipt_follows_it() {
+    let gated = steps("verify:gated");
+    // CLOUD-2983: the pinned engine is resolved first, so the fan's judge rows
+    // and the receipt run the engine the pin names; nothing else precedes the fan.
+    assert_eq!(gated.len(), 3, "{gated:?}");
+    assert!(gated[0].ends_with(" engine path"), "{gated:?}");
+    assert!(
+        gated[1].starts_with("mise run --continue-on-error --jobs 1 "),
+        "{gated:?}"
+    );
+    assert!(gated[2].ends_with(" receipt record verify"), "{gated:?}");
+}
+
 /// The position of the one step that `contains` the needle.
 fn step_at(all: &[String], needle: &str) -> usize {
     let found: Vec<usize> = all
@@ -128,14 +167,13 @@ fn depends_of(name: &str) -> Vec<String> {
     task(name)
         .get("depends")
         .and_then(toml::Value::as_array)
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .iter()
                 .filter_map(toml::Value::as_str)
                 .map(ToOwned::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +187,7 @@ fn the_verify_sequence_was_found_at_all() {
     let verify = steps("verify");
     // Toolchain, claim, linearity, gate set: the four the order case reads.
     assert!(verify.len() >= 4, "{verify:?}");
-    let gated = steps("verify:gated");
+    let gated = lap();
     assert!(
         gated
             .iter()
@@ -158,27 +196,28 @@ fn the_verify_sequence_was_found_at_all() {
     );
 }
 
-/// NO SHELL GROWS BACK. Each step is judged by the census's own grammar — the
-/// reading `policy/shell-banned.rego` shares — so a step that needed a shell to
-/// run would be counted, and this reds before the census does.
+/// NO SHELL GROWS BACK. Each step is judged by the one shell detector the
+/// census and the `shell-hygiene` preset's `no-new-shell` module both read
+/// (`batten::shell_logic::logic`, CLOUD-2625), so a step that needed a shell to run
+/// would be counted, and this reds before the census does.
 #[test]
 fn every_step_is_argv() {
     for name in [
         "verify",
         "verify:gated",
-        "verify:commit-lint",
-        "verify:config-lint",
+        "verify:tiers",
+        "verify:cover",
         "target-prune",
         "ci-wait",
         "pkl-package",
-        "test:cargo",
         "test:musl",
         "test:filter",
     ] {
         for step in steps(name) {
+            let verdict = batten::shell_logic::logic(&step);
             assert!(
-                !batten::census::shell_syntax(&step),
-                "[tasks.{name}] runs a step that needs a shell: {step}"
+                matches!(verdict, batten::shell_logic::Verdict::Argv(_)),
+                "[tasks.{name}] runs a step that needs a shell ({verdict:?}): {step}"
             );
         }
     }
@@ -221,6 +260,29 @@ fn the_pkl_validator_runs_only_after_its_package_is_fetched() {
             "[tasks.{caller}] resolves the hk package, so it depends on pkl-package: {depends:?}"
         );
     }
+}
+
+/// CLOUD-2849: the scheduled sweep judges the whole Rust tree, not only the
+/// declared Rego, Pkl and manifest gates. `mutant` declares `MUTANT_WHOLE_TREE`
+/// for the subtasks it starts, names `mutant:rust` beside `mutant:declared`, and
+/// carries no base. Fails by: the cargo runner dropped from the schedule, the
+/// whole-tree switch blanked, or a base that narrows it to one change.
+#[test]
+fn the_scheduled_sweep_judges_the_whole_rust_tree() {
+    assert!(
+        !env_of("mutant", "MUTANT_WHOLE_TREE").trim().is_empty(),
+        "mutant sets MUTANT_WHOLE_TREE to a value"
+    );
+    let run = steps("mutant");
+    step_at(&run, "mutant:rust");
+    step_at(&run, "mutant:declared");
+    assert!(
+        task("mutant")
+            .get("env")
+            .and_then(|env| env.get("BATTEN_LAP_BASE"))
+            .is_none(),
+        "the whole-tree sweep carries no base"
+    );
 }
 
 /// CLOUD-2311: the CA bundle names `vars.pkl_ca` reads must come from the
@@ -272,13 +334,283 @@ fn verify_declares_no_depends() {
     );
 }
 
+/// The tasks one `mise run` step reaches: each `:::` member's first word, past
+/// the run's own flags (`--continue-on-error`, `--jobs N`).
+fn members(step: &str) -> Vec<String> {
+    step.trim_start_matches("mise run ")
+        .split(" ::: ")
+        .filter_map(|task| {
+            let mut words = task.split_whitespace();
+            while let Some(word) = words.next() {
+                if word == "--jobs" {
+                    words.next();
+                } else if !word.starts_with('-') {
+                    return Some(word.to_owned());
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+/// THE GATES RUN IN TIERS, CHEAPEST FIRST, AND A TIER GATES THE NEXT (owner
+/// rulings, 2026-11-11). `ci`, `cross-check`, `darwin-link`, `zizmor` and
+/// `semver` were `depends`, which ran before the body; one fan then started them
+/// all at once, so seconds-long gates refused a head while the suite and its
+/// mutants ran on for 41 minutes. A tier reports every failure it holds, and a
+/// tier starts only once every earlier tier passed. Fails by: a build or the
+/// suite moved into a cheaper tier, or the tiers collapsed back into one step.
+///
+/// THE TIERS ARE GRAPH GROUPS SINCE CLOUD-2785, AND ONE CALL'S GROUPS SINCE
+/// CLOUD-2789: `batten step graph run <group>...` runs its groups in order, so
+/// a task's tier is the position of the group holding a row running it. A red
+/// group skips only the rows that depend on its reds (CLOUD-2904).
 #[test]
-fn verify_gated_carries_the_depends_verify_gave_up() {
-    let depends = depends_of("verify:gated");
-    for needed in ["tree-clean", "ci", "cross-check"] {
+fn verify_gated_runs_its_gates_in_tiers_cheapest_first() {
+    // ONE CALL, ONE GROUP PER CI JOB (CLOUD-2974): `ci` first, because its
+    // record writers feed the policy reads of every later group, and `perf`
+    // alone and last.
+    let gated = lap();
+    let graphs: Vec<&String> = gated
+        .iter()
+        .filter(|step| !common::graph_groups(step).is_empty())
+        .collect();
+    assert_eq!(graphs.len(), 1, "every group is one call: {gated:?}");
+    let groups: Vec<String> = common::graph_groups(graphs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(groups.first().map(String::as_str), Some("ci"), "{groups:?}");
+    assert_eq!(
+        groups.last().map(String::as_str),
+        Some("perf"),
+        "{groups:?}"
+    );
+    assert_eq!(depends_of("verify:gated"), ["tree-clean"]);
+}
+
+/// `hk check`'s steps as `hk.pkl` resolves them: each step's name, its profiles
+/// and its `check` text (`""` for a builtin whose check is not a string).
+///
+/// `BATTEN_BIN` is removed for the evaluation, so `\(batten)` resolves to its
+/// own fallback and an engine-run check reads the same under `verify` as alone.
+fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)> {
+    use batten::capture::Streamed as _;
+    let mut command = common::pkl_command();
+    command
+        .args(["-f", "json", "hk.pkl"])
+        .env_remove("BATTEN_BIN")
+        .current_dir(common::at_root("."));
+    let output = command.streamed_output().expect("pkl evaluates hk.pkl");
+    assert!(
+        output.status.success(),
+        "pkl eval hk.pkl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let config: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("`-f json` prints one JSON document");
+    config["hooks"]["check"]["steps"]
+        .as_object()
+        .expect("hk.pkl declares a `check` hook with steps")
+        .iter()
+        .map(|(name, step)| {
+            let profiles = step["profiles"].as_array().map_or_default(|all| {
+                all.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            });
+            let check = step["check"].as_str().unwrap_or_default().to_owned();
+            (name.clone(), (profiles, check))
+        })
+        .collect()
+}
+
+/// The committed step table's rows, as parsed TOML tables: the file itself,
+/// since `committed_config`'s case view strips `run` and `group` (CLOUD-2960).
+fn step_rows() -> Vec<toml::Value> {
+    common::committed_steps()
+}
+
+/// A row's `run`, as words.
+fn run_of(row: &toml::Value) -> Option<Vec<String>> {
+    row.get("run").and_then(toml::Value::as_array).map(|argv| {
+        argv.iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// EVERY KEYED ROW CARRIES ITS OWN COMMAND (CLOUD-2974 part 1). Fails by: a
+/// keyed row whose command a task spells after `step run <id> --`, or any
+/// `step run ` left in `mise.toml`.
+#[test]
+fn every_keyed_row_carries_its_own_command() {
+    for row in step_rows() {
+        let keyed = row.get("inputs").is_some() && row.get("tools").is_some();
+        if keyed {
+            assert!(run_of(&row).is_some(), "a keyed row without `run`: {row}");
+        }
+    }
+    let mise = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    assert!(
+        !mise.contains(concat!("step run", " ")),
+        "`mise.toml` spells a step's command outside the table"
+    );
+}
+
+/// EVERY VARIABLE A LAP ROW SPELLS, THE LAP SETS (CLOUD-2974). `step graph run`
+/// refuses an unset `${NAME}`, and the lap's group run is `verify:tiers`, so each
+/// name a grouped row's `run` spells, `${FILES}` aside, is a key of that task's
+/// `env` or of the manifest's `[env]`. Fails by: a grouped row spelling a name the task does not set, as
+/// `dist:lap`'s `${DIST_HOST}` did once the task that set it retired.
+#[test]
+fn every_variable_a_grouped_row_spells_the_lap_sets() {
+    let mise: toml::Table = toml::from_str(
+        &std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest"),
+    )
+    .expect("the manifest parses");
+    let set: Vec<String> = mise
+        .get("tasks")
+        .and_then(|t| t.get("verify:tiers"))
+        .and_then(|t| t.get("env"))
+        .and_then(toml::Value::as_table)
+        .expect("`verify:tiers` declares an env")
+        .keys()
+        .chain(
+            mise.get("env")
+                .and_then(toml::Value::as_table)
+                .expect("the manifest's `[env]`")
+                .keys(),
+        )
+        .cloned()
+        .collect();
+    let mut grouped = 0;
+    for row in step_rows() {
+        if row.get("group").and_then(toml::Value::as_str).is_none() {
+            continue;
+        }
+        grouped += 1;
+        for word in run_of(&row).unwrap_or_default() {
+            let mut rest = word.as_str();
+            while let Some(at) = rest.find("${") {
+                let tail = &rest[at + 2..];
+                let end = tail.find('}').expect("a closed `${`");
+                // `${NAME:-default}` cannot be unset at run time: the default
+                // stands in, so only a bare `${NAME}` must be one the lap sets.
+                let spelled = &tail[..end];
+                let name = spelled.split(":-").next().unwrap_or(spelled);
+                // `FILES` and `BATTEN_LAP_BASE` are the engine's own, computed
+                // where a row reads them (`step::env_var`, CLOUD-2973).
+                assert!(
+                    ["FILES", "BATTEN_LAP_BASE"].contains(&name)
+                        || spelled.contains(":-")
+                        || set.iter().any(|k| k == name),
+                    "`${{{name}}}` in a grouped row the lap does not set: {row}"
+                );
+                rest = &tail[end + 1..];
+            }
+        }
+    }
+    assert!(grouped > 0, "no grouped row was read");
+}
+
+/// NO ROW HANDS ITS COMMAND TO A TASK (CLOUD-2974 part 2). Fails by: a row with
+/// no `run`, or a `run` that begins `mise run`.
+#[test]
+fn no_row_hands_its_command_to_a_task() {
+    for row in step_rows() {
+        let run = run_of(&row).unwrap_or_else(|| panic!("a row without `run`: {row}"));
         assert!(
-            depends.iter().any(|entry| entry == needed),
-            "verify:gated depends on {needed}: {depends:?}"
+            !(run.first().map(String::as_str) == Some("mise")
+                && run.get(1).map(String::as_str) == Some("run")),
+            "a row whose command is a task: {row}"
+        );
+    }
+}
+
+/// EVERY hk CHECK STEP CALLS A ROW (CLOUD-2974 part 2). Each step of hk's
+/// `check` mapping runs `batten step run <id>` for a row of the table, and each
+/// row is in exactly one group. Fails by: an hk step spelling its own command,
+/// or calling an id the table lacks.
+#[test]
+fn every_hk_check_step_calls_a_row() {
+    let rows = step_rows();
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("id").and_then(toml::Value::as_str))
+        .collect();
+    let hk = hk_check_steps();
+    assert!(
+        hk.contains_key("test"),
+        "the case reads the committed `check` hook"
+    );
+    for (name, (_, check)) in &hk {
+        let called: Vec<&str> = check
+            .split(concat!("step run", " "))
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert!(!called.is_empty(), "`{name}` runs `{check}`, not a row");
+        for id in called {
+            assert!(
+                ids.contains(&id),
+                "`{name}` calls `{id}`, which no row declares"
+            );
+        }
+    }
+    for row in &rows {
+        assert!(
+            row.get("group").and_then(toml::Value::as_str).is_some(),
+            "a row in no group: {row}"
+        );
+    }
+}
+
+/// NO TRACED STEP REACHES A MUTANT SWEEP (CLOUD-2789). A retired suite step
+/// traced its command with `strace -f`, and its command was `mise run ci`, whose `hk check`
+/// ran `mutant:changed`: the whole sweep ran under the trace, which grew past
+/// 5.7 GB a lap while the sweep's mirror copied it, and the land's `mutate cargo`
+/// was killed at 13.6 GB. The sweep keys itself, so it runs as its own step
+/// declared `batten step untraced`, and every other step must stay clear of it.
+///
+/// Fails by: a traced row whose command names a mutant task; a traced row whose
+/// command runs `hk check` (through `ci` or `hooks`) without carving every `hk`
+/// step that runs a mutant task out with its task's `HK_SKIP_STEPS`; or the
+/// mutant row losing its `untraced` declaration.
+#[test]
+fn no_traced_step_reaches_a_mutant_sweep() {
+    // THE SWEEP KEYS ITSELF AND RUNS UNTRACED (CLOUD-2789): its row is declared
+    // `batten step untraced`, and no traced row's command runs a mutant sweep.
+    let untraced = |row: &toml::Value| {
+        row.get("tools")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|tools| {
+                tools.iter().any(|tool| {
+                    tool.as_array().is_some_and(|words| {
+                        words
+                            .iter()
+                            .filter_map(toml::Value::as_str)
+                            .eq(["batten", "step", "untraced"])
+                    })
+                })
+            })
+    };
+    let rows = step_rows();
+    let mutant = rows
+        .iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("mutant-changed"))
+        .expect("the mutant row");
+    assert!(untraced(mutant), "the mutant row is declared untraced");
+    for row in rows
+        .iter()
+        .filter(|row| row.get("inputs").is_some() && !untraced(row))
+    {
+        let run = run_of(row).unwrap_or_default().join(" ");
+        assert!(
+            !run.contains("mutate sweep") && !run.contains("mutate cargo"),
+            "a traced row runs a mutant sweep: {row}"
         );
     }
 }
@@ -315,10 +647,25 @@ fn the_claim_step_asks_every_kind_by_branch() {
 /// commit (CLOUD-277).
 #[test]
 fn the_receipt_is_the_last_step() {
-    let gated = steps("verify:gated");
+    let gated = lap();
     let receipt = step_at(&gated, "receipt record verify");
     assert_eq!(receipt, gated.len() - 1, "{gated:?}");
-    assert!(gated[0].contains("tree-clean"), "{gated:?}");
+    // EVERY GROUPED ROW BUT `tree-clean` WAITS ON SOMETHING (CLOUD-2974), and
+    // every chain starts at `tree-clean`: nothing is decided over a dirty tree.
+    for row in step_rows() {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let depends = row
+            .get("depends_on")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|deps| !deps.is_empty());
+        assert!(
+            id == "tree-clean" || depends,
+            "`{id}` is a root beside tree-clean"
+        );
+    }
     assert!(
         depends_of("verify:gated")
             .iter()
@@ -327,61 +674,48 @@ fn the_receipt_is_the_last_step() {
     );
 }
 
-/// THE PERF GATE MEASURES ALONE (CLOUD-2283): it is the last step before the
+/// THE PERF GATE MEASURES ALONE (CLOUD-2283): it is the last gate before the
 /// receipt, so every other body step has exited when it starts, and it is not a
-/// `depends` entry, which mise would run beside the rest of the fan.
+/// `depends` entry, which mise would run beside the rest of the fan. Only the
+/// coverage read (CLOUD-2788) sits between it and the receipt: it reads the pass
+/// records, `perf-gate`'s among them, so it must follow, and it runs nothing.
+///
+/// It is a run entry of its own after the graph and the suite tier (CLOUD-2789),
+/// so it still starts alone.
 #[test]
 fn the_perf_gate_runs_alone_and_last_before_the_receipt() {
-    let gated = steps("verify:gated");
-    let perf = step_at(&gated, "mise run perf-gate");
-    assert_eq!(perf, gated.len() - 2, "{gated:?}");
+    // `perf` IS THE GRAPH'S LAST GROUP AND HOLDS ONE ROW (CLOUD-2974), so every
+    // other row has exited when it starts; only the coverage read follows.
+    let gated = lap();
+    let graph = step_at(&gated, "step graph run");
+    let cover = step_at(&gated, "step cover");
+    assert!(graph < cover, "{gated:?}");
+    assert_eq!(cover, gated.len() - 2, "{gated:?}");
+    let groups: Vec<String> = common::graph_groups(&gated[graph])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        groups.last().map(String::as_str),
+        Some("perf"),
+        "{groups:?}"
+    );
+    let perf: Vec<String> = step_rows()
+        .iter()
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("perf"))
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(perf, ["perf-gate"], "perf-gate runs alone");
     assert!(
         !depends_of("verify:gated")
             .iter()
             .any(|entry| entry.contains("perf")),
         "{:?}",
         depends_of("verify:gated")
-    );
-}
-
-/// AN UNCHANGED INPUT IS NOT RE-DERIVED (the CLOUD-2253 residue): each of these
-/// tasks runs its statement through `step run <id>`, and `<id>` is a row in the
-/// committed step table. A wrapper naming no row would key nothing and always
-/// run, and a row no task names would be dead, so the case pins both halves.
-#[test]
-fn the_receipted_tasks_name_their_own_step_rows() {
-    let table: toml::Value = toml::from_str(
-        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml"))
-            .expect("the committed authority reads"),
-    )
-    .expect("the committed authority parses");
-    let rows: Vec<&str> = table
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .expect("a step table")
-        .iter()
-        .filter_map(|row| row.get("id").and_then(toml::Value::as_str))
-        .collect();
-    for (name, id) in [
-        ("verify:test-replay", "test-replay"),
-        ("test:reference-coverage", "test:reference-coverage"),
-        ("test:skill-contract", "test:skill-contract"),
-        ("test:config-schema", "test:config-schema"),
-        ("hk-drift", "hk-drift"),
-    ] {
-        let run = steps(name);
-        assert_eq!(run.len(), 1, "{name}: {run:?}");
-        assert!(
-            run[0].contains(&format!("step run {id} ")),
-            "{name}: {run:?}"
-        );
-        assert!(rows.contains(&id), "{id} has a [[step]] row: {rows:?}");
-    }
-    // The replay keys the base it was handed, not only the default trunk's.
-    assert!(
-        steps("verify:test-replay")[0].contains("--arg {{env.TEST_REPLAY_BASE}} --"),
-        "{:?}",
-        steps("verify:test-replay")
     );
 }
 
@@ -406,26 +740,162 @@ fn the_lap_carries_no_reclaim_step() {
     }
 }
 
-/// THE LAP'S OWN RANGE AND BASE (CLOUD-1702): the speculative base when `land`
-/// published one, `origin/main` otherwise — and only for the two gates that read
-/// them, so no other step inherits a `BASE_SHA` it never saw before.
+/// THE LAP'S OWN RANGE AND BASE (CLOUD-1702), now the ENGINE'S (CLOUD-2974):
+/// every row that reads a base spells `${BATTEN_LAP_BASE}`, which `step`
+/// computes where the row reads it, and no task exports a base of its own, so
+/// no step inherits one it never saw before.
+///
+/// Fails by: a task exporting a base again (`BASE_SHA`, `CONFIG_LINT_BASE`,
+/// `TEST_REPLAY_BASE`), whose template rendered `''` once its source went; or
+/// the commit-range and replay rows reading anything but the lap's base.
 #[test]
 fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
-    let base = "{{ get_env(name='BATTEN_SPEC_BASE', default='origin/main') }}";
-    assert_eq!(env_of("verify:commit-lint", "BASE_SHA"), base);
-    assert_eq!(env_of("verify:commit-lint", "HEAD_SHA"), "HEAD");
-    assert_eq!(env_of("verify:config-lint", "CONFIG_LINT_BASE"), base);
+    for name in ["verify:tiers", "verify:gated"] {
+        let env = task(name)
+            .get("env")
+            .and_then(toml::Value::as_table)
+            .cloned();
+        for key in [
+            "BASE_SHA",
+            "HEAD_SHA",
+            "CONFIG_LINT_BASE",
+            "TEST_REPLAY_BASE",
+        ] {
+            assert!(
+                env.as_ref().is_none_or(|env| !env.contains_key(key)),
+                "{name} exports {key}: the lap's base is the engine's"
+            );
+        }
+    }
+    let spelled = |id: &str| {
+        step_rows()
+            .into_iter()
+            .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+            .and_then(|row| run_of(&row))
+            .unwrap_or_else(|| panic!("a `{id}` row with an argv"))
+            .join(" ")
+    };
+    for id in ["commit-check", "commit-attribution"] {
+        assert!(
+            spelled(id).ends_with("${BATTEN_LAP_BASE}..HEAD"),
+            "{id} judges the lap's range: {}",
+            spelled(id)
+        );
+    }
+    assert!(
+        spelled("test-replay").ends_with("--base ${BATTEN_LAP_BASE}"),
+        "test-replay replays against the lap's base"
+    );
+    let keys: Vec<String> = task("verify:gated")
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .map_or_default(|env| env.keys().cloned().collect());
     assert_eq!(
-        steps("verify:commit-lint"),
-        vec!["mise run commit-lint".to_owned()]
+        keys,
+        ["BATTEN_BIN"],
+        "the gate set itself exports nothing a step did not see before but the engine"
+    );
+}
+
+/// HK'S STEPS RUN THE ENGINE `BATTEN_BIN` NAMES TOO (CLOUD-2924). Tier 2
+/// reaches `hk.pkl`'s `check` strings through `ci:checks`, so a step spelling
+/// `cargo run -p batten` itself queues on cargo's lock beside every sibling
+/// build exactly as a `{{vars.batten}}` entry did. The engine is read ONCE,
+/// in Pkl, as `local batten`: `BATTEN_BIN`, the binary `verify:gated` built,
+/// with `vars.batten`'s own fallback where nothing set it. Each step then opens
+/// with `\(batten)`, so its `check` stays argv: a shell expansion in hk's
+/// declared shell home is refused by `no-new-shell`.
+///
+/// Fails by: any `check` that still spells `cargo run --quiet -p batten --`
+/// bare, or reaches `BATTEN_BIN` through a shell expansion.
+#[test]
+fn every_hk_step_runs_the_named_engine() {
+    let hk = std::fs::read_to_string(common::at_root("hk.pkl")).expect("the hook config");
+    let engine = "cargo run --quiet -p batten --";
+    let named = format!(r#"local batten = read?("env:BATTEN_BIN") ?? "{engine}""#);
+    let mut definitions = 0;
+    let mut steps = 0;
+    for (index, line) in hk.lines().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") {
+            continue;
+        }
+        assert!(
+            !code.contains("${BATTEN_BIN"),
+            "hk.pkl:{} reaches the engine through a shell expansion: {code}",
+            index + 1
+        );
+        if code == named {
+            definitions += 1;
+        } else {
+            assert!(
+                !code.contains(engine),
+                "hk.pkl:{} spells the engine bare, so it waits on cargo's lock: {code}",
+                index + 1
+            );
+        }
+        if code.starts_with(r#"check = "\(batten) "#) {
+            steps += 1;
+        }
+    }
+    assert_eq!(definitions, 1, "hk.pkl reads the engine once, in Pkl");
+    assert!(
+        steps > 0,
+        "hk.pkl runs the engine somewhere, so this case has a subject"
+    );
+}
+
+/// THE GATE SET RUNS THE ENGINE IT BUILT FIRST (CLOUD-2924): `tree-clean`,
+/// which opens `verify:gated`'s `depends`, itself depends on `build:debug`, so
+/// the binary exists before any `{{vars.batten}}` runs; the body opens with
+/// `tree-clean`'s own check through that var (CLOUD-2789), so the lap builds
+/// once; `BATTEN_BIN` names that binary; and the build is pinned to that
+/// directory. So every `step run` a tier reaches renders `{{vars.batten}}` to
+/// this tree's engine rather than a `cargo run` per step, whatever
+/// `BATTEN_BIN` the caller of `verify` set or left unset, and `tree-clean`
+/// still runs the engine `land` hands its gate.
+#[test]
+fn the_gate_set_runs_the_engine_it_built_first() {
+    assert_eq!(depends_of("verify:gated"), ["tree-clean"]);
+    let clean = step_rows()
+        .into_iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("tree-clean"))
+        .expect("the tree-clean row");
+    assert!(
+        clean.get("depends_on").is_none(),
+        "tree-clean is the graph's root"
     );
     assert_eq!(
-        steps("verify:config-lint"),
-        vec!["mise run config-lint".to_owned()]
+        run_of(&clean).unwrap_or_default(),
+        ["batten", "receipt", "clean"],
+        "the root row runs this engine's `receipt clean`"
+    );
+    assert_eq!(
+        depends_of("tree-clean"),
+        ["build:debug"],
+        "the engine is built before tree-clean, the first entry, runs it"
     );
     assert!(
-        task("verify:gated").get("env").is_none(),
-        "the gate set itself exports nothing a step did not see before"
+        common::task_block_template("tree-clean")
+            .expect("tree-clean is a declared task")
+            .lines()
+            .any(|line| line == r#"run = "{{vars.batten}} receipt clean""#),
+        "tree-clean runs the engine through its var, so `land`'s gate engine reaches it"
+    );
+    let target = env_of("build:debug", "CARGO_TARGET_DIR");
+    assert_eq!(
+        env_of("verify:gated", "BATTEN_BIN"),
+        "{{ get_env(name='BATTEN_BIN', default='batten') }}",
+        "BATTEN_BIN passes through what the caller set, never a `$CI` fork (CLOUD-2588): the pinned engine in a session, the workflow's cargo build in CI"
+    );
+    assert_eq!(
+        target, "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}",
+        "the build is pinned to the target dir BATTEN_BIN is built from"
+    );
+    assert_eq!(
+        steps("build:debug"),
+        ["cargo build --quiet -p batten --bin batten"],
+        "the dev-profile build of the one batten binary"
     );
 }
 
@@ -451,7 +921,7 @@ fn record(dir: &Path, check: &str) {
     let output = batten()
         .args(["receipt", "record", check])
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten receipt record");
     assert!(
         output.status.success(),
@@ -465,7 +935,7 @@ fn status(dir: &Path, args: &[&str]) -> (i32, String) {
         .args(["receipt", "status"])
         .args(args)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten receipt status");
     (
         output.status.code().expect("exit code"),

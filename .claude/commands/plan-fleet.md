@@ -98,8 +98,9 @@ all of them things a child must be told:**
 ## 4. One `create_session` per bundle
 
 Call the Claude Code Remote `create_session` tool with
-`source_url: https://github.com/button-inc/batten`, `model: claude-opus-5`,
-tags `["batten-bundle", "ready-queue-<YYYY-MM-DD>"]`,
+`source_url: https://github.com/button-inc/batten`, `model: opus`, `effort: low`,
+and, for a campaign whose sessions share one branch, `source_revision` and
+`outcome_branch` both naming that branch. Add tags `["batten-bundle", "ready-queue-<YYYY-MM-DD>"]`,
 and a title of the form `BUNDLE <domain> — CLOUD-<a> → CLOUD-<b>`.
 
 **Whether to pass `permission_mode: "plan"` is a property of the DISPATCH, not
@@ -152,36 +153,61 @@ the owner supervising the campaign.
 Reasoning in `mem:workflow/agent-fanout`; measurements on CLOUD-672 and
 CLOUD-728.
 
-Reasoning effort is **not** a `create_session` parameter; children inherit the
-dispatching session's. Dispatch from a session at the effort you want.
+**`model: opus` and `effort: low`, both, every time.** `policy/dispatch-tier.rego`
+admits only that pair and refuses a call that omits either: measured
+2026-12-01, a `create_session` with no `effort` was refused `call open wrong`,
+and the same call with `opus` and `low` was admitted.
 
-Each prompt is standalone — the child starts from nothing — and carries:
+**The prompt is this form and nothing more**, identical for every session but
+the key. The dispatch brief lint (`crates/batten-base/src/brief.rs`) decides a
+prompt, and a prompt is its five labelled sections. The `row:` line names the
+one row the session builds; `dispatch row unready` refuses the call unless that
+row's last read was Ready and the `groom` skill ran over its current
+description (CLOUD-2965).
 
-1. **The bundle, in order**, with one line per ticket on what it is and why it
-   sits where it does.
-2. **The file domain**: what this session owns, and what it must not touch.
-3. **What to read**: `AGENTS.md` first — naming it as the standing authorization
-   to carry work to landed without asking, because a child that has not read it
-   will stop after the edits and wait. Then `mem:workflow/agent-fanout`,
-   `mem:workflow/board-states`, the `.claude/rules/` file matching the surface,
-   and any house-style section that governs the surface it touches.
-4. **The per-ticket loop**, verbatim in shape: `claim-check` → claim → plan
-   **this ticket only** — waiting for approval only if this was a plan-mode
-   dispatch, since an unattended child told to wait never proceeds (CLOUD-672)
-   → build, `verify`, `linear-check`,
-   draft PR, `land` backgrounded → next ticket. For a bundle dispatched under
-   the one-PR shape (step 3b), the loop is `claim-check` → claim → plan **this
-   ticket only** → build → commit → next ticket, with the draft PR, `verify`,
-   `linear-check` and `land` run once, after the last commit — and the three
-   costs above stated in the prompt, since a child that has not been told about
-   the keyless branch will name the branch for one ticket and strand the rest.
-5. **The instruction not to plan ahead.** A later ticket's shape depends on what
-   the earlier one lands; planning the whole bundle up front is planning against
-   a tree that does not exist.
-6. **The instruction to keep going.** Do not stop after one ticket and do not
-   stop to report progress — the board and the PRs are the report. A blocked
-   ticket is written on the issue, moved to Backlog, and skipped, not a reason to
-   halt the chain.
+````
+row: CLOUD-NNNN
+Identifiers: CLOUD-NNNN
+Scope: the row
+Instructions: AGENTS.md
+Read: nothing
+Check:
+```
+mise run land
+```
+````
+
+### How a child edits beside its own live lap
+
+A held lap refuses writes to
+the checkout. The child keeps working in a shared clone in its scratchpad,
+spelling every path as a literal absolute path, one git command per call.
+Measured on CLOUD-2888's port, where all four were admitted during a held
+lap:
+
+```sh
+git clone --shared /home/user/batten /<scratchpad>/cp
+git -C /<scratchpad>/cp remote set-url origin https://github.com/button-inc/batten
+git -C /<scratchpad>/cp fetch origin <branch>
+git -C /<scratchpad>/cp checkout -B <branch> FETCH_HEAD
+```
+
+**Before the first commit in the clone, copy the checkout's identity.** A
+shared clone has no local config, so it takes the container's global
+config: the vendor identity, with signing on. `identity_deny` and the
+signing-posture check refuse every commit made with it, and five commits on
+one bundle had to be rewritten (CLOUD-2888). Run the two repair verbs in
+the clone; `commit name refused` refuses a commit there until they have
+(CLOUD-2976):
+
+```sh
+cd /<scratchpad>/cp && batten attribution identity
+cd /<scratchpad>/cp && batten attribution signing
+```
+
+The hold places a call by the repository it targets. A path it cannot
+place is held: one given through a shell variable, `$(...)`, `~` or a
+relative name.
 
 ## 5. Verify, then report
 

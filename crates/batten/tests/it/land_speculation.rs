@@ -23,7 +23,7 @@
 //!
 //! # The composition is the subject, not a lap
 //!
-//! Every case here decides over `Pipeline::default()` and `speculation::Bet`,
+//! Every case here decides over `Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION)` and `speculation::Bet`,
 //! both of which are pure. Driving a real lap would need a remote, a lease and a
 //! matrix to answer a question the step table already answers — and the defect
 //! was never in the lap's execution, it was in a row that declared no question.
@@ -31,13 +31,13 @@
 // Panicking on a failed assertion is how a test fails loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use batten::land::Step;
+use batten::pipeline::Step;
 use batten::pipeline::{Pipeline, Precheck};
 use batten::speculation::Bet;
 
 /// The row that publishes, and the question it now asks.
 fn precheck_of(step: Step) -> Option<Precheck> {
-    Pipeline::default()
+    Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION)
         .steps
         .iter()
         .find(|row| row.step == step)
