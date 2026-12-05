@@ -89,7 +89,7 @@ fn main() -> ExitCode {
     let outcome = real_main(mode, &mut err);
     batten::land::receipts::join();
     if let Some(line) = batten::land::receipts::pushed_line() {
-        let _ = writeln!(err, "{line}");
+        batten::step::counters(&mut err, &line);
     }
     match outcome {
         Ok(code) => code.into(),

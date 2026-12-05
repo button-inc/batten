@@ -699,6 +699,36 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
 /// Step records this process wrote (CLOUD-3043's `records` counter).
 static RECORDS_WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Write a `step counters …` line to `err`, and report each counter the lap
+/// sums to the lap supervising this step (CLOUD-3043).
+///
+/// THROUGH THE LAP'S OWN COUNTS CHANNEL ([`crate::lap_counts`]): a step's
+/// stderr reaches a lap only as a capture handle, and the gate's stderr only
+/// as another, so a count written to stderr alone was one no lap reader and
+/// no conformance case could see. The lap's closing lines carry the sums.
+pub fn counters(err: &mut dyn Write, line: &str) {
+    use crate::lap_counts::Field;
+    let _ = writeln!(err, "{line}");
+    let pairs = line
+        .trim()
+        .strip_prefix("step counters ")
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once('='));
+    for (name, value) in pairs {
+        let field = match name {
+            "diffs" => Field::Diffs,
+            "keys" => Field::Keys,
+            "records" => Field::Records,
+            "pushed" => Field::Pushed,
+            _ => continue,
+        };
+        if let Ok(n) = value.parse::<u64>() {
+            crate::lap_counts::to_supervisor(None, field, n);
+        }
+    }
+}
+
 /// The `records` counter line for this process's step run.
 fn records_line() -> String {
     format!(
@@ -849,7 +879,7 @@ fn base_answer(
     if let Some(here) = records.get(&at.head) {
         // THE SAME COMMIT COMPARES NOTHING AND DECIDES NOTHING NEW: the
         // counters still say so, so a zero-change lap is measured, not silent.
-        let _ = writeln!(err, "step counters diffs=0 diff_base=record keys=0 ran=0");
+        counters(err, "step counters diffs=0 diff_base=record keys=0 ran=0");
         return answer_for(step, here.key.as_deref()?);
     }
     let config = crate::resolve::committed(root, &Overrides::default()).ok()?;
@@ -902,9 +932,9 @@ fn base_answer(
         DiffBase::Target => "target",
     };
     let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
-    let _ = writeln!(
+    counters(
         err,
-        "step counters diffs=1 diff_base={label} keys={candidates} ran=0"
+        &format!("step counters diffs=1 diff_base={label} keys={candidates} ran=0"),
     );
     if candidates > 0 {
         return None;
@@ -2139,7 +2169,7 @@ pub fn run_step(
     // passing one, so the same commit answers red without running.
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(Path::new("."), (step, args), command, start, value);
-        let _ = writeln!(err, "{}", records_line());
+        counters(err, &records_line());
     }
     ran
 }
@@ -2218,7 +2248,7 @@ fn answered(
     };
     if let Some(start) = start {
         record_close(Path::new("."), (step, args), command, start, key);
-        let _ = writeln!(err, "{}", records_line());
+        counters(err, &records_line());
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
@@ -2256,6 +2286,10 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
 fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
     let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
+    // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
+    // keyed nothing new and ran nothing, and a zero-change lap says so.
+    counters(err, "step counters diffs=0 keys=0 ran=0");
+    counters(err, &records_line());
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);
     ExitCode::Success

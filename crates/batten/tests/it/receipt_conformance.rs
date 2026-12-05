@@ -120,8 +120,40 @@ fn failures(case: &Case, outcome: &Outcome) -> BTreeSet<String> {
         .into_iter()
         .filter(|name| !outcome.counters.contains_key(name))
         .collect();
+    // A STATED VALUE IS COMPARED, NOT ONLY MEASURED: `ran=0` in `expect` with
+    // `ran=2` measured fails on `ran`. Measured-and-wrong was a pass before.
+    for (name, want) in stated(case) {
+        if outcome
+            .counters
+            .get(&name)
+            .is_some_and(|measured| *measured != want)
+        {
+            failed.insert(name);
+        }
+    }
     failed.extend(outcome.broken.iter().cloned());
     failed
+}
+
+/// Every `name=N` a case's expectation states, N a plain number.
+fn stated(case: &Case) -> Vec<(String, String)> {
+    case.expect
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .flat_map(str::split_whitespace)
+        .filter_map(|code| {
+            let (name, value) = code.split_once('=')?;
+            let value = value.trim_end_matches([',', ';', '.']);
+            (asserted_name(name) && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| (name.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Whether `name` is a counter the harness or the engine reports.
+fn asserted_name(name: &str) -> bool {
+    ENGINE_COUNTERS.contains(&name) || HARNESS_COUNTERS.contains(&name)
 }
 
 /// The counters a case's expectation names, in the document's own spelling.
@@ -284,13 +316,25 @@ fn ran(ledger: &Path, from: usize) -> Vec<String> {
 
 /// One lap over the fixture's `lap` group, marked with `case`.
 fn lap(dir: &Path, case: &str) -> Output {
+    lap_with(dir, case, None)
+}
+
+/// [`lap`] with `first` ahead of everything on `PATH`: a shim the harness
+/// counts through, such as [`rustc_shim`]'s.
+fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
     let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
-        .expect("join PATH");
+    let path = std::env::join_paths(
+        first
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(std::iter::once(bin))
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
     let mut command = common::batten();
     command
         .args(["land", "verify"])
@@ -455,10 +499,17 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
 #[test]
 fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
     let cases = cases();
+    // A RED CASE SAYS WHAT IT MEASURED, so the counter it fails on reads as a
+    // value beside its name rather than as a name alone.
     let unbuilt: Vec<String> = cases
         .case
         .iter()
-        .filter_map(|case| judge(case, &scenario(case)).err())
+        .filter_map(|case| {
+            let outcome = scenario(case);
+            judge(case, &outcome)
+                .err()
+                .map(|why| format!("{why} — measured {:?}", outcome.counters))
+        })
         .collect();
     let built = cases.case.len() - unbuilt.len();
     // THE COUNT OF CASES WHOSE SCENARIO MEASURES ALL BUT ITS OWED COUNTER. It
@@ -471,18 +522,59 @@ fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
     );
 }
 
-/// The outcome of `case`'s scenario. None is built yet, so every case comes
-/// back with nothing measured and its scenario unbuilt.
-fn scenario(_case: &Case) -> Outcome {
-    Outcome {
-        counters: BTreeMap::new(),
-        broken: [String::from("scenario")].into(),
+/// The outcome of `case`'s scenario, run over the compiled binary and the
+/// fixture; a case whose scenario is not built comes back unbuilt.
+fn scenario(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // A0: no store, no receipt anywhere; one lap runs every unit.
+        "A0" => {
+            let (dir, ledger) = fixture("scenario-a0");
+            measure(&lap(&dir, "A0"), &ledger, 0)
+        }
+        // A1: a green lap at H, then the same container laps again.
+        "A1" => {
+            let (dir, ledger) = fixture("scenario-a1");
+            let compiles = ledger.with_file_name("compiles");
+            let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
+            let first = lap_with(&dir, "A1", Some(&shim));
+            assert!(first.status.success(), "{}", stderr(&first));
+            let from = ran(&ledger, 0).len();
+            let compiled = shim_lines(&compiles);
+            let mut outcome = measure(&lap_with(&dir, "A1", Some(&shim)), &ledger, from);
+            outcome.counters.insert(
+                String::from("compiles"),
+                (shim_lines(&compiles) - compiled).to_string(),
+            );
+            outcome
+        }
+        _ => Outcome {
+            counters: BTreeMap::new(),
+            broken: [String::from("scenario")].into(),
+        },
     }
+}
+
+/// One lap's counters: the engine's `step counters` and the harness's `ran`,
+/// read from the ledger from line `from` on.
+fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
+    let mut counters = engine_counters(out);
+    counters.insert(String::from("ran"), ran(ledger, from).len().to_string());
+    Outcome {
+        counters,
+        broken: BTreeSet::new(),
+    }
+}
+
+/// How many invocations the `rustc` shim's ledger holds.
+fn shim_lines(ledger: &Path) -> usize {
+    std::fs::read_to_string(ledger)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
 }
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 0;
+const BUILT: usize = 2;
 
 // --- the harness's own cases ---------------------------------------------
 
