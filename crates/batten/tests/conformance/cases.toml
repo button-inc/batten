@@ -299,8 +299,6 @@ section = "B. A branch moving forward"
 real = true
 given = "change: a path no unit of the step reads"
 expect = "`ran=0 keys=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B2"
@@ -364,8 +362,6 @@ id = "B9"
 section = "B. A branch moving forward"
 given = "change: A → B → A: the tree returns to an earlier state"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B9b"
@@ -404,8 +400,6 @@ id = "B13"
 section = "B. A branch moving forward"
 given = "change: a path under no step's inputs"
 expect = "`ran=0` for every step; zero-change ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B14"
@@ -469,8 +463,6 @@ id = "B21"
 section = "B. A branch moving forward"
 given = "change: reset to an earlier lapped commit"
 expect = "as A1"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C1"

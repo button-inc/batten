@@ -263,21 +263,31 @@ const UNITS: [Unit; 2] = [
     },
 ];
 
-/// One `[[step]]` row of group `lap` for `unit`: append the unit's identity to
-/// `ledger`, then read its file. It reads the file because a pass is answered
-/// by what its traced run read.
+/// One `[[step]]` row of group `lap` for `unit`: one argv, no shell. The row
+/// runs this test binary as [`unit_program`] through the unit's own ignored
+/// test, so the program is Rust the harness compiles anyway. The ledger's path
+/// rides as a second libtest filter, `ledger=<path>`, which `--exact` matches to
+/// no test name.
 fn unit_row(unit: &Unit, ledger: &Path) -> String {
+    let exe = std::env::current_exe().expect("this test binary");
+    let argv = [
+        exe.display().to_string(),
+        format!("receipt_conformance::unit_{}", unit.step.replace('-', "_")),
+        format!("{LEDGER_FILTER}{}", ledger.display()),
+        String::from("--exact"),
+        String::from("--ignored"),
+        String::from("--quiet"),
+        String::from("--test-threads=1"),
+    ];
     format!(
-        "[[step]]\nid = \"{}\"\ngroup = \"lap\"\n\
-         run = [\"sh\", \"-c\", \"if [ \\\"$CONFORMANCE_HOLD\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi; echo {} >> {} && cat {} >/dev/null && if [ \\\"$CONFORMANCE_HOLD_AFTER\\\" = {} ]; then echo $$ > \\\"$CONFORMANCE_REPORT\\\"; read go < \\\"$CONFORMANCE_GO\\\"; fi\"]\n\
+        "[[step]]\nid = \"{}\"\ngroup = \"lap\"\nrun = [{}]\n\
          inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\
          depends_on = [{}]\n\n",
         unit.step,
-        unit.step,
-        unit.step,
-        ledger.display(),
-        unit.file,
-        unit.step,
+        argv.iter()
+            .map(|arg| format!("{arg:?}"))
+            .collect::<Vec<_>>()
+            .join(", "),
         unit.file,
         unit.after
             .iter()
@@ -285,6 +295,60 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
             .collect::<Vec<_>>()
             .join(", "),
     )
+}
+
+/// The libtest filter that carries a unit's ledger path in [`unit_row`]'s argv.
+const LEDGER_FILTER: &str = "ledger=";
+
+/// What a fixture unit does when its row runs it: held before it starts when
+/// `CONFORMANCE_HOLD` names it, then its identity appended to the ledger, then
+/// its file read (a read that fails is the unit's red), then held again when
+/// `CONFORMANCE_HOLD_AFTER` names it. A hold reports this process's id to
+/// `CONFORMANCE_REPORT` and waits for a line on the `CONFORMANCE_GO` FIFO.
+fn unit_program(unit: &Unit) {
+    use std::io::{BufRead as _, Write as _};
+    let hold = |var: &str| {
+        if std::env::var(var).ok().as_deref() != Some(unit.step) {
+            return;
+        }
+        let report = std::env::var_os("CONFORMANCE_REPORT").expect("a hold's report path");
+        std::fs::write(report, format!("{}\n", std::process::id())).expect("report the hold");
+        let go = std::env::var_os("CONFORMANCE_GO").expect("a hold's FIFO");
+        let mut line = String::new();
+        std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
+            .read_line(&mut line)
+            .expect("wait on the FIFO");
+    };
+    hold("CONFORMANCE_HOLD");
+    let ledger = std::env::args()
+        .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
+        .expect("the row names its ledger");
+    writeln!(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ledger)
+            .expect("open the ledger"),
+        "{}",
+        unit.step
+    )
+    .expect("append to the ledger");
+    std::fs::read(unit.file).expect("the unit reads its file");
+    hold("CONFORMANCE_HOLD_AFTER");
+}
+
+/// [`UNITS`]' `f-a`, run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_a() {
+    unit_program(&UNITS[0]);
+}
+
+/// [`UNITS`]' `f-b`, run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_b() {
+    unit_program(&UNITS[1]);
 }
 
 /// A fixture repository with [`UNITS`], its ledger beside the repository.
@@ -666,13 +730,55 @@ fn scenario(case: &Case) -> Outcome {
         }
         // B1/B13: a green lap at H, then a commit that changes a path no
         // unit reads; the lap at the new head runs and keys nothing.
-        "B1" | "B13" => {
-            let (dir, ledger) = fixture(&format!("scenario-{}", case.id.to_lowercase()));
-            let first = lap(&dir, &case.id);
-            assert!(first.status.success(), "{}", stderr(&first));
-            commit_file(&dir, "unread.txt", "no unit reads this\n");
-            let from = ran(&ledger, 0).len();
-            measure(&lap(&dir, &case.id), &ledger, from)
+        "B1" | "B13" => after_change(case, |dir| {
+            commit_file(dir, "unread.txt", "no unit reads this\n");
+        }),
+        // B2: a path one unit reads changes; only that unit runs.
+        "B2" => after_change(case, |dir| commit_file(dir, "a.txt", "an edit\n")),
+        // B3: a path both units read changes: `k = 2`.
+        "B3" => after_change(case, |dir| {
+            common::write(dir, "a.txt", "an edit\n");
+            commit_file(dir, "b.txt", "an edit\n");
+        }),
+        // B8: 50 commits whose net change is `a.txt`: as B2, one unit runs.
+        "B8" => {
+            let mut outcome = after_change(case, |dir| {
+                for n in 0..49 {
+                    commit_file(dir, "churn.txt", &format!("{n}\n"));
+                }
+                common::git_in(dir, &["rm", "-q", "churn.txt"]);
+                commit_file(dir, "a.txt", "an edit\n");
+            });
+            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // B20, the mode bit: `a.txt` becomes executable, content unchanged;
+        // the unit reading it runs, as B3 with `k = 1`.
+        "B20" => {
+            let mut outcome = after_change(case, |dir| {
+                common::git_in(dir, &["update-index", "--chmod=+x", "a.txt"]);
+                common::git_in(dir, &["commit", "-qm", "a.txt is executable"]);
+            });
+            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // B11: a commit with an empty tree diff; nothing runs.
+        "B11" => after_change(case, |dir| {
+            common::git_in(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        }),
+        // B12: the tip's message is amended: as B11.
+        "B12" => {
+            let mut outcome = after_change(case, |dir| {
+                common::git_in(dir, &["commit", "-q", "--amend", "-m", "amended"]);
+            });
+            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
         }
         // B9: A → B → A. Laps at A and at B, then the tree returns to A.
         "B9" => {
@@ -722,6 +828,17 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     }
 }
 
+/// A green lap at H, then `change` applied to the fixture, then the lap whose
+/// counters are measured.
+fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
+    let (dir, ledger) = fixture(&format!("scenario-{}", case.id.to_lowercase()));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    change(&dir);
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, &case.id), &ledger, from)
+}
+
 /// `path` written with `text` in the repository at `dir` and committed.
 fn commit_file(dir: &Path, path: &str, text: &str) {
     common::write(dir, path, text);
@@ -736,7 +853,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 5;
+const BUILT: usize = 9;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -853,8 +970,9 @@ fn a_process_that_left_the_group_is_counted() {
     .expect("make the hold's FIFO");
     let case = format!("procs-{}", std::process::id());
     assert_eq!(procs_left(&case), 0);
-    let mut child = std::process::Command::new("sh")
-        .args(["-c", "read line < \"$0\"", &fifo.to_string_lossy()])
+    let mut child = std::process::Command::new("cat")
+        .arg(&fifo)
+        .stdout(std::process::Stdio::null())
         .env(MARK, &case)
         .process_group(0)
         .spawn()
