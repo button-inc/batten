@@ -1619,7 +1619,9 @@ fn killed_then_fresh(case: &Case) -> Outcome {
         from,
     );
     let ran_now = ran(&ledger, from);
-    if !ran_now.iter().any(|step| step == "f-b") {
+    // `n − j ≤ ran ≤ n − j` + the units whose push was in flight at the
+    // kill: here 1 or 2, and `f-b`, never run by the killed lap, among them.
+    if !(1..=2).contains(&ran_now.len()) || !ran_now.iter().any(|step| step == "f-b") {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -2071,7 +2073,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 42;
+const BUILT: usize = 43;
 
 // --- the harness's own cases ---------------------------------------------
 
