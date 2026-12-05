@@ -6302,6 +6302,27 @@ mod tests {
         assert!(commanded.contains(&line), "{commanded}");
     }
 
+    /// CLOUD-3033: an edit under `crates/` (which moves the engine digest)
+    /// keeps the key of a `batten` row whose inputs do not read `crates`.
+    /// Fails by: the engine digest, or any tree-wide build fact, in the key.
+    #[test]
+    fn a_crates_edit_keeps_the_key_of_a_row_that_does_not_read_crates() {
+        let root = crate::scratch::scratch("step-crates-edit");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        std::fs::create_dir_all(root.join("crates")).unwrap();
+        std::fs::write(root.join("input"), "x\n").unwrap();
+        std::fs::write(root.join("crates/lib.rs"), "fn a() {}\n").unwrap();
+        let paths = [String::from("input"), String::from("crates/lib.rs")];
+        crate::gitwrite::commit_paths(&root, &paths, "base").unwrap();
+        let row = env_row("cloud-3033-crates");
+        let run = vec![String::from("batten"), String::from("check")];
+        let key = || material_on(&root, &row, &[], Some(&run), HOST).unwrap();
+        let before = key();
+        std::fs::write(root.join("crates/lib.rs"), "fn b() {}\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &paths[1..], "edit").unwrap();
+        assert_eq!(before, key());
+    }
+
     #[test]
     fn a_row_without_env_keys_as_before() {
         let root = crate::scratch::scratch("step-env-pin");
