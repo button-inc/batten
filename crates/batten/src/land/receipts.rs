@@ -1429,10 +1429,19 @@ pub fn pull_rows(
         // durable commit, so an fsync. A chunk is concatenated records, so a
         // table's row blobs joined are one valid chunk.
         let mut by_table: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
+        // A MUTABLE TABLE'S HELD KEY IS NOT FINAL (CLOUD-1544 tombstones): a
+        // released claim crosses as a tombstone over a key this store holds,
+        // so its rows are settled, burial lists first, never skipped.
+        let mut mutable: Vec<(bool, String, Vec<u8>, String)> = Vec::new();
         for (path, id) in listing {
             let Some((table, key)) = row_of(&path) else {
                 continue;
             };
+            if batten_facts::unit_store::MUTABLE.contains(&table) {
+                let list = batten_facts::unit_store::is_burial_list(&key);
+                mutable.push((!list, table.to_owned(), key, id));
+                continue;
+            }
             if units.row(table, &key).ok().flatten().is_some() {
                 continue;
             }
@@ -1441,7 +1450,15 @@ pub fn pull_rows(
                 by_table.entry(table.to_owned()).or_default().push(body);
             }
         }
-        let imported = import_by_table(units, &by_table);
+        let mut imported = import_by_table(units, &by_table);
+        mutable.sort();
+        for (_, table, _, id) in &mutable {
+            let settled = body_of(&blobs, repo, id, lease::ObjectKind::Blob)
+                .ok()
+                .and_then(|body| batten_facts::unit_store::decode_row(&body))
+                .is_some_and(|row| units.settle(table, &row).unwrap_or(false));
+            imported += usize::from(settled);
+        }
         if missing > 0 {
             let _ = writeln!(
                 std::io::stderr(),

@@ -854,7 +854,38 @@ fn claim_text(receipt: &Path) -> Option<String> {
         .get(batten_facts::unit_store::CLAIM, name.as_bytes())
         .ok()
         .flatten()?;
+    // A RELEASED CLAIM READS AS NONE (CLOUD-1544): its record is a tombstone,
+    // never a fallback that brings the claim back.
+    if batten_facts::unit_store::is_tombstone(&row) {
+        return None;
+    }
     String::from_utf8(row).ok()
+}
+
+/// Release `branch`'s claim (CLOUD-1544): the receipt file goes and its record
+/// becomes a tombstone, so the release crosses to every container that pulled
+/// the claim, and no reader falls back to the record.
+///
+/// # Errors
+///
+/// [`UsageError`] when the store refuses the tombstone or the file will not go.
+pub fn release(receipts: &Path, branch: &str) -> Result<()> {
+    let name = receipt_name(branch);
+    if let Some(units) = units_beside(receipts) {
+        units
+            .bury(batten_facts::unit_store::CLAIM, name.as_bytes(), "-")
+            .map_err(|error| {
+                UsageError::raise(format!(
+                    "claim: the unit store refused the release: {error}"
+                ))
+            })?;
+    }
+    match std::fs::remove_file(receipts.join(&name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(UsageError::raise(
+            format!("claim: could not remove the claim receipt `{name}`"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A stranded receipt this branch may adopt.
@@ -987,6 +1018,14 @@ pub fn adopt(
                 "claim: could not move the orphaned receipt onto this branch".to_owned(),
             )
         })?;
+    // THE ORPHAN'S RECORD IS BURIED WITH ITS FILE (CLOUD-1544), or the old
+    // branch's claim would come back from the record in the next container.
+    if let (Some(units), Some(key)) = (
+        units_beside(receipts),
+        orphan.path.file_name().and_then(|name| name.to_str()),
+    ) {
+        let _ = units.bury(batten_facts::unit_store::CLAIM, key.as_bytes(), "-");
+    }
     Ok(orphan)
 }
 
