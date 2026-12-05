@@ -689,12 +689,19 @@ struct Held {
 /// The local ref a fetched set is kept under, so its objects stay in this
 /// clone's odb and the next fetch names it as a `have`: the remote then sends
 /// only what changed since, and a ref that has not moved costs no fetch at all
-/// (`lease::fetch` answers from the odb). `refs/batten/carried/...`, outside
+/// (`lease::fetch` answers from the odb). `refs/batten/cached/...`, outside
 /// `refs/heads` and `refs/remotes`, so no branch listing and no tracking-ref
 /// prune ever reads it.
+///
+/// NOT `refs/batten/carried/` (5 Dec, CLOUD-3050): a pull before 0173a4ada set
+/// those refs to a tip whose blobs it never fetched, and a slot whose cached
+/// tip equals the remote's is skipped before any gap check, so those rows
+/// stayed stranded until the slot moved. A fresh namespace lists every slot
+/// once (about 1.2 s for 16 slots, measured) through the path that refetches
+/// a gap.
 fn cache_ref(name: &str) -> String {
     format!(
-        "refs/batten/carried/{}",
+        "refs/batten/cached/{}",
         name.strip_prefix("refs/heads/").unwrap_or(name)
     )
 }
