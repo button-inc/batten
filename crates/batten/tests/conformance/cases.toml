@@ -306,16 +306,14 @@ section = "B. A branch moving forward"
 real = true
 given = "change: a path one unit reads"
 expect = "`ran=1 keys=1`; small-change ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
+owed_by = "CLOUD-3033"
+owed_for = "keys"
 
 [[case]]
 id = "B3"
 section = "B. A branch moving forward"
 given = "change: a path `k` units read"
 expect = "`ran=k`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B4"
@@ -354,8 +352,6 @@ id = "B8"
 section = "B. A branch moving forward"
 given = "change: 50 commits whose net change is one path"
 expect = "as B2"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B9"
@@ -384,16 +380,12 @@ id = "B11"
 section = "B. A branch moving forward"
 given = "change: a commit with an empty tree diff"
 expect = "`ran=0`; `C` runs 1"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B12"
 section = "B. A branch moving forward"
 given = "change: the tip's message is amended"
 expect = "as B11"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B13"
