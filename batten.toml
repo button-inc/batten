@@ -3226,9 +3226,15 @@ regex = '^\$\{?BATS_TEST_DIRNAME\}?(/\.\.)?(/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z
 # the modules that discuss `clippy::disallowed_types` at length — including the
 # ones this row was written for — would otherwise refuse every commit that
 # explains itself.
+#
+# A SPAWN'S LINT, NOT EVERY LINT (5 Dec). The row read any `clippy::<lint>` and
+# so refused allows that spawn nothing: the config loader's `disallowed_methods`
+# (its unrecorded part reads) and `ref_option` fired `spawn add other` on seven
+# modules. A spawn is a `std::process::Command`, which `clippy.toml` bans under
+# `disallowed_types`, so the escape is that lint wherever it sits in the list.
 [[pattern]]
 id = "clippy-lint-escape"
-regex = '^\s*(?:#!?\[\s*(?:expect|allow)\(\s*)?clippy::[a-z_]+'
+regex = '^\s*(?:#!?\[\s*(?:expect|allow)\(\s*)?(?:clippy::[a-z_]+\s*,\s*)*clippy::disallowed_types\b'
 
 # THE THREE LINTS A `mod tests` WAIVES, and the exemption is narrow on purpose.
 #
@@ -20051,6 +20057,8 @@ depends_on = ["tree-clean", "dist:lap:build"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
 # ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
 # each reading the last one's output, so a hit answers the check with no binary.
+# THE ROW CARRIES ITS COMMAND (CLOUD-2974 part 2): `sbom-binary`'s own body,
+# never a hand-off to the task.
 run = [
   "batten",
   "sbom",
