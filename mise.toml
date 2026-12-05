@@ -4641,8 +4641,8 @@ env = { BATTEN_BIN = "{{ get_env(name='BATTEN_BIN', default='batten') }}" }
 # * `commit-lint` over the lap's own range (CLOUD-1702) — `verify:commit-lint`
 #   carries the base, below.
 # * `record-verdicts` before the rows that read them (CLOUD-1265).
-# * `config-lint` against the trusted base (CLOUD-236, CLOUD-1702) —
-#   `verify:config-lint` carries it.
+# * `config-lint` against the trusted base (CLOUD-236, CLOUD-1702) — the
+#   `config-lint:base` row, whose `--config-from` is the engine's lap base.
 # * `evaluator-io-record` then its verdict row (CLOUD-1717, CLOUD-831).
 # * `prose-only-check` in the fan (CLOUD-827), stating no remedy of its own
 #   (CLOUD-1050): the gate's message is the remedy.
@@ -4738,12 +4738,6 @@ run = "{{vars.batten}} step graph run ci=3 suite=1 commit-lint zizmor batten-che
 [tasks."verify:cover"]
 description = "Which declared checks this tree passed — invoked through `verify`'s one fan"
 run = "{{vars.batten}} step cover"
-
-# THE TRUSTED BASE, AS DATA (CLOUD-236, CLOUD-1702): the `config-lint:base`
-# row, whose `--config-from` is the engine's lap base (CLOUD-2974).
-[tasks."verify:config-lint"]
-description = "`config-lint` against the verify lap's trusted base — invoked through `verify:gated`"
-run = "{{vars.batten}} step run config-lint:base"
 
 [tasks.commit-msg]
 description = "Gate: one pending commit message's subject follows the convention (policy: [commit] in batten.toml)"
