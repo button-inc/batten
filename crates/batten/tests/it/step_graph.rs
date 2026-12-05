@@ -531,6 +531,20 @@ fn an_unknown_group_or_jobs_value_is_a_usage_error() {
     assert!(!graph.started("a"), "nothing ran");
 }
 
+/// A name that is no group but a row's id runs that row alone (CLOUD-2974): a
+/// git hook names the few rows a commit runs, which sit in the lap's group.
+///
+/// Fails by: the named row refused as an unknown group, or its group's other
+/// rows run with it.
+#[test]
+fn a_row_named_by_id_runs_alone() {
+    let rows = format!("{}{}", node("a", 0, &[]), node("b", 0, &[]));
+    let graph = Graph::new("by-id", &rows);
+    assert_eq!(graph.run(&["b"]).status.code(), Some(0));
+    assert!(graph.started("b"), "the named row ran");
+    assert!(!graph.started("a"), "its group's other row did not");
+}
+
 // ---- a lap whose starter is killed ends with it (CLOUD-2955) ---------------
 //
 // The lap is an inner `step graph run g` under a `sh -c` that an OUTER graph

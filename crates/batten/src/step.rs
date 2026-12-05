@@ -4381,12 +4381,21 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
                 (group, Some(bound))
             }
         };
-        let rows: Vec<&Step> = steps
+        let mut rows: Vec<&Step> = steps
             .iter()
             .filter(|row| row.group.as_deref() == Some(group))
             .collect();
+        // A ROW BY ITS ID, WHERE NO GROUP HAS THE NAME (CLOUD-2974): a git hook
+        // names the rows it runs, since a row's one group is its lap's, and the
+        // checks a commit runs are a few of the `ci` group's rows.
         if rows.is_empty() {
-            writeln!(err, "step graph: no [[step]] row is in group {group}")?;
+            rows = steps.iter().filter(|row| row.id == group).collect();
+        }
+        if rows.is_empty() {
+            writeln!(
+                err,
+                "step graph: no [[step]] row is in group {group}, or has that id"
+            )?;
             return Ok(ExitCode::Usage);
         }
         phases.push((group, rows, bound));
