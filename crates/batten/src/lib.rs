@@ -23966,10 +23966,33 @@ fn rewrite_through_pin(
     ) else {
         return (hook::Decision::Deny(refusal), None);
     };
-    let rest = hook::adjudicate(&policy.without_bundle(refusal.rule()), envelope, facts);
+    let unpinned = policy.without_bundle(refusal.rule());
+    // THE REST OF THE POLICY DECIDES AS `compose` WOULD HAVE (5 Dec): its deny
+    // first, then a module's pre-approval where it allows. The pin's deny had
+    // stopped `compose` before that second question, so a read the read-only
+    // preset grants lost its grant, and its own input rewrite with it.
+    let rest = match hook::adjudicate(&unpinned, envelope, facts) {
+        hook::Decision::Allow => hook::policy_preapproval(&unpinned, envelope, facts)
+            .map_or(hook::Decision::Allow, hook::Decision::Preapproved),
+        decided => decided,
+    };
     if matches!(rest, hook::Decision::Deny(_) | hook::Decision::Ask(_)) {
         return (rest, None);
     }
+    // The grant's own rewrite, where it has one, is what runs under the pin.
+    let granted = grant_rewrite(&rest, &unpinned, envelope, facts);
+    let (input, command) = match granted
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .and_then(|object| {
+            object
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(|command| (object, command))
+        }) {
+        Some(rewritten) => rewritten,
+        None => (input, command),
+    };
     // THE CALLER'S WAY OUT, named in the warning: the variable on the call
     // keeps it bare, and every other row has already judged it.
     if command
