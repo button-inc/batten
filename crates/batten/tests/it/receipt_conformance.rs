@@ -928,6 +928,19 @@ fn scenario_p1(case: &Case) -> Outcome {
             }
             outcome
         }
+        // P10: the pool laps at H; a lap in a fresh container at H+1, where
+        // only `a.txt` changed, runs the units H..H+1 reaches less those the
+        // pool receipted: `f-a` alone.
+        "P10" => {
+            let pool = Pool::new("p10");
+            let _ = pool.run_shares(2);
+            commit_file(&pool.one, "a.txt", "a, at H+1\n");
+            let mut outcome = pool.read();
+            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+                outcome.broken.insert(String::from("ran"));
+            }
+            outcome
+        }
         "P4" => scenario_p4(),
         "P11" => killed_after_one_push("p11"),
         // P8: a container dies between two pushes: its pushed receipt answers
@@ -2217,7 +2230,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 46;
+const BUILT: usize = 47;
 
 // --- the harness's own cases ---------------------------------------------
 
