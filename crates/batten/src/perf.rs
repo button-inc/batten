@@ -85,7 +85,7 @@ use crate::hook::WiringFile;
 /// Environment rather than flags, because the caller that sets them is CI and
 /// the spelling it already exports is `BENCH_*`. A second spelling here would be
 /// a second authority over what the workflow says.
-const BASE_REF_VAR: &str = crate::step::LAP_BASE;
+const BASE_REF_VAR: &str = crate::exec::LAP_BASE;
 const RUNS_VAR: &str = "BENCH_RUNS";
 const WARMUP_VAR: &str = "BENCH_WARMUP";
 const OUT_DIR_VAR: &str = "BENCH_OUT_DIR";
