@@ -2373,6 +2373,11 @@ pub fn run_step(
     Ok(code)
 }
 
+/// `elapsed` in whole milliseconds, saturating.
+fn millis_of(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// [`run_step`]'s body: one check, run and record.
 fn run_step_once(
     step: &str,
@@ -2463,10 +2468,10 @@ fn run_step_once(
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
-    let settled = journaled
+    let ran = journaled
         .as_ref()
-        .and_then(|(_, root)| crate::mutate::resume::settle(step, root, err));
-    let ran = settled.map_or(ran, Ok);
+        .and_then(|(_, root)| crate::mutate::resume::settle(step, root, err))
+        .map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
     if !passed {
         // A RUN THAT FAILED IS RED IN THE LAP'S COUNT, as a replayed red
@@ -2505,8 +2510,7 @@ fn run_step_once(
             &mut recorded,
             &mut refused,
         );
-        let _ = err.write_all(&recorded);
-        let _ = err.write_all(&refused);
+        let _ = err.write_all(&[recorded, refused].concat());
         // AFTER `record`, which recomputes the key against the pending one:
         // kept first, the narrowed set would refuse this run's own record.
         keep_config_reads(step, command);
@@ -2524,8 +2528,7 @@ fn run_step_once(
     if passed {
         record_pass(step);
     }
-    let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis)));
+    let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
     // passing one, so the same commit answers red without running.
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
