@@ -2378,6 +2378,29 @@ fn millis_of(elapsed: std::time::Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// `Some(could-not-look)` when the authority as it stands now pins an engine
+/// this one is not, so the step's command would meet the pin's refusal and
+/// not its inputs: nothing runs and nothing is recorded. `None` otherwise,
+/// including where the authority cannot be read, which the run itself reports.
+fn pin_moved_under(step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
+    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let refused = pin_refusal(&text, &path.display().to_string())?;
+    let _ = writeln!(
+        err,
+        "step run {step}: not run — the authority's pin moved under this engine, so the command would meet the pin and not its inputs, and nothing is recorded: {refused}"
+    );
+    Some(Ok(ExitCode::Internal))
+}
+
+/// The engine's refusal of `text`'s pin, or `None` when this engine answers it.
+fn pin_refusal(text: &str, source: &str) -> Option<String> {
+    crate::engine::check(text, source, crate::engine::running_stamp)
+        .err()
+        .map(|refusal| refusal.to_string())
+}
+
 /// [`run_step`]'s body: one check, run and record.
 fn run_step_once(
     step: &str,
@@ -2419,6 +2442,15 @@ fn run_step_once(
     let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
     if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
+        return done;
+    }
+    // A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the pin is not in the
+    // key, so a verdict the engine-pin relation caused is no fact about the
+    // key. Measured: a lap tree whose pin moved under its running engine had
+    // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
+    // and each refusal was stored as a FAILURE that then answered red from the
+    // shared store everywhere. The authority is re-read as it stands now.
+    if let Some(done) = pin_moved_under(step, err) {
         return done;
     }
     let started = std::time::Instant::now();
@@ -5566,6 +5598,20 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the authority as it
+    /// stands is re-read before the spawn, and a pin this engine is not stops
+    /// the step there. A config with no pin is never refused.
+    ///
+    /// Fails by: the pre-spawn reading dropped or answering `None` for a
+    /// mismatched pin, so the command runs into the pin and its refusal is
+    /// receipted as a red.
+    #[test]
+    fn a_pin_this_engine_is_not_is_refused_before_the_spawn() {
+        let mismatched = "version = 1\nengine = { release = \"v9.9.9\" }\n";
+        assert!(pin_refusal(mismatched, "batten.toml").is_some());
+        assert!(pin_refusal("version = 1\n", "batten.toml").is_none());
+    }
 
     /// An ELF object with `.text`, `.debug_line` and a build-id note, written
     /// at test time (CLOUD-2784 Q4: fixtures are built, never committed).
