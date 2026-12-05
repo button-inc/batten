@@ -437,7 +437,12 @@ pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 /// and judges. A LITERAL, never derived from a build: engines of one scheme
 /// share every receipt, and raising it misses everything. CLOUD-3042 owns the
 /// gate that refuses a judging change which leaves it alone.
-pub const SCHEME: u32 = 2;
+///
+/// 3 (A7, `bef5c42db`): a receipt's address became (key, verdict), read
+/// legacy only where neither verdict row exists. At one scheme, an older
+/// engine's failure at the legacy address beside a newer pass would answer a
+/// hit where A7 says flaky; a new scheme keeps the two from sharing a key.
+pub const SCHEME: u32 = 3;
 
 /// [`material`], with a line for each test binary in `artifacts`, keyed on
 /// the host `triple`.
