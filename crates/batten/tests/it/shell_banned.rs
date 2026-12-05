@@ -912,7 +912,6 @@ fn the_exemption_set_is_exactly_the_files_that_must_be_shell() {
     assert_eq!(
         exempt,
         BTreeSet::from([
-            ".claude/hooks/git-hook.sh",
             "completions/batten.bash",
             // TEMPORARY, admitted by the owner in `.batten/asked.jsonl` (dbd96081):
             // the generated fish and zsh completions stand here until plan step 14
