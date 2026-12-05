@@ -530,6 +530,52 @@ impl Units {
         Ok(())
     }
 
+    /// [`Units::put`] for many rows in ONE durable transaction: each row is
+    /// stored exactly as `put` would store it, the group is stamped once, and
+    /// the publisher is woken once.
+    ///
+    /// **ONE COMMIT, NOT ONE PER ROW (CLOUD-3050).** A commit at
+    /// `COMMIT_DURABILITY` syncs the file. A mutate pull wrote each pulled
+    /// verdict through `put`, and a stack sample of a cold pull found every
+    /// frame in that per-row `sync_data`: one fsync per row, minutes of a
+    /// fresh lap before its first step. All rows land or none do, so a kill
+    /// mid-batch leaves the store as it was, and a re-pull writes them again.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn put_many(
+        &self,
+        table: &str,
+        rows: &[(&[u8], &[u8])],
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let origin = self.origin.lock().map_err(fail)?.clone();
+        let tag = origin
+            .as_ref()
+            .map(|(step, branch)| (step.as_str(), branch.as_str()));
+        let mut txn = self.db.begin_write().map_err(fail)?;
+        txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
+        {
+            let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            for (key, value) in rows {
+                let stored = encode(value, commit, 0, tag);
+                handle.insert(*key, stored.as_slice()).map_err(fail)?;
+            }
+        }
+        if let Some((step, branch)) = &origin {
+            stamp_group(&txn, step, branch)?;
+        }
+        txn.commit().map_err(fail)?;
+        if let Some(notify) = *self.on_put.lock().map_err(fail)? {
+            notify();
+        }
+        Ok(())
+    }
+
     /// The rows of `table` not yet on the shared store, in key order.
     ///
     /// # Errors

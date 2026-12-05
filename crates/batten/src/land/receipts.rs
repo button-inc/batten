@@ -1424,7 +1424,11 @@ pub fn pull_rows(
         // its `have` window makes every later pull a delta. Keys this store
         // already holds cost bytes in that pack, never a round trip.
         let (listing, blobs) = slot_listing(remote, repo, &name)?;
-        let (mut missing, mut imported) = (0_usize, 0_usize);
+        let mut missing = 0_usize;
+        // ONE IMPORT PER TABLE, NOT PER ROW (CLOUD-3050): each `import` is a
+        // durable commit, so an fsync. A chunk is concatenated records, so a
+        // table's row blobs joined are one valid chunk.
+        let mut by_table: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
         for (path, id) in listing {
             let Some((table, key)) = row_of(&path) else {
                 continue;
@@ -1433,11 +1437,22 @@ pub fn pull_rows(
                 continue;
             }
             missing += 1;
-            if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob)
-                && units.import(table, &body).is_ok()
-            {
-                imported += 1;
+            if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob) {
+                by_table.entry(table.to_owned()).or_default().push(body);
             }
+        }
+        let mut imported = 0_usize;
+        for (table, bodies) in &by_table {
+            if units.import(table, &bodies.concat()).is_ok() {
+                imported += bodies.len();
+                continue;
+            }
+            // A batch that will not import is retried a row at a time, so one
+            // unreadable row costs itself rather than its whole table.
+            imported += bodies
+                .iter()
+                .filter(|body| units.import(table, body).is_ok())
+                .count();
         }
         if missing > 0 {
             let _ = writeln!(
@@ -2515,17 +2530,18 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
             &mutate.join(batten_facts::unit_store::REACH_FILE),
         )
         .map_err(|error| anyhow::anyhow!("mutate pull: {error:?}"))?;
-        for line in lines(&fresh) {
-            let key = batten_facts::unit_store::verdict_key(line);
-            units
-                .put(
-                    batten_facts::unit_store::VERDICT,
-                    key.as_bytes(),
-                    line.as_bytes(),
-                    "-",
-                )
-                .map_err(|error| anyhow::anyhow!("mutate pull: {error}"))?;
-        }
+        // ONE TRANSACTION FOR THE WHOLE PULL (CLOUD-3050): a `put` per verdict
+        // was a durable commit, so an fsync, per row.
+        let keyed: Vec<(String, &str)> = lines(&fresh)
+            .map(|line| (batten_facts::unit_store::verdict_key(line), line))
+            .collect();
+        let rows: Vec<(&[u8], &[u8])> = keyed
+            .iter()
+            .map(|(key, line)| (key.as_bytes(), line.as_bytes()))
+            .collect();
+        units
+            .put_many(batten_facts::unit_store::VERDICT, &rows, "-")
+            .map_err(|error| anyhow::anyhow!("mutate pull: {error}"))?;
     }
     count += unpack_reach(&theirs.set, mutate)?;
     count += since_pull(mutate, &theirs.set);
