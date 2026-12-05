@@ -444,6 +444,29 @@ pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 /// hit where A7 says flaky; a new scheme keeps the two from sharing a key.
 pub const SCHEME: u32 = 3;
 
+/// The scheme every key reads: [`SCHEME`], and in a release build nothing
+/// else. A DEBUG BUILD (the test engine) adds [`SCHEME_RAISE_ENV`], so a
+/// conformance case (C8, C13) can show that a rise misses every key without
+/// building a second engine; a release never reads the variable.
+#[must_use]
+pub fn scheme() -> u32 {
+    #[cfg(debug_assertions)]
+    {
+        let raise = std::env::var(SCHEME_RAISE_ENV)
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0);
+        SCHEME.saturating_add(raise)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        SCHEME
+    }
+}
+
+/// The variable a debug build adds to [`SCHEME`] ([`scheme`]).
+pub const SCHEME_RAISE_ENV: &str = "BATTEN_SCHEME_RAISE";
+
 /// [`material`], with a line for each test binary in `artifacts`, keyed on
 /// the host `triple`.
 fn material_with(
@@ -459,7 +482,7 @@ fn material_with(
         return None;
     };
     let mut lines: Vec<String> = vec![format!("step {}", serde_json::to_string(&row.id).ok()?)];
-    lines.push(format!("scheme {SCHEME}"));
+    lines.push(format!("scheme {}", scheme()));
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
     lines.push(row_line(row)?);
@@ -638,6 +661,10 @@ fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> Strin
     lines.push(shards.map_or_else(|| String::from("-"), |shards| shards.to_string()));
     lines.push(serde_json::to_string(command).unwrap_or_default());
     lines.push(HOST.to_owned());
+    // THE SCHEME TOO (CLOUD-3033, conformance C8): a record at this commit
+    // answers before any key is taken, so a record of another scheme must
+    // never be found, or a rise misses nothing at a commit already lapped.
+    lines.push(format!("scheme {}", scheme()));
     crate::tools::digest(lines.join("\n").as_bytes())
 }
 
@@ -2175,6 +2202,9 @@ fn record_as(
         )?;
         return Ok(ExitCode::Internal);
     }
+    // A RECEIPT WRITTEN IS ONE MINTED (CLOUD-3043's `minted`), counted
+    // only once it is durable.
+    counters(err, "step counters minted=1");
     if let Some(git_dir) = git_dir.as_deref() {
         // Housekeeping after the receipt is durable, so its failure costs disk,
         // never the receipt just written.
@@ -2727,7 +2757,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
-    counters(err, "step counters diffs=0 keys=0");
+    counters(err, "step counters diffs=0 keys=0 minted=0");
     counters(err, &records_line());
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);

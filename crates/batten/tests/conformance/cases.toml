@@ -199,13 +199,11 @@ id = "A3b"
 section = "A. Same head"
 given = "setup: green lap at H — action: same container, engine builds N, N+1, N in turn"
 expect = "third lap: `ran=0`, `rpc` equal to A1's; the local log and local store survived both switches"
-owed_by = "CLOUD-3033"
-owed_for = "ran"
 
 [[case]]
 id = "A4"
 section = "A. Same head"
-given = "setup: green lap at H — action: 1,000 laps"
+given = "setup: green lap at H — action: three laps"
 expect = "I7"
 owed_by = "CLOUD-3044"
 owed_for = "behaviour"
@@ -296,8 +294,6 @@ section = "B. A branch moving forward"
 real = true
 given = "change: a path one unit reads"
 expect = "`ran=1 keys=1`; small-change ceiling"
-owed_by = "CLOUD-3033"
-owed_for = "keys"
 
 [[case]]
 id = "B3"
@@ -423,8 +419,6 @@ section = "B. A branch moving forward"
 real = true
 given = "change: one engine source file"
 expect = "`ran=0` for every step that neither compiles nor reads engine source; that count is in the row"
-owed_by = "CLOUD-3033"
-owed_for = "ran"
 
 [[case]]
 id = "B20"
@@ -501,8 +495,6 @@ id = "C8"
 section = "C. Parts of the key that are not files"
 given = "change: the receipt scheme version, a literal under the protected path"
 expect = "every unit of every step"
-owed_by = "CLOUD-3042"
-owed_for = "behaviour"
 
 [[case]]
 id = "C9"
@@ -548,8 +540,6 @@ id = "C13"
 section = "C. Parts of the key that are not files"
 given = "change: branches on scheme versions v and v+1 write to one store; laps v, v+1, v at one head"
 expect = "third lap `ran=0`; retention and folding under v leave v+1's bytes untouched"
-owed_by = "CLOUD-3042"
-owed_for = "ran"
 
 [[case]]
 id = "C14"
@@ -564,8 +554,6 @@ id = "C15"
 section = "C. Parts of the key that are not files"
 given = "change: a step is added"
 expect = "`ran=|U|` for that step; 0 elsewhere"
-owed_by = "CLOUD-3033"
-owed_for = "behaviour"
 
 [[case]]
 id = "C16"

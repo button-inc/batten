@@ -5224,7 +5224,7 @@ impl CargoPass {
         if crate::step::bypassed() {
             return None;
         }
-        let key = cargo_pass_key(root, diff, crate::step::SCHEME, &|name| {
+        let key = cargo_pass_key(root, diff, crate::step::scheme(), &|name| {
             std::env::var(name).ok()
         })?;
         Some(Self {
@@ -5246,7 +5246,7 @@ impl CargoPass {
         let now = cargo_pass_key(
             &self.root,
             self.diff.as_deref(),
-            crate::step::SCHEME,
+            crate::step::scheme(),
             &|name| std::env::var(name).ok(),
         );
         if now.as_deref() == Some(self.key.as_str()) {

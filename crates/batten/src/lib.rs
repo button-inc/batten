@@ -21914,7 +21914,7 @@ impl ReceiptLedger {
         for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
             let key = policy
                 .as_ref()
-                .map(|policy| commit_receipt_key(&material(&facts), policy, step::SCHEME));
+                .map(|policy| commit_receipt_key(&material(&facts), policy, step::scheme()));
             let hit = match (&units, &key) {
                 (Some(units), Some(key)) => matches!(
                     units.get(
