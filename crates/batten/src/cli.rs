@@ -2293,7 +2293,9 @@ pub enum ReceiptCommand {
     /// Remove every receipt one engine build minted (CLOUD-1544 V2).
     Revoke {
         /// The engine build, as each receipt's minter names it.
-        build: String,
+        build: Option<String>,
+        /// The step whose stored failures are revoked instead (`--failures-of`).
+        failures_of: Option<String>,
     },
     /// Pull this branch's published receipts into this checkout (CLOUD-1544).
     Pull {
@@ -3404,7 +3406,8 @@ fn receipt_of(matches: &ArgMatches) -> Option<ReceiptCommand> {
         "verified" => Some(ReceiptCommand::Verified),
         "publish" => Some(ReceiptCommand::Publish),
         "revoke" => Some(ReceiptCommand::Revoke {
-            build: matches.get_one::<String>("build")?.clone(),
+            build: matches.get_one::<String>("build").cloned(),
+            failures_of: matches.get_one::<String>("failures_of").cloned(),
         }),
         "pull" => Some(ReceiptCommand::Pull {
             advisory: flag(matches, "advisory"),
