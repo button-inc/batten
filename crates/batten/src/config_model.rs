@@ -1227,6 +1227,16 @@ pub struct Mutate {
     /// is the contract: 0 caught, 2 survived, anything else could-not-look.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// The directory the consumer keeps its presets in, one subdirectory per
+    /// preset of `.rego` modules, relative to the repository root (CLOUD-2974).
+    /// Absent, there is no preset arm. Declared here, never only in a task
+    /// runner's environment, so a bare `mutate census` counts what a lap does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presets: Option<String>,
+    /// The task manifest whose inline blocks may declare mutants, relative to
+    /// the repository root (CLOUD-2974). Absent, there is no task arm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<String>,
 }
 
 /// The `[receipt]` table: which receipts a head must carry to be called verified.
