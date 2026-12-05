@@ -630,6 +630,50 @@ fn a_staged_files_row_is_handed_only_the_changed_paths() {
     assert_eq!(handed, vec![String::from("file a.txt")]);
 }
 
+/// A HOOK JUDGES THE INDEX GIT NAMES (CLOUD-2974): `git commit <paths>` runs
+/// its hooks against a temporary index in `$GIT_INDEX_FILE`, and `--staged`
+/// hands a row that index's change, not `.git/index`'s.
+///
+/// Fails by: the index read from `.git/index`, where nothing is staged, so the
+/// row is handed no file and passes without running.
+#[test]
+fn a_staged_run_reads_the_index_git_names() {
+    let rows = "[[step]]\nid = \"files\"\ngroup = \"hook\"\ninputs = [\"*.txt\"]\n\
+        tools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+        run = [\"sh\", \"-c\", \"printf 'file %s\\\\n' \\\"$@\\\" >>\\\"$GRAPH_LOG\\\"\", \"files\", \"${FILES}\"]\n\n";
+    let graph = Graph::new("staged-index-file", rows);
+    common::write(&graph.dir, "a.txt", "a\n");
+    common::git_in(&graph.dir, &["add", "-A"]);
+    common::git_in(&graph.dir, &["commit", "-qm", "a file"]);
+    common::write(&graph.dir, "a.txt", "changed\n");
+    let other = graph.dir.join(".git").join("other-index");
+    let with_other = |args: &[&str]| {
+        let status = common::git_command(&graph.dir, args)
+            .env("GIT_INDEX_FILE", &other)
+            .status()
+            .expect("git");
+        assert!(status.success(), "{args:?}");
+    };
+    with_other(&["read-tree", "HEAD"]);
+    with_other(&["add", "a.txt"]);
+    let out = common::batten()
+        .args(["step", "graph", "run", "--staged", "files"])
+        .current_dir(&graph.dir)
+        .env("GRAPH_LOG", &graph.log)
+        .env("GIT_INDEX_FILE", &other)
+        .env_remove("CI")
+        .env_remove("BATTEN_TASK_PID")
+        .streamed_output()
+        .expect("run batten");
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let handed: Vec<String> = graph
+        .events()
+        .into_iter()
+        .filter(|line| line.starts_with("file "))
+        .collect();
+    assert_eq!(handed, vec![String::from("file a.txt")]);
+}
+
 /// A ROW NAMED BY ID RUNS WITHOUT ITS UNNAMED DEPENDENCY (CLOUD-2974): the
 /// hook's list is the whole run, so a lap's ordering row neither runs nor
 /// holds the named row back.

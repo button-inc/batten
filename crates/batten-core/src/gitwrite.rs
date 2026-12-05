@@ -2216,7 +2216,7 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
 /// a blob, link or gitlink, or an object that will not write.
 pub fn index_commit(dir: &Path) -> Result<String> {
     let repo = crate::git::open_for_write(dir)?;
-    let index = repo.index().map_err(|err| {
+    let index = crate::git::current_index(&repo).map_err(|err| {
         anyhow::anyhow!(
             "gitwrite: the index of {} will not read: {err}",
             dir.display()
