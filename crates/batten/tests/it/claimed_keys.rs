@@ -273,7 +273,7 @@ fn outside_a_git_checkout_it_says_nothing_and_does_not_fail() {
     // `target/`, so git discovery walks up and finds THIS checkout — which is the
     // opposite of what this case is about. Measured: it answered with this
     // branch's own keys.
-    let dir = std::env::temp_dir().join("batten-claim-keys-nogit");
+    let dir = crate::common::outside_tmp().join("batten-claim-keys-nogit");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a directory outside any checkout");
     let config = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

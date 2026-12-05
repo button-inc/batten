@@ -511,7 +511,8 @@ fn the_sleep_child_reader_sees_each_shape_and_no_command_text() {
 /// nothing for a crate that declares nothing — and `[workspace]` in its manifest
 /// is what stops it being adopted by the workspace it is materialized beside.
 fn toy(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-sleep-ban-{}-{name}", std::process::id()));
+    let dir = crate::common::outside_tmp()
+        .join(format!("batten-sleep-ban-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("src")).expect("create the toy crate");
     // TOML LITERAL strings, which is the audit's own remedy taken rather than

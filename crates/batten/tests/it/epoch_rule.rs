@@ -39,10 +39,14 @@ regex = 'one'
 const MODULE: &str = "package fixture\n";
 
 fn repo(name: &str, config: &str, module: &str) -> PathBuf {
-    Fixture::at(std::env::temp_dir().join("batten-epoch-rule").join(name))
-        .config(config)
-        .files(&[("policy/fixture.rego", module)])
-        .build()
+    Fixture::at(
+        crate::common::outside_tmp()
+            .join("batten-epoch-rule")
+            .join(name),
+    )
+    .config(config)
+    .files(&[("policy/fixture.rego", module)])
+    .build()
 }
 
 fn epoch(dir: &Path, rule: &str) -> String {

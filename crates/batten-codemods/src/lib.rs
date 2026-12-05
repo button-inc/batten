@@ -81,7 +81,40 @@ pub const RECIPES: &[Recipe] = &[
         skip: &["mutation_markers.rs", "batten-facts/src/source.rs"],
         apply: one_rust_parse,
     },
+    Recipe {
+        name: "conformance-dispatch",
+        summary: "the conformance harness's `scenario*` match chunks become one `case_<id>` fn per case and a `RUNS` table (CLOUD-3043)",
+        edition: Edition::E2024,
+        skip: &["mutation_markers.rs"],
+        apply: conformance_dispatch,
+    },
+    Recipe {
+        name: "suite-temp-root",
+        summary: "a test's `std::env::temp_dir()` becomes `crate::common::outside_tmp()`, the run's held root, so no setup script publishes `TMPDIR` (CLOUD-2334)",
+        edition: Edition::E2024,
+        skip: &["mutation_markers.rs", "tests/it/common/mod.rs"],
+        apply: suite_temp_root,
+    },
 ];
+
+/// Every test's `std::env::temp_dir()` call redirected to the run's own held
+/// root under the system temp directory. Only calls move: a fixture program
+/// quoting the call in a string keeps it.
+fn suite_temp_root(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    codemod::redirect_calls(
+        source,
+        Edition::E2024,
+        &["std::env::temp_dir", "env::temp_dir"],
+        "crate::common::outside_tmp",
+    )
+}
+
+/// Every `scenario*` chunk split into one function per case id and a table:
+/// sessions adding cases then add a function and a row, never lines to a
+/// shared chunk whose length a lint caps.
+fn conformance_dispatch(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    codemod::split_dispatch(source, Edition::E2024, "scenario", "case_", "RUNS")
+}
 
 /// The recipe named `name`.
 #[must_use]

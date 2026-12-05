@@ -133,7 +133,7 @@ fn a_dispatched_session_is_refused_a_pin_move() {
 fn a_dispatched_session_still_reads_the_pin_and_edits_elsewhere() {
     let dir = bench("pin-write-admitted");
     record(&dir, true);
-    let elsewhere = std::env::temp_dir().join("batten-pin-write-elsewhere/batten.toml");
+    let elsewhere = crate::common::outside_tmp().join("batten-pin-write-elsewhere/batten.toml");
     let admitted = [
         ("pin check", bash(&dir, "batten engine pin --check")),
         (

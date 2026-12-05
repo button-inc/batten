@@ -45,44 +45,9 @@
 
 use std::path::PathBuf;
 
-/// What the setup script publishes: how many entries the scratch parent held
-/// *before* it was collected.
-const COLLECTED: &str = "BATTEN_SCRATCH_COLLECTED";
-
-/// What the setup script publishes beside the count: the scratch parents it
-/// covered, `:`-separated, as `pwd -P` paths (CLOUD-1976).
-const ROOTS: &str = "BATTEN_SCRATCH_ROOTS";
-
 /// The scratch parent itself, as the harness resolves it.
 fn parent() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-}
-
-#[test]
-fn the_collector_ran_for_this_run() {
-    let reading = std::env::var(COLLECTED).unwrap_or_else(|_| {
-        panic!(
-            "{COLLECTED} is unset, so the scratch parent was not collected for this run. \
-             It is published by the `clear-scratch` setup script in `.config/nextest.toml` \
-             through $NEXTEST_ENV. Either the script is gone, or it is no longer wired to \
-             this profile, or it failed before its last statement — and without it the \
-             suite gets ~13.5% slower per accumulated run and no two timing arms are \
-             comparable (CLOUD-1879)."
-        )
-    });
-
-    // ANTI-VACUITY. A variable set to anything would satisfy a presence check, so
-    // the published value must be the shape the script actually writes: a count.
-    // This is what fails if the `$NEXTEST_ENV` line is reduced to a bare marker.
-    //
-    // `trim` BECAUSE A COUNT IS THE CONTRACT AND ITS PADDING IS NOT. BSD `wc -l`
-    // pads to a fixed width where GNU `wc -l` does not, so this read `"       0"`
-    // on macos and `"0"` on the two Linux lanes — one red case out of 5007, on the
-    // one lane whose libc differs. The collector now normalises it, and trimming
-    // here keeps the assertion about the VALUE rather than about which `wc` ran.
-    reading.trim().parse::<u64>().unwrap_or_else(|_| {
-        panic!("{COLLECTED} should be the entry count the collector found, got {reading:?}")
-    });
 }
 
 /// THIS RUN'S SCRATCH IS ITS OWN, AND HELD FOR ITS LIFE (CLOUD-2789).
@@ -125,254 +90,6 @@ fn this_runs_scratch_is_its_own_and_held_while_it_runs() {
     );
 }
 
-/// CLOUD-2716. A case's `std::env::temp_dir()` is under a root the collector
-/// covers, so unit-case scratch is collected with the rest. Before, it was the
-/// system temp dir, which nothing collected: 29,597 entries filled the disk.
-///
-/// Fails by: the collector no longer publishing `TMPDIR`, or publishing one
-/// outside its roots.
-///
-/// Off unix the case abstains: Windows' `GetTempPath` reads `TMP`/`TEMP`,
-/// never `TMPDIR`, and Git Bash spells the roots `/d/a/...`.
-#[test]
-fn a_case_temp_dir_is_under_a_collected_root() {
-    if !cfg!(unix) {
-        return;
-    }
-    let roots = std::env::var(ROOTS).unwrap_or_default();
-    let temp = std::env::temp_dir()
-        .canonicalize()
-        .expect("the temp dir resolves");
-    assert!(
-        std::env::split_paths(&roots).any(|root| temp.starts_with(root)),
-        "{} is not under a root the collector covers ({roots:?})",
-        temp.display()
-    );
-    let tree = crate::common::at_root(".")
-        .canonicalize()
-        .expect("the checkout resolves");
-    assert!(
-        !temp.starts_with(&tree),
-        "{} is inside the checkout, where a not-a-repository fixture is one",
-        temp.display()
-    );
-}
-
-/// The collector's `TMPDIR` is `batten-suite` under the temp dir it was given,
-/// published as its last covered root and created; a lone run takes the last
-/// run's entries there, and a run beside another leaves them. The existence
-/// half is unix only: Git Bash's `/d/a/...` spelling is not a path this
-/// process can open.
-///
-/// Fails by: `TMPDIR` unpublished, published under `target/`, left out of the
-/// roots, or collected under a live run.
-#[test]
-fn the_collector_publishes_a_temp_dir_it_owns() {
-    for (others, kept) in [("", false), ("4242", true)] {
-        let (survived, published) = collect_seeded(
-            &format!("temp-dir-{}", others.len()),
-            others,
-            &["tmp", "../tmpdir/batten-suite"],
-        );
-        assert_eq!(survived[1], kept, "others={others:?}: {published}");
-        let line = line_of(&published, "TMPDIR");
-        let temp = line.trim_start_matches("TMPDIR=");
-        assert!(
-            line.starts_with("TMPDIR=") && temp.ends_with("/tmpdir/batten-suite"),
-            "{published}"
-        );
-        let line = line_of(&published, ROOTS);
-        let roots = line.trim_start_matches(&format!("{ROOTS}="));
-        assert_eq!(roots.rsplit(':').next(), Some(temp), "{published}");
-        assert!(
-            !cfg!(unix) || PathBuf::from(temp).is_dir(),
-            "the published TMPDIR exists: {published}"
-        );
-    }
-}
-
-/// A nextest running in ANOTHER checkout defers the shared temp root, and
-/// leaves this checkout's `target/tmp` as every run does since CLOUD-2789: a
-/// target dir's scratch is its own run's, reaped under that run's lock
-/// (`common::target_tmp`), so one checkout's collector no longer decides it.
-/// Two cargo-mutants jobs each deferred the other's collection, and a copy
-/// grew 3 GB of fixtures until the disk filled under a build (CLOUD-2716);
-/// that growth is now `a_target_triples_scratch_is_collected_too`'s reaper's.
-///
-/// Linux only, inside the case: the other run's directory is read from
-/// `/proc`, and where it cannot be read the run counts as this checkout's.
-///
-/// Fails by: the collector taking `target/tmp` again, or the shared root
-/// guarded by this checkout's runs alone.
-#[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the other run is a real process whose directory `/proc` reports"
-)]
-fn a_run_in_another_checkout_defers_only_the_shared_root() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let elsewhere = crate::common::scratch("clear-scratch-elsewhere");
-    // `cat` on a stdin pipe this case holds: alive exactly until the case
-    // closes that pipe, which ends it on the EOF rather than on a clock or a
-    // kill (CLOUD-2789).
-    let mut other = std::process::Command::new("cat")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .current_dir(&elsewhere)
-        .spawn()
-        .expect("start the other run");
-    let (survived, published) = collect_seeded(
-        "clear-scratch-other-checkout",
-        &other.id().to_string(),
-        &["tmp", "../tmpdir/batten-suite"],
-    );
-    drop(other.stdin.take());
-    let _ = other.wait();
-    assert_eq!(
-        survived,
-        vec![true, true],
-        "neither this checkout's scratch nor the shared root is taken: {published}"
-    );
-}
-
-/// A RUN IN ANOTHER CHECKOUT SHARING THIS TARGET DIR IS A RUN HERE (#1276).
-///
-/// Measured on #1276: two agents' clones shared one absolute `CARGO_TARGET_DIR`,
-/// and each one's collector judged "here" by the other run's working directory
-/// alone, so it deleted `target/tmp` under the other's live cases, which then
-/// read their scratch as empty. The owner of `target/tmp` is the target dir, so
-/// a run whose `CARGO_TARGET_DIR` resolves to this one defers it.
-///
-/// Fails by: the collector comparing working directories only, so the sentinel
-/// is taken while the sharing run is alive.
-#[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the other run is a real process whose environment `/proc` reports"
-)]
-fn a_run_sharing_this_target_dir_from_another_checkout_defers_it() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let root = crate::common::scratch("clear-scratch-shared-target");
-    let elsewhere = root.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    // `cat` on a stdin pipe this case holds: alive exactly until the case
-    // closes that pipe, which ends it on the EOF rather than on a clock or a
-    // kill (CLOUD-2789).
-    let mut other = std::process::Command::new("cat")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .current_dir(&elsewhere)
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .spawn()
-        .expect("start the sharing run");
-    let (survived, published) = collect_seeded_at(&root, &other.id().to_string(), &["tmp"]);
-    drop(other.stdin.take());
-    let _ = other.wait();
-    assert_eq!(
-        survived,
-        vec![true],
-        "a live run on this target dir keeps its scratch: {published}"
-    );
-}
-
-/// The committed `clear-scratch` command, exactly as nextest runs it.
-fn collector_command() -> String {
-    let text = std::fs::read_to_string(crate::common::at_root(".config/nextest.toml"))
-        .expect("nextest.toml");
-    let config: toml::Table = text.parse().expect("nextest.toml parses");
-    config["scripts"]["setup"]["clear-scratch"]["command"]
-        .as_str()
-        .expect("clear-scratch declares a command")
-        .to_owned()
-}
-
-/// Run the collector over a fixture target dir holding one sentinel entry, with
-/// a stub `pgrep` first on `PATH` that reports `others` as the live
-/// `cargo-nextest` pids. Returns whether the sentinel survived and the count line
-/// the collector published.
-fn collect_beside(name: &str, others: &str) -> (bool, String) {
-    let (survived, published) = collect_seeded(name, others, &["../tmpdir/batten-suite"]);
-    (survived[0], line_of(&published, COLLECTED))
-}
-
-/// The `KEY=value` line the collector published for `key`, whole.
-///
-/// Line-wise since CLOUD-1976, because the collector now publishes a second line
-/// beside the count, and comparing the whole file would couple every case to the
-/// other line's bytes.
-fn line_of(published: &str, key: &str) -> String {
-    published
-        .lines()
-        .find(|line| line.starts_with(&format!("{key}=")))
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
-/// The collector, run over a fixture target dir holding one sentinel under each
-/// of `seeds` (paths relative to that target dir). Returns whether each sentinel
-/// survived, in order, and everything the collector published.
-fn collect_seeded(name: &str, others: &str, seeds: &[&str]) -> (Vec<bool>, String) {
-    collect_seeded_at(&crate::common::scratch(name), others, seeds)
-}
-
-/// [`collect_seeded`] over a fixture root the caller already made, so a case can
-/// point another process at its target dir before the collector runs.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is the shell command nextest runs, so asserting it means running `sh`"
-)]
-fn collect_seeded_at(root: &std::path::Path, others: &str, seeds: &[&str]) -> (Vec<bool>, String) {
-    let root = root.to_path_buf();
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let stub = bin.join("pgrep");
-    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{others}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let sentinels: Vec<PathBuf> = seeds
-        .iter()
-        .map(|seed| root.join("target").join(seed).join("sentinel"))
-        .collect();
-    for sentinel in &sentinels {
-        std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
-        std::fs::write(sentinel, "").unwrap();
-    }
-    let published = root.join("nextest-env");
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&crate::common::ambient_path())),
-    )
-    .unwrap();
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(collector_command())
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        // NOR THE RUNNING SUITE'S BUILD DIRECTORY: under a mutant sweep's
-        // baseline it is set, and a fixture's lone-run collector then wiped the
-        // real build directory's `tmp` under every other running case (#1276).
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        // ITS OWN TEMP DIR: a lone-run collector inheriting this suite's
-        // `TMPDIR` would take the running suite's temp root.
-        .env("TMPDIR", root.join("tmpdir"))
-        .env("NEXTEST_ENV", &published)
-        .env("PATH", path)
-        .status()
-        .expect("run the collector");
-    assert!(status.success(), "the collector must exit 0");
-    let reading = std::fs::read_to_string(&published).unwrap_or_default();
-    (
-        sentinels.iter().map(|path| path.exists()).collect(),
-        reading,
-    )
-}
-
 /// CLOUD-1976. A `--target <triple>` run's scratch parent is
 /// `target/<triple>/tmp`, and the collector used to take `target/tmp` alone, so
 /// the musl lane's parent grew across runs and rode the cache into the next job.
@@ -408,55 +125,6 @@ fn a_target_triples_scratch_is_collected_too() {
         drop(holder.stdin.take());
         let _ = holder.wait();
     }
-}
-
-/// NO TARGET DIR'S SCRATCH IS THE COLLECTOR'S (CLOUD-2789).
-///
-/// The collector took `target/tmp` and every `target/*/tmp`, so a suite started
-/// in a checkout wiped `target/replay/tmp` under a live `batten test replay`,
-/// whose nextest runs from a tree outside the checkout with that nested target
-/// dir. Each run's scratch is now removed by its own suite's reaper, under the
-/// run's lock, so the setup script leaves every one of them, even alone.
-///
-/// Fails by: the collector globbing a target dir's `tmp` again, which takes all
-/// three sentinels.
-#[test]
-fn no_target_dirs_scratch_is_the_collectors() {
-    let (survived, published) = collect_seeded(
-        "clear-scratch-target-dirs",
-        "",
-        &["tmp", "replay/tmp", "x86_64-unknown-linux-musl/tmp"],
-    );
-    assert_eq!(
-        survived,
-        vec![true, true, true],
-        "a lone collector left every target dir's scratch to its own run: {published}"
-    );
-}
-
-/// CLOUD-1912: `verify` runs several nextest invocations at once, and a later
-/// run's wipe deleted a live case's scratch in an earlier one. With another run
-/// alive the collector must leave the shared temp root alone.
-///
-/// MUTANT: dropping the `others -eq 0` guard (collect unconditionally) deletes
-/// the sentinel here and this case goes red.
-#[test]
-fn the_collector_defers_while_another_run_is_alive() {
-    let (survived, reading) = collect_beside("clear-scratch-defers", "999999\n");
-    assert!(survived, "a live run's scratch was collected under it");
-    assert_eq!(reading, format!("{COLLECTED}=0"));
-}
-
-/// ANTI-VACUITY: a collector that never collects passes the case above. Alone,
-/// it must still take the previous run's entries.
-#[test]
-fn the_collector_collects_when_it_is_alone() {
-    let (survived, reading) = collect_beside("clear-scratch-alone", "");
-    assert!(
-        !survived,
-        "a lone run left the previous run's scratch behind"
-    );
-    assert_eq!(reading, format!("{COLLECTED}=1"));
 }
 
 /// A RUN'S SCRATCH OUTLIVES ANOTHER RUN'S REAP FOR AS LONG AS ITS CASES DO, AND
@@ -516,7 +184,8 @@ fn a_lockless_entry_is_reaped_and_the_reapers_own_run_is_not() {
 }
 
 /// A live run's case, as another process: `flock(1)` holding `lock` shared
-/// until its stdin closes. Returned once it says it holds the lock, so a case
+/// until its stdin closes. Returned once it echoes the handshake back, which `cat`
+/// can only do after `flock` took the lock, so a case
 /// waits on that line rather than on a clock.
 #[expect(
     clippy::disallowed_types,
@@ -526,11 +195,13 @@ fn hold_shared(lock: &std::path::Path) -> std::process::Child {
     let mut holder = std::process::Command::new("flock")
         .arg("-s")
         .arg(lock)
-        .args(["sh", "-c", "echo held; exec cat"])
+        .arg("cat")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("start the live run's holder");
+    std::io::Write::write_all(holder.stdin.as_mut().expect("piped"), b"held\n")
+        .expect("send the handshake");
     let mut line = String::new();
     std::io::BufRead::read_line(
         &mut std::io::BufReader::new(holder.stdout.take().expect("piped")),
@@ -679,4 +350,38 @@ fn the_tmpdir_reader_tells_a_read_from_a_mention() {
     assert!(!reads_the_target_tmpdir(
         "/// cargo's `CARGO_TARGET_TMPDIR` is integration-only"
     ));
+}
+
+/// THE SUITE'S TMPDIR IS THIS RUN'S, AND HELD (CLOUD-2334): children get
+/// `TMPDIR` = `common::outside_tmp()`, reaped by the same lock scheme as the
+/// scratch root, so no setup script is needed to collect it.
+///
+/// Fails by: the root moving out from under the lock, or the lock not held.
+#[test]
+fn the_suite_tmpdir_is_this_runs_and_held() {
+    let root = crate::common::outside_tmp();
+    let parent = root.parent().expect("a parent");
+    assert_eq!(
+        parent.file_name().and_then(|n| n.to_str()),
+        Some(crate::common::SUITE_TMP)
+    );
+    let lock = parent.join(format!(
+        "{}.lock",
+        root.file_name().and_then(|n| n.to_str()).expect("a name")
+    ));
+    assert!(lock.is_file(), "the run's lock exists");
+    assert!(!free_elsewhere(&lock), "the run holds its lock");
+}
+
+/// No setup script: collection is the lock scheme's, and a script is shell.
+#[test]
+fn nextest_declares_no_setup_script() {
+    let config = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml"),
+    )
+    .expect("read nextest config");
+    assert!(
+        !config.contains("[scripts.setup"),
+        "a setup script is declared"
+    );
 }

@@ -652,3 +652,213 @@ fn edit(root: ra_ap_syntax::SyntaxNode, targets: &[ast::NameRef], to: &str) -> S
 fn render(edit: &SyntaxEdit) -> String {
     edit.new_root().to_string()
 }
+
+/// Split every dispatch chunk into one function per case and a table.
+///
+/// A CHUNK is a top-level `fn` whose name starts with `chunk_prefix` and
+/// whose body is exactly one `match`, every arm of which is either one or
+/// more string literals with no guard, or the wildcard. Each literal arm
+/// becomes `fn {case_prefix}{id}` with the chunk's own parameters and return
+/// type and the arm's expression as its body, its leading comments kept above
+/// it; an or-pattern names the function after its first id. The wildcard arms
+/// are the chain between chunks and are dropped with the chunks. The table,
+/// `const {table}`, maps every id to its function in source order.
+///
+/// A `fn` that is not a chunk (a guard, a binding, a statement before the
+/// `match`) is left byte-for-byte, so a second run over the output changes
+/// nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] where the source does not parse.
+pub fn split_dispatch(
+    source: &str,
+    edition: Edition,
+    chunk_prefix: &str,
+    case_prefix: &str,
+    table: &str,
+) -> Result<String, CouldNotLook> {
+    use std::fmt::Write as _;
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut pointer: Option<String> = None;
+    for function in parse.tree().items().filter_map(|item| match item {
+        ast::Item::Fn(function) => Some(function),
+        _ => None,
+    }) {
+        let Some(chunk) = dispatch_chunk(&function, chunk_prefix) else {
+            continue;
+        };
+        let params = function
+            .param_list()
+            .map_or_else(String::new, |list| list.to_string());
+        let ret = function
+            .ret_type()
+            .map_or_else(String::new, |ret| ret.to_string());
+        pointer.get_or_insert_with(|| fn_pointer(&function));
+        let mut generated = Vec::new();
+        for (ids, comments, body) in chunk {
+            let name = format!("{case_prefix}{}", slug(&ids[0]));
+            let body = if body.starts_with('{') {
+                body
+            } else {
+                format!("{{\n    {body}\n}}")
+            };
+            let params = unused_params(&function, &params, &body);
+            generated.push(format!("{comments}fn {name}{params} {ret} {body}"));
+            rows.extend(ids.into_iter().map(|id| (id, name.clone())));
+        }
+        let range = function.syntax().text_range();
+        edits.push((
+            usize::from(range.start())..usize::from(range.end()),
+            generated.join("\n\n"),
+        ));
+    }
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, replacement) in edits {
+        edited.replace_range(range, &replacement);
+    }
+    let pointer = pointer.unwrap_or_default();
+    let _ = write!(
+        edited,
+        "\n/// Every case's scenario, by id.\nconst {table}: &[(&str, {pointer})] = &[\n"
+    );
+    for (id, name) in &rows {
+        let _ = writeln!(edited, "    ({id:?}, {name}),");
+    }
+    edited.push_str("];\n");
+    Ok(edited)
+}
+
+/// A chunk's literal arms: each arm's ids, the comments that lead it, and its
+/// expression's text. `None` where `function` is not a chunk.
+fn dispatch_chunk(function: &ast::Fn, prefix: &str) -> Option<Vec<(Vec<String>, String, String)>> {
+    use ra_ap_syntax::ast::HasName as _;
+    use ra_ap_syntax::{Direction, NodeOrToken, SyntaxKind};
+    if !function.name()?.text().starts_with(prefix) {
+        return None;
+    }
+    let body = function.body()?.stmt_list()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::MatchExpr(matched) = body.tail_expr()? else {
+        return None;
+    };
+    let mut arms = Vec::new();
+    for arm in matched.match_arm_list()?.arms() {
+        if arm.guard().is_some() {
+            return None;
+        }
+        let pat = arm.pat()?;
+        if matches!(pat, ast::Pat::WildcardPat(_)) {
+            continue;
+        }
+        let pats: Vec<ast::Pat> = match pat {
+            ast::Pat::OrPat(or) => or.pats().collect(),
+            single => vec![single],
+        };
+        let mut ids = Vec::new();
+        for pat in pats {
+            let ast::Pat::LiteralPat(literal) = pat else {
+                return None;
+            };
+            let text = literal.literal()?.to_string();
+            ids.push(text.strip_prefix('"')?.strip_suffix('"')?.to_owned());
+        }
+        let mut comments: Vec<String> = arm
+            .syntax()
+            .siblings_with_tokens(Direction::Prev)
+            .skip(1)
+            .map_while(|sibling| match sibling {
+                NodeOrToken::Token(token) if token.kind() == SyntaxKind::WHITESPACE => Some(None),
+                NodeOrToken::Token(token) if token.kind() == SyntaxKind::COMMENT => {
+                    Some(Some(token.text().to_owned()))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        comments.reverse();
+        let comments = comments.iter().fold(String::new(), |mut all, line| {
+            all.push_str(line);
+            all.push('\n');
+            all
+        });
+        arms.push((ids, comments, arm.expr()?.to_string()));
+    }
+    Some(arms)
+}
+
+/// `params` with each named parameter `body` never spells prefixed `_`, so a
+/// case that ignores its argument compiles without an unused-variable lint.
+fn unused_params(function: &ast::Fn, params: &str, body: &str) -> String {
+    let mut out = params.to_owned();
+    let Some(list) = function.param_list() else {
+        return out;
+    };
+    for param in list.params() {
+        let Some(ast::Pat::IdentPat(ident)) = param.pat() else {
+            continue;
+        };
+        let Some(name) = ast::HasName::name(&ident) else {
+            continue;
+        };
+        let name = name.text().to_string();
+        if name.starts_with('_') || spells(body, &name) {
+            continue;
+        }
+        out = out.replacen(&format!("{name}:"), &format!("_{name}:"), 1);
+    }
+    out
+}
+
+/// Whether `text` holds `name` as a whole identifier.
+fn spells(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back().is_none_or(|c| !ident(c));
+        let after = text[at + name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !ident(c));
+        before && after
+    })
+}
+
+/// `fn(<param types>) <ret>` for `function`, the table's element type.
+fn fn_pointer(function: &ast::Fn) -> String {
+    let types: Vec<String> = function.param_list().map_or_else(Vec::new, |list| {
+        list.params()
+            .filter_map(|param| param.ty().map(|ty| ty.to_string()))
+            .collect()
+    });
+    let ret = function
+        .ret_type()
+        .map_or_else(String::new, |ret| format!(" {ret}"));
+    format!("fn({}){ret}", types.join(", "))
+}
+
+/// A case id as a function-name suffix: lowercase, anything else `_`.
+fn slug(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
