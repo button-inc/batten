@@ -119,8 +119,36 @@ fn run_name() -> String {
 fn run_scratch() -> &'static Path {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
-    &RUN.get_or_init(|| {
-        let parent = scratch_parent();
+    &RUN.get_or_init(|| held_run(&scratch_parent())).0
+}
+
+/// THIS RUN'S directory under the shared temp root, for fixtures whose subject
+/// is that they are NOT inside this checkout: `<temp>/batten-suite/run-<id>`,
+/// held and reaped exactly as [`target_tmp`]'s run is (CLOUD-2334).
+///
+/// The collector it replaces was the nextest setup script, `sh -c`, which wiped
+/// the whole temp root only when it guessed no other `cargo-nextest` was alive
+/// and published the root through `$NEXTEST_ENV`. The lock is the owner, so no
+/// guess is needed, and the root reaches a case and its children through this
+/// helper and [`batten`], never through the process environment.
+#[must_use]
+pub(crate) fn outside_tmp() -> PathBuf {
+    static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
+        std::sync::OnceLock::new();
+    RUN.get_or_init(|| held_run(&std::env::temp_dir().join(SUITE_TMP)))
+        .0
+        .clone()
+}
+
+/// The directory under the system temp root that every run's
+/// [`outside_tmp`] lives in.
+pub(crate) const SUITE_TMP: &str = "batten-suite";
+
+/// `parent`'s directory for this run, created, held shared for the process's
+/// life, and with every finished sibling run reaped first.
+fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
+    {
+        let parent = parent.to_path_buf();
         fs::create_dir_all(&parent).expect("create the scratch parent");
         // OFF LINUX A HELD LOCK IS WAITED ON THROUGH A HELPER PROCESS, which is
         // the batten binary; a test binary installs none of its own.
@@ -140,8 +168,7 @@ fn run_scratch() -> &'static Path {
         // around it, as a spawn there is refused ([`Batten`]).
         batten::testing::fence_discovery(&dir);
         (dir, held)
-    })
-    .0
+    }
 }
 
 /// The off-Linux lock-wait helper: the batten binary this suite built.
@@ -909,6 +936,14 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
         command.env_remove(name);
     }
     command.env("BATTEN_BIN", env!("CARGO_BIN_EXE_batten"));
+    // THE SUITE'S TEMP ROOT AND ENGINE, ON THE CHILD'S OWN ENVIRONMENT
+    // (CLOUD-2334): the nextest setup script used to publish both to every case
+    // process; now the helper that spawns the engine sets them, so a case run
+    // by plain `cargo test` gets the same. `BATTEN_ENGINE=local` is Go's
+    // `GOTOOLCHAIN=local` (CLOUD-2232): the suite tests the engine it built.
+    // The engine-pin cases set it otherwise after this.
+    command.env("TMPDIR", outside_tmp());
+    command.env("BATTEN_ENGINE", "local");
     // NO `batten` RESOLVABLE BY NAME from anything the binary under test starts
     // (CLOUD-1951) — see [`ambient_path`].
     command.env("PATH", ambient_path());

@@ -27,8 +27,7 @@
 # `.git` mid-run" failure. That holds for a sibling CASE's directory; a sibling
 # RUN's is a different object, and "before any test process exists" held only
 # within one invocation. So a run's directory is removed only by a process that
-# holds its lock exclusively, which no live case of it allows; see
-# `[scripts.setup.clear-scratch]` below for what the script still collects.
+# holds its lock exclusively, which no live case of it allows.
 #
 # WHY NOT IN `[tasks."test:cargo"]`. That task is one door — `verify`, `ci` and
 # `mise run test` all reach the suite through it — but `windows`, `macos` and
@@ -40,51 +39,10 @@
 # keeping: a failing case leaves its tree on disk to `cd` into. Collection here is
 # the previous run's, never this one's.
 
-experimental = ["setup-scripts"]
-
-[scripts.setup.clear-scratch]
-# `tr -d` ON THE COUNT, AND IT IS A PORTABILITY BUG RATHER THAN TIDINESS.
-# BSD `wc -l` (macOS) pads its output to a fixed width — `"       0"` — where GNU
-# `wc -l` emits the bare digits. `$(...)` strips newlines and NOT leading spaces,
-# so the published value parsed on the glibc and musl lanes and failed on macos
-# alone. Measured: run 35539151175, `the_collector_ran_for_this_run` red with
-# `got "       0"` while 5006 other cases passed. The contract this publishes is
-# a COUNT, so it is normalised here rather than tolerated at every reader.
-#
-# `target/`'S SCRATCH IS NOT THIS SCRIPT'S ANY MORE (CLOUD-2789). Each run writes
-# under `<CARGO_TARGET_TMPDIR>/run-<NEXTEST_RUN_ID>`, every case of it holding a
-# shared lock on `run-<id>.lock` for its life, and the first case of the next
-# run removes only entries whose lock it can take exclusively: a finished run's
-# (`tests/it/common/mod.rs`, `target_tmp`). This script used to `rm -rf`
-# `target/tmp` and every `target/*/tmp`, guarded by guessing which other
-# `cargo-nextest` shared the directory (its cwd, its `CARGO_TARGET_DIR`), and
-# each new layout escaped the guess: `batten test replay` builds under
-# `target/replay` from a tree outside the checkout, so a suite started here
-# wiped `target/replay/tmp` under the replay's live cases (CLOUD-1912, -1976,
-# -2716 and #1276 were the earlier escapes). The lock is the owner itself, so
-# no layout escapes it, and no glob here reaches another run's scratch.
-#
-# WHAT IS LEFT IS THE SHARED TEMP ROOT (CLOUD-2716). Unit cases scratch under
-# `std::env::temp_dir()`, which nothing collected: 29,597 entries in `/tmp`
-# filled the disk under a cargo-mutants baseline. Each run gets
-# `${TMPDIR:-/tmp}/batten-suite`, wiped only when no other `cargo-nextest` is
-# alive on the machine (its own parent, `$PPID`, excluded), since any of them
-# may be writing there; a deferred run publishes 0. Where `pgrep` does not exist
-# the runner is a fresh CI box running one nextest, and the collection proceeds.
-# NOT under `target/`: a fixture whose subject is "not a repository" lives in
-# the temp dir precisely because it is outside this checkout
-# (`common::scratch_outside_tree`). `BATTEN_SCRATCH_ROOTS` names it, as a
-# `pwd -P` path, so `scratch_hygiene.rs` can assert a case's temp dir is under it.
-#
-# `BATTEN_ENGINE=local` (CLOUD-2232) is Go's `GOTOOLCHAIN=local`: the suite tests
-# the engine it built, so a branch's SOURCE pin is not enforced on it. The
-# engine-pin cases unset it, since enforcement is what they test; a release pin
-# is enforced either way.
-command = """sh -c 'others=0; if command -v pgrep >/dev/null 2>&1; then for p in $(pgrep -x cargo-nextest); do [ "$p" = "$PPID" ] && continue; others=$((others + 1)); done; fi; n=0; suite="${TMPDIR:-/tmp}/batten-suite"; if [ "$others" -eq 0 ]; then n=$(ls -1 "$suite" 2>/dev/null | wc -l | tr -d "[:space:]"); rm -rf "$suite"; fi; mkdir -p "$suite" && suite=$(cd "$suite" && pwd -P) && echo "BATTEN_SCRATCH_COLLECTED=$n" >> "$NEXTEST_ENV" && echo "BATTEN_SCRATCH_ROOTS=$suite" >> "$NEXTEST_ENV" && echo "TMPDIR=$suite" >> "$NEXTEST_ENV" && echo "BATTEN_ENGINE=local" >> "$NEXTEST_ENV"'"""
-
-[[profile.default.scripts]]
-filter = "all()"
-setup = "clear-scratch"
+# NO SETUP SCRIPT (CLOUD-2334). The shared temp root is `common::outside_tmp()`:
+# `<temp>/batten-suite/run-<id>`, held and reaped by the same lock scheme, and
+# handed to children as `TMPDIR` with `BATTEN_ENGINE=local` (CLOUD-2232) on their
+# own Command env. A shell script guessing at other runs with `pgrep` is gone.
 
 # THE HANG GUARD, AND THE RATCHET THAT WILL BECOME A SLOW-TEST BAN (CLOUD-1571).
 #
@@ -187,7 +145,7 @@ priority = 100
 # cargo-mutants' runs (CLOUD-2253), selected by `mutant:changed`'s
 # `NEXTEST_PROFILE`. A mutant is decided by its first failing case, so the run
 # stops there, and a retry would turn a caught mutant into a flake read as
-# missed. Every other key, the setup script included, is `default`'s.
+# missed. Every other key is `default`'s.
 [profile.mutants]
 fail-fast = true
 retries = 0

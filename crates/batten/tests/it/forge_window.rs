@@ -67,7 +67,7 @@ impl Canned {
 
 /// A scratch git directory for the validator store.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-forge-window-{name}"));
+    let dir = crate::common::outside_tmp().join(format!("batten-forge-window-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("git dir");
     dir

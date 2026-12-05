@@ -427,7 +427,8 @@ fn a_single_package_clippy_is_not_a_stage() {
 /// stage (#1276, step 23): the reach reads the file the shell runs.
 #[test]
 fn a_stage_inside_a_script_file_is_refused() {
-    let dir = std::env::temp_dir().join(format!("batten-stage-script-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-stage-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let plain = dir.join("ship.sh");
     std::fs::write(&plain, "set -e\nbatten enforce --half live\n").unwrap();
