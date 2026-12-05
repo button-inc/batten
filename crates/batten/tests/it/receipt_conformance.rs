@@ -812,7 +812,7 @@ fn scenario_p6(case: &Case) -> Outcome {
             use crate::receipt_publish::{
                 ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
             };
-            let case = format!("p6-{}", std::process::id());
+            let mark = format!("p6-{}", std::process::id());
             let origin = state_repo("scenario-p6-origin");
             let state_git = state_repo("scenario-p6");
             let host = https_host(
@@ -823,11 +823,11 @@ fn scenario_p6(case: &Case) -> Outcome {
             let ledger = one.with_file_name("ledger-p6");
             units_into(&one, &ledger);
             let states = (
-                common::scratch("scenario-p6-state-1").join("state"),
-                common::scratch("scenario-p6-state-2").join("state"),
+                common::scratch(&own(case, "-state-1")).join("state"),
+                common::scratch(&own(case, "-state-2")).join("state"),
             );
             let verify = ["land", "verify"];
-            let first = lap_wired(&one, &case, (&host, &states.0), &verify);
+            let first = lap_wired(&one, &mark, (&host, &states.0), &verify);
             assert!(first.status.success(), "{}", stderr(&first));
             let two = wired_second("scenario-p6", &one, &host);
             commit_file(&one, "a.txt", "a, swapped in\n");
@@ -838,15 +838,15 @@ fn scenario_p6(case: &Case) -> Outcome {
                 .count();
             // THE SWAP'S RECEIPTS ARE MINTED FIRST, UNWIRED, so no writer runs
             // a unit while the reader is measured: only the push is held.
-            let minted = lap(&one, &case);
+            let minted = lap(&one, &mark);
             assert!(minted.status.success(), "{}", stderr(&minted));
             host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-            let mut swapping = publish_spawned(&one, &case, (&host, &states.0));
+            let mut swapping = publish_spawned(&one, &mark, (&host, &states.0));
             host.await_request_count("/git-receive-pack", before + 1);
-            let pulled = lap_wired(&two, &case, (&host, &states.1), &["receipt", "pull"]);
+            let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
             assert!(pulled.status.success(), "{}", stderr(&pulled));
             let from = ran(&ledger, 0).len();
-            let read = lap_wired(&two, &case, (&host, &states.1), &verify);
+            let read = lap_wired(&two, &mark, (&host, &states.1), &verify);
             let outcome = measure(&read, &ledger, from);
             swapping.kill().expect("SIGKILL the held writer");
             swapping.wait().expect("reap the held writer");
@@ -1095,7 +1095,7 @@ fn scenario_d(case: &Case) -> Outcome {
         // and the next lap runs that unit only.
         #[cfg(target_os = "linux")]
         "X11" => {
-            let (dir, ledger) = fixture("scenario-x11");
+            let (dir, ledger) = fixture(&own(case, ""));
             let root = dir.parent().expect("the fixture's root").to_path_buf();
             let (report, go) = (root.join("report"), root.join("go"));
             common::fifo(&report);
@@ -1121,7 +1121,7 @@ fn scenario_d(case: &Case) -> Outcome {
         // lap would have left: `f-b` alone, then a lap that runs nothing.
         #[cfg(target_os = "linux")]
         "X5" => {
-            let (dir, ledger) = fixture("scenario-x5");
+            let (dir, ledger) = fixture(&own(case, ""));
             let root = dir.parent().expect("the fixture's root").to_path_buf();
             let (report, go) = (root.join("report"), root.join("go"));
             common::fifo(&report);
