@@ -1235,6 +1235,53 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     );
 }
 
+/// **A lap meeting a held landing lock is refused before it spends anything**
+/// (CLOUD-3050). The lock used to be taken after the receipt carry and the entry
+/// gates, so a second lap pulled the whole store — minutes warm, most of an hour
+/// cold — and only then learned a landing already ran, while the first ran
+/// unregistered and `alive` could not see it. Here an entry gate is declared and
+/// no forge answers it: the old order reached it and exited could-not-look on
+/// "cannot be asked"; the singleton first refuses with the holder instead.
+///
+/// Fails by: any spending step (carry, retention, entry gates) put back in front
+/// of `run_land_singleton`.
+#[test]
+fn a_held_landing_lock_refuses_before_any_entry_work() {
+    let repo = repo("land-lap-held");
+    let url = repo.display().to_string();
+    common::git_in(&repo, &["remote", "add", "origin", &url]);
+    // A LIVE HOLDER: this test process, which outlives the lap it spawns.
+    let lock = repo.join(".git").join("batten-singleton").join("land");
+    std::fs::create_dir_all(&lock).unwrap();
+    std::fs::write(lock.join("pid"), format!("{}\n", std::process::id())).unwrap();
+
+    let output = batten()
+        .args(["land", "lap", "refs/heads/main"])
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", "true")
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env("LAND_ENTRY_GATES", "true")
+        .current_dir(&repo)
+        .streamed_output()
+        .expect("run batten land lap");
+    let (code, out, err) = (
+        output.status.code().expect("exit code"),
+        stdout(&output),
+        stderr(&output),
+    );
+    assert_eq!(
+        code,
+        batten::exit::ExitCode::Violation.code(),
+        "a live holder is a refusal: {out}{err}"
+    );
+    assert!(err.contains("a landing already runs here"), "{err}");
+    assert!(
+        !err.contains("entry gate") && !out.contains("entry gate"),
+        "no entry gate is asked under someone else's lock: {out}{err}"
+    );
+    assert!(!out.contains("land: lap "), "no lap opens: {out}");
+}
+
 /// `batten land fast-forward`, with the workflow named in the environment.
 fn land_fast_forward(repo: &Path, workflow: &str) -> (i32, String, String) {
     let output = batten()
