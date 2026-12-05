@@ -993,7 +993,7 @@ fn base_answer(
         base_counters(
             err,
             &format!(
-                "step counters diffs=0 diff_base=record keys={} ran=0",
+                "step counters diffs=0 diff_base=record keys={}",
                 usize::from(moved)
             ),
         );
@@ -1065,7 +1065,7 @@ fn base_answer(
     BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
     base_counters(
         err,
-        &format!("step counters diffs=1 diff_base={label} keys={candidates} ran=0"),
+        &format!("step counters diffs=1 diff_base={label} keys={candidates}"),
     );
     if candidates > 0 {
         return None;
@@ -2716,7 +2716,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
-    counters(err, "step counters diffs=0 keys=0 ran=0");
+    counters(err, "step counters diffs=0 keys=0");
     counters(err, &records_line());
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);
