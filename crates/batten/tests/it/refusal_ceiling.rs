@@ -963,7 +963,9 @@ fn an_undelivered_channel_marks_nothing() {
         "the premise: the exit-code contract has no advisory channel to the model"
     );
     // `forge read first` is a warn-severity advisory on a code-host call.
-    let payload = payload_in(Some("A"), None, "gh pr view 1");
+    // Through the pin: the exit-code harness cannot carry a rewrite, so a
+    // bare pinned call is `pin reach loose`'s refusal there (CLOUD-2633).
+    let payload = payload_in(Some("A"), None, "mise exec -- gh pr view 1");
     let advised = |harness: &str| {
         let run = run_with_stdin(&repo, &["adjudicate", "--harness", harness], &payload);
         assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
