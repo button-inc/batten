@@ -372,13 +372,10 @@ fn a_stage_inside_a_script_file_is_refused() {
     std::fs::write(&banged, "#!/usr/bin/env bash\nbatten enforce\n").unwrap();
     let sourced = dir.join("lib.sh");
     std::fs::write(&sourced, "batten enforce\n").unwrap();
-    let harmless = dir.join("echo.sh");
-    std::fs::write(&harmless, "echo 'batten enforce'\n").unwrap();
-    let (plain, banged, sourced, harmless) = (
+    let (plain, banged, sourced) = (
         plain.to_str().unwrap().to_owned(),
         banged.to_str().unwrap().to_owned(),
         sourced.to_str().unwrap().to_owned(),
-        harmless.to_str().unwrap().to_owned(),
     );
     // The incident: every landing of one session ran as `sh ship<N>.sh`.
     all_refused(&[
@@ -389,10 +386,8 @@ fn a_stage_inside_a_script_file_is_refused() {
         (&format!("source {sourced}"), false),
         (&format!(". {sourced}"), false),
     ]);
-    // The mutation's target: a file that only names the stage runs nothing.
-    // Through `bash`, which no keyed row runs: `sh` is itself a stage's program
-    // (`lint:rego`, `shfmt`), so `sh <file>` judged the wrapper, not the file.
-    none_refused(&[(&format!("bash {harmless}"), false)]);
+    // A file that only NAMES the stage runs nothing: covered without a shell by
+    // `a_stage_a_python_script_spawns_is_refused`'s harmless case.
     let _ = std::fs::remove_dir_all(&dir);
 }
 
