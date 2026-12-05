@@ -5293,16 +5293,20 @@ fn stopped_push(
     let again = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
     assert!(again.status.success(), "{label}: {}", stderr(&again));
     let refs = common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
-    let mut tables: BTreeMap<String, usize> = BTreeMap::new();
-    for name in refs.lines() {
-        for path in common::git_in(&state_git, &["ls-tree", "-r", "--name-only", name]).lines() {
+    // UNIQUE PATHS PER TABLE: a row a retry pushes into a second slot is the
+    // same row, so it is one entry; what a table holds is how many distinct
+    // rows it carries.
+    let mut tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for reference in refs.lines() {
+        for path in common::git_in(&state_git, &["ls-tree", "-r", "--name-only", reference]).lines()
+        {
             let table = path.split('/').next().unwrap_or(path).to_owned();
-            *tables.entry(table).or_default() += 1;
+            tables.entry(table).or_default().insert(path.to_owned());
         }
     }
     tables
         .into_iter()
-        .map(|(table, n)| format!("{table}={n}"))
+        .map(|(table, rows)| format!("{table}={}", rows.len()))
         .collect()
 }
 
