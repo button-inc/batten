@@ -709,16 +709,6 @@ fn installed_programs(installs: &Path) -> BTreeSet<String> {
     programs_in(&install_dirs(installs))
 }
 
-/// The executable named `program` in the mediator's install store, the first
-/// a walk of [`install_dirs`] finds; `None` where none is installed.
-#[must_use]
-pub fn installed_executable(program: &str) -> Option<PathBuf> {
-    install_dirs(&installs_dir())
-        .into_iter()
-        .map(|dir| dir.join(program))
-        .find(|path| path.is_file())
-}
-
 /// Every directory the install store keeps programs in: each tool version's
 /// own directory and its `bin/`, one level of nesting deep.
 fn install_dirs(installs: &Path) -> Vec<PathBuf> {

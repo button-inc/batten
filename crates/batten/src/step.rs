@@ -1237,58 +1237,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
                 .map(|lines| lines.join("\n")),
         );
     }
-    tool_line_kept(root, tool)
-}
-
-/// A spawned tool line's answer, kept under the executable it names
-/// (CLOUD-2974): a tool line is key material, a pure function of the binary
-/// that answers it, and spawning it costs a hit its whole budget, measured 5
-/// Dec at about 60 ms for `taplo --version` through the mediator against an
-/// 80 ms hit. Keyed on the argv, the executable's path, size, mtime and inode,
-/// and the pin's own configuration, so a changed binary or pin is a miss; a
-/// miss spawns exactly as before, and only an exit-0 answer is kept, through
-/// [`crate::cache`], whose read checks the entry's key and integrity.
-fn tool_line_kept(root: &Path, tool: &[String]) -> Option<(i32, String)> {
-    let kept = tool
-        .first()
-        .map(String::as_str)
-        .and_then(executable_identity)
-        .and_then(|identity| {
-            let pin = crate::pinned::key(&crate::pinned::configs(root)).unwrap_or_default();
-            let mut inputs: Vec<&[u8]> = tool.iter().map(String::as_bytes).collect();
-            inputs.push(identity.as_bytes());
-            inputs.push(pin.as_bytes());
-            let key = crate::cache::key("batten-tool-line-1", &inputs);
-            let cache = crate::cache::root_under(&crate::state::state_root().ok()?)?;
-            Some((cache.join("tool-lines").join(&key), key))
-        });
-    if let Some(body) = kept
-        .as_ref()
-        .and_then(|(path, key)| crate::cache::read(path, key))
-    {
-        return Some((0, String::from_utf8_lossy(&body).into_owned()));
-    }
-    let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[]);
-    if let (Some((path, key)), Some((0, out))) = (&kept, &said) {
-        crate::cache::write(path, key, out.as_bytes());
-    }
-    said
-}
-
-/// The identity of the executable `program` names: the mediator's installed
-/// copy, else the first on `PATH`, as its path and [`crate::cache::stat_identity`].
-/// `None` where neither holds it, which keeps nothing.
-fn executable_identity(program: &str) -> Option<String> {
-    let path = crate::pinned::installed_executable(program).or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join(program))
-            .find(|path| path.is_file())
-    })?;
-    Some(format!(
-        "{} {}",
-        path.display(),
-        crate::cache::stat_identity(&path)?
-    ))
+    crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])
 }
 
 /// The words of `tool` after `head`, where it begins with `head`.
