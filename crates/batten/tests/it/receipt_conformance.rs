@@ -1396,6 +1396,13 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_c1b(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c1b(case: &Case) -> Outcome {
+    match case.id.as_str() {
         "C6" => {
             let (dir, ledger) = fixture(&own(case, ""));
             let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
@@ -1655,6 +1662,7 @@ fn scenario_t(case: &Case) -> Outcome {
         #[cfg(target_os = "linux")]
         "T9" => lock_held(case),
         "D3" | "D4" => rebased_onto_lapped_target(case),
+        "A7" => pass_and_failure_at_one_key(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -1777,12 +1785,21 @@ fn await_record_last(dir: &Path, line: &str, child: &mut std::process::Child) ->
                 .expect("watch the git dir");
             }
         }
-        let mut fds = [rustix::event::PollFd::new(
-            &watch,
-            rustix::event::PollFlags::IN,
-        )];
+        // THE CHILD'S EXIT WAKES THE WAIT TOO: a lap that ends between the
+        // check above and this poll would otherwise leave it waiting forever.
+        let exited = rustix::process::pidfd_open(
+            rustix::process::Pid::from_child(child),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .expect("a pidfd on the lap");
+        let mut fds = [
+            rustix::event::PollFd::new(&watch, rustix::event::PollFlags::IN),
+            rustix::event::PollFd::new(&exited, rustix::event::PollFlags::IN),
+        ];
         let _ = rustix::event::poll(&mut fds, None);
-        let _ = rustix::io::read(&watch, &mut events);
+        if fds[0].revents().contains(rustix::event::PollFlags::IN) {
+            let _ = rustix::io::read(&watch, &mut events);
+        }
     }
 }
 
@@ -1953,6 +1970,52 @@ fn rebased_onto_lapped_target(case: &Case) -> Outcome {
         || keys.is_none_or(|keys| keys > 1)
         || !ran(&ledger, from).is_empty()
     {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// A7: one address holds a pass and a failure for `f-a`. A green lap mints
+/// the pass; a failure for the same key is written beside it, the evidence a
+/// second writer carries. The next lap runs `f-a` alone, says it is flaky and
+/// is not green, and the store still holds one row per (key, verdict).
+fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
+    use batten_facts::unit_store::{STEP, open};
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let passes = |units: &batten_facts::unit_store::Units, verdict: &[u8]| {
+        units
+            .scan_prefix(STEP, b"f-a\0")
+            .expect("the step table")
+            .into_iter()
+            .filter(|row| row.key.ends_with(verdict))
+            .collect::<Vec<_>>()
+    };
+    {
+        let units = open(&store).expect("open the lap's store");
+        let pass = passes(&units, b"\0pass").pop().expect("f-a's pass");
+        let mut key = pass.key.clone();
+        key.truncate(key.len() - b"pass".len());
+        key.extend_from_slice(b"fail");
+        let first_line = String::from_utf8_lossy(&pass.value)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let failure = format!("{first_line} exit 1\n");
+        units
+            .put(STEP, &key, failure.as_bytes(), &pass.commit)
+            .expect("write the opposite verdict");
+    }
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    let said_flaky = format!("{}{}", stdout(&out), stderr(&out)).contains("flaky");
+    let units = open(&store).expect("open the lap's store");
+    let once = passes(&units, b"\0pass").len() == 1 && passes(&units, b"\0fail").len() == 1;
+    if out.status.success() || !said_flaky || !once || ran(&ledger, from) != ["f-a"] {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -3208,7 +3271,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 48;
+const BUILT: usize = 49;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -3518,7 +3581,8 @@ fn version_tool(root: &Path, version: &Path) -> PathBuf {
         root,
         "judge",
         &format!(
-            "fn main() {{\n    print!(\"{{}}\", std::fs::read_to_string({version:?}).expect(\"the version\"));\n}}\n"
+            "fn main() {{\n    print!(\"{{}}\", std::fs::read_to_string({:?}).expect(\"the version\"));\n}}\n",
+            version.display().to_string()
         ),
     )
 }
@@ -3538,7 +3602,7 @@ fn main() {{
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open({ledger:?})
+        .open({ledger})
         .and_then(|mut file| file.write_all(b"rustc\n"))
         .expect("append to the ledger");
     let own = std::env::current_exe()

@@ -145,16 +145,51 @@ const SUPERSEDED_RECEIPTS: &str = "steps";
 /// count. `None` where there is none or the store will not open.
 fn receipt_read(step: &str, key: &str) -> Option<String> {
     let units = crate::record::open_units(Path::new("."))?;
-    let row = units
-        .row(
-            batten_facts::unit_store::STEP,
-            &crate::record::receipt_key(step, key),
-        )
-        .ok()??;
-    // A READ IS A USE (CLOUD-2979): the group that wrote the row is stamped
-    // recent, so retention never evicts a record a lap still hits.
-    let _ = units.used(&row.step, &row.branch);
-    String::from_utf8(row.value).ok()
+    let table = batten_facts::unit_store::STEP;
+    let read = |row_key: &[u8]| {
+        let row = units.row(table, row_key).ok()??;
+        // A READ IS A USE (CLOUD-2979): the group that wrote the row is stamped
+        // recent, so retention never evicts a record a lap still hits.
+        let _ = units.used(&row.step, &row.branch);
+        String::from_utf8(row.value).ok()
+    };
+    let pass = read(&crate::record::receipt_key_verdict(step, key, "pass"));
+    let fail = read(&crate::record::receipt_key_verdict(step, key, "fail"));
+    match (pass, fail) {
+        // BOTH VERDICTS AT ONE KEY IS A FLAKY UNIT (conformance A7): the failure
+        // answers as flaky-suspect, so the unit runs, and the step is held not
+        // green whatever that run returns ([`CONFLICTED`]).
+        (Some(_), Some(fail)) => {
+            CONFLICTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(flagged_flaky(&fail))
+        }
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        // A ROW WRITTEN BEFORE THE VERDICT JOINED THE ADDRESS still answers.
+        (None, None) => read(&crate::record::receipt_key(step, key)),
+    }
+}
+
+/// Set when a receipt read found a pass and a failure at one key (A7).
+static CONFLICTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `body`, a failure receipt, with ` flaky` on its first line if absent.
+fn flagged_flaky(body: &str) -> String {
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    if first.ends_with(" flaky") {
+        return body.to_owned();
+    }
+    format!("{first} flaky\n{rest}")
+}
+
+/// The verdict half of a receipt's address: `fail` for a failure body (its
+/// first line carries ` exit <code>`), `pass` otherwise.
+pub(crate) fn verdict_of(receipt: &str) -> &'static str {
+    let first = receipt.lines().next().unwrap_or_default();
+    if first.split_whitespace().any(|word| word == "exit") {
+        "fail"
+    } else {
+        "pass"
+    }
 }
 
 /// Store `receipt` as the step's receipt for `key`, at the commit checked out,
@@ -166,7 +201,7 @@ fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
     units
         .put(
             batten_facts::unit_store::STEP,
-            &crate::record::receipt_key(step, key),
+            &crate::record::receipt_key_verdict(step, key, verdict_of(receipt)),
             receipt.as_bytes(),
             &commit,
         )
@@ -2153,6 +2188,27 @@ pub fn run_record(
 /// key material: a sharded pass covers the cases an unsharded one does. Any
 /// other command runs as declared.
 pub fn run_step(
+    step: &str,
+    (args, shards): (&[String], Option<u32>),
+    command: &[String],
+    watched: Option<&Path>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let code = run_step_once(step, (args, shards), command, watched, err)?;
+    // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
+    // it ran, it is said flaky, and the step is not green whatever it returned.
+    if CONFLICTED.load(std::sync::atomic::Ordering::Relaxed) && code == ExitCode::Success {
+        let _ = writeln!(
+            err,
+            "step run {step}: flaky — a pass and a failure are recorded for this key"
+        );
+        return Ok(ExitCode::Violation);
+    }
+    Ok(code)
+}
+
+/// [`run_step`]'s body: one check, run and record.
+fn run_step_once(
     step: &str,
     (args, shards): (&[String], Option<u32>),
     command: &[String],
