@@ -505,6 +505,7 @@ fn stage_verdicts(out: &Output) -> BTreeMap<String, String> {
 }
 
 /// `procs_left`: live processes whose environment carries `MARK=case`.
+#[cfg(target_os = "linux")]
 fn procs_left(case: &str) -> usize {
     let needle = format!("{MARK}={case}");
     std::fs::read_dir("/proc")
@@ -1361,6 +1362,7 @@ fn held_store_call(id: &str) -> Outcome {
 
 /// The last line of the lap record under `dir`'s `.git`: the file holding a
 /// line starting `wait `, which only the lap record carries.
+#[cfg(target_os = "linux")]
 fn lap_record_last(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(lap_record_path(dir)?).ok()?;
     text.lines().last().map(str::to_owned)
@@ -1368,6 +1370,7 @@ fn lap_record_last(dir: &Path) -> Option<String> {
 
 /// The lap record under `dir`'s `.git`: the file holding a line starting
 /// `wait `, which only the lap record carries.
+#[cfg(target_os = "linux")]
 fn lap_record_path(dir: &Path) -> Option<PathBuf> {
     fn walk(path: &Path) -> Option<PathBuf> {
         let Ok(entries) = std::fs::read_dir(path) else {
@@ -3045,6 +3048,7 @@ fn compiles_is_read_from_the_shim_ledger() {
 
 /// A lap of `dir` started, not awaited, holding `unit` at its start: the unit
 /// writes its pid to `report` and blocks reading `go`.
+#[cfg(target_os = "linux")]
 fn lap_held(
     dir: &Path,
     case: &str,

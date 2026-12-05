@@ -23994,8 +23994,16 @@ fn rewrite_through_pin(
             crate::refusal::Fix::None,
         ),
     ));
+    // THE GRANT THE OTHER ROWS GAVE STANDS (5 Dec): a call another row
+    // pre-approved, a read among them, keeps that row's reason, and the pin
+    // rewrite rides it. Answering with the pin row's refusal instead replaced
+    // `call read now`'s grant with `pin reach loose` on every bare `gh` read.
+    let grant = match rest {
+        hook::Decision::Preapproved(grant) => grant,
+        _ => refusal,
+    };
     (
-        hook::Decision::Preapproved(refusal),
+        hook::Decision::Preapproved(grant),
         Some(serde_json::Value::Object(updated)),
     )
 }
