@@ -3729,6 +3729,43 @@ fn fetch_negotiated(
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
+    // BOUNDED BY A COUNT, never a clock: each attempt reads a new
+    // advertisement, so only a ref swapped again in every gap can exhaust it.
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match fetch_advertised(remote, repo, reference, blobs, negotiate) {
+            Err(error) if error.is::<Moved>() && attempt < MOVED_ATTEMPTS => {}
+            done => return done,
+        }
+    }
+}
+
+/// How many advertisements a fetch reads before a ref that keeps moving under
+/// it is an error.
+const MOVED_ATTEMPTS: usize = 4;
+
+/// A fetch's want named a head the remote no longer reaches: the ref moved
+/// between the advertisement and the request.
+#[derive(Debug)]
+struct Moved(String);
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "lease: the ref moved during the fetch ({})", self.0)
+    }
+}
+
+impl std::error::Error for Moved {}
+
+/// One advertisement and one request: [`fetch_negotiated`]'s attempt.
+fn fetch_advertised(
+    remote: &str,
+    repo: &std::path::Path,
+    reference: &str,
+    blobs: bool,
+    negotiate: bool,
+) -> Result<Fetched> {
     let advertisement = advertise(remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
@@ -3820,7 +3857,17 @@ fn fetch_negotiated(
     // it unframed — the same boundary `fetch_object` finds, and the reason
     // `pkt_split` hands back its tail rather than stopping at the first line it
     // cannot parse.
-    let (_, tail) = pkt_split(&response.body)?;
+    let (lines, tail) = pkt_split(&response.body)?;
+    // THE REF MOVED BETWEEN THE TWO REQUESTS: smart HTTP is stateless, so a
+    // swap landing after the advertisement orphans the head it named, and
+    // upload-pack refuses a want it no longer reaches. The caller retries on a
+    // fresh advertisement.
+    if let Some(refused) = lines
+        .iter()
+        .find(|line| line.starts_with("ERR ") && line.contains("not our ref"))
+    {
+        return Err(anyhow::Error::new(Moved(refused.trim().to_owned())));
+    }
     Ok(Fetched {
         head: want.to_owned(),
         objects: objects_in(tail)?,
