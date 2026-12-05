@@ -862,12 +862,13 @@ impl Units {
             return Ok(());
         }
         let list = buried_key(key);
-        let mut lines = self
-            .get(table, &list)?
-            .map(|v| burials(&v))
-            .unwrap_or_default();
+        let mut lines = self.get(table, &list)?.map_or_default(|v| burials(&v));
         lines.insert(burial(&held));
-        let joined: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let joined: String = lines.iter().fold(String::new(), |mut acc, line| {
+            acc.push_str(line);
+            acc.push('\n');
+            acc
+        });
         self.put(table, &list, joined.as_bytes(), commit)?;
         self.put(table, key, TOMBSTONE, commit)
     }
@@ -893,22 +894,22 @@ impl Units {
         let held = self.row(table, &pulled.key)?;
         if is_burial_list(&pulled.key) {
             let mut lines = burials(&pulled.value);
-            let before = held
-                .as_ref()
-                .map(|row| burials(&row.value))
-                .unwrap_or_default();
+            let before = held.as_ref().map_or_default(|row| burials(&row.value));
             if before.is_superset(&lines) {
                 return Ok(false);
             }
             lines.extend(before);
-            let joined: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            let joined: String = lines.iter().fold(String::new(), |mut acc, line| {
+                acc.push_str(line);
+                acc.push('\n');
+                acc
+            });
             self.put(table, &pulled.key, joined.as_bytes(), &pulled.commit)?;
             return Ok(true);
         }
         let buried = self
             .get(table, &buried_key(&pulled.key))?
-            .map(|v| burials(&v))
-            .unwrap_or_default();
+            .map_or_default(|v| burials(&v));
         let take = match held.as_ref().map(|row| row.value.as_slice()) {
             None => is_tombstone(&pulled.value) || !buried.contains(&burial(&pulled.value)),
             Some(held) if held == pulled.value.as_slice() => false,
