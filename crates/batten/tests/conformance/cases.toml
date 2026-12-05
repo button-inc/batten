@@ -288,7 +288,10 @@ owed_for = "ran"
 id = "A12"
 section = "A. Same head"
 given = "setup: uncommitted changes in the tree — action: lap"
-expect = "`minted=0 records=0`; no unit answered from a receipt"
+# NARROWED 4 Dec (CLOUD-3044): a receipt keys its inputs' index entries, so
+# what makes one unsound is an uncommitted change to a path the unit reads,
+# not any change anywhere; a unit whose inputs are clean is still answered.
+expect = "`minted=0 records=0`; no unit whose inputs are uncommitted is answered from a receipt"
 owed_by = "CLOUD-3044"
 owed_for = "minted"
 
