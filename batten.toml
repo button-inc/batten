@@ -20203,6 +20203,10 @@ tools = [
     "base",
     "--log",
   ],
+  # UNTRACED (CLOUD-2974): it reads config and git objects, which a trace
+  # cannot attribute to declared files, and strace cost it 66 s against an
+  # untraced 681 ms over the same 2,117 commits, measured 5 Dec.
+  ["batten", "step", "untraced"],
 ]
 
 # THE CONFIG LOADS, AS A PUSH ASKS (CLOUD-2974): `pre-push` runs it bare.
@@ -20223,6 +20227,9 @@ inputs = ["batten.toml", "schema/batten.schema.json"]
 tools = [
   ["batten", "step", "config", "--", "forge", "attribution"],
   ["batten", "step", "base", "--log"],
+  # UNTRACED, as commit-check: config and git objects only, and a trace
+  # cost it 38.8 s in a pre-push, measured 5 Dec.
+  ["batten", "step", "untraced"],
 ]
 
 # THE CROSS TARGETS ARE ENSURED, AS `darwin-link`'S ARE (CLOUD-2971): a
