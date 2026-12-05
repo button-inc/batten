@@ -14069,6 +14069,15 @@ fn run_land_lap(
     if shallow_refused(root, "lap", reference, err)? {
         return Ok(ExitCode::Internal);
     }
+    // THE SINGLETON BEFORE ANYTHING THAT SPENDS (CLOUD-3050). It used to follow
+    // the retention, the carry and the entry gates, so a lap spent its whole
+    // receipt pull — 3 minutes measured warm, the better part of an hour cold —
+    // unlocked and unregistered: `alive` answered without it and a second
+    // `land` started on the same store, to be refused only once both had
+    // pulled. Taking a lock spends nothing, and a refusal below drops it.
+    let Some(guard) = run_land_singleton(root, out, err)? else {
+        return Ok(ExitCode::Violation);
+    };
     // RETENTION AT LAP ENTRY AND NOWHERE ELSE (CLOUD-2979): least recently used
     // (step, branch) groups go until the store fits `[records] budget`, never
     // this lap's branch. Unset, nothing goes.
@@ -14102,10 +14111,7 @@ fn run_land_lap(
     //
     // And named WITHOUT the underscore since it gained `phase`: clippy refuses
     // using an underscore-prefixed binding, and rightly — the prefix is a promise
-    // to the reader that nothing touches it.
-    let Some(guard) = run_land_singleton(root, out, err)? else {
-        return Ok(ExitCode::Violation);
-    };
+    // to the reader that nothing touches it. Taken above, before the carry.
     // THE RECLAIM CENSUS'S WINDOW, opened and closed HERE and nowhere inside the
     // laps (CLOUD-843, round-2 review). See `land_census_window`. After the
     // singleton, because the census store is this worktree's and the singleton is
