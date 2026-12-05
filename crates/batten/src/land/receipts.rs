@@ -1329,8 +1329,31 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     if DRAIN.set(drain).is_err() {
         return;
     }
-    units.on_put(wake);
+    units.on_put(wake_written);
     wake();
+}
+
+/// Set once this process has put a row (CLOUD-1544 A6b): arming alone wakes
+/// the drainer too, and a process that only armed must never wait on it.
+static WROTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The store's `on_put`: [`wake`], and remember that a row was written.
+fn wake_written() {
+    WROTE.store(true, std::sync::atomic::Ordering::SeqCst);
+    wake();
+}
+
+/// [`join`], only in a process that wrote a row (CLOUD-1544 A6b).
+///
+/// A RECEIPT AND ITS RECORD LEAVE TOGETHER: a step wrote its receipt, the
+/// drainer pushed it, then the step closed its record and exited before the
+/// next pass, so a fresh container held the receipt and wrote the record
+/// again (A6b measured `records=2`). A step that wrote waits for its rows; a
+/// hit, which wrote nothing, still exits at once (no exit join: `main.rs`).
+pub fn join_if_written() {
+    if WROTE.load(std::sync::atomic::Ordering::SeqCst) {
+        join();
+    }
 }
 
 /// The store's `on_put`: mark the store dirty and start the drainer if none
