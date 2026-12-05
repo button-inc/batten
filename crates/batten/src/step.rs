@@ -546,9 +546,19 @@ struct AtCommit {
 
 /// The [`AtCommit`] for `root`, or `None` where any change is staged, unstaged
 /// or untracked, or `HEAD` will not resolve.
-fn at_commit(root: &Path, shards: Option<u32>) -> Option<AtCommit> {
-    let status = crate::git::status_fact(root).ok()?;
-    if status.uncommitted == 0 {
+fn at_commit(root: &Path, shards: Option<u32>, step: &str) -> Option<AtCommit> {
+    // CLEAN WHERE THE STEP READS (2026-12-05): the row's declared inputs agree
+    // with the index, the same test the key makes, never a walk of the whole
+    // working tree (2,149 statx and 826 getdents on one hit, measured). A row
+    // declaring no inputs keeps the whole-tree status.
+    let clean = match declared(step).and_then(|row| row.inputs) {
+        Some(inputs) => crate::git::index_facts(root, &inputs)
+            .ok()?
+            .values()
+            .all(|fact| fact.diverged.is_empty() && fact.untracked.is_empty()),
+        None => crate::git::status_fact(root).ok()?.uncommitted == 0,
+    };
+    if clean {
         let head = crate::git::head_commit(root).ok()?;
         return Some(AtCommit { head, shards });
     }
@@ -808,7 +818,7 @@ fn record_close(
     let Some(row) = declared(step).filter(qualifies) else {
         return;
     };
-    if at_commit(root, start.shards).is_none_or(|end| end.head != start.head) {
+    if at_commit(root, start.shards, step).is_none_or(|end| end.head != start.head) {
         return;
     }
     // A RECORD THIS HEAD ALREADY HOLDS IS NOT WRITTEN AGAIN (CLOUD-3044), and
@@ -2071,7 +2081,7 @@ pub fn run_step(
     };
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
-    let start = at_commit(Path::new("."), shards);
+    let start = at_commit(Path::new("."), shards, step);
     if let Some(done) = before_the_build((step, args), command, start.as_ref(), err) {
         return done;
     }
@@ -2257,7 +2267,7 @@ pub fn answer_before_running(
     if archive_argv(command, Path::new("")).is_some() {
         return None;
     }
-    let start = at_commit(Path::new("."), shards);
+    let start = at_commit(Path::new("."), shards, step);
     // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
     // through `check` its counters line went to a sink, so a step the base
     // answered reported no `diff_base` and the lap measured nothing. `check`
