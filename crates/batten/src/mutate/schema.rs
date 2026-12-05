@@ -17964,6 +17964,25 @@ mod tests {
     ///
     /// A ROOT PER CALLER (round 4 #23): one shared root, which a caller
     /// writes into, raced its siblings under the test threads.
+    /// CLOUD-3033: the memo key is the seal context and the scheme, and
+    /// nothing read off the running binary, so a rebuilt engine of one scheme
+    /// keeps every memo key. Fails by: the engine image (or any other build
+    /// fact) folded into [`memo_key`].
+    #[test]
+    fn a_rebuilt_engine_keeps_every_memo_key() {
+        let by_hand = |context: &str, scheme: u32| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(context.as_bytes());
+            hasher.update(b"\x1f");
+            hasher.update(&scheme.to_le_bytes());
+            hasher.finalize().to_hex().to_string()
+        };
+        for context in ["", "context", "tree resources schema build format"] {
+            let key = memo_key(context, crate::step::SCHEME);
+            assert_eq!(key, by_hand(context, crate::step::SCHEME));
+        }
+    }
+
     fn seal_context(label: &str) -> SealContext {
         let root = crate::scratch::scratch(label);
         SealContext {
