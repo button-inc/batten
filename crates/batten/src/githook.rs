@@ -72,7 +72,19 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
         );
         return ExitCode::Violation;
     }
-    let published = [(GATE_PID.to_owned(), std::process::id().to_string())];
+    let mut published = vec![(GATE_PID.to_owned(), std::process::id().to_string())];
+    // A PUSH JUDGES WHAT IT PUSHES (CLOUD-2974): the range a row spells is
+    // `${BATTEN_LAP_BASE}..HEAD`, the whole branch for a lap; for pre-push it
+    // starts at the upstream's tip where the branch has one, so a push of one
+    // commit judges one commit, not the 2,117 a lap does (681 ms untraced).
+    if name == "pre-push"
+        && let Some(tip) = crate::git::upstream_of_head(&root)
+            .ok()
+            .flatten()
+            .and_then(|upstream| crate::git::resolve_ref(&root, &upstream).ok().flatten())
+    {
+        published.push((crate::step::LAP_BASE.to_owned(), tip));
+    }
     // TEED, AS `step run` IS (CLOUD-2091, CLOUD-2284): stored alone, a failing
     // command's words reached nobody — this line names no handle, and git shows
     // the person committing only what the hook printed.
