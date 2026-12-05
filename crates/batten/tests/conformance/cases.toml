@@ -1132,32 +1132,24 @@ id = "T2"
 section = "Deadlines, partitions and resources"
 given = "fault: a push never returns"
 expect = "the lap record's last line is the `wait` line naming the push; the lap does not exit green; killed there, receipts stay in the local store with their verdicts; the next start pushes them first"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "T3"
 section = "Deadlines, partitions and resources"
 given = "fault: a record listing or a receipt read never returns"
 expect = "the lap record's last line is the `wait` line naming the read; killed there, nothing is written; re-invoking lists and reads again; I8"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "T4"
 section = "Deadlines, partitions and resources"
 given = "fault: the store is unreachable for the whole lap"
 expect = "the lap completes; `ran = |need|` judged against the local store; it exits not green with `unpushed = ran`"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "T5"
 section = "Deadlines, partitions and resources"
 given = "fault: the store becomes unreachable mid-lap and returns"
 expect = "`unpushed = 0` at exit; no receipt lost or duplicated"
-owed_by = "CLOUD-1544"
-owed_for = "unpushed"
 
 [[case]]
 id = "T6"
