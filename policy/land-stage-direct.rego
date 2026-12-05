@@ -137,12 +137,14 @@ reached contains program if {
 stage(program) if {
 	program.name == "batten"
 	program.subcommand == "enforce"
+	not asks_help(program)
 }
 
 stage(program) if {
 	program.name == "batten"
 	program.subcommand == "land"
 	program.nested == "verify"
+	not asks_help(program)
 }
 
 # The lap itself, which is sanctioned exactly once: backgrounded.
@@ -151,6 +153,34 @@ stage(program) if {
 	program.subcommand == "land"
 	program.nested == "lap"
 	not backgrounded
+	not asks_help(program)
+}
+
+# A HELP REQUEST RUNS NO STAGE (CLOUD-3049): `batten enforce --help` prints the
+# verb's options and exits, as the suite rule's `--help` exemption below says of
+# `cargo nextest run --help`. Measured 5 Dec: refused as `gate run twice`.
+asks_help(program) if {
+	some word in program.arguments
+	word in {"--help", "-h"}
+}
+
+test_a_batten_stage_help_request_is_allowed if {
+	count(violation) == 0 with input as {"call": {
+		"command": "batten enforce --help",
+		"segments": [],
+		"programs": [{"program": "batten", "name": "batten", "arguments": ["enforce", "--help"], "subcommand": "enforce", "global-options": [], "mediated": false}],
+		"task-programs": [],
+	}}
+}
+
+test_a_batten_stage_without_help_is_still_refused if {
+	some v in violation with input as {"call": {
+		"command": "batten enforce --half tree",
+		"segments": [],
+		"programs": [{"program": "batten", "name": "batten", "arguments": ["enforce", "--half", "tree"], "subcommand": "enforce", "global-options": [], "mediated": false}],
+		"task-programs": [],
+	}}
+	v.verdict == "gate run twice"
 }
 
 stage(program) if {
