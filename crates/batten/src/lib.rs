@@ -911,10 +911,16 @@ pub fn run(
                 run_step_watched(&step, (&args, shards), &command, err)
             }
             cli::StepCommand::Graph {
-                groups,
+                mut groups,
                 jobs,
                 staged,
+                hook,
             } => {
+                // GIT'S OWN ARGUMENTS ARE NOT GROUPS (CLOUD-2974): pre-push
+                // appends the remote's name and URL after the row list.
+                if hook {
+                    groups.truncate(1);
+                }
                 if staged {
                     crate::step::run_graph_staged(&groups, jobs.as_deref(), err)
                 } else {

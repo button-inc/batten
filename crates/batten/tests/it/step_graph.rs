@@ -642,6 +642,19 @@ fn a_row_named_by_id_runs_without_its_unnamed_dependency() {
     assert!(!graph.started("gate"));
 }
 
+/// A HOOK'S APPENDED ARGUMENTS ARE NOT GROUPS (CLOUD-2974): pre-push hands
+/// the remote's name and URL after the row list, and `--hook` ignores them.
+///
+/// Fails by: `origin` read as a group, a usage error before anything runs.
+#[test]
+fn a_hook_run_ignores_the_arguments_git_appends() {
+    let rows = format!("{}{}", node("a", 0, &[]), node("b", 0, &[]));
+    let graph = Graph::new("hook-args", &rows);
+    let out = graph.run(&["--hook", "a,b", "origin", "https://example.com/r.git"]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(graph.started("a") && graph.started("b"));
+}
+
 /// A misspelt id in a comma list is a usage error before anything runs.
 #[test]
 fn a_comma_list_naming_a_missing_row_runs_nothing() {

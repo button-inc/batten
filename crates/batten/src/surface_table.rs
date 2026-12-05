@@ -3119,6 +3119,14 @@ pub(crate) const STEP_STAGED: FlagDecl = FlagDecl::switch(
     "Run the rows over the index's bytes: in place where the tree matches it, else in a worktree linked at it",
 );
 
+/// `--hook` on `step graph run` (CLOUD-2974): run as a git hook, where git
+/// appends its own arguments (pre-push's remote and URL) after the row list.
+pub(crate) const STEP_HOOK: FlagDecl = FlagDecl::switch(
+    "hook",
+    "hook",
+    "Run as a git hook: the first group names the rows, and the arguments git appends after it are ignored",
+);
+
 pub(crate) const STEP_JOBS: FlagDecl = FlagDecl::valued(
     "jobs",
     "jobs",
@@ -7689,7 +7697,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_VERDICT,
         effect: Effect::Unclassified,
-        flags: &[STEP_GROUP, STEP_JOBS, STEP_STAGED],
+        flags: &[STEP_GROUP, STEP_JOBS, STEP_STAGED, STEP_HOOK],
     },
     // `step cover` (CLOUD-2788): reads the roster from the environment, the
     // step table and the pass record, and writes nothing: `read`. Its refusal
