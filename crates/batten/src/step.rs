@@ -329,14 +329,14 @@ fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
 /// doc — so the default [`Overrides`] is passed deliberately, not for want of
 /// the run's own.
 fn declared(step: &str) -> Option<Step> {
-    let config = crate::resolve::committed(Path::new("."), &Overrides::default()).ok()?;
+    let config = crate::resolve::committed_here(Path::new(".")).ok()?;
     config.steps().iter().find(|row| row.id == step).cloned()
 }
 
 /// `[receipt] runner_config`: the runner files a traced read of is not
 /// undeclared. Empty where the config does not resolve, which lifts nothing.
 fn runner_config() -> Vec<String> {
-    crate::resolve::committed(Path::new("."), &Overrides::default())
+    crate::resolve::committed_here(Path::new("."))
         .ok()
         .and_then(|config| config.receipt().clone())
         .map_or_default(|receipt| receipt.runner_config)
@@ -921,7 +921,7 @@ fn base_answer(
         counters(err, "step counters diffs=0 diff_base=record keys=0 ran=0");
         return answer_for(step, here.key.as_deref()?);
     }
-    let config = crate::resolve::committed(root, &Overrides::default()).ok()?;
+    let config = crate::resolve::committed_here(root).ok()?;
     let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
         .ok()
         .flatten();
@@ -2426,7 +2426,7 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
         .map(str::to_owned)
         .collect();
     let said = config_said(root, &ConfigAsk::Parts(&parts))?;
-    let loads = crate::resolve::committed(root, &Overrides::default()).is_ok();
+    let loads = crate::resolve::committed_here(root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
 
@@ -3174,7 +3174,7 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
         if command.is_empty() {
             // A config that failed to load reads as "no row", so name the load
             // error rather than blaming the row (CLOUD-2974).
-            if let Err(error) = crate::resolve::committed(Path::new("."), &Overrides::default()) {
+            if let Err(error) = crate::resolve::committed_here(Path::new(".")) {
                 return Err(crate::error::UsageError::raise(format!(
                     "step run {step}: the committed config did not load: {error:#}"
                 )));
@@ -3622,8 +3622,8 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
-    let steps = crate::resolve::committed(root, &Overrides::default())
-        .map_or_default(|config| config.steps().clone());
+    let steps =
+        crate::resolve::committed_here(root).map_or_default(|config| config.steps().clone());
     let passed = |target: &str| {
         let members: Vec<&Step> = steps
             .iter()
@@ -4620,7 +4620,7 @@ fn run_graph_over(
             return Ok(ExitCode::Usage);
         }
     };
-    let steps = match crate::resolve::committed(Path::new("."), &Overrides::default()) {
+    let steps = match crate::resolve::committed_here(Path::new(".")) {
         Ok(config) => config.steps().clone(),
         Err(error) => {
             writeln!(err, "step graph: the step table did not load: {error}")?;
