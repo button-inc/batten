@@ -782,16 +782,12 @@ id = "E7"
 section = "E. Branches off the target"
 given = "setup and action: after E6 the clock advances a year, the store under budget; a new branch off the target"
 expect = "`ran=0`; `pruned=0`"
-owed_by = "CLOUD-2979"
-owed_for = "ran"
 
 [[case]]
 id = "E8"
 section = "E. Branches off the target"
 given = "setup and action: the store goes over budget"
 expect = "the least recently used (step, branch) groups are removed first, down to budget; no count caps a group; no receipt a kept record names is removed"
-owed_by = "CLOUD-2979"
-owed_for = "behaviour"
 
 [[case]]
 id = "E9"

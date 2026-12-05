@@ -655,12 +655,12 @@ fn scenario(case: &Case) -> Outcome {
     match case.id.as_str() {
         // A0: no store, no receipt anywhere; one lap runs every unit.
         "A0" => {
-            let (dir, ledger) = fixture("scenario-a0");
+            let (dir, ledger) = fixture(&own(case, ""));
             measure(&lap(&dir, "A0"), &ledger, 0)
         }
         // A1: a green lap at H, then the same container laps again.
         "A1" => {
-            let (dir, ledger) = fixture("scenario-a1");
+            let (dir, ledger) = fixture(&own(case, ""));
             let compiles = ledger.with_file_name("compiles");
             let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
             let first = lap_with(&dir, "A1", Some(&shim));
@@ -681,24 +681,24 @@ fn scenario(case: &Case) -> Outcome {
             use crate::receipt_publish::{
                 ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
             };
-            let origin = state_repo("scenario-a2-origin");
-            let state_git = state_repo("scenario-a2");
+            let origin = state_repo(&own(case, "-origin"));
+            let state_git = state_repo(&own(case, ""));
             let host = https_host(
-                "scenario-a2",
+                &own(case, ""),
                 vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
             );
-            let one = wired_clone("scenario-a2", &host);
+            let one = wired_clone(&own(case, ""), &host);
             let ledger = one.with_file_name("ledger-a2");
             units_into(&one, &ledger);
             let states = (
-                common::scratch("scenario-a2-state-1").join("state"),
-                common::scratch("scenario-a2-state-2").join("state"),
+                common::scratch(&own(case, "-state-1")).join("state"),
+                common::scratch(&own(case, "-state-2")).join("state"),
             );
             let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
             assert!(first.status.success(), "{}", stderr(&first));
             let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
             assert!(published.status.code().is_some(), "{}", stderr(&published));
-            let two = wired_second("scenario-a2", &one, &host);
+            let two = wired_second(&own(case, ""), &one, &host);
             let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
             assert!(pulled.status.success(), "{}", stderr(&pulled));
             let from = ran(&ledger, 0).len();
@@ -711,7 +711,7 @@ fn scenario(case: &Case) -> Outcome {
         // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
         // must run, and `f-b`, whose input is clean, may still be answered.
         "A12" => {
-            let (dir, ledger) = fixture("scenario-a12");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "A12");
             assert!(first.status.success(), "{}", stderr(&first));
             common::write(&dir, "a.txt", "an uncommitted edit\n");
@@ -728,23 +728,18 @@ fn scenario(case: &Case) -> Outcome {
         // E6: a branch lands by fast-forward; a lap on the target at that
         // commit, then on a new branch off it. Both answer from the landed
         // receipts, and retention removes nothing (CLOUD-2979).
-        "E6" => {
-            let (dir, ledger) = fixture("scenario-e6");
-            common::git_in(&dir, &["checkout", "-qb", "feature"]);
-            commit_file(&dir, "a.txt", "a, changed on the branch\n");
-            let first = lap(&dir, "E6");
-            assert!(first.status.success(), "{}", stderr(&first));
-            common::git_in(&dir, &["checkout", "-q", "main"]);
-            common::git_in(&dir, &["merge", "-q", "--ff-only", "feature"]);
-            let from = ran(&ledger, 0).len();
-            let on_target = measure(&lap(&dir, "E6"), &ledger, from);
-            common::git_in(&dir, &["checkout", "-qb", "next"]);
-            let from = ran(&ledger, 0).len();
-            let off_target = measure(&lap(&dir, "E6"), &ledger, from);
-            both(&on_target, &off_target)
-        }
+        "E6" => landed_then_branched(case, true),
+        "E7" => landed_then_branched(case, false),
+        "E8" => over_budget(case),
+        _ => scenario_b(case),
+    }
+}
+
+/// [`scenario`], continued: split in three to stay under the line limit.
+fn scenario_b(case: &Case) -> Outcome {
+    match case.id.as_str() {
         "A5" => {
-            let (dir, ledger) = fixture("scenario-a5");
+            let (dir, ledger) = fixture(&own(case, ""));
             // RED WITH ITS INPUT STILL IN THE INDEX: `b.txt` becomes a
             // directory, so `cat` fails and the pathspec still selects an
             // entry to key on. A deleted input keys nothing and is no red
@@ -812,9 +807,16 @@ fn scenario(case: &Case) -> Outcome {
             steps.reverse();
             format!("{head}[[step]]{}", steps.join("[[step]]"))
         }),
+        _ => scenario_c(case),
+    }
+}
+
+/// [`scenario`], continued.
+fn scenario_c(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // C15: a step is added: `ran = |U|` for it (one unit), 0 elsewhere.
         "C15" => {
-            let (dir, ledger) = fixture("scenario-c15");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "C15");
             assert!(first.status.success(), "{}", stderr(&first));
             let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
@@ -835,7 +837,7 @@ fn scenario(case: &Case) -> Outcome {
         }
         // C6: a variable no step declares changes; nothing runs.
         "C6" => {
-            let (dir, ledger) = fixture("scenario-c6");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
             assert!(first.status.success(), "{}", stderr(&first));
             let from = ran(&ledger, 0).len();
@@ -843,7 +845,7 @@ fn scenario(case: &Case) -> Outcome {
             measure(&out, &ledger, from)
         }
         "B16" => {
-            let (dir, ledger) = fixture("scenario-b16");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "B16");
             assert!(first.status.success(), "{}", stderr(&first));
             let config =
@@ -873,7 +875,7 @@ fn scenario(case: &Case) -> Outcome {
         }
         // B9: A → B → A. Laps at A and at B, then the tree returns to A.
         "B9" => {
-            let (dir, ledger) = fixture("scenario-b9");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "B9");
             assert!(first.status.success(), "{}", stderr(&first));
             commit_file(&dir, "a.txt", "an edit\n");
@@ -885,7 +887,7 @@ fn scenario(case: &Case) -> Outcome {
         }
         // B21: laps at H and H+1, then a reset to H: as A1.
         "B21" => {
-            let (dir, ledger) = fixture("scenario-b21");
+            let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "B21");
             assert!(first.status.success(), "{}", stderr(&first));
             commit_file(&dir, "a.txt", "an edit\n");
@@ -919,6 +921,71 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     }
 }
 
+/// The scratch name `case` owns, with `suffix`: built from the case's id, so
+/// no two cases reach one directory (`scratch_names`).
+fn own(case: &Case, suffix: &str) -> String {
+    format!("scenario-{}{suffix}", case.id.to_lowercase())
+}
+
+/// E8: the store goes over budget. Groups on `old` and `new` are written, then
+/// a lap on `cur` enters over a one-byte budget: both older groups go (every
+/// group but its own), and a second lap on `cur` runs nothing, so no receipt
+/// a kept record names was removed.
+fn over_budget(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("{config}\n[retention]\nbudget = 1\n"),
+    );
+    commit_file(&dir, "budget.txt", "one byte\n");
+    for (branch, text) in [("old", "old\n"), ("new", "new\n"), ("cur", "cur\n")] {
+        common::git_in(&dir, &["checkout", "-qb", branch]);
+        commit_file(&dir, "a.txt", text);
+        let out = lap(&dir, "E8");
+        if branch == "cur" {
+            let pruned = engine_counters(&out)
+                .get("pruned")
+                .cloned()
+                .unwrap_or_default();
+            let from = ran(&ledger, 0).len();
+            let mut outcome = measure(&lap(&dir, "E8"), &ledger, from);
+            if pruned.parse::<usize>().unwrap_or(0) < 2 {
+                outcome.broken.insert(format!("behaviour: pruned={pruned}"));
+            }
+            return outcome;
+        }
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    unreachable!("the loop returns on `cur`")
+}
+
+/// E6 and E7: a branch commit is lapped, main fast-forwards onto it, and a new
+/// branch is cut from the target. E6 measures the lap on the target and the
+/// one off it; E7 only the one off it. E7's "the clock advances a year" is no
+/// step: retention is least recently used by step and branch, and reads no clock.
+fn landed_then_branched(case: &Case, measure_target: bool) -> Outcome {
+    let id = case.id.as_str();
+    let (dir, ledger) = fixture(&own(case, ""));
+    common::git_in(&dir, &["checkout", "-qb", "feature"]);
+    commit_file(&dir, "a.txt", "a, changed on the branch\n");
+    let first = lap(&dir, id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    common::git_in(&dir, &["merge", "-q", "--ff-only", "feature"]);
+    let from = ran(&ledger, 0).len();
+    let on_target = measure(&lap(&dir, id), &ledger, from);
+    common::git_in(&dir, &["checkout", "-qb", "next"]);
+    let from = ran(&ledger, 0).len();
+    let off_target = measure(&lap(&dir, id), &ledger, from);
+    if measure_target {
+        both(&on_target, &off_target)
+    } else {
+        off_target
+    }
+}
+
 /// Two laps a case asserts together ("both `ran=0`"): a counter both
 /// report with one value keeps it; one they disagree on, or only one reports,
 /// is reported as the pair, so it can never compare equal to a stated value.
@@ -949,7 +1016,7 @@ fn both(first: &Outcome, second: &Outcome) -> Outcome {
 /// A green lap at H, then `change` applied to the fixture, then the lap whose
 /// counters are measured.
 fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
-    let (dir, ledger) = fixture(&format!("scenario-{}", case.id.to_lowercase()));
+    let (dir, ledger) = fixture(&own(case, ""));
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
     change(&dir);
@@ -988,7 +1055,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 21;
+const BUILT: usize = 23;
 
 // --- the harness's own cases ---------------------------------------------
 
