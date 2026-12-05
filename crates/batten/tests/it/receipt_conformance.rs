@@ -2063,11 +2063,11 @@ fn scenario_p4() -> Outcome {
 /// `f-b` and publishes. Released, the lap drops `f-b`, which the pool has
 /// receipted, and runs only `f-a`: no unit runs twice.
 #[cfg(target_os = "linux")]
-fn scenario_p9(case: &Case) -> Outcome {
+fn scenario_p9(this: &Case) -> Outcome {
     let pool = Pool::new("p9");
     let (dir, state) = pool.container();
     let case = format!("p9-{}", std::process::id());
-    let root = common::scratch(&own(case, "-fifos"));
+    let root = common::scratch(&own(this, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
     common::fifo(&report);
     common::fifo(&go);
