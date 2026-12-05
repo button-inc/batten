@@ -72,7 +72,8 @@ use common::{batten, git_in, scratch, stderr, stdout, write};
 // would be a case that passes for the wrong reason, or fails for one.
 
 /// The shipped predicate, never a copy of it.
-const MODULE: &str = include_str!("../../../../policy/mcp-timeout-budget.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("mcp-timeout-budget.rego"));
 
 /// The floor the shipped module declares. Asserted against the module's own text
 /// rather than restated, so this suite cannot go on testing a number the
@@ -151,7 +152,7 @@ target = "mcp-timeout-budget.rego"
 fn fixture(name: &str, env: Option<&str>) -> PathBuf {
     let repo = scratch(&format!("mcp-timeout-budget-{name}"));
     write(&repo, "batten.toml", CONFIG);
-    write(&repo, "mcp-timeout-budget.rego", MODULE);
+    write(&repo, "mcp-timeout-budget.rego", MODULE.as_str());
     if let Some(block) = env {
         write(
             &repo,
@@ -319,6 +320,7 @@ fn a_tree_without_the_file_reports_nothing() {
 fn the_shipped_floor_agrees_with_its_declared_basis() {
     let number = |name: &str| -> u64 {
         MODULE
+            .as_str()
             .lines()
             .find_map(|line| line.strip_prefix(&format!("{name} := ")))
             .unwrap_or_else(|| panic!("the module declares `{name}`"))
