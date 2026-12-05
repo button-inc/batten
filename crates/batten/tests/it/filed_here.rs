@@ -990,10 +990,11 @@ fn a_record_with_no_sec1_column_is_outside_this_arm() {
 /// than leaving every case above passing over a module nothing runs.
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
-    let committed: Vec<Rule> = batten::config::load(&common::committed_config_file("filed_here"))
-        .expect("the committed config loads")
-        .rules()
-        .to_vec();
+    let committed: Vec<Rule> =
+        batten::loader::config::load(&common::committed_config_file("filed_here"))
+            .expect("the committed config loads")
+            .rules()
+            .to_vec();
     for (id, module) in [
         ("issue file unclear", "policy/filed-unrefined.rego"),
         ("issue file other", "policy/filed-here.rego"),

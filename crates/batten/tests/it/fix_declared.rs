@@ -27,7 +27,7 @@ fn a_row_with_both_keys_is_malformed() {
         COMMAND,
         "fix = \"true\"\nno_fix_reason = \"class 3 (review): a judgement\"\n",
     );
-    let err = batten::config::parse(&text, "test").unwrap_err();
+    let err = batten::loader::config::parse(&text, "test").unwrap_err();
     assert!(format!("{err:#}").contains("never both"), "{err:#}");
     assert!(batten::remedy::malformed(Some("true"), Some("class 3 (x): y")).is_some());
 }
@@ -36,7 +36,7 @@ fn a_row_with_both_keys_is_malformed() {
 fn a_blank_reason_is_malformed() {
     for blank in ["", "   ", "\t\n"] {
         let text = with(FORBID, &format!("no_fix_reason = {blank:?}\n"));
-        let err = batten::config::parse(&text, "test").unwrap_err();
+        let err = batten::loader::config::parse(&text, "test").unwrap_err();
         assert!(
             format!("{err:#}").contains("is blank"),
             "{blank:?}: {err:#}"
@@ -48,8 +48,8 @@ fn a_blank_reason_is_malformed() {
 fn one_key_alone_is_well_formed() {
     // The anti-vacuity mirror: the refusals above would pass on a loader that
     // refused every row, so a single key of either kind must load.
-    batten::config::parse(&with(COMMAND, "fix = \"true\"\n"), "test").unwrap();
-    batten::config::parse(
+    batten::loader::config::parse(&with(COMMAND, "fix = \"true\"\n"), "test").unwrap();
+    batten::loader::config::parse(
         &with(
             FORBID,
             "no_fix_reason = \"class 3 (review): a judgement\"\n",

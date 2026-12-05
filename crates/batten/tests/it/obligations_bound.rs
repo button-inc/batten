@@ -571,7 +571,7 @@ fn an_absent_closes_record_judges_nothing() {
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
     let committed: Vec<Rule> =
-        batten::config::load(&common::committed_config_file("obligations-bound"))
+        batten::loader::config::load(&common::committed_config_file("obligations-bound"))
             .expect("the committed config loads")
             .rules()
             .to_vec();

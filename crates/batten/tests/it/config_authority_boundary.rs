@@ -21,7 +21,9 @@
 
 use std::collections::BTreeMap;
 
-use batten::resolve::{Contributors, Origin, Source, authority_refusal, authority_violations};
+use batten::loader::resolve::{
+    Contributors, Origin, Source, authority_refusal, authority_violations,
+};
 
 /// One key's contributor set, from the layers and classes that set it.
 fn key(pairs: &[(Source, Origin)]) -> Contributors {

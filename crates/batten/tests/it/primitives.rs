@@ -745,7 +745,7 @@ effect = "write"
 "#;
 
 fn tables() -> batten::config_model::Config {
-    batten::config::parse(TABLES, "fixture batten.toml").expect("fixture config parses")
+    batten::loader::config::parse(TABLES, "fixture batten.toml").expect("fixture config parses")
 }
 
 #[test]
@@ -910,18 +910,18 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // that loading never invokes it, which is how a green suite certified a
     // refusal production never performed.
     let empty_token = "version = 1\n\n[[marker]]\nid = \"waiver\"\ntoken = \"\"\n";
-    let err = batten::config::parse(empty_token, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(empty_token, "fixture").unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an empty token matches every line of every file"
     );
 
     let empty_id = "version = 1\n\n[[marker]]\nid = \"\"\ntoken = \"WAIVED\"\n";
-    let err = batten::config::parse(empty_id, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(empty_id, "fixture").unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     let empty_glob = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\nglob = \"\"\n";
-    let err = batten::config::parse(empty_glob, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(empty_glob, "fixture").unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an empty glob reads as everywhere and selects nothing"
@@ -929,13 +929,14 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
 
     // Two rows under one id make a count that answers no question.
     let twice = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"A\"\n\n[[marker]]\nid = \"w\"\ntoken = \"B\"\n";
-    let err = batten::config::parse(twice, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(twice, "fixture").unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // The other direction, so the refusal is not merely "any marker table
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\n";
-    let config = batten::config::parse(valid, "fixture").expect("a valid marker table loads");
+    let config =
+        batten::loader::config::parse(valid, "fixture").expect("a valid marker table loads");
     assert_eq!(config.markers().len(), 1);
 }
 
@@ -949,22 +950,22 @@ fn a_verb_table_that_would_be_inert_is_refused_at_load() {
     // while demonstrating that loading never invoked it, so a green suite
     // certified a refusal production never performed (CLOUD-242).
     let inert = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"read\"\n";
-    let err = batten::config::parse(inert, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(inert, "fixture").unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // Same for a verb declared twice: one verb, one effect, one redirect.
     let twice = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n";
-    let err = batten::config::parse(twice, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(twice, "fixture").unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // And the other direction, so the refusal is not merely "any verb table
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n";
-    let config = batten::config::parse(valid, "fixture").expect("a valid verb table loads");
+    let config = batten::loader::config::parse(valid, "fixture").expect("a valid verb table loads");
     assert_eq!(config.verbs().len(), 1);
 
     let unknown = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"nonsense\"\n";
-    let err = batten::config::parse(unknown, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(unknown, "fixture").unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an effect outside the vocabulary is bad config, not an internal failure"
@@ -1013,7 +1014,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     // minting a second runner — the read-effect half runs the non-spawning
     // kinds and *refuses* the rest loudly, which is what keeps a skipped gate
     // from exiting 0.
-    let config = batten::config::parse(
+    let config = batten::loader::config::parse(
         "version = 1\n\n[[rule]]\nid = \"acceptance\"\nkind = \"command\"\nglob = \"**/*.txt\"\n\
          check = \"true\"\nseverity = \"deny\"\n",
         "fixture",

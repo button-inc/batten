@@ -93,7 +93,7 @@ struct Canary {
     tag: &'static str,
     source: &'static str,
     /// The config columns these bytes are seeded in (CLOUD-1643), spelled as
-    /// `batten::config::TEXT_CENSUS` spells a path. Empty for a content canary
+    /// `batten::loader::config::TEXT_CENSUS` spells a path. Empty for a content canary
     /// and for a declaration that is not a config column.
     columns: &'static [&'static str],
 }
@@ -884,7 +884,7 @@ enum Disposition {
 enum Echoed {
     /// Batten's own compile-time declarations. No DECLARATION canary may appear.
     Surface,
-    /// Named config columns, spelled as `batten::config::TEXT_CENSUS` spells a
+    /// Named config columns, spelled as `batten::loader::config::TEXT_CENSUS` spells a
     /// path (`rule[].reason`, `verdict[].route[].precondition`).
     Columns(&'static [&'static str]),
     /// A whole caller-authored document returned on request. Closed list:
@@ -3661,7 +3661,7 @@ fn no_verb_emits_content_it_merely_read() {
 #[test]
 fn every_echo_declaration_resolves_to_capped_config_leaves() {
     let schema: serde_json::Value =
-        serde_json::from_str(&batten::config::schema().expect("the schema derives"))
+        serde_json::from_str(&batten::loader::config::schema().expect("the schema derives"))
             .expect("the schema is JSON");
     let mut problems = Vec::new();
     let mut whole: Vec<&str> = Vec::new();
@@ -3714,7 +3714,7 @@ fn every_echo_declaration_resolves_to_capped_config_leaves() {
 #[test]
 fn the_corpus_seeds_every_prose_column() {
     use std::collections::BTreeSet;
-    let census: BTreeSet<&str> = batten::config::TEXT_CENSUS
+    let census: BTreeSet<&str> = batten::loader::config::TEXT_CENSUS
         .iter()
         .map(|column| column.path)
         .collect();

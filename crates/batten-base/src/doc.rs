@@ -884,6 +884,14 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["end the turn to wait for the lap"],
     },
     VendoredDoc {
+        id: "setup run missing",
+        why: Some("A gate whose tools were never installed refuses for the wrong reason"),
+        act: &[
+            "run `batten startup --repair` once, as a background task where the harness has one",
+        ],
+        dont: &["start it with `&`, `nohup` or a redirect, which lose its exit"],
+    },
+    VendoredDoc {
         id: "dispatch row unready",
         why: Some("A builder handed an ungroomed row builds on a premise nobody checked"),
         act: &[

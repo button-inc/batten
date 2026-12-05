@@ -62,10 +62,6 @@
 //! default is missing. `--config-from` is the one exception and stays strict;
 //! [`authority`] says why.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the config loader reads every part unrecorded, as `rules_raw` here does; recording them would mark every part read for every verb (CLOUD-2784)"
-)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

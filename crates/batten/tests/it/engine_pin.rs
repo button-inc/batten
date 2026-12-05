@@ -480,7 +480,7 @@ fn artifacts_write_describes_the_running_engine_not_the_pin() {
     );
     let written = std::fs::read_to_string(dir.join("schema/batten.schema.json"))
         .expect("the running engine wrote its schema");
-    let derived = batten::config::schema().expect("schema derives");
+    let derived = batten::loader::config::schema().expect("schema derives");
     assert_eq!(written, format!("{derived}\n"));
 }
 
@@ -498,7 +498,7 @@ fn generate_schema_describes_the_running_engine_not_the_pin() {
     let env = served_env(&env);
     let output = following(&dir, &["generate", "schema"], &env, None);
     assert!(output.status.success(), "{}", text(&output));
-    let derived = batten::config::schema().expect("schema derives");
+    let derived = batten::loader::config::schema().expect("schema derives");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         format!("{derived}\n")
@@ -817,7 +817,7 @@ fn a_checkout_build_answers_its_own_release_pin_and_a_copy_outside_does_not() {
     let said = text(&outside);
     assert!(!outside.status.success(), "{said}");
     assert!(
-        said.contains(&declared) && said.contains(batten::config::VERSION),
+        said.contains(&declared) && said.contains(batten::loader::config::VERSION),
         "the refusal names the pin and this build's identity: {said}"
     );
     let local = run_engine(&shared(), &dir, &["config", "show"], true);

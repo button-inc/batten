@@ -1174,8 +1174,9 @@ fn every_class_routed_only_into_a_protected_path_is_admissible() {
     use batten::config_check::verdict::vendored;
     use batten::preset_catalog::RouteKind;
     use batten::verdict::routed_only_into_protection;
-    let starter = batten::config::parse(batten::init::STARTER, batten::config_model::CONFIG_FILE)
-        .expect("the starter parses");
+    let starter =
+        batten::loader::config::parse(batten::init::STARTER, batten::config_model::CONFIG_FILE)
+            .expect("the starter parses");
     let sets = batten::rules::Sets::from_config(&starter).expect("the starter's sets compile");
     let protects = |path: &str| sets.protected.contains(path);
     assert!(
