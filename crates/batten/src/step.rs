@@ -402,7 +402,7 @@ pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 /// and judges. A LITERAL, never derived from a build: engines of one scheme
 /// share every receipt, and raising it misses everything. CLOUD-3042 owns the
 /// gate that refuses a judging change which leaves it alone.
-pub const SCHEME: u32 = 1;
+pub const SCHEME: u32 = 2;
 
 /// [`material`], with a line for each test binary in `artifacts`, keyed on
 /// the host `triple`.
@@ -2429,7 +2429,8 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if std::fs::write(&path, "").is_ok() {
+        let emptied = std::fs::write(&path, ""); // stream: the recorded key commits it
+        if emptied.is_ok() {
             published.push((
                 crate::config_reads::VAR.to_owned(),
                 path.to_string_lossy().into_owned(),
