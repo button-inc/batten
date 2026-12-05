@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { release = "v0.0.224-dev.pr1276.20261205070213+a8079a3be325" }
+engine = { release = "v0.0.224-dev.pr1276.20261205094732+58446e909595" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -19909,6 +19909,18 @@ run = [
   "--",
   "--include-ignored",
 ]
+# KEYED, ITS RECORD REPLAYED (CLOUD-2789): the probe build was a second feature
+# set compiled every lap. A hit now stores the `evaluator-io-probe` record its
+# pass wrote, so `record-verdicts` reads it with nothing built. UNTRACED: cargo
+# reads outside the tree; the lines key what it reads.
+inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo"]
+tools = [
+  ["batten", "step", "untraced"],
+  ["rustc", "--version"],
+  ["cargo", "--version"],
+  ["batten", "step", "env", "--", "RUST*", "CARGO_*"],
+]
+replays = "evaluator-io-probe"
 
 # THE DIST LEG (CLOUD-2789): `dist:lap` builds the release binary through
 # cargo-dist, 125 s a lap with nothing moved. Keyed on the tree, the toolchain,

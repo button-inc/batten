@@ -1085,6 +1085,13 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_d(case),
+    }
+}
+
+/// [`scenario`], continued: the cases that kill a running unit.
+fn scenario_d(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // T1: unit `f-b` never returns. Before it starts the lap names the
         // wait, so the lap record's last line is that `wait` line; killed
         // there, `f-b` minted nothing and the same command runs it alone.

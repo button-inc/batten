@@ -1457,22 +1457,26 @@ pub fn pull_rows(
                 by_table.entry(table.to_owned()).or_default().push(body);
             }
         }
-        let mut imported = import_by_table(units, &by_table);
+        let imported = import_by_table(units, &by_table);
         mutable.sort();
-        for (_, table, _, id) in &mutable {
-            let settled = body_of(&blobs, repo, id, lease::ObjectKind::Blob)
-                .ok()
-                .and_then(|body| batten_facts::unit_store::decode_row(&body))
-                .is_some_and(|row| units.settle(table, &row).unwrap_or(false));
-            imported += usize::from(settled);
-        }
-        if missing > 0 {
+        // SETTLED IS ITS OWN COUNT (5 Dec): a mutable row is never one of the
+        // `missing`, so adding it to `imported` printed 4486 of 4485.
+        let settled = mutable
+            .iter()
+            .filter(|(_, table, _, id)| {
+                body_of(&blobs, repo, id, lease::ObjectKind::Blob)
+                    .ok()
+                    .and_then(|body| batten_facts::unit_store::decode_row(&body))
+                    .is_some_and(|row| units.settle(table, &row).unwrap_or(false))
+            })
+            .count();
+        if missing > 0 || settled > 0 {
             let _ = writeln!(
                 std::io::stderr(),
-                "receipt pull: {name} imported {imported} of {missing} missing rows"
+                "receipt pull: {name} imported {imported} of {missing} missing rows, settled {settled}"
             );
         }
-        count += imported;
+        count += imported + settled;
     }
     Ok(count)
 }
@@ -2653,6 +2657,7 @@ mod tests {
                 exported: false,
                 step: "lint".to_owned(),
                 branch: "feature/x".to_owned(),
+                minter: batten_facts::unit_store::NO_ORIGIN.to_owned(),
             })
         };
         let blob = |key: &[u8]| lease::hashed(lease::ObjectKind::Blob, body(key)).unwrap();
