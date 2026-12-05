@@ -888,8 +888,12 @@ fn a_second_container_hits_the_step_the_first_ran() {
         &["step", "run", "carried", "--", "mark"],
     );
     assert_eq!(hit.status.code(), Some(0), "{hit:?}");
+    // A LINE, not the first: every step prints its counters before its
+    // verdict (CLOUD-3044).
     assert!(
-        String::from_utf8_lossy(&hit.stderr).starts_with("hit "),
+        String::from_utf8_lossy(&hit.stderr)
+            .lines()
+            .any(|line| line.starts_with("hit ")),
         "B hits: {hit:?}"
     );
     assert!(!two.join("bin/ran.log").exists(), "B never ran the command");
