@@ -96,10 +96,11 @@ fn copy_bin(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-// THE PRUNE RUNS AT EVERY STEP END, so a repository that never lands still
-// drops what its trunk has landed.
+// A LANDED RECORD SURVIVES (CLOUD-2979): "We merge by fast forward so once a
+// branch is merged its receipts are valid on main." A step run after the trunk
+// takes the record's commit keeps it; only retention by step and branch frees.
 #[test]
-fn a_step_run_prunes_without_a_land() {
+fn a_landed_record_survives_a_step_run() {
     let repo = Repo::new("unit-store-prune");
     let config = std::fs::read_to_string(repo.dir.join("batten.toml")).unwrap();
     let config = config.replacen(
@@ -120,17 +121,17 @@ fn a_step_run_prunes_without_a_land() {
     let out = repo.run_step(&["mystep"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert!(
-        !recorded_at(&repo).contains(&recorded),
-        "the landed record is gone: {:?}",
+        recorded_at(&repo).contains(&recorded),
+        "the landed record survives: {:?}",
         recorded_at(&repo)
     );
 }
 
-// A STORE THAT WILL NOT OPEN SKIPS THE PRUNE AND SAYS SO ONCE (CLOUD-2997):
-// the open sits before the carry, so no state remote is needed to reach it,
-// and the advisory pull's exit is the one a readable store gives.
+// A STORE THAT WILL NOT OPEN NEVER STOPS THE ADVISORY PULL (CLOUD-2997): its
+// exit is the one a readable store gives, and no prune is attempted, since no
+// record is pruned at landing (CLOUD-2979).
 #[test]
-fn an_unopenable_store_makes_the_prune_a_no_op() {
+fn an_unopenable_store_never_stops_the_advisory_pull() {
     let repo = Repo::new("unit-store-unopenable");
     let store = repo.dir.join(".git/batten-records/units.redb");
     let _ = std::fs::remove_file(&store);
@@ -142,7 +143,7 @@ fn an_unopenable_store_makes_the_prune_a_no_op() {
         .lines()
         .filter(|line| line.starts_with("prune skipped:"))
         .count();
-    assert_eq!(skipped, 1, "{stdout}");
+    assert_eq!(skipped, 0, "{stdout}");
 }
 
 // AN OLD LAYOUT IS NEVER READ: a receipt left as a file under the retired
