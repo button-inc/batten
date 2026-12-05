@@ -4143,11 +4143,11 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
 fn the_bare_cargo_refusal_names_the_sanctioned_route() {
     let root = common::committed_repo().to_path_buf();
     let data = common::scratch("bare-cargo-mise-data");
-    let cargo = data.join("installs/rust/1.100.1/cargo");
     common::write(&data, "installs/rust/1.100.1/cargo", "");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        let cargo = data.join("installs/rust/1.100.1/cargo");
         std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
     }
     let mut command = common::batten();

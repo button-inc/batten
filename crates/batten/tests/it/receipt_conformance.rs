@@ -807,6 +807,7 @@ fn scenario_p6(case: &Case) -> Outcome {
         // P6: one publishes, then one's next push is held mid-swap (the host
         // reads it and never applies or answers) and killed; a reader that
         // pulls during it answers every unit receipted before (`ran=0`).
+        #[cfg(target_os = "linux")]
         "P6" => {
             use crate::common::state_host::{Fault, https_host};
             use crate::receipt_publish::{
@@ -899,6 +900,7 @@ fn scenario_p1(case: &Case) -> Outcome {
         // P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
         // its start and never returns. A later lap in a fresh container runs
         // exactly that share's unfinished unit, and keys only it.
+        #[cfg(target_os = "linux")]
         "P2" => {
             let pool = Pool::new("p2");
             let _ = pool.share((1, 2), true);
@@ -941,10 +943,13 @@ fn scenario_p1(case: &Case) -> Outcome {
             }
             outcome
         }
+        #[cfg(target_os = "linux")]
         "P4" => scenario_p4(),
+        #[cfg(target_os = "linux")]
         "P11" => killed_after_one_push("p11"),
         // P8: a container dies between two pushes: its pushed receipt answers
         // the fresh reader (only `f-b` runs), and the reader's lap ends.
+        #[cfg(target_os = "linux")]
         "P8" => {
             let mut outcome = killed_after_one_push("p8");
             if outcome.counters.get("ran").map(String::as_str) != Some("1") {
@@ -1587,6 +1592,7 @@ fn rebased_onto_lapped_target(case: &Case) -> Outcome {
 /// P8/P11's setup: a wired lap killed with `f-b` held at its start, after
 /// `f-a`'s receipt was pushed (awaited as an event); a fresh clone pulls and
 /// laps. The fresh lap's outcome, measured from the ledger after the kill.
+#[cfg(target_os = "linux")]
 fn killed_after_one_push(name: &str) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
@@ -1645,6 +1651,7 @@ fn killed_after_one_push(name: &str) -> Outcome {
 }
 
 /// A wired `receipt publish` started and left running, its output discarded.
+#[cfg(target_os = "linux")]
 fn publish_spawned(
     dir: &Path,
     case: &str,
@@ -1815,6 +1822,7 @@ impl Pool {
 /// green (one that exhausts the slot bound fails), receive-packs stay
 /// within writers × SLOTS, and each wave adds at least one distinct
 /// row per writer (each recorded over a file of its own).
+#[cfg(target_os = "linux")]
 fn scenario_p4() -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{
@@ -2837,7 +2845,6 @@ fn the_loopback_store_counts_and_faults_every_request() {
 /// invocation, then runs the next `rustc` on `PATH` after its own directory:
 /// put first on a fixture's `PATH`, it is the conformance suite's `compiles`.
 fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = root.join("shim");
     std::fs::create_dir_all(&dir).expect("make the shim's directory");
     let shim = dir.join("rustc");
@@ -2852,7 +2859,12 @@ fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
         ),
     )
     .expect("write the shim");
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("make it run");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+            .expect("make it run");
+    }
     dir
 }
 
