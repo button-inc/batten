@@ -36,7 +36,7 @@ use crate::{exec, git, resolve};
 ///
 /// `None` when argv[0] names no git hook: the binary parses its own arguments.
 #[must_use]
-pub fn dispatched(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<ExitCode> {
+pub fn dispatched(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Hooked> {
     let invoked = PathBuf::from(args.next()?);
     let name = invoked.file_name()?.to_str()?.to_owned();
     if !crate::config_model::is_git_hook(&name) {
@@ -46,22 +46,53 @@ pub fn dispatched(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<
     Some(run(&name, &rest, &mut std::io::stderr()))
 }
 
+/// What a git hook leaves the entry point to do.
+#[derive(Debug)]
+pub enum Hooked {
+    /// The hook is answered: exit with this code.
+    Exit(ExitCode),
+    /// The hook's one declared argv is this engine's own: run it IN THIS
+    /// PROCESS (5 Dec), its published pairs already held by
+    /// [`crate::exec::publish`]. A second engine start was 2 of an all-hit
+    /// pre-push's processes. The entry maps its outcome with [`answer`].
+    Run {
+        /// The githooks(5) name, for the refusal [`answer`] words.
+        name: String,
+        /// The argv to parse in place of this process's own, `batten` first.
+        argv: Vec<std::ffi::OsString>,
+    },
+}
+
+/// The hook contract's code for an in-process run's outcome ([`Hooked::Run`]):
+/// `0` is `0`, anything else is `2` (`hook-command-failed`), as a spawned
+/// command's non-zero exit is in [`run`].
+pub fn answer(name: &str, succeeded: bool, err: &mut dyn Write) -> ExitCode {
+    if succeeded {
+        return ExitCode::Success;
+    }
+    let _ = writeln!(err, "batten deny hook-command-failed at {name}");
+    ExitCode::Violation
+}
+
+/// The program word that names this engine in a declared argv.
+const ENGINE: &str = "batten";
+
 /// [`dispatched`]'s body, over git's arguments.
-fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
+fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
     // Not a repository: nothing can be declared for it, so nothing is owed.
     let Ok(root) = git::repo_root(Path::new(".")) else {
-        return ExitCode::Success;
+        return Hooked::Exit(ExitCode::Success);
     };
     let config = match resolve::resolve(&root, &resolve::Overrides::default()) {
         Ok(config) => config,
         Err(error) => {
             let _ = writeln!(err, "batten deny hook-config-unloadable at {name}: {error}");
-            return ExitCode::Usage;
+            return Hooked::Exit(ExitCode::Usage);
         }
     };
     let declared = config.hook.as_ref().map_or_default(|hook| hook.git.clone());
     let Some(run) = declared.get(name) else {
-        return ExitCode::Success;
+        return Hooked::Exit(ExitCode::Success);
     };
     let marker = std::env::var(GATE_PID).ok();
     if marker.as_deref().is_some_and(crate::task::pid_exists) {
@@ -70,7 +101,7 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
             "batten deny hook-reentry-refused at {name} pid {}",
             marker.as_deref().unwrap_or_default()
         );
-        return ExitCode::Violation;
+        return Hooked::Exit(ExitCode::Violation);
     }
     let mut published = vec![(GATE_PID.to_owned(), std::process::id().to_string())];
     // A PUSH JUDGES WHAT IT PUSHES (CLOUD-2974): the range a row spells is
@@ -88,6 +119,22 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
     // TEED, AS `step run` IS (CLOUD-2091, CLOUD-2284): stored alone, a failing
     // command's words reached nobody — this line names no handle, and git shows
     // the person committing only what the hook printed.
+    // ONE ARGV OF THIS ENGINE'S OWN RUNS HERE (5 Dec): no second start, no
+    // second config read. Anything else is spawned as before.
+    if let [argv] = run.argvs().as_slice()
+        && argv.first().map(String::as_str) == Some(ENGINE)
+    {
+        exec::publish(published);
+        let argv = argv
+            .iter()
+            .chain(rest)
+            .map(std::ffi::OsString::from)
+            .collect();
+        return Hooked::Run {
+            name: name.to_owned(),
+            argv,
+        };
+    }
     let settings = crate::config_model::ExecConfig {
         tee: true,
         ..crate::config_model::ExecConfig::DEFAULT
@@ -100,18 +147,18 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
             Ok((0, ..)) => {}
             Ok(_) => {
                 let _ = writeln!(err, "batten deny hook-command-failed at {name}");
-                return ExitCode::Violation;
+                return Hooked::Exit(ExitCode::Violation);
             }
             Err(error) => {
                 let _ = writeln!(
                     err,
                     "batten: the {name} hook's command could not run: {error}"
                 );
-                return ExitCode::Internal;
+                return Hooked::Exit(ExitCode::Internal);
             }
         }
     }
-    ExitCode::Success
+    Hooked::Exit(ExitCode::Success)
 }
 
 /// The re-entry marker a git hook publishes to the command it runs.
