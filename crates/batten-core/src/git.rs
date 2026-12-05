@@ -1403,19 +1403,41 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
         !entry.path().join(NESTED_REPOSITORY_MARKER).exists()
     });
 
-    let mut files = Vec::new();
-    for entry in walker.build() {
-        let entry = entry?;
-        // Directories, and the root itself, are not files; a symlink is not
-        // followed, so it never contributes a path outside the tree.
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if let Ok(rel) = entry.path().strip_prefix(&root) {
-            files.push(rel_to_slash(rel));
-        }
+    // PARALLEL, THEN SORTED (CLOUD-2974): every step process walks the tree
+    // to ask whether it is clean, measured 1,778 directories on a hit, and a
+    // walk across the cores yields the same set; the sort below is what makes
+    // it byte-stable, as it always was. The first error stops the walk.
+    let found = std::sync::Mutex::new(Vec::new());
+    let failed = std::sync::Mutex::new(None);
+    walker.build_parallel().run(|| {
+        Box::new(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if let Ok(mut slot) = failed.lock() {
+                        slot.get_or_insert(error);
+                    }
+                    return ignore::WalkState::Quit;
+                }
+            };
+            // Directories, and the root itself, are not files; a symlink is
+            // not followed, so it never contributes a path outside the tree.
+            if entry.file_type().is_some_and(|kind| kind.is_file())
+                && let Ok(rel) = entry.path().strip_prefix(&root)
+                && let Ok(mut files) = found.lock()
+            {
+                files.push(rel_to_slash(rel));
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    if let Some(error) = failed.into_inner().ok().flatten() {
+        return Err(error.into());
     }
-    // `ignore` yields in directory order; §6 byte-stability is this sort.
+    let mut files = found
+        .into_inner()
+        .map_err(|_| anyhow::anyhow!("tree walk: a walker thread panicked"))?;
+    // `ignore` yields in no fixed order; §6 byte-stability is this sort.
     files.sort();
     Ok(files)
 }
@@ -1823,6 +1845,35 @@ pub fn unstaged(dir: &Path) -> Result<usize> {
     Ok(working_tree_changes(dir, Changes::Unstaged)?.len())
 }
 
+/// The index git is working with (CLOUD-2974): `$GIT_INDEX_FILE` where git
+/// set one, resolved against the work tree, else the repository's own. A hook
+/// for `git commit <paths>` runs against a temporary index git names there,
+/// and a read of `.git/index` judged bytes that commit never held.
+///
+/// # Errors
+///
+/// An index file that will not read.
+pub fn current_index(repo: &gix::Repository) -> anyhow::Result<gix::index::File> {
+    if let Some(named) = std::env::var_os("GIT_INDEX_FILE").filter(|value| !value.is_empty()) {
+        let named = std::path::PathBuf::from(named);
+        let path = if named.is_absolute() {
+            named
+        } else {
+            repo.workdir()
+                .map_or_else(|| named.clone(), |root| root.join(&named))
+        };
+        return gix::index::File::at(
+            &path,
+            repo.object_hash(),
+            false,
+            gix::index::decode::Options::default(),
+        )
+        .map_err(|err| anyhow::anyhow!("the index {} will not read: {err}", path.display()));
+    }
+    repo.open_index()
+        .map_err(|err| anyhow::anyhow!("the index will not read: {err}"))
+}
+
 /// The git blob id `git hash-object` would give this text (CLOUD-1024).
 ///
 /// **Here rather than at the caller, because `gix` lives here.**
@@ -2021,7 +2072,7 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
                 .to_owned(),
         )
     };
-    let index = repo.index().map_err(|_| refusal())?;
+    let index = current_index(&repo).map_err(|_| refusal())?;
     let mut changed = BTreeSet::new();
 
     // Staged: the index against `HEAD`'s tree. An unborn HEAD has no tree, so

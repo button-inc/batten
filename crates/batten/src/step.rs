@@ -2775,15 +2775,45 @@ fn run_unwatched(
         );
     }
     let spawned: Vec<String> = match (traced, running.split_first()) {
-        (Some((strace, file)), Some((program, rest))) => std::iter::once(strace.clone())
-            .chain(crate::mutate::trace::trace_args(file, program, rest))
-            .collect(),
+        (Some((strace, file)), Some((program, rest))) => {
+            // THE TRACER IS HANDED WHAT THE LADDER RESOLVES (CLOUD-2974), never
+            // the bare name: `strace` searches PATH itself, so a pinned tool a
+            // run outside the task runner reaches only through the pin read
+            // `Cannot find executable 'hk'` and failed the step.
+            let (resolved, mut operands) = resolved_for_trace(program);
+            operands.extend(rest.iter().cloned());
+            std::iter::once(strace.clone())
+                .chain(crate::mutate::trace::trace_args(file, &resolved, &operands))
+                .collect()
+        }
         _ => running.to_vec(),
     };
     (
         run_published(&spawned, settings, published, report),
         traced.map(|(_, file)| file.clone()).into_iter().collect(),
     )
+}
+
+/// `program` as the spawn ladder would launch it ([`crate::rules::spawn_resolving`]):
+/// the resolved executable and any operands it prepends, such as a runner's.
+/// The ladder's own answer, asked without spawning; a program it cannot
+/// resolve stays as written, so the tracer reports it as before.
+fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
+    let root = crate::git::repo_root(Path::new(".")).ok();
+    crate::rules::spawn_resolving(
+        root.as_deref().map(Path::new),
+        program,
+        |resolved, extra| {
+            Ok((
+                resolved.to_owned(),
+                extra
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect::<Vec<_>>(),
+            ))
+        },
+    )
+    .unwrap_or_else(|_| (program.to_owned(), Vec::new()))
 }
 
 /// One command of a miss, run at the repository root with the watcher's

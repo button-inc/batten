@@ -1062,6 +1062,138 @@ fn attempt(
     }
 }
 
+/// Publish `entries` into slot `name` as a PATCH (CLOUD-1544): only the trees
+/// on the new entries' paths are read and rewritten, every other subtree keeps
+/// the id the slot already holds, and the pack carries only the new blobs, the
+/// rewritten trees and the commit. A publish costs O(what it adds), never
+/// O(what the slot holds), which `held_slot`'s full walk did. Every entry is
+/// content-keyed, so a path the slot already holds takes this checkout's bytes,
+/// as the union did. A lost swap is `Err`, and the caller tries the next slot.
+fn publish_slot(
+    (remote, repo, name): (&str, &Path, &str),
+    entries: &BTreeMap<String, Vec<u8>>,
+    seconds: i64,
+) -> Result<std::result::Result<Moved, String>> {
+    let advertised = lease::advertise(remote, Service::UploadPack)?;
+    let observed = advertised.head_of(name);
+    let (head, root, fetched) = if observed == ZERO {
+        (ZERO.to_owned(), None, BTreeMap::new())
+    } else {
+        let fetched = lease::fetch(remote, repo, name)?;
+        if !fetched.objects.is_empty()
+            && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
+        {
+            let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
+        }
+        let objects: BTreeMap<String, Object> = fetched
+            .objects
+            .into_iter()
+            .map(|object| (object.id.clone(), object))
+            .collect();
+        let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
+        let root = lease::commit_tree(&commit).map_err(|err| {
+            anyhow::anyhow!("receipt: the published commit will not parse: {err}")
+        })?;
+        (fetched.head, Some(root), objects)
+    };
+    let read = |id: &str| body_of(&fetched, repo, id, lease::ObjectKind::Tree);
+    let items: Vec<(&str, &Vec<u8>)> = entries
+        .iter()
+        .filter(|(path, _)| path.contains('/'))
+        .map(|(path, bytes)| (path.as_str(), bytes))
+        .collect();
+    let mut written = Vec::new();
+    let patched = patch_tree(root.as_deref(), &items, &read, &mut written)?;
+    if root.as_deref() == Some(patched.id.as_str()) {
+        return Ok(Ok(Moved {
+            reference: name.to_owned(),
+            commit: head,
+            count: 0,
+        }));
+    }
+    written.push(patched.clone());
+    let commit = commit_over(&patched, items.len(), &head, seconds)?;
+    let new = commit.id.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut objects: Vec<Object> = written
+        .into_iter()
+        .filter(|object| seen.insert(object.id.clone()))
+        .collect();
+    objects.push(commit);
+    let pack = lease::pack_of(&objects)?;
+    let update = Update {
+        old: head,
+        new: new.clone(),
+        name: name.to_owned(),
+    };
+    match lease::swap(remote, &update, &pack)? {
+        Outcome::Applied => {
+            if crate::gitwrite::write_objects(repo, &objects).is_ok() {
+                let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+            }
+            Ok(Ok(Moved {
+                reference: name.to_owned(),
+                commit: new,
+                count: items.len(),
+            }))
+        }
+        Outcome::Rejected { reason } => Ok(Err(reason)),
+    }
+}
+
+/// The tree `root` (none for an empty one) with `items` written into it, by
+/// paths relative to it: each directory an item names is read and rewritten,
+/// every other entry kept by id. New blobs and trees go to `objects`.
+fn patch_tree(
+    root: Option<&str>,
+    items: &[(&str, &Vec<u8>)],
+    read: &impl Fn(&str) -> Result<Vec<u8>>,
+    objects: &mut Vec<Object>,
+) -> Result<Object> {
+    let mut here: BTreeMap<String, lease::TreeEntry> = match root {
+        Some(id) => entries(&read(id)?)?
+            .into_iter()
+            .map(|entry| (entry.0.clone(), entry))
+            .collect(),
+        None => BTreeMap::new(),
+    };
+    let mut dirs: BTreeMap<&str, Vec<(&str, &Vec<u8>)>> = BTreeMap::new();
+    for (path, bytes) in items {
+        if let Some((dir, rest)) = path.split_once('/') {
+            dirs.entry(dir).or_default().push((rest, bytes));
+        } else {
+            let blob = object(lease::ObjectKind::Blob, (*bytes).clone())?;
+            here.insert(
+                (*path).to_owned(),
+                ((*path).to_owned(), blob.id.clone(), false),
+            );
+            objects.push(blob);
+        }
+    }
+    for (dir, inner) in dirs {
+        let existing = here
+            .get(dir)
+            .filter(|entry| entry.2)
+            .map(|entry| entry.1.clone());
+        let sub = patch_tree(existing.as_deref(), &inner, read, objects)?;
+        here.insert(dir.to_owned(), (dir.to_owned(), sub.id.clone(), true));
+        objects.push(sub);
+    }
+    let mut listed: Vec<lease::TreeEntry> = here.into_values().collect();
+    // GIT'S ORDER: a tree sorts as if its name ended in `/`.
+    listed.sort_by(|a, b| {
+        let key = |entry: &lease::TreeEntry| {
+            let mut name = entry.0.clone().into_bytes();
+            if entry.2 {
+                name.push(b'/');
+            }
+            name
+        };
+        key(a).cmp(&key(b))
+    });
+    tree(&listed)
+}
+
 /// The shared store's slot refs (CLOUD-1544): a fixed set, so no ref is ever
 /// named for a branch or a container and none needs deleting.
 pub const SLOTS: u8 = 16;
@@ -1133,15 +1265,7 @@ pub fn publish_rows(
                 count: 0,
             });
         }
-        let theirs = held_slot(remote, repo, &name, |_, _| true)?;
-        match attempt(
-            (remote, repo, &name),
-            theirs,
-            entries.clone(),
-            &|_| {},
-            false,
-            seconds,
-        )? {
+        match publish_slot((remote, repo, &name), &entries, seconds)? {
             Ok(moved) => {
                 for (table, key) in &marks {
                     let _ = units.mark_exported(table, &[key.as_slice()]);
