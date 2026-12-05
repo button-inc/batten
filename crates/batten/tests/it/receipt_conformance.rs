@@ -1221,6 +1221,28 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // B18: a step with no units gains its first, its row and file in one
+        // commit after a green lap; that unit alone runs.
+        "B18" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let first = lap(&dir, "B18");
+            assert!(first.status.success(), "{}", stderr(&first));
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            common::write(&dir, LATE_UNIT.file, "c.txt\n");
+            commit_file(
+                &dir,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+            );
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "B18");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if ran_now != [LATE_UNIT.step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         // E5: two branches in two containers make the identical change; the
         // second, after pulling the first's receipts, runs nothing.
         "E5" => {
