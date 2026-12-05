@@ -800,6 +800,26 @@ fn record_close(
     if at_commit(root, start.shards).is_none_or(|end| end.head != start.head) {
         return;
     }
+    // A RECORD THIS HEAD ALREADY HOLDS IS NOT WRITTEN AGAIN (CLOUD-3044), and
+    // is checked before the non-file digest, which spawns the row's tool lines:
+    // a re-run at the same head answered from its record spawned them anyway.
+    let run = run_digest(args, command, start.shards);
+    // ONLY A CLOSED RECORD: a miss writes an owed one at its start
+    // (`before_the_build`), which this run closes.
+    let held = crate::record::open_units(root).is_some_and(|units| {
+        units
+            .get(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &start.head, &run),
+            )
+            .ok()
+            .flatten()
+            .and_then(|value| StepRecord::decode(&value))
+            .is_some_and(|record| !record.owed && record.key.as_deref() == Some(key))
+    });
+    if held {
+        return;
+    }
     let Ok(tree) = crate::git::tree_of(root, &start.head) else {
         return;
     };
@@ -815,13 +835,7 @@ fn record_close(
         owed: false,
         seq: 0,
     };
-    record_write(
-        root,
-        step,
-        &run_digest(args, command, start.shards),
-        start,
-        &record,
-    );
+    record_write(root, step, &run, start, &record);
 }
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
