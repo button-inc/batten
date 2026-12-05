@@ -59,8 +59,32 @@ pub(crate) fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
     } else {
         let service = url.rsplit('/').next().unwrap();
         let verb = service.trim_start_matches("git-");
-        git_with(bare, &[verb, "--stateless-rpc", "."], input)
+        served(bare, &[verb, "--stateless-rpc", "."], input)
     }
+}
+
+/// A service's answer as `git http-backend` relays it: its stdout whatever its
+/// exit, so a refusal (`ERR upload-pack: not our ref …`, written before it
+/// exits non-zero) reaches the client as the client would read it from a
+/// real host, rather than as a dropped connection.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: the stand-in IS git's own server half over a local bare repository, which is what makes the CAS under test git's rather than a mock's"
+)]
+fn served(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start git");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.streamed_wait().unwrap().stdout
 }
 
 /// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
