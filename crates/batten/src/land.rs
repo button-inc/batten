@@ -2351,6 +2351,13 @@ pub fn scenario_of(
         return Ok(classify(None, pulled_valid, &[]));
     };
     let text = |rev: &str, path: &str| crate::git::show(root, rev, path).ok();
+    // A LAST VERIFIED HEAD THAT NO LONGER RESOLVES IS NO LAST HEAD (CLOUD-3044
+    // D4): a rebase gives the branch new ids, and a gc then prunes the one
+    // last verified. The scenario widens to the unbased one; refusing the lap
+    // over a commit nobody can read decided nothing about the work.
+    if crate::git::tree_of(root, base).is_err() {
+        return Ok(classify(None, pulled_valid, &[]));
+    }
     let changed: Vec<ChangedText> = crate::git::paths_changed_between(root, base, head)?
         .into_iter()
         .map(|path| {
