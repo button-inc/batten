@@ -341,7 +341,9 @@ fn selections(preset: &batten::preset_catalog::Manifest) -> Vec<(RuleScope, Opti
 #[test]
 fn every_shipped_preset_module_decides_on_bytecode() {
     common::scratch_state_root();
+    // A REPOSITORY OF ITS OWN (CLOUD-2904), as `policy-execution-preset-parity`.
     let root = common::scratch("policy-execution-presets");
+    common::init_repo(&root);
     let mut found = Vec::new();
     let mut modules = 0;
     for preset in batten::preset_catalog::MANIFESTS {
@@ -558,7 +560,9 @@ fn every_policy_case_decides_alike_on_bytecode_and_the_interpreter() {
     };
     let mut bundles = policy::load(&repo, &resolved.rules, vocabulary, ModuleChecks::Run, None)
         .expect("this repository's policy loads");
+    // A REPOSITORY OF ITS OWN (CLOUD-2904), as `policy-execution-preset-parity`.
     let root = common::scratch("policy-execution-preset-cases");
+    common::init_repo(&root);
     for preset in batten::preset_catalog::MANIFESTS {
         for (scope, provider) in selections(preset) {
             let row: Rule = serde_json::from_value(serde_json::json!({
