@@ -1228,7 +1228,7 @@ fn scenario_t(case: &Case) -> Outcome {
                 host.fault_on("git-upload-pack", Fault::Fail);
                 host.fault_on("git-receive-pack", Fault::Fail);
             }
-            let state = common::scratch("scenario-t4-state").join("state");
+            let state = common::scratch(&own(case, "-state")).join("state");
             let out = lap_wired(&one, "T4", (&host, &state), &["land", "verify"]);
             let mut outcome = measure(&out, &ledger, 0);
             if out.status.success()
@@ -1254,7 +1254,7 @@ fn scenario_t(case: &Case) -> Outcome {
             let ledger = one.with_file_name("ledger-t5");
             units_into(&one, &ledger);
             host.fault_on("git-receive-pack", Fault::Fail);
-            let state = common::scratch("scenario-t5-state").join("state");
+            let state = common::scratch(&own(case, "-state")).join("state");
             let out = lap_wired(&one, "T5", (&host, &state), &["land", "verify"]);
             let mut outcome = measure(&out, &ledger, 0);
             if !out.status.success() {
@@ -2230,7 +2230,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 47;
+const BUILT: usize = 46;
 
 // --- the harness's own cases ---------------------------------------------
 

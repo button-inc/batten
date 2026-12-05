@@ -696,7 +696,12 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
         if same {
             return;
         }
-        RECORDS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // ONE RECORD COUNTS ONCE (CLOUD-1544 A6b): a run writes its record
+        // owed at its start and closed at its end under one key, and that is
+        // one record completed, not two.
+        if let Ok(mut written) = RECORDS_WRITTEN.lock() {
+            written.insert(record_key(step, &at.head, run));
+        }
         let highest = units
             .scan_prefix(
                 batten_facts::unit_store::STEP_AT_COMMIT,
@@ -722,7 +727,8 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
 }
 
 /// Step records this process wrote (CLOUD-3043's `records` counter).
-static RECORDS_WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static RECORDS_WRITTEN: std::sync::Mutex<std::collections::BTreeSet<Vec<u8>>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Write a `step counters …` line to `err`, and report each counter the lap
 /// sums to the lap supervising this step (CLOUD-3043).
@@ -758,7 +764,7 @@ pub fn counters(err: &mut dyn Write, line: &str) {
 fn records_line() -> String {
     format!(
         "step counters records={}",
-        RECORDS_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)
+        RECORDS_WRITTEN.lock().map_or(0, |written| written.len())
     )
 }
 
