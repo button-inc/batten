@@ -905,10 +905,10 @@ fn a_redirecting_read_is_not_held_while_a_lap_is_live() {
 }
 
 /// **ONE CALL, EVERY SURFACE** (CLOUD-2789): the same board and PR-body writes
-/// made through `batten mcp call` on a shell are held while a lap is live
-/// exactly as the raw connector tool's are, and a mediated read is not.
+/// made through `batten mcp call` on a shell are judged while a lap is live
+/// exactly as the raw connector tool's are: admitted, as a mediated read is.
 #[test]
-fn mediated_filing_and_body_edits_are_held_as_the_direct_tool_is() {
+fn mediated_filing_and_body_edits_are_admitted_as_the_direct_tool_is() {
     let dir = lap_tree_bench("land-lap-mediated-writes");
     let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
         format!("batten mcp call {server} {method} '{arguments}'")
@@ -928,30 +928,20 @@ fn mediated_filing_and_body_edits_are_held_as_the_direct_tool_is() {
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
     assert!(
-        tool_held(&dir, "mcp__Linear__save_issue", &file),
-        "the direct filing is held"
+        !tool_held(&dir, "mcp__Linear__save_issue", &file),
+        "the direct filing is admitted while a lap runs"
     );
     assert!(
-        bash_held(&dir, &mediated("Linear", "save_issue", &file)),
-        "the mediated filing is held as the direct one is"
-    );
-    assert_eq!(
-        bash_exit(&dir, &mediated("Linear", "save_issue", &file)),
-        Some(2),
-        "the mediated filing's hold is a refusal on the exit-code contract"
+        !bash_held(&dir, &mediated("Linear", "save_issue", &file)),
+        "the mediated filing is admitted as the direct one is"
     );
     assert!(
-        tool_held(&dir, "mcp__github__update_pull_request", &body),
-        "the direct body edit is held"
+        !tool_held(&dir, "mcp__github__update_pull_request", &body),
+        "the direct body edit is admitted"
     );
     assert!(
-        bash_held(&dir, &mediated("github", "update_pull_request", &body)),
-        "the mediated body edit is held as the direct one is"
-    );
-    assert_eq!(
-        bash_exit(&dir, &mediated("github", "update_pull_request", &body)),
-        Some(2),
-        "the mediated body edit's hold is a refusal on the exit-code contract"
+        !bash_held(&dir, &mediated("github", "update_pull_request", &body)),
+        "the mediated body edit is admitted as the direct one is"
     );
     assert_eq!(
         bash_exit(&dir, &mediated("github", "pull_request_read", &read)),
@@ -1138,12 +1128,12 @@ fn tool_held(dir: &std::path::Path, tool: &str, arguments: &serde_json::Value) -
     held_answer(&answer)
 }
 
-/// **THE BOARD AND THE PR BODY ARE THE GATE'S INPUTS TOO** (CLOUD-2785): laps 6
-/// and 10 on #1276 went red because a row was filed and the body edited while
-/// the lap ran. While a lap is live, filing and a body edit are held; editing an
-/// existing row and commenting are not; and nothing is held with no lap.
+/// **NO TRACKER OR FORGE WRITE IS HELD WHILE A LAP RUNS** (2026-12-05): filing,
+/// a body edit, an edit to a row and a comment are all admitted. Laps 6 and 10
+/// on #1276 were two tracker writes racing each other, not a write racing the
+/// lap, and `land` reads the body once, live, in its ready phase.
 #[test]
-fn filing_and_body_edits_are_held_while_a_lap_is_live() {
+fn no_tracker_or_forge_write_is_held_while_a_lap_is_live() {
     let dir = lap_tree_bench("land-lap-tracker-writes");
     let file = serde_json::json!({"title": "t", "team": "CLOUD"});
     let body =
@@ -1159,12 +1149,12 @@ fn filing_and_body_edits_are_held_while_a_lap_is_live() {
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
     assert!(
-        tool_held(&dir, "mcp__Linear__save_issue", &file),
-        "filing is held"
+        !tool_held(&dir, "mcp__Linear__save_issue", &file),
+        "filing is admitted"
     );
     assert!(
-        tool_held(&dir, "mcp__github__update_pull_request", &body),
-        "a body edit is held"
+        !tool_held(&dir, "mcp__github__update_pull_request", &body),
+        "a body edit is admitted"
     );
     assert!(
         !tool_held(
@@ -1613,9 +1603,13 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
         std::path::Path::new(lines[2]),
         batten::lap_tree::lap_target(&owner)
     );
+    // THE TARGET IS THE OWNER'S OWN `target/` (CLOUD-2904): one cache per
+    // workspace. The hazard the old out-of-checkout target guarded against,
+    // fixtures discovering the owner's `.git`, is closed where it lives: the
+    // suites' scratch (`BATTEN_TEST_TMPDIR`) is outside every checkout.
     assert!(
-        !std::path::Path::new(lines[2]).starts_with(&owner),
-        "a lap target inside the checkout lets its cases' fixtures discover the checkout"
+        !batten::lap_tree::lap_scratch(&owner).starts_with(&owner),
+        "a lap's fixture scratch inside the checkout lets its cases discover it"
     );
     assert_eq!(lines[3], "work");
 }

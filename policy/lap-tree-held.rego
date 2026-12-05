@@ -123,24 +123,14 @@ held contains sprintf("git %s", [program.subcommand]) if {
 	program.subcommand in moving
 }
 
-# THE BOARD AND THE PULL REQUEST ARE READ BY THE GATE TOO (CLOUD-2785, decided on
-# CLOUD-2781). Laps 6 and 10 on #1276 went red at `batten-check` because a row was
-# FILED and the PR body edited while the lap ran: the gate read the board before
-# the body closed the new row. So, while a lap is live, an issue creation (a
-# `save_issue` with no `id`) and a pull-request edit carrying a `body` are held.
-# A comment is not: no gate reads one. The same writes made through `batten mcp
-# call` on a shell are held too (CLOUD-2789): the engine presents a mediated call
-# as the tool it mediates, so `input.call.tool` and `input.call.arguments` read
-# alike on both routes.
-held contains "tracker issue create" if {
-	endswith(input.call.tool, "__save_issue")
-	not input.call.arguments.id
-}
-
-held contains "pull request body" if {
-	endswith(input.call.tool, "__update_pull_request")
-	input.call.arguments.body
-}
+# NO TRACKER OR FORGE WRITE IS HELD (2026-12-05, two admitted overrides). Laps 6
+# and 10 on #1276 went red when a row was filed and the PR body edited to close
+# it at once: two tracker writes racing each other, not a write racing the lap.
+# Filing and the body edit were held for the length of every lap on that
+# reading. `land` reads the body once, live, in its ready phase
+# (`LAND_BODY_GATES`), and no verify step reads it, so holding either write
+# kept findings off the board for most of a session and protected nothing.
+# Only writes into a live lap's own checkout are held, above.
 
 violation contains {
 	"rule": "path write held",
@@ -223,18 +213,16 @@ test_a_commit_after_a_list_operator_is_held if {
 	v.verdict == "path write held"
 }
 
-test_filing_an_issue_is_held_while_a_lap_is_live if {
-	some v in violation with input as {"facts": live_lap, "call": {"tool": "mcp__Linear__save_issue", "arguments": {"title": "t"}}}
-	v.verdict == "path write held"
+test_filing_an_issue_is_admitted_while_a_lap_is_live if {
+	count(violation) == 0 with input as {"facts": live_lap, "call": {"tool": "mcp__Linear__save_issue", "arguments": {"title": "t"}}}
 }
 
 test_editing_an_issue_is_admitted if {
 	count(violation) == 0 with input as {"facts": live_lap, "call": {"tool": "mcp__Linear__save_issue", "arguments": {"id": "CLOUD-1"}}}
 }
 
-test_a_pull_request_body_edit_is_held_while_a_lap_is_live if {
-	some v in violation with input as {"facts": live_lap, "call": {"tool": "mcp__github__update_pull_request", "arguments": {"body": "Closes CLOUD-1"}}}
-	v.verdict == "path write held"
+test_a_pull_request_body_edit_is_admitted_while_a_lap_is_live if {
+	count(violation) == 0 with input as {"facts": live_lap, "call": {"tool": "mcp__github__update_pull_request", "arguments": {"body": "Closes CLOUD-1"}}}
 }
 
 test_a_comment_is_admitted if {
