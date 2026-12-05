@@ -822,6 +822,83 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
     batten::task::singleton_release(&git_dir, "land");
 }
 
+/// A `cd` through a variable the same command assigned literally is placed
+/// (CLOUD-3056): `S=<other> && cd $S && git commit` writes the other
+/// repository, so a lap live in this checkout does not hold it.
+///
+/// Fails by: the assignment not recorded or `$S` not expanded, so the `cd`
+/// is unplaced and the commit is judged against the lap's checkout.
+#[test]
+fn a_cd_through_a_variable_assigned_in_the_same_command_is_placed() {
+    let dir = lap_tree_bench("land-lap-cd-variable");
+    let other = common::Fixture::new("land-lap-cd-variable-other")
+        .git()
+        .base_commit()
+        .build();
+    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let assigned = format!("S={} && cd $S && git commit -qm work", other.display());
+    let braced = format!("S={} && cd ${{S}} && git commit -qm work", other.display());
+    let placed = (bash_held(&dir, &assigned), bash_held(&dir, &braced));
+    let unassigned = bash_held(&dir, "cd $UNSET_CLOUD_3056 && git commit -qm work");
+    batten::task::singleton_release(&git_dir, "land");
+    assert_eq!(
+        placed,
+        (false, false),
+        "a commit in the other repository is admitted"
+    );
+    assert!(
+        unassigned,
+        "a `cd` through an unassigned variable still falls back and is held"
+    );
+}
+
+/// A `cd` through a variable the command never assigned, or assigned from
+/// an expansion, still cannot be placed (CLOUD-3056), so the write is judged
+/// against the lap's checkout and held.
+///
+/// Fails by: an unknown name expanded to empty, so `cd $X` reads as `cd`
+/// into the start directory's parent or elsewhere and is placed.
+#[test]
+fn a_cd_through_an_unassigned_variable_still_falls_back() {
+    let dir = lap_tree_bench("land-lap-cd-unassigned");
+    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let from_expansion = bash_held(&dir, "S=$(pwd)/x && cd $S && git commit -qm work");
+    let piped = bash_held(&dir, "S=/tmp | true; cd $S && git commit -qm work");
+    // FROM OUTSIDE THE LAP'S CHECKOUT (Policy's escape): each spelling below
+    // writes the lap's tree through a variable, and each is held.
+    let outside = common::Fixture::new("land-lap-cd-unassigned-outside")
+        .git()
+        .base_commit()
+        .build();
+    let lap = dir.display();
+    let into_lap = [
+        format!("S={lap}; git -C $S commit -qm wip"),
+        format!("S={lap}; git --git-dir=$S/.git --work-tree=$S commit -qm wip"),
+        format!("S={lap}; cd $S && git commit -qm wip"),
+    ];
+    let reached: Vec<bool> = into_lap
+        .iter()
+        .map(|command| bash_held(&outside, command))
+        .collect();
+    batten::task::singleton_release(&git_dir, "land");
+    assert!(
+        from_expansion,
+        "an assignment from a substitution places nothing"
+    );
+    assert!(piped, "an assignment that does not hand on places nothing");
+    assert_eq!(reached, [true, true, true], "{into_lap:?}");
+}
+
 /// Whether `answer` refused under `path write held`: the row named AND a deny
 /// on the host's contract, so an advisory naming the row is not read as a hold.
 fn held_answer(answer: &std::process::Output) -> bool {
