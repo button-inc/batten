@@ -3527,6 +3527,25 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
 /// declaring one of those is dead vocabulary the load then refuses. Reading the
 /// two positions that actually raise a class is what makes this a projection of
 /// what the module emits rather than of what it mentions.
+/// [`verdicts_in`], declaring only what the modules at `modules` (paths under
+/// `root`) raise: a scan that runs some of a root's modules declares only
+/// their classes, since a declared class nothing in the scan raises is the
+/// registry exhaustion `check` refuses.
+pub(crate) fn verdicts_raised_by(
+    root: &Path,
+    modules: &[&str],
+) -> Vec<batten::config_model::DeclaredVerdict> {
+    let raised: std::collections::BTreeSet<String> = modules
+        .iter()
+        .filter_map(|module| std::fs::read_to_string(root.join(module)).ok())
+        .flat_map(|text| tokens_in(&text))
+        .collect();
+    verdicts_in(root)
+        .into_iter()
+        .filter(|entry| raised.contains(&entry.id))
+        .collect()
+}
+
 fn tokens_in(text: &str) -> Vec<String> {
     const RAISES: &[&str] = &["\"verdict\": \"", "deny contains \""];
     let mut found = Vec::new();
