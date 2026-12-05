@@ -1020,7 +1020,7 @@ fn base_answer(
             .max_by_key(|record| record.seq)
             .map(|record| (record, DiffBase::Record))
     };
-    let base = on_branch.or_else(named).or_else(|| {
+    let on_target = || {
         let merge = crate::git::merge_base(root, target.as_deref()?).ok()??;
         crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
             .ok()?
@@ -1030,11 +1030,21 @@ fn base_answer(
                     .get(&commit)
                     .map(|record| (record, DiffBase::Target))
             })
-    });
-    let (record, kind) = base?;
+    };
     let inputs = row.inputs.clone()?;
     let tree = crate::git::tree_of(root, &at.head).ok()?;
-    let diffs = crate::git::paths_changed_in(root, &record.tree, &tree, &inputs).ok()?;
+    // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
+    // (its commit pruned, or never fetched) moves the lookup to the next base,
+    // never out of the lookup altogether.
+    let (record, kind, diffs) = std::iter::once(on_branch)
+        .chain(std::iter::once_with(named))
+        .chain(std::iter::once_with(on_target))
+        .flatten()
+        .find_map(|(record, kind)| {
+            crate::git::paths_changed_in(root, &record.tree, &tree, &inputs)
+                .ok()
+                .map(|diffs| (record, kind, diffs))
+        })?;
     let nonfile = current_nonfile(root, &row, args, command)?;
     let label = match kind {
         DiffBase::Record => "record",
