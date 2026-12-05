@@ -290,13 +290,23 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
             .map(|arg| format!("{arg:?}"))
             .collect::<Vec<_>>()
             .join(", "),
-        unit.file,
+        input_of(unit.file),
         unit.after
             .iter()
             .map(|step| format!("\"{step}\""))
             .collect::<Vec<_>>()
             .join(", "),
     )
+}
+
+/// The input a unit's row declares for its `file`: a listed directory is every
+/// path under it, a probed path is that path, a read file is itself.
+fn input_of(file: &str) -> String {
+    if let Some(listed) = file.strip_suffix('/') {
+        format!("{listed}/**")
+    } else {
+        file.trim_start_matches('?').to_owned()
+    }
 }
 
 /// The libtest filter that carries a unit's ledger path in [`unit_row`]'s argv.
@@ -335,7 +345,18 @@ fn unit_program(unit: &Unit) {
         unit.step
     )
     .expect("append to the ledger");
-    std::fs::read(unit.file).expect("the unit reads its file");
+    if let Some(listed) = unit.file.strip_suffix('/') {
+        // A LISTING UNIT: what it reads is the directory's entries.
+        let _ = std::fs::read_dir(listed)
+            .expect("the unit lists its directory")
+            .count();
+    } else if let Some(probed) = unit.file.strip_prefix('?') {
+        // A PROBING UNIT: it asks whether the path exists and is green
+        // either way, so absence is an input it read.
+        let _ = std::fs::metadata(probed).is_ok();
+    } else {
+        std::fs::read(unit.file).expect("the unit reads its file");
+    }
     hold("CONFORMANCE_HOLD_AFTER");
 }
 
@@ -352,6 +373,34 @@ const LATE_UNIT: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_c() {
     unit_program(&LATE_UNIT);
+}
+
+/// A unit that lists directory `k`: B4 adds it.
+const LISTER: Unit = Unit {
+    step: "f-l",
+    file: "k/",
+    after: &[],
+};
+
+/// [`LISTER`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_l() {
+    unit_program(&LISTER);
+}
+
+/// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
+const PROBE: Unit = Unit {
+    step: "f-p",
+    file: "?maybe.txt",
+    after: &[],
+};
+
+/// [`PROBE`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_p() {
+    unit_program(&PROBE);
 }
 
 /// [`UNITS`]' `f-a`, run by its row; never run by the suite itself.
@@ -989,9 +1038,9 @@ fn scenario_p1(case: &Case) -> Outcome {
             outcome
         }
         #[cfg(target_os = "linux")]
-        "P9" => scenario_p9(),
+        "P9" => scenario_p9(case),
         #[cfg(target_os = "linux")]
-        "P7" => scenario_p7(),
+        "P7" => scenario_p7(case),
         #[cfg(target_os = "linux")]
         "P4" => scenario_p4(),
         #[cfg(target_os = "linux")]
@@ -1111,6 +1160,53 @@ fn scenario_c(case: &Case) -> Outcome {
             outcome
         }
         // C6: a variable no step declares changes; nothing runs.
+        // C1: the version of a tool one step declares changes; that step alone
+        // runs.
+        "C1" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let root = ledger.with_file_name("judge-root");
+            let version = ledger.with_file_name("judge-version");
+            std::fs::write(&version, "judge 1.0\n").expect("write the version");
+            let judge = version_tool(&root, &version);
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
+            let declaring = format!(
+                r#"tools = [["batten", "step", "config", "--", "step"], [{:?}, "--version"]]"#,
+                judge.display().to_string()
+            );
+            assert!(config.contains(probe), "the fixture's rows carry the probe");
+            commit_file(&dir, "batten.toml", &config.replacen(probe, &declaring, 1));
+            let first = lap(&dir, "C1");
+            assert!(first.status.success(), "{}", stderr(&first));
+            std::fs::write(&version, "judge 2.0\n").expect("move the version");
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "C1");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if ran_now != [UNITS[0].step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // C5: a variable one step declares changes value; that step alone runs.
+        "C5" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
+            let declaring = r#"tools = [["batten", "step", "config", "--", "step"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]]"#;
+            assert!(config.contains(probe), "the fixture's rows carry the probe");
+            commit_file(&dir, "batten.toml", &config.replacen(probe, declaring, 1));
+            let first = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "one")]);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let from = ran(&ledger, 0).len();
+            let out = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "two")]);
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if ran_now != [UNITS[0].step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         "C6" => {
             let (dir, ledger) = fixture(&own(case, ""));
             let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
@@ -1134,6 +1230,14 @@ fn scenario_c(case: &Case) -> Outcome {
             let from = ran(&ledger, 0).len();
             measure(&lap(&dir, "B16"), &ledger, from)
         }
+        // B4: a new file in the directory one unit lists; that unit alone runs.
+        "B4" => with_unit(case, &LISTER, &[("k/one.txt", "one\n")], |dir| {
+            commit_file(dir, "k/two.txt", "two\n");
+        }),
+        // B5: the path one unit probed and found absent now exists; it runs.
+        "B5" => with_unit(case, &PROBE, &[], |dir| {
+            commit_file(dir, "maybe.txt", "here\n");
+        }),
         // B11: a commit with an empty tree diff; nothing runs.
         "B11" => after_change(case, |dir| {
             common::git_in(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
@@ -1959,11 +2063,11 @@ fn scenario_p4() -> Outcome {
 /// `f-b` and publishes. Released, the lap drops `f-b`, which the pool has
 /// receipted, and runs only `f-a`: no unit runs twice.
 #[cfg(target_os = "linux")]
-fn scenario_p9() -> Outcome {
+fn scenario_p9(case: &Case) -> Outcome {
     let pool = Pool::new("p9");
     let (dir, state) = pool.container();
     let case = format!("p9-{}", std::process::id());
-    let root = common::scratch("scenario-p9-fifos");
+    let root = common::scratch(&own(case, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
     common::fifo(&report);
     common::fifo(&go);
@@ -1997,9 +2101,9 @@ fn scenario_p9() -> Outcome {
 /// began. Retention removes least recently used groups, so `old` goes and no
 /// group the held lap minted or used does; once it resumes, it runs `f-b`.
 #[cfg(target_os = "linux")]
-fn scenario_p7() -> Outcome {
+fn scenario_p7(case: &Case) -> Outcome {
     use batten_facts::unit_store::open;
-    let (dir, ledger) = fixture("scenario-p7");
+    let (dir, ledger) = fixture(&own(case, ""));
     for (branch, text) in [("old", "old\n"), ("new", "new\n")] {
         common::git_in(&dir, &["checkout", "-qb", branch, "main"]);
         commit_file(&dir, "a.txt", text);
@@ -2030,7 +2134,7 @@ fn scenario_p7() -> Outcome {
     // the earlier laps and never start.
     common::write(&held_dir, "b.txt", "inflight\n");
     commit_file(&held_dir, "a.txt", "inflight\n");
-    let root = common::scratch("scenario-p7-fifos");
+    let root = common::scratch(&own(case, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
     common::fifo(&report);
     common::fifo(&go);
@@ -2725,6 +2829,38 @@ fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
     measure(&lap(&dir, &case.id), &ledger, from)
 }
 
+/// [`after_change`] over a fixture that also carries `unit`'s row and the
+/// `seed` files, committed together before the green lap; `behaviour` is
+/// broken unless `unit` alone runs on the measured lap.
+fn with_unit(
+    case: &Case,
+    unit: &Unit,
+    seed: &[(&str, &str)],
+    change: impl FnOnce(&Path),
+) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    for (path, text) in seed {
+        common::write(&dir, path, text);
+    }
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(unit, &ledger)),
+    );
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    change(&dir);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [unit.step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// [`after_change`] where the change is `edit` applied to the fixture's
 /// `batten.toml`, committed.
 fn after_config(case: &Case, edit: impl FnOnce(&str) -> String) -> Outcome {
@@ -3031,20 +3167,42 @@ fn the_loopback_store_counts_and_faults_every_request() {
 fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
     let dir = root.join("shim");
     std::fs::create_dir_all(&dir).expect("make the shim's directory");
-    let source = root.join("shim.rs");
-    std::fs::write(&source, shim_source(ledger)).expect("write the shim");
+    compiled(root, "rustc", &shim_source(ledger));
+    dir
+}
+
+/// `source` compiled by the toolchain's `rustc` to `<root>/shim/<name>`, the
+/// executable's path returned: a fixture program with no shell in it.
+fn compiled(root: &Path, name: &str, source: &str) -> PathBuf {
+    let dir = root.join("shim");
+    std::fs::create_dir_all(&dir).expect("make the program's directory");
+    let file = root.join(format!("{name}.rs"));
+    std::fs::write(&file, source).expect("write the program");
+    let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     #[expect(
         clippy::disallowed_types,
-        reason = "stays, and test-only: compiling the shim fixture is a raw rustc call, which no common helper makes"
+        reason = "stays, and test-only: compiling a fixture program is a raw rustc call, which no common helper makes"
     )]
     let built = std::process::Command::new("rustc")
         .args(["--edition", "2024", "-o"])
-        .arg(dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)))
-        .arg(&source)
+        .arg(&exe)
+        .arg(&file)
         .streamed_output()
-        .expect("compile the shim");
+        .expect("compile the fixture program");
     assert!(built.status.success(), "{}", stderr(&built));
-    dir
+    exe
+}
+
+/// A judging tool whose `--version` prints `version`'s contents, so a case
+/// moves the tool's version by rewriting one file.
+fn version_tool(root: &Path, version: &Path) -> PathBuf {
+    compiled(
+        root,
+        "judge",
+        &format!(
+            "fn main() {{\n    print!(\"{{}}\", std::fs::read_to_string({version:?}).expect(\"the version\"));\n}}\n"
+        ),
+    )
 }
 
 /// The shim's source: append to `ledger`, drop its own directory from `PATH`,
