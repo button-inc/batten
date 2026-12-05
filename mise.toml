@@ -4687,9 +4687,9 @@ env = { BATTEN_BIN = "{{ get_env(name='BATTEN_BIN', default='batten') }}" }
 # receipt, mise names each red entry at the end beside the graph's own red
 # list, and the lap exits non-zero exactly when any entry is red, as before.
 # THE REAL EDGES stay edges: the dist leg's three steps each read the last
-# one's output, so they are one entry (`verify:dist`) that stops at its first
-# red; and `receipt record verify` attests every entry, so it follows the fan
-# and never runs over a red. Inside the graph, a `depends_on` naming another
+# one's output, so they are rows of the graph's `dist` group chained by
+# `depends_on`; and `receipt record verify` attests every entry, so it follows
+# the fan and never runs over a red. Inside the graph, a `depends_on` naming another
 # group's row is the edge that skips a consumer.
 # Every tier-1 gate still waits on the record writes, which run as their own
 # entries ahead of it, in order.
@@ -4721,7 +4721,7 @@ env = { BATTEN_BIN = "{{ get_env(name='BATTEN_BIN', default='batten') }}" }
 # fetch is here, and CI runs this same task.
 run = [
   "{{vars.batten}} engine path",
-  "mise run --continue-on-error --jobs 1 verify:tiers ::: verify:dist ::: verify:cover",
+  "mise run --continue-on-error --jobs 1 verify:tiers ::: verify:cover",
   "{{vars.batten}} receipt record verify",
 ]
 
@@ -4738,27 +4738,6 @@ run = "{{vars.batten}} step graph run ci=3 suite=1 commit-lint zizmor batten-che
 [tasks."verify:cover"]
 description = "Which declared checks this tree passed — invoked through `verify`'s one fan"
 run = "{{vars.batten}} step cover"
-
-[tasks."verify:dist"]
-env = { DIST_HOST = "{{vars.dist_host}}" }
-description = "The dist leg, each step reading the last one's output — invoked through `verify`'s one fan"
-run = [
-  # THE DIST LEG, AS `dist.yml` RUNS IT (CLOUD-2789): `rust.yml` calls that
-  # workflow on every pull request, and `ci-parity` now follows the call, so its
-  # build, the binary's inventory and the inventory's check run here too. In
-  # its order, each step reading the last one's output.
-  #
-  # AT THE LAP'S COST, NOT THE RELEASE'S: the `dist` profile's fat LTO and one
-  # codegen unit cost 878 s cold here, every lap. What this leg proves (cargo-dist
-  # builds through `cargo auditable`, the archive stages, the inventory reads
-  # the binary) holds at `opt-level = 0`, so the profile is overridden for this
-  # entry alone, through `dist:lap`'s own `env`: 145 s cold, and the same 318
-  # packages inventoried.
-  # THE BINARY IS WHERE CARGO PUT IT: a lap builds in its own target dir, and a
-  # bare `target/` read nothing there (dist:lap, `sbom: could not look`).
-  "mise run sbom-binary {{ get_env(name='CARGO_TARGET_DIR', default='target') }}/{{vars.dist_host}}/dist/batten {{vars.dist_host}}",
-  "mise run sbom-binary-check",
-]
 
 # THE TRUSTED BASE, AS DATA (CLOUD-236, CLOUD-1702): the `config-lint:base`
 # row, whose `--config-from` is the engine's lap base (CLOUD-2974).

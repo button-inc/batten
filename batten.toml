@@ -20052,10 +20052,11 @@ depends_on = ["tree-clean", "dist:lap:build"]
 # ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
 # each reading the last one's output, so a hit answers the check with no binary.
 run = [
-  "mise",
-  "run",
-  "sbom-binary",
+  "batten",
+  "sbom",
+  "--binary",
   "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/batten",
+  "--target",
   "${DIST_HOST}",
 ]
 inputs = [
@@ -20156,7 +20157,7 @@ depends_on = ["tree-clean", "dist:lap:sbom"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
 # ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
 # each reading the last one's output, so a hit answers the check with no binary.
-run = ["mise", "run", "sbom-binary-check"]
+run = ["batten", "check", "--rule", "commit grade unsafe"]
 inputs = [
   ".batten",
   ".cargo",
@@ -20435,6 +20436,9 @@ tools = [
 [[step]]
 id = "config-loads"
 group = "commit-lint"
+# EVERY CHAIN STARTS AT `tree-clean` (CLOUD-2974); a git hook names this row
+# alone, and a dependency it does not name holds nothing back there.
+depends_on = ["tree-clean"]
 run = ["batten", "config", "lint", "--unresolved"]
 # KEYED (CLOUD-2974): unkeyed it ran on every push, 2.9 s measured 5 Dec, for
 # an answer that changes only with the config and the modules it loads.
