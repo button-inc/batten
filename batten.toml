@@ -20167,7 +20167,7 @@ tools = [
 id = "commit-check"
 group = "commit-lint"
 depends_on = ["config-validator"]
-run = ["batten-pin", "commit", "check", "${BASE_SHA}..${HEAD_SHA}"]
+run = ["batten-pin", "commit", "check", "${BATTEN_LAP_BASE}..HEAD"]
 # THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input.
 # The schema: the receipt's policy digest renders the config through it
 # (CLOUD-2962), and the trace read it undeclared.
@@ -20198,7 +20198,7 @@ tools = [
 id = "commit-attribution"
 group = "commit-lint"
 depends_on = ["config-validator"]
-run = ["batten-pin", "attribution", "check", "${BASE_SHA}..${HEAD_SHA}"]
+run = ["batten-pin", "attribution", "check", "${BATTEN_LAP_BASE}..HEAD"]
 # THE PIN JUDGES (CLOUD-2983): no cargo build runs, so no crate input. The
 # config is never an input (CLOUD-2960): alone it resolves to nothing, and a
 # row with no key never answers from a receipt. The schema, as `commit-check`.
@@ -21010,7 +21010,7 @@ id = "test-replay"
 # passed the lap's memory cap and the kernel ended test-replay's run.
 group = "suite"
 depends_on = ["tree-clean"]
-run = ["batten", "test", "replay", "--base", "${TEST_REPLAY_BASE}"]
+run = ["batten", "test", "replay", "--base", "${BATTEN_LAP_BASE}"]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed
 # from the checkout, reading what they read; it narrows when plan step 6 keys
 # it by case.
@@ -21053,7 +21053,7 @@ tools = [
 id = "test-replay-structural"
 group = "ci"
 depends_on = ["config-validator"]
-run = ["batten", "test", "replay", "--structural", "--base", "${TEST_REPLAY_BASE}"]
+run = ["batten", "test", "replay", "--structural", "--base", "${BATTEN_LAP_BASE}"]
 inputs = ["crates", "fuzz", ".batten/asked.jsonl", "batten.toml"]
 tools = [
   ["batten", "step", "config", "--", "forge"],
@@ -21988,7 +21988,7 @@ tools = [["batten", "step", "config"]]
 id = "config-lint:base"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["batten", "config", "lint", "--config-from", "${CONFIG_LINT_BASE}"]
+run = ["batten", "config", "lint", "--config-from", "${BATTEN_LAP_BASE}"]
 inputs = ["batten.toml", ".batten/asked.jsonl"]
 tools = [["batten", "step", "config"]]
 
