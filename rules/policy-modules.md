@@ -69,7 +69,7 @@ so editing the reasoning afterwards breaks the pairing and no store access is
 needed to notice. The gate never adjudicates the reason — presence and
 well-formedness only, which is non-negotiable rule 3 — so the answers are for the
 reviewer, and writing a thin one costs you nothing at the gate and everything at
-review. `mise run policy-test` is the named checker for a module edit; run it
+review. `batten step run policy-test` is the named checker for a module edit; run it
 before the commit, not after the push.
 
 Precedent, so this reads as ordinary rather than exceptional: `6f998b01`
@@ -872,7 +872,7 @@ this: it fabricates the very shape the engine may be unable to produce, so it
 passes over a key nothing fills and over a channel nothing populates. Both live
 instances of that class were found by adding the second tier, not by reading.
 
-`mise run policy-test` runs the first tier for every registered module and enabled
+`batten step run policy-test` runs the first tier for every registered module and enabled
 preset. **A module in `$MUTANT_GATES` DECLARES the suite its mutations must
 redden** — `#MUTANT-SUITE crates/batten/tests/<x>.rs`, beside its `#MUTANT` rows —
 and a declared mutation whose named case does not exist is reported rather than
