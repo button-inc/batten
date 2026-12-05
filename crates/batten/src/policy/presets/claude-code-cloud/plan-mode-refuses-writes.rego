@@ -2,10 +2,10 @@
 #MUTANT plan-mode-unread|s@^\tinput.call\["permission-mode"\] == "plan"$@\tinput.call["permission-mode"] == "none"@|a_plan_mode_write_is_refused
 #MUTANT plan-file-refused|s@^\tnot plan_file_write(input.call)$@\ttrue@|the_plan_file_is_writable_in_plan_mode
 #MUTANT unwatch-refused-in-plan|s@^\tnot unwatch_method(input.call.tool)$@\ttrue@|an_unsubscribe_is_preapproved_in_every_mode
-#MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch$@\ttrue@|a_plan_mode_session_dispatches_its_setup
-#MUTANT done-setup-dispatch-admitted|s@^\tinput.facts\["install-pending"\].state != "ok"$@\ttrue@|a_plan_mode_session_dispatches_its_setup
-#MUTANT state-attach-refused-in-plan|s@^\tnot state_attach$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
-#MUTANT attached-state-attach-admitted|s@^\tinput.facts\["state-repo"\].state == "unattached"$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
+#MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch\(input\)$@\ttrue@|a_plan_mode_session_dispatches_its_setup
+#MUTANT done-setup-dispatch-admitted|s@^\tdoc.facts\["install-pending"\].state != "ok"$@\ttrue@|a_plan_mode_session_dispatches_its_setup
+#MUTANT state-attach-refused-in-plan|s@^\tnot state_attach\(input\)$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
+#MUTANT attached-state-attach-admitted|s@^\tdoc.facts\["state-repo"\].state == "unattached"$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
 # In plan mode, a call either reads or is refused — never prompted (CLOUD-1949).
 #
 # The owner's ruling, verbatim: "either you're banned from making writes during
@@ -49,10 +49,10 @@ violation contains {
 	not unwatch_method(input.call.tool)
 
 	# The session's own setup dispatch is not a write to the tree (CLOUD-2840).
-	not setup_dispatch
+	not setup_dispatch(input)
 
 	# The state gate's remedy, while that gate holds (CLOUD-3001).
-	not state_attach
+	not state_attach(input)
 }
 
 # THE ONE CALL THE STATE GATE NAMES WHILE THE STATE REPOSITORY IS UNATTACHED,
@@ -68,9 +68,9 @@ violation contains {
 # write again. The tool regex is the state gate's own
 # (`state-repo-is-attached.rego`), written out because a consumer may enable
 # this preset without that one.
-state_attach if {
-	object.get(input, ["facts", "state-repo", "state"], "") == "unattached"
-	regex.match(`^mcp__[^_].*__add_repo$`, input.call.tool)
+state_attach(doc) if {
+	doc.facts["state-repo"].state == "unattached"
+	regex.match(`^mcp__[^_].*__add_repo$`, doc.call.tool)
 }
 
 # THE ONE CALL THE INSTALL GATE ADMITS BEFORE SETUP IS DISPATCHED, admitted here
@@ -83,9 +83,9 @@ state_attach if {
 # THE ENGINE SAYS WHICH CALL IT IS: `install-pending.dispatching` is the fact the
 # install gate reads, so no command text is matched here. Only while setup has
 # not said `ok`: after that the dispatch is a plan-mode write like any other.
-setup_dispatch if {
-	object.get(input, ["facts", "install-pending", "dispatching"], false) == true
-	object.get(input, ["facts", "install-pending", "state"], "ok") != "ok"
+setup_dispatch(doc) if {
+	doc.facts["install-pending"].dispatching == true
+	doc.facts["install-pending"].state != "ok"
 }
 
 # What a plan-mode refusal names: the first program of a shell call that is not a

@@ -103,10 +103,14 @@ scheme_of(lines) := to_number(match[1]) if {
 scheme_now := scheme_of(input.tree.lines[scheme_file])
 
 # The base side: an unedited file is the same on both sides.
-scheme_base := scheme_of(delta["base-lines"][scheme_file]) if {
+scheme_base = scheme_of(delta["base-lines"][scheme_file]) if scheme_edited
+
+scheme_base = scheme_now if not scheme_edited
+
+scheme_edited if {
 	some path in delta.edited
 	path == scheme_file
-} else := scheme_now
+}
 
 # AN ADMITTED JUDGING CHANGE WITHOUT A RISE. One finding per admitting line,
 # pointing at it.
