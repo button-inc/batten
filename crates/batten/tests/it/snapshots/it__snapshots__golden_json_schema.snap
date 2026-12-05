@@ -3677,6 +3677,24 @@ expression: stdout_of(&output)
           "subcommands": []
         },
         {
+          "path": "receipt revoke",
+          "id": "receipt.revoke",
+          "about": "Remove every receipt the named engine build minted from this checkout's unit store",
+          "effect": "write",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "build",
+              "short": null,
+              "long": null,
+              "takes_value": true,
+              "positional": true,
+              "help": "The engine build whose receipts are revoked, as each receipt's minter names it"
+            }
+          ],
+          "subcommands": []
+        },
+        {
           "path": "receipt status",
           "id": "receipt.status",
           "about": "Judge the named check's recorded receipt against HEAD and the trunk (`must_land_on`, else the remote's default branch)",
@@ -5351,12 +5369,28 @@ expression: stdout_of(&output)
                   "help": "The graphs to run, in order, as the step table's `group` field names them; `NAME=N` runs that one at most N at once"
                 },
                 {
+                  "name": "hook",
+                  "short": null,
+                  "long": "hook",
+                  "takes_value": false,
+                  "positional": false,
+                  "help": "Run as a git hook: the first group names the rows, and the arguments git appends after it are ignored"
+                },
+                {
                   "name": "jobs",
                   "short": null,
                   "long": "jobs",
                   "takes_value": true,
                   "positional": false,
                   "help": "Run at most this many of the group's rows at once (a positive integer; default: no bound)"
+                },
+                {
+                  "name": "staged",
+                  "short": null,
+                  "long": "staged",
+                  "takes_value": false,
+                  "positional": false,
+                  "help": "Run the rows over the index's bytes: in place where the tree matches it, else in a worktree linked at it"
                 }
               ],
               "subcommands": []

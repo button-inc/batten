@@ -6543,6 +6543,24 @@ pub const SURFACE: &[CommandDecl] = &[
             "Say one line and exit 0 whatever the state repository answered (the session-start route)",
         )],
     },
+    // CLOUD-1544 V2. Removes, from this checkout's unit store, every receipt
+    // one engine build minted, by the minter each receipt records (V1): a
+    // build later found wrong is revoked as a set, and the next lap re-runs
+    // exactly the units only that build had receipted.
+    // unreached: "receipt revoke" CLOUD-1544 an operator's verb, run when a
+    // build is found wrong; no row or task calls it.
+    CommandDecl {
+        path: "receipt revoke",
+        id: "receipt.revoke",
+        about: "Remove every receipt the named engine build minted from this checkout's unit store",
+        data_channel: false,
+        exits: EXITS_STANDARD,
+        effect: Effect::Write,
+        flags: &[FlagDecl::positional(
+            "build",
+            "The engine build whose receipts are revoked, as each receipt's minter names it",
+        )],
+    },
     // The noun only dispatches; its subtree carries a write verb, so the parent
     // stays unclassified rather than advertising a write-bearing `read` prefix
     // on the derived allowlist (CLOUD-170) — the posture `receipt` and `state`

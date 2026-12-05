@@ -984,8 +984,6 @@ id = "V2"
 section = "V. Provenance"
 given = "action: revoke engine build `b`"
 expect = "exactly `b`'s receipts are removed; the next lap's `ran` is the units only `b` had receipted"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "V3"

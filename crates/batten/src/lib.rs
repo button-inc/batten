@@ -7397,6 +7397,22 @@ fn run_receipt(
             receipt::run_status_any(&checks, key, base.as_deref(), json, out)
         }
         ReceiptCommand::Verified => receipt::run_verified(out),
+        // A WRONG BUILD'S RECEIPTS GO AS A SET (CLOUD-1544 V2), by the minter
+        // every receipt records. A pointer, the count: never the rows.
+        ReceiptCommand::Revoke { build } => {
+            let Some(units) = git::repo_root(Path::new("."))
+                .ok()
+                .and_then(|root| record::open_units(Path::new(&root)))
+            else {
+                writeln!(out, "receipt revoke: no unit store in this checkout")?;
+                return Ok(ExitCode::Usage);
+            };
+            let revoked = units
+                .revoke(batten_facts::unit_store::STEP, &build)
+                .map_err(|error| UsageError::raise(format!("receipt revoke: {error}")))?;
+            writeln!(out, "receipt revoke: {revoked} receipt(s) of build {build}")?;
+            Ok(ExitCode::Success)
+        }
         // AN ASKED PUBLISH WAITS (CLOUD-1544): no exit joins the drainer, so
         // the verb that publishes on purpose drains the store before it returns.
         ReceiptCommand::Publish => {
