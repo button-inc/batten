@@ -43,6 +43,12 @@ fn main() -> ExitCode {
     // only this binary has the helper entry above; a library or a test harness
     // installs none and is refused by name instead of spawning itself.
     let _installed = batten_facts::lock_wait::install(batten::exec::spawn_lock_helper);
+    // A STEP REACHES THE SHARED RECEIPT STORE through these, so `step` never
+    // names `land` (CLOUD-2821).
+    batten::step::install_shared_store(batten::step::SharedStore {
+        refresh: batten::land::receipts::refresh,
+        join: batten::land::receipts::join,
+    });
     // A SCHEMA SWEEP OVER A LISTING FILE (CLOUD-2253), and AS NEXTEST'S
     // `run-wrapper` while the sweep records reach: everything after the marker
     // is the listing, or the case's argv.

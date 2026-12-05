@@ -23,6 +23,16 @@ use crate::severity::SeverityExt as _;
 
 /// One producer's contribution, with the latency its content demands.
 ///
+/// A typed object that renders its own advisory line: a repair, a drain, the
+/// drain's `unchanged` pointer. Implemented beside each type, so a
+/// constructor here takes the object and no call site words the line, and
+/// this module names none of them (CLOUD-2821: naming `hook` and `drain` from
+/// here cost `modules.lock` two basis points of propagation).
+pub trait Rendered {
+    /// The line this object is advised as.
+    fn rendered(&self) -> String;
+}
+
 /// The tier is carried from the PUSH SITE rather than inferred at the boundary,
 /// because "how soon must this be answered" is a property of what is being said
 /// and the boundary has only the string. CLOUD-80's reading of severity as
@@ -79,10 +89,10 @@ impl Advice {
     #[must_use]
     pub fn repaired(
         tier: AdvisoryTier,
-        repair: &crate::hook::Repair,
+        repair: &impl Rendered,
         legend: Option<(&std::path::Path, &str)>,
     ) -> Advice {
-        let line = repair.line_text();
+        let line = repair.rendered();
         let text = match legend {
             Some((home, context)) => crate::refusal::with_legend(home, context, &line),
             None => line,
@@ -99,23 +109,10 @@ impl Advice {
     /// A drain's payload (CLOUD-2078): `drain::render`'s lines, every one
     /// already `rule '<id>' …`. It takes the drain, never text.
     #[must_use]
-    pub fn drained(tier: AdvisoryTier, drained: &crate::drain::Drained) -> Advice {
+    pub fn drained(tier: AdvisoryTier, drained: &impl Rendered) -> Advice {
         Advice {
             tier,
-            text: crate::drain::render(drained),
-            finding: None,
-            classed: true,
-            full_only: false,
-        }
-    }
-
-    /// The drain's fixed `unchanged` pointer (CLOUD-166): a repeat says so
-    /// rather than falling silent. It takes nothing a caller could word.
-    #[must_use]
-    pub fn drain_unchanged(tier: AdvisoryTier) -> Advice {
-        Advice {
-            tier,
-            text: crate::drain::UNCHANGED.to_owned(),
+            text: drained.rendered(),
             finding: None,
             classed: true,
             full_only: false,

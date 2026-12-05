@@ -1120,6 +1120,27 @@ static BASE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// counted the key, so the miss that follows must not count it again.
 static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The shared receipt store's two calls a step makes, INJECTED, NEVER
+/// IMPORTED (CLOUD-2821): naming `land::receipts` from here put `step` back in
+/// the crate's main cycle and cost `modules.lock` eight basis points of
+/// propagation. The binary installs them (`install_shared_store`); with none
+/// installed a miss asks no store again and waits on no write.
+#[derive(Clone, Copy)]
+pub struct SharedStore {
+    /// Pull rows the store gained since the lap pulled; the count imported.
+    pub refresh: fn() -> usize,
+    /// Wait for this process's queued writes to reach the store.
+    pub join: fn(),
+}
+
+static SHARED_STORE: std::sync::OnceLock<SharedStore> = std::sync::OnceLock::new();
+
+/// Install the shared store's calls for this process. A second install is
+/// ignored.
+pub fn install_shared_store(store: SharedStore) {
+    let _ = SHARED_STORE.set(store);
+}
+
 /// How far back a merge base's first-parent ancestry is searched for a record.
 const ANCESTOR_WINDOW: usize = 256;
 
@@ -2416,19 +2437,15 @@ fn run_step_once(
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
     // a row that declares itself [`UNTRACED`] (CLOUD-2789).
-    let traced = answer
-        .recording()
-        .is_some()
-        .then(|| crate::mutate::trace::Host::here().tracer())
-        .flatten()
-        .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
-        .and_then(|strace| Some((strace, run_trace_file(step)?)));
+    let traced = traced_for(step, &answer);
     // A CONTAINER KILLED AT ITS FIRST UNIT LEAVES THE OWED RECORD SHARED
     // (conformance X6): the start record reaches the store before the command
     // runs. A store that never answers holds here at the named
     // `push receipts` wait, and the same command again proceeds.
     if START_UNPUBLISHED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        crate::land::receipts::join();
+        if let Some(store) = SHARED_STORE.get() {
+            (store.join)();
+        }
     }
     let (ran, trace_files) = run_miss(
         (step, &running),
@@ -2593,7 +2610,8 @@ pub fn answer_before_running(
     // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
     // a shard pool beside this lap may have receipted the unit since the lap
     // pulled, and a unit it receipted is not run twice.
-    let answer = if matches!(answer, Answer::Miss(_)) && crate::land::receipts::refresh() > 0 {
+    let refreshed = || SHARED_STORE.get().map_or(0, |store| (store.refresh)());
+    let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
         check(step, args, Some(command), (None, None))
     } else {
         answer
@@ -4056,6 +4074,19 @@ fn trace_file(step: &str) -> Option<std::path::PathBuf> {
 /// Where THIS run of `step` traces (CLOUD-2955): [`trace_file`]'s name with
 /// this process's pid before the extension, so two runs never write one file
 /// and a killed run's trace is told apart from the live one's.
+/// The tracer and trace file a miss of `step` runs under (CLOUD-2784), or
+/// `None` where nothing is recorded, no tracer answers, or the row declares
+/// itself [`UNTRACED`].
+fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf)> {
+    answer
+        .recording()
+        .is_some()
+        .then(|| crate::mutate::trace::Host::here().tracer())
+        .flatten()
+        .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
+        .and_then(|strace| Some((strace, run_trace_file(step)?)))
+}
+
 fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {
     trace_file(step).map(|file| file.with_extension(format!("{}.trace", std::process::id())))
 }
