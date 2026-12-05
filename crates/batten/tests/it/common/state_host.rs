@@ -235,78 +235,95 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     let counted = std::sync::Arc::clone(&traffic);
     let faults = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let queued = std::sync::Arc::clone(&faults);
+    // A THREAD PER CONNECTION, as a real store serves: one client that stalls
+    // mid-request must not hold every other client's request behind it, which
+    // a serial loop did once 32 writers published at once (conformance P4).
+    // Each request is still applied whole before its `applied` event.
+    let repos = std::sync::Arc::new(repos);
     std::thread::spawn(move || {
         // A request never answered keeps its connection here, open.
-        let mut unanswered = Vec::new();
+        let unanswered = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let Ok(connection) = rustls::ServerConnection::new(std::sync::Arc::clone(&config))
             else {
                 continue;
             };
-            let mut tls = rustls::StreamOwned::new(connection, stream);
-            let Some((target, body)) = read_request(&mut std::io::BufReader::new(&mut tls)) else {
-                continue;
-            };
-            seen.lock().unwrap().push(target.clone());
-            signal.notify_all();
-            let fault = {
-                let mut queued = queued.lock().unwrap();
-                queued
-                    .iter()
-                    .position(|(service, _)| target.ends_with(*service))
-                    .map(|at| queued.remove(at).1)
-            };
-            {
-                let mut counted = counted.lock().unwrap();
-                counted.rpc += 1;
-                counted.bytes_read += body.len() as u64;
-            }
-            if fault == Some(Fault::NeverAnswer) {
-                unanswered.push(tls);
-                continue;
-            }
-            let path = target.trim_start_matches('/');
-            let body = match fault {
-                Some(Fault::ApplyInPart) => body[..body.len() / 2].to_vec(),
-                _ => body,
-            };
-            let answer = match fault {
-                Some(Fault::Fail) => None,
-                _ => repos
-                    .iter()
-                    .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
-                    .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body)),
-            };
-            if fault != Some(Fault::Fail) {
-                done.lock().unwrap().push(target.clone());
+            let (seen, signal, queued, counted, done, repos, unanswered) = (
+                std::sync::Arc::clone(&seen),
+                std::sync::Arc::clone(&signal),
+                std::sync::Arc::clone(&queued),
+                std::sync::Arc::clone(&counted),
+                std::sync::Arc::clone(&done),
+                std::sync::Arc::clone(&repos),
+                std::sync::Arc::clone(&unanswered),
+            );
+            std::thread::spawn(move || {
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                let Some((target, body)) = read_request(&mut std::io::BufReader::new(&mut tls))
+                else {
+                    return;
+                };
+                seen.lock().unwrap().push(target.clone());
                 signal.notify_all();
-            }
-            if fault == Some(Fault::ApplyDropReply) {
-                continue;
-            }
-            let head = match (&answer, fault) {
-                (_, Some(Fault::Fail)) => {
-                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_owned()
+                let fault = {
+                    let mut queued = queued.lock().unwrap();
+                    queued
+                        .iter()
+                        .position(|(service, _)| target.ends_with(*service))
+                        .map(|at| queued.remove(at).1)
+                };
+                {
+                    let mut counted = counted.lock().unwrap();
+                    counted.rpc += 1;
+                    counted.bytes_read += body.len() as u64;
                 }
-                // THE SMART CONTENT TYPE, which `git` itself requires before it
-                // reads an advertisement as smart HTTP rather than a dumb listing.
-                (Some(body), _) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    content_type(&target),
-                    body.len()
-                ),
-                (None, _) => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_owned(),
-            };
-            let _ = tls.write_all(head.as_bytes());
-            if let Some(body) = answer {
-                counted.lock().unwrap().bytes_written += body.len() as u64;
-                let _ = tls.write_all(&body);
-            }
-            tls.conn.send_close_notify();
-            let _ = tls.flush();
+                if fault == Some(Fault::NeverAnswer) {
+                    unanswered.lock().unwrap().push(tls);
+                    return;
+                }
+                let path = target.trim_start_matches('/');
+                let body = match fault {
+                    Some(Fault::ApplyInPart) => body[..body.len() / 2].to_vec(),
+                    _ => body,
+                };
+                let answer = match fault {
+                    Some(Fault::Fail) => None,
+                    _ => repos
+                        .iter()
+                        .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
+                        .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body)),
+                };
+                if fault != Some(Fault::Fail) {
+                    done.lock().unwrap().push(target.clone());
+                    signal.notify_all();
+                }
+                if fault == Some(Fault::ApplyDropReply) {
+                    return;
+                }
+                let head = match (&answer, fault) {
+                    (_, Some(Fault::Fail)) => {
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                    // THE SMART CONTENT TYPE, which `git` itself requires before it
+                    // reads an advertisement as smart HTTP rather than a dumb listing.
+                    (Some(body), _) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        content_type(&target),
+                        body.len()
+                    ),
+                    (None, _) => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned(),
+                };
+                let _ = tls.write_all(head.as_bytes());
+                if let Some(body) = answer {
+                    counted.lock().unwrap().bytes_written += body.len() as u64;
+                    let _ = tls.write_all(&body);
+                }
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
         }
     });
     Host {
