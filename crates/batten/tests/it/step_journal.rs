@@ -1194,7 +1194,7 @@ const BLOCKER: &str = "#[cfg(test)]\nmod block {\n\
         use std::io::Write as _;\n\
         let dir = std::path::PathBuf::from(std::env::var(\"FIXTURE_LOG\").unwrap());\n\
         if dir.join(\"release\").exists() { return; }\n\
-        while !dir.join(\"counted\").exists() { std::thread::yield_now(); }\n\
+        while !dir.join(\"counted\").exists() || !dir.join(\"flaky\").exists() { std::thread::yield_now(); }\n\
         let mut fifo = std::fs::OpenOptions::new().write(true).open(dir.join(\"started\")).unwrap();\n\
         writeln!(fifo, \"go\").unwrap();\n\
         drop(fifo);\n\
@@ -1235,88 +1235,42 @@ fn a_nextest_step_killed_mid_suite_reruns_only_unfinished_cases() {
     first.kill().expect("SIGKILL the step run");
     let _ = first.wait();
     assert_eq!(
-        runs(&log, "counted"),
-        1,
-        "THE PREMISE: counted passed before the kill"
-    );
-    std::fs::write(log.join("release"), "").unwrap();
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_STEP_RECEIPT_BYPASS", "1"));
-    assert!(passed, "{err}");
-    assert_eq!(
-        runs(&log, "counted"),
-        1,
-        "a case that passed before the kill is kept\n{err}"
-    );
-}
-
-/// **THE TRACED ROW ANSWERS PER CASE AFTER A KILL** (CLOUD-2784): the committed
-/// `test:traced` row journals its nextest run, and a journaled run killed after
-/// case `j` of `n` runs `n - j` next. Here `n = 3`: `counted` and `flaky` pass,
-/// `blocker` hangs until the kill, and the next run runs `blocker` alone.
-///
-/// Fails by: the row's `journal` line dropped (the row whole-tree keyed again,
-/// so a kill restarts all 375), or a killed run's passes lost with it.
-#[test]
-fn the_traced_row_answers_per_case_after_a_kill() {
-    if !cfg!(unix) {
-        return;
-    }
-    let committed =
-        std::fs::read_to_string(common::at_root("batten.toml")).expect("read batten.toml");
-    let doc: toml::Table = committed.parse().expect("parse batten.toml");
-    let traced = doc["step"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row["id"].as_str() == Some("test:traced"))
-        })
-        .expect("the test:traced row");
-    assert_eq!(
-        traced.get("journal").and_then(toml::Value::as_str),
-        Some("nextest"),
-        "the traced row keeps a per-case journal"
-    );
-    let repo = journal_fixture("step-journal-traced-killed");
-    let blocker = BLOCKER.replace(
-        "while !dir.join(\\\"counted\\\").exists()",
-        "while !dir.join(\\\"counted\\\").exists() || !dir.join(\\\"flaky\\\").exists()",
-    );
-    assert_ne!(
-        blocker, BLOCKER,
-        "THE PREMISE: the blocker waits for both passes"
-    );
-    common::write(&repo, "src/lib.rs", &format!("{LIB}{blocker}"));
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "a blocker after two passes"]);
-    let log = common::scratch("step-journal-traced-killed-log");
-    common::fifo(&log.join("started"));
-    let mut first = common::batten()
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(&repo)
-        .env("FIXTURE_LOG", &log)
-        .env_remove("CI")
-        .env("BATTEN_STEP_RECEIPT_BYPASS", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn the suite");
-    // THE KILL IS AN EVENT: this read blocks until both passes are written.
-    let said = std::fs::read_to_string(log.join("started")).expect("the blocker started");
-    assert_eq!(said.trim(), "go");
-    first.kill().expect("SIGKILL the step run");
-    let _ = first.wait();
-    std::fs::write(log.join("release"), "").unwrap();
-    let before = (runs(&log, "counted"), runs(&log, "flaky"));
-    assert_eq!(
-        before,
+        (runs(&log, "counted"), runs(&log, "flaky")),
         (1, 1),
-        "THE PREMISE: j = 2 cases passed before the kill"
+        "THE PREMISE: j = 2 of n = 3 cases passed before the kill"
     );
+    std::fs::write(log.join("release"), "").unwrap();
     let (passed, err) = journal_step(&repo, &log, ("BATTEN_STEP_RECEIPT_BYPASS", "1"));
     assert!(passed, "{err}");
     assert_eq!(
         (runs(&log, "counted"), runs(&log, "flaky")),
-        before,
+        (1, 1),
         "the next run runs n - j = 1 case, the blocker\n{err}"
+    );
+}
+
+/// **THE TRACED ROW ANSWERS PER CASE AFTER A KILL** (CLOUD-2784): the committed
+/// `test:traced` row journals its nextest run, so the per-case resume that
+/// [`a_nextest_step_killed_mid_suite_reruns_only_unfinished_cases`] holds is
+/// the row's own: a kill after case `j` of `n` runs `n - j` next.
+///
+/// Fails by: the row's `journal` line dropped (a kill restarts all its cases).
+#[test]
+fn the_traced_row_answers_per_case_after_a_kill() {
+    let table: toml::Table = common::committed_config()
+        .parse()
+        .expect("batten.toml is TOML");
+    let journal = table
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("test:traced"))
+        .and_then(|row| row.get("journal"))
+        .and_then(toml::Value::as_str);
+    assert_eq!(
+        journal,
+        Some("nextest"),
+        "the traced row keeps a per-case journal"
     );
 }
