@@ -13007,6 +13007,12 @@ fn run_land(
             drop(record::open_units(&resolved));
             land::receipts::wake();
             land::receipts::join();
+            // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
+            // T4), as a lap's is: counted after that last pass.
+            if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count()) {
+                writeln!(err, "{line}")?;
+                return Ok(ExitCode::Violation);
+            }
             verdict
         }
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),

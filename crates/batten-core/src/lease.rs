@@ -359,9 +359,27 @@ mod local {
     }
 }
 
+/// Name a wait on `remote` before it starts (conformance T2, T3): one
+/// `wait <kind> <remote>` line on stderr, the remote with any userinfo cut,
+/// so a request that never returns leaves the record saying what holds it.
+/// A pointer, never a payload: no body, no credential.
+fn named_wait(kind: &str, remote: &str) {
+    use std::io::Write as _;
+    let shown = remote
+        .split_once("://")
+        .map_or(remote.to_owned(), |(scheme, rest)| {
+            let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+            format!("{scheme}://{host}")
+        });
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "wait {kind} {shown}");
+    let _ = err.flush();
+}
+
 /// One ref-discovery exchange with `remote` for `service`: the answer as the
 /// transport returned it, whatever its status.
 fn discovery(remote: &str, service: Service) -> Result<fetch::Response> {
+    named_wait("read", remote);
     let url = format!(
         "{}/info/refs?service={}",
         remote.trim_end_matches('/'),
@@ -678,6 +696,7 @@ pub fn swap(remote: &str, update: &Update, pack: &[u8]) -> Result<Outcome> {
         Service::ReceivePack.as_str()
     );
     let body = receive_pack_body(update, pack)?;
+    named_wait("push", remote);
     let content_type = format!("application/x-{}-request", Service::ReceivePack.as_str());
     let responses = fetch::spend(&[Call {
         url: &url,
@@ -1399,6 +1418,7 @@ pub fn fetch_object(remote: &str, id: &str) -> Result<Object> {
     let mut body = pktline(&format!("want {id} no-progress\n"))?;
     body.extend_from_slice(FLUSH);
     body.extend_from_slice(&pktline("done\n")?);
+    named_wait("read", remote);
     let responses = fetch::spend(&[Call {
         url: &url,
         headers: &headers(
