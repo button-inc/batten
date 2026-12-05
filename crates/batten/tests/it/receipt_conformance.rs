@@ -2174,6 +2174,9 @@ fn scenario_f(case: &Case) -> Outcome {
             }
             outcome
         }
+        // F3: one journaled step of 300 units, one changed: B2's counters,
+        // and the store traffic of the same change over two units.
+        "F3" => journaled_at(case, JOURNALED_UNITS),
         // F5: a fresh container on the 2,000-commit branch: as A2, whose own
         // expectation is A1's counters plus one record listing.
         "F5" => {
@@ -2322,6 +2325,103 @@ fn seed_store(dir: &Path) {
                 .expect("seed the store");
         }
     }
+}
+
+/// The units F3's journaled step holds: one test case each.
+const JOURNALED_UNITS: usize = 300;
+
+/// A journaled step over `units` cases written into `dir`: a crate whose
+/// test `u<n>` reads `u/<n>.txt` and appends its name to `ledger`, and one
+/// `journal = "nextest"` row declaring the crate and the unit files.
+fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
+    use std::fmt::Write as _;
+    common::write(
+        dir,
+        "units/Cargo.toml",
+        "[package]\nname = \"units\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    common::write(dir, "units/src/lib.rs", "");
+    let mut tests = String::from(
+        "fn unit(n: usize) {\n    use std::io::Write as _;\n    std::fs::read(format!(\"u/{n}.txt\")).expect(\"the unit reads its file\");\n    let ledger = std::env::var_os(\"CONFORMANCE_LEDGER\").expect(\"the ledger\");\n    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(ledger).expect(\"open the ledger\");\n    writeln!(file, \"u{n}\").expect(\"append to the ledger\");\n}\n",
+    );
+    for unit in 0..units {
+        let _ = writeln!(tests, "#[test]\nfn u{unit}() {{ unit({unit}); }}");
+        common::write(dir, &format!("units/u/{unit}.txt"), &format!("{unit}\n"));
+    }
+    common::write(dir, "units/tests/u.rs", &tests);
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let row = format!(
+        "[[step]]\nid = \"f-u\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
+         run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"cargo\", \"nextest\", \"run\", \
+         \"--manifest-path\", \"units/Cargo.toml\", \"--no-tests=fail\"]\n\
+         inputs = [\"units\"]\ntools = [[\"cargo\", \"--version\"]]\n\n",
+        ledger.display()
+    );
+    commit_file(dir, "batten.toml", &format!("{config}{row}"));
+}
+
+/// F3: a wired lap over [`journaled_into`]'s step at `units`, one unit
+/// changed, held to B2's stated counters; and its store traffic, held equal
+/// to the same change over two units. A difference breaks `bytes_read` or
+/// `bytes_written`, which is what F3 is owed for.
+fn journaled_at(case: &Case, units: usize) -> Outcome {
+    let (big, traffic) = journaled_lap(case, units, "-big");
+    let (_, small) = journaled_lap(case, 2, "-small");
+    let mut outcome = big;
+    outcome
+        .counters
+        .insert(String::from("bytes_read"), traffic.bytes_read.to_string());
+    outcome.counters.insert(
+        String::from("bytes_written"),
+        traffic.bytes_written.to_string(),
+    );
+    if traffic.bytes_read != small.bytes_read {
+        outcome.broken.insert(String::from("bytes_read"));
+    }
+    if traffic.bytes_written != small.bytes_written {
+        outcome.broken.insert(String::from("bytes_written"));
+    }
+    if !states_hold(&outcome, &["B2"]) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// One wired container over a journaled step of `units`: a green lap, unit
+/// 0's file changed, a measured lap. Its outcome and the store traffic the
+/// measured lap made.
+fn journaled_lap(
+    case: &Case,
+    units: usize,
+    suffix: &str,
+) -> (Outcome, crate::common::state_host::Traffic) {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, suffix);
+    let host = https_host(
+        &name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_repo(&name)),
+        ],
+    );
+    let dir = wired_clone(&name, &host);
+    let ledger = dir.with_file_name(format!("ledger-{}", case.id));
+    journaled_into(&dir, &ledger, units);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let first = lap_wired(&dir, &case.id, (&host, &state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "units/u/0.txt", "changed\n");
+    let from = ran(&ledger, 0).len();
+    let before = host.traffic();
+    let out = lap_wired(&dir, &case.id, (&host, &state), &["land", "verify"]);
+    let after = host.traffic();
+    let traffic = crate::common::state_host::Traffic {
+        rpc: after.rpc - before.rpc,
+        bytes_read: after.bytes_read - before.bytes_read,
+        bytes_written: after.bytes_written - before.bytes_written,
+    };
+    (measure(&out, &ledger, from), traffic)
 }
 
 /// The published entries F4's store host holds that no pull has imported.
