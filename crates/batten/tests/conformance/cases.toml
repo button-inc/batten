@@ -230,7 +230,7 @@ section = "A. Same head"
 given = "setup: as A6 — action: lap again, fresh container"
 expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=1`"
 owed_by = "CLOUD-1544"
-owed_for = "ran"
+owed_for = "records"
 
 [[case]]
 id = "A7"
