@@ -1048,6 +1048,26 @@ pub fn config_table(text: &str) -> Option<toml::Table> {
     Some(table)
 }
 
+/// [`config_table`], remembered for the process against the text it parsed
+/// (5 Dec): two digests of one push parsed the whole authority twice, 113M of
+/// 626M instructions (callgrind). Equal text is compared, never hashed; a
+/// byte compare of the authority is a fraction of its parse.
+fn shared_config_table(text: &str) -> Option<std::sync::Arc<toml::Table>> {
+    type Held = Option<(String, std::sync::Arc<toml::Table>)>;
+    static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    if let Ok(held) = HELD.lock()
+        && let Some((held_text, table)) = held.as_ref()
+        && held_text == text
+    {
+        return Some(std::sync::Arc::clone(table));
+    }
+    let table = std::sync::Arc::new(config_table(text)?);
+    if let Ok(mut held) = HELD.lock() {
+        *held = Some((text.to_owned(), std::sync::Arc::clone(&table)));
+    }
+    Some(table)
+}
+
 /// The config `text` as a case reads it: [`crate::config::config_view`], the
 /// pin and the scheduling removed in place (CLOUD-2960).
 #[must_use]
@@ -1083,7 +1103,7 @@ fn canonical(value: &toml::Value) -> String {
 /// part 2 that a caller outside the step cache keys with (CLOUD-2959).
 #[must_use]
 pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
-    let table = config_table(text)?;
+    let table = shared_config_table(text)?;
     let mut names: Vec<String> = if parts.is_empty() {
         table.keys().cloned().collect()
     } else {
