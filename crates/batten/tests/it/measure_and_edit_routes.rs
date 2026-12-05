@@ -64,7 +64,7 @@ fn said(repo: &Path, command: &str) -> String {
 #[test]
 fn a_profiler_is_sent_to_the_skill() {
     let repo = repo("measure-first");
-    let refused = said(&repo, "hyperfine 'true'");
+    let refused = said(&repo, "mise exec -- hyperfine 'true'");
     assert!(refused.contains("program measure first"), "{refused}");
     let other = said(&repo, "cargo --version");
     assert!(!other.contains("program measure first"), "{other}");
