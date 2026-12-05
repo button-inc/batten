@@ -4684,6 +4684,26 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
     run_graph_over(groups, jobs, None, err)
 }
 
+/// The variable naming this lap's share of a shard pool, `k/n` with `k < n`
+/// (CLOUD-1544). Unset, or spelt otherwise, the lap runs every row.
+pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
+
+/// This lap's share `(k, n)`, from [`LAP_SHARE_ENV`].
+fn lap_share() -> Option<(u64, u64)> {
+    let value = std::env::var(LAP_SHARE_ENV).ok()?;
+    let (share, of) = value.split_once('/')?;
+    let (share, of): (u64, u64) = (share.parse().ok()?, of.parse().ok()?);
+    (share < of).then_some((share, of))
+}
+
+/// The share of `of` that unit `id` falls in: its digest, never its position.
+fn share_of(id: &str, of: u64) -> u64 {
+    let digest = blake3::hash(id.as_bytes());
+    let mut head = [0_u8; 8];
+    head.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_le_bytes(head) % of
+}
+
 /// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
 /// commits differ in (CLOUD-2974).
 fn run_graph_over(
@@ -4760,6 +4780,17 @@ fn run_graph_over(
                 "step graph: no [[step]] row is in group {group}, or has that id"
             )?;
             return Ok(ExitCode::Usage);
+        }
+        // A SHARE OF A POOL TAKES ITS ROWS BY IDENTITY (CLOUD-1544): a row is
+        // this share's where its id's digest falls in it, so adding a row never
+        // moves another between shares, as a cut by listing position does. A
+        // row the share leaves is done for its dependents: another share runs it.
+        if let Some((share, of)) = lap_share() {
+            let (kept, left): (Vec<&Step>, Vec<&Step>) = rows
+                .into_iter()
+                .partition(|row| share_of(&row.id, of) == share);
+            unnamed.extend(left.iter().map(|row| row.id.clone()));
+            rows = kept;
         }
         phases.push((group, rows, bound));
     }

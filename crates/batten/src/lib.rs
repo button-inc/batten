@@ -12998,7 +12998,16 @@ fn run_land(
             let resolved =
                 anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
             let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
-            run_land_verify(root, &standing, &branch, None, &boundary, out, err)
+            let verdict = run_land_verify(root, &standing, &branch, None, &boundary, out, err);
+            // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
+            // no node process joins its drainer at exit, so a container whose
+            // last process is this verb kept every row its nodes' pushes had
+            // not finished. Open the store (arming the drainer here), wake it
+            // over whatever is unexported, and wait for that pass, once a lap.
+            drop(record::open_units(&resolved));
+            land::receipts::wake();
+            land::receipts::join();
+            verdict
         }
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
         cli::LandCommand::HeadIs => run_land_head_is(

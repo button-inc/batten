@@ -1200,8 +1200,6 @@ id = "P1"
 section = "Concurrency cases"
 given = "setup: K shards cover a step"
 expect = "total `ran = |U|`; a lap in a further container: `ran=0`"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "P1b"
@@ -1256,8 +1254,6 @@ id = "P6"
 section = "Concurrency cases"
 given = "setup: a reader reads during a slot swap"
 expect = "it sees the union, never fewer receipts than before the swap"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P7"
@@ -1272,16 +1268,12 @@ id = "P8"
 section = "Concurrency cases"
 given = "setup: a container dies between two pushes"
 expect = "its pushed receipts stay readable; no reader waits for it"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P8b"
 section = "Concurrency cases"
 given = "setup: a container is frozen, another writer swaps the slot it used, and it resumes pushing"
 expect = "its later receipts are readable; none is lost; `manual=0`"
-owed_by = "CLOUD-1544"
-owed_for = "manual"
 
 [[case]]
 id = "P9"
@@ -1304,5 +1296,3 @@ id = "P11"
 section = "Concurrency cases"
 given = "setup: each unit's receipt is pushed before the next unit ends; a lap is killed after unit `j`; fresh container"
 expect = "`ran = n − j` exactly"
-owed_by = "CLOUD-1544"
-owed_for = "ran"

@@ -449,12 +449,24 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
 fn lap_wired(
     dir: &Path,
     case: &str,
+    wiring: (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+) -> Output {
+    lap_wired_env(dir, case, wiring, args, &[])
+}
+
+/// [`lap_wired`] with `envs` set on the command as well.
+fn lap_wired_env(
+    dir: &Path,
+    case: &str,
     (host, state): (&crate::common::state_host::Host, &Path),
     args: &[&str],
+    envs: &[(&str, &str)],
 ) -> Output {
     use crate::common::StateHome as _;
     let mut command = common::batten();
     command
+        .envs(envs.iter().copied())
         .args(args)
         .env(MARK, case)
         .env(
@@ -708,6 +720,160 @@ fn scenario(case: &Case) -> Outcome {
                 from,
             )
         }
+        // P8b: container one publishes into slot 5, a second writer swaps
+        // that slot, and one resumes into it with its stale view. A third
+        // clone at a commit carrying both writers' inputs answers every unit
+        // from the store (none lost), with no command but the plain ones.
+        "P8b" => {
+            use crate::common::state_host::https_host;
+            use crate::receipt_publish::{
+                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
+            };
+            let slot = [(batten::land::receipts::SLOT_ENV, "5")];
+            let origin = state_repo("scenario-p8b-origin");
+            let state_git = state_repo("scenario-p8b");
+            let host = https_host(
+                "scenario-p8b",
+                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            );
+            let one = wired_clone("scenario-p8b", &host);
+            let ledger = one.with_file_name("ledger-p8b");
+            units_into(&one, &ledger);
+            let states: Vec<PathBuf> = (1..=3)
+                .map(|n| common::scratch(&format!("scenario-p8b-state-{n}")).join("state"))
+                .collect();
+            let verify = ["land", "verify"];
+            let first = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let two = wired_second("scenario-p8b", &one, &host);
+            commit_file(&two, "b.txt", "b, from the second writer\n");
+            let swap = lap_wired_env(&two, "P8b", (&host, &states[1]), &verify, &slot);
+            assert!(swap.status.success(), "{}", stderr(&swap));
+            commit_file(&one, "a.txt", "a, after the resume\n");
+            let resumed = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
+            let three = wired_second("scenario-p8b-reader", &one, &host);
+            // A TREE NO WRITER COMMITTED, so the reader's head is never a
+            // writer's commit by coincidence of second and content: it
+            // answers by diff and key, never by a writer's commit record.
+            common::write(&three, "unread.txt", "the reader's own\n");
+            commit_file(&three, "b.txt", "b, from the second writer\n");
+            let pulled = lap_wired(&three, "P8b", (&host, &states[2]), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&ledger, 0).len();
+            let mut outcome = measure(
+                &lap_wired(&three, "P8b", (&host, &states[2]), &verify),
+                &ledger,
+                from,
+            );
+            // MANUAL COUNTS THE COMMANDS BEYOND THE PLAIN ONES: the resumed
+            // writer needed none if its own lap exited green.
+            let manual = usize::from(!resumed.status.success());
+            outcome
+                .counters
+                .insert(String::from("manual"), manual.to_string());
+            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // P11: each unit's receipt is pushed before the next unit ends; a
+        // wired lap is killed with `f-b` held at its start, after `f-a` (j = 1
+        // of n = 2) finished; a fresh container pulls and laps: `ran = n − j`.
+        // P6: one publishes, then one's next push is held mid-swap (the host
+        // reads it and never applies or answers) and killed; a reader that
+        // pulls during it answers every unit receipted before (`ran=0`).
+        "P6" => {
+            use crate::common::state_host::{Fault, https_host};
+            use crate::receipt_publish::{
+                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
+            };
+            let case = format!("p6-{}", std::process::id());
+            let origin = state_repo("scenario-p6-origin");
+            let state_git = state_repo("scenario-p6");
+            let host = https_host(
+                "scenario-p6",
+                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            );
+            let one = wired_clone("scenario-p6", &host);
+            let ledger = one.with_file_name("ledger-p6");
+            units_into(&one, &ledger);
+            let states = (
+                common::scratch("scenario-p6-state-1").join("state"),
+                common::scratch("scenario-p6-state-2").join("state"),
+            );
+            let verify = ["land", "verify"];
+            let first = lap_wired(&one, &case, (&host, &states.0), &verify);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let two = wired_second("scenario-p6", &one, &host);
+            commit_file(&one, "a.txt", "a, swapped in\n");
+            let before = host
+                .requests()
+                .iter()
+                .filter(|target| target.ends_with("/git-receive-pack"))
+                .count();
+            // THE SWAP'S RECEIPTS ARE MINTED FIRST, UNWIRED, so no writer runs
+            // a unit while the reader is measured: only the push is held.
+            let minted = lap(&one, &case);
+            assert!(minted.status.success(), "{}", stderr(&minted));
+            host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+            let mut swapping = publish_spawned(&one, &case, (&host, &states.0));
+            host.await_request_count("/git-receive-pack", before + 1);
+            let pulled = lap_wired(&two, &case, (&host, &states.1), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&ledger, 0).len();
+            let read = lap_wired(&two, &case, (&host, &states.1), &verify);
+            let outcome = measure(&read, &ledger, from);
+            swapping.kill().expect("SIGKILL the held writer");
+            swapping.wait().expect("reap the held writer");
+            let mut outcome = outcome;
+            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // P1: two shares of a pool each lap in their own container; their
+        // total `ran` is |U|, and a lap in a further container runs nothing.
+        "P1" => {
+            let pool = Pool::new("p1");
+            let total = pool.run_shares(2);
+            let mut outcome = pool.read();
+            if total != 2 {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // P1b: P1, then a unit is added and the pool runs again: no earlier
+        // unit moves share, and the second pass runs only the new unit.
+        "P1b" => {
+            let pool = Pool::new("p1b");
+            let _ = pool.run_shares(2);
+            let before = pool.shares_of(2);
+            pool.add_late_unit();
+            let total = pool.run_shares(2);
+            let after = pool.shares_of(2);
+            let before: BTreeMap<String, usize> = before
+                .into_iter()
+                .filter(|(unit, _)| unit != LATE_UNIT.step)
+                .collect();
+            let mut outcome = measured(&[("ran", &total.to_string())]);
+            if before
+                .iter()
+                .any(|(unit, share)| after.get(unit) != Some(share))
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        "P11" => killed_after_one_push("p11"),
+        // P8: a container dies between two pushes: its pushed receipt answers
+        // the fresh reader (only `f-b` runs), and the reader's lap ends.
+        "P8" => {
+            let mut outcome = killed_after_one_push("p8");
+            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
         // must run, and `f-b`, whose input is clean, may still be answered.
         "A12" => {
@@ -930,7 +1096,14 @@ fn scenario_c(case: &Case) -> Outcome {
             common::fifo(&report);
             common::fifo(&go);
             let mark = format!("scenario-t1-{}", std::process::id());
-            let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), Some(&record));
+            let mut child = lap_held(
+                &dir,
+                &mark,
+                ("f-b", false),
+                (&report, &go),
+                Some(&record),
+                None,
+            );
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let named = std::fs::read_to_string(&record)
                 .unwrap_or_default()
@@ -963,7 +1136,7 @@ fn scenario_c(case: &Case) -> Outcome {
             common::fifo(&report);
             common::fifo(&go);
             let case = format!("x11-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let pid =
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
@@ -989,7 +1162,7 @@ fn scenario_c(case: &Case) -> Outcome {
             common::fifo(&report);
             common::fifo(&go);
             let case = format!("x5-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let pidfd = rustix::process::pidfd_open(
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
@@ -1022,6 +1195,200 @@ fn scenario_c(case: &Case) -> Outcome {
 
 /// One lap's counters: the engine's `step counters` and the harness's `ran`,
 /// read from the ledger from line `from` on.
+/// P8/P11's setup: a wired lap killed with `f-b` held at its start, after
+/// `f-a`'s receipt was pushed (awaited as an event); a fresh clone pulls and
+/// laps. The fresh lap's outcome, measured from the ledger after the kill.
+fn killed_after_one_push(name: &str) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let case = format!("{name}-{}", std::process::id());
+    let at = |what: &str| format!("scenario-{name}{what}");
+    let origin = state_repo(&at("-origin"));
+    let state_git = state_repo(&at(""));
+    let host = https_host(
+        &at(""),
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone(&at(""), &host);
+    let ledger = one.with_file_name(format!("ledger-{name}"));
+    units_into(&one, &ledger);
+    let states = (
+        common::scratch(&at("-state-1")).join("state"),
+        common::scratch(&at("-state-2")).join("state"),
+    );
+    let root = common::scratch(&at("-fifos"));
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mut child = lap_held(
+        &one,
+        &case,
+        ("f-b", false),
+        (&report, &go),
+        None,
+        Some((&host, &states.0)),
+    );
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    assert_eq!(ran(&ledger, 0), ["f-a"], "f-a finished, f-b held");
+    // THE SETUP'S PUSH, AWAITED AS AN EVENT: `f-a`'s receipt is in the
+    // store before the kill, which is what "pushed before the next unit
+    // ends" asks of the setup.
+    host.await_applied("/git-receive-pack", 1);
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let two = wired_second(&at(""), &one, &host);
+    let pulled = lap_wired(&two, &case, (&host, &states.1), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    let outcome = measure(
+        &lap_wired(&two, &case, (&host, &states.1), &["land", "verify"]),
+        &ledger,
+        from,
+    );
+    common::await_gone_fd(&pidfd);
+    outcome
+}
+
+/// A wired `receipt publish` started and left running, its output discarded.
+fn publish_spawned(
+    dir: &Path,
+    case: &str,
+    (host, state): (&crate::common::state_host::Host, &Path),
+) -> std::process::Child {
+    use crate::common::StateHome as _;
+    let mut command = common::batten();
+    command
+        .args(["receipt", "publish"])
+        .env(MARK, case)
+        .env(
+            batten::session::STATE_REPO_ENV,
+            crate::receipt_publish::STATE_PATH,
+        )
+        .env("SSL_CERT_FILE", &host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command.state_dir(state).spawn().expect("start the publish")
+}
+
+/// A shard pool over the fixture (CLOUD-1544): one origin clone, a loopback
+/// state host, and a container per share per pass, each its own clone and
+/// state, all appending to one units ledger.
+struct Pool {
+    name: String,
+    host: crate::common::state_host::Host,
+    one: PathBuf,
+    ledger: PathBuf,
+    containers: std::cell::Cell<usize>,
+}
+
+impl Pool {
+    fn new(name: &str) -> Self {
+        use crate::common::state_host::https_host;
+        use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+        let origin = state_repo(&format!("scenario-{name}-origin"));
+        let state_git = state_repo(&format!("scenario-{name}"));
+        let host = https_host(
+            &format!("scenario-{name}"),
+            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+        );
+        let one = wired_clone(&format!("scenario-{name}"), &host);
+        let ledger = one.with_file_name(format!("ledger-{name}"));
+        units_into(&one, &ledger);
+        Self {
+            name: name.to_owned(),
+            host,
+            one,
+            ledger,
+            containers: std::cell::Cell::new(0),
+        }
+    }
+
+    /// A fresh container: a clone of the origin clone at its head, and a state
+    /// directory of its own.
+    fn container(&self) -> (PathBuf, PathBuf) {
+        let n = self.containers.get();
+        self.containers.set(n + 1);
+        let case = format!("scenario-{}-c{n}", self.name);
+        let dir = crate::receipt_publish::wired_second(&case, &self.one, &self.host);
+        (dir, common::scratch(&format!("{case}-state")).join("state"))
+    }
+
+    /// Lap `share` of `of` in a fresh container, after a pull when `pull`:
+    /// the units it ran, in order.
+    fn share(&self, (share, of): (usize, usize), pull: bool) -> Vec<String> {
+        let (dir, state) = self.container();
+        let case = format!("{}-{}", self.name, std::process::id());
+        if pull {
+            let pulled = lap_wired(&dir, &case, (&self.host, &state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+        }
+        let from = ran(&self.ledger, 0).len();
+        let spelled = format!("{share}/{of}");
+        let out = lap_wired_env(
+            &dir,
+            &case,
+            (&self.host, &state),
+            &["land", "verify"],
+            &[(batten::step::LAP_SHARE_ENV, &spelled)],
+        );
+        assert!(out.status.code().is_some(), "{}", stderr(&out));
+        ran(&self.ledger, from)
+    }
+
+    /// Every share of `of` in turn, each pulling first: the total units run.
+    fn run_shares(&self, of: usize) -> usize {
+        (0..of)
+            .map(|share| self.share((share, of), true).len())
+            .sum()
+    }
+
+    /// Which share runs each unit, read by lapping every share of `of` in
+    /// containers that pull nothing, so each runs all of its units.
+    fn shares_of(&self, of: usize) -> BTreeMap<String, usize> {
+        (0..of)
+            .flat_map(|share| {
+                self.share((share, of), false)
+                    .into_iter()
+                    .map(move |unit| (unit, share))
+            })
+            .collect()
+    }
+
+    /// A unit added in one commit, its file and its row, at the origin clone.
+    fn add_late_unit(&self) {
+        let config = std::fs::read_to_string(self.one.join("batten.toml")).expect("the config");
+        common::write(&self.one, LATE_UNIT.file, "c.txt\n");
+        commit_file(
+            &self.one,
+            "batten.toml",
+            &format!("{config}{}", unit_row(&LATE_UNIT, &self.ledger)),
+        );
+    }
+
+    /// A reader in a further container: pull, lap, and its outcome.
+    fn read(&self) -> Outcome {
+        let (dir, state) = self.container();
+        let case = format!("{}-{}", self.name, std::process::id());
+        let pulled = lap_wired(&dir, &case, (&self.host, &state), &["receipt", "pull"]);
+        assert!(pulled.status.success(), "{}", stderr(&pulled));
+        let from = ran(&self.ledger, 0).len();
+        measure(
+            &lap_wired(&dir, &case, (&self.host, &state), &["land", "verify"]),
+            &self.ledger,
+            from,
+        )
+    }
+}
+
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     let mut counters = engine_counters(out);
     counters.insert(String::from("ran"), ran(ledger, from).len().to_string());
@@ -1048,7 +1415,7 @@ fn killed_after_one(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None);
+    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
@@ -1295,7 +1662,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 31;
+const BUILT: usize = 37;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -1634,7 +2001,9 @@ fn lap_held(
     (unit, after): (&str, bool),
     (report, go): (&Path, &Path),
     record: Option<&Path>,
+    wired: Option<(&crate::common::state_host::Host, &Path)>,
 ) -> std::process::Child {
+    use crate::common::StateHome as _;
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
@@ -1674,6 +2043,17 @@ fn lap_held(
                 .expect("create the lap record")
                 .into()
         }));
+    if let Some((host, state)) = wired {
+        command
+            .env(
+                batten::session::STATE_REPO_ENV,
+                crate::receipt_publish::STATE_PATH,
+            )
+            .env("SSL_CERT_FILE", &host.ca)
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
+            .state_dir(state);
+    }
     command.spawn().expect("start the lap")
 }
 
@@ -1692,7 +2072,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-unit-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
+    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
     assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
@@ -1743,7 +2123,7 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-after-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None);
+    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None, None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before = ran(&ledger, 0);
     assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");
