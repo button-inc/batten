@@ -292,16 +292,22 @@ fn fixture(name: &str) -> (PathBuf, PathBuf) {
     let root = common::scratch(&format!("receipt-conformance-{name}"));
     let dir = root.join("repo");
     let ledger = root.join("ledger");
-    for unit in &UNITS {
-        common::write(&dir, unit.file, &format!("{}\n", unit.file));
-    }
-    let rows: String = UNITS.iter().map(|unit| unit_row(unit, &ledger)).collect();
-    common::write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
     common::init_repo(&dir);
     common::git_in(&dir, &["checkout", "-qB", "main"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "init"]);
+    units_into(&dir, &ledger);
     (dir, ledger)
+}
+
+/// [`UNITS`]' files and rows written into the repository at `dir` and
+/// committed, each row appending to `ledger`.
+fn units_into(dir: &Path, ledger: &Path) {
+    for unit in &UNITS {
+        common::write(dir, unit.file, &format!("{}\n", unit.file));
+    }
+    let rows: String = UNITS.iter().map(|unit| unit_row(unit, ledger)).collect();
+    common::write(dir, "batten.toml", &format!("version = 1\n\n{rows}"));
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "the conformance units"]);
 }
 
 /// `ran`: the units the ledger says executed, counted from `from` lines on.
@@ -350,6 +356,42 @@ fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
         .env_remove("CI")
         .current_dir(dir);
     command.streamed_output().expect("run the lap")
+}
+
+/// `batten <args>` in `dir` as a container wired to `host`'s state
+/// repository, with its own state directory: a lap's `land verify` over the
+/// `lap` group, or a `receipt` verb.
+fn lap_wired(
+    dir: &Path,
+    case: &str,
+    (host, state): (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+) -> Output {
+    use crate::common::StateHome as _;
+    let mut command = common::batten();
+    command
+        .args(args)
+        .env(MARK, case)
+        .env(
+            "LAND_VERIFY",
+            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+        )
+        .env(
+            batten::session::STATE_REPO_ENV,
+            crate::receipt_publish::STATE_PATH,
+        )
+        .env("SSL_CERT_FILE", &host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(dir);
+    command
+        .state_dir(state)
+        .streamed_output()
+        .expect("run batten")
 }
 
 /// Each stage's verdict as the lap reported it: `ran` or `hit`.
@@ -547,6 +589,40 @@ fn scenario(case: &Case) -> Outcome {
             );
             outcome
         }
+        // A2: a green lap at H in one container, published; a second
+        // container, its own clone and state, pulls and laps at H: nothing runs.
+        "A2" => {
+            use crate::common::state_host::https_host;
+            use crate::receipt_publish::{
+                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
+            };
+            let origin = state_repo("scenario-a2-origin");
+            let state_git = state_repo("scenario-a2");
+            let host = https_host(
+                "scenario-a2",
+                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            );
+            let one = wired_clone("scenario-a2", &host);
+            let ledger = one.with_file_name("ledger-a2");
+            units_into(&one, &ledger);
+            let states = (
+                common::scratch("scenario-a2-state-1").join("state"),
+                common::scratch("scenario-a2-state-2").join("state"),
+            );
+            let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
+            assert!(published.status.code().is_some(), "{}", stderr(&published));
+            let two = wired_second("scenario-a2", &one, &host);
+            let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&ledger, 0).len();
+            measure(
+                &lap_wired(&two, "A2", (&host, &states.1), &["land", "verify"]),
+                &ledger,
+                from,
+            )
+        }
         // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
         // must run, and `f-b`, whose input is clean, may still be answered.
         "A12" => {
@@ -613,7 +689,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 4;
+const BUILT: usize = 5;
 
 // --- the harness's own cases ---------------------------------------------
 

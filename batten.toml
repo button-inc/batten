@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { release = "v0.0.224-dev.pr1276.20261205000848+ec020d586f0d" }
+engine = { release = "v0.0.224-dev.pr1276.20261205010446+ee08d7b46249" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -12622,8 +12622,11 @@ wiring = [".claude/settings.json"]
 # spawn by the pin's resolved path.
 [hook.git]
 pre-commit = ["mise", "exec", "--", "hk", "run", "pre-commit", "--profile", "!slow"]
-commit-msg = ["mise", "exec", "--", "hk", "run", "commit-msg", "--profile", "!slow"]
-pre-push = ["mise", "exec", "--", "hk", "run", "pre-push", "--profile", "!slow"]
+commit-msg = [
+  ["batten", "commit", "check", "--message"],
+  ["batten", "attribution", "check", "--message"],
+]
+pre-push = ["batten", "step", "graph", "run", "commit-check,commit-attribution,config-loads"]
 
 [[hook.handler]]
 id = "connector-allow-guard"
@@ -21766,7 +21769,17 @@ tools = [["batten", "step", "config"]]
 id = "mutant-census"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["batten", "mutate", "census"]
+# THE ARMS ARE DECLARED ON THE ROW (CLOUD-2974): `mise.toml`'s `[env]` set
+# them, so a bare run (a git hook, `batten step run`) censused 190 gates with
+# 90 uncovered where the lap counted 171 and 1. One verdict wherever it runs.
+run = [
+  "env",
+  "MUTANT_PRESETS=crates/batten/src/policy/presets",
+  "MUTANT_TASKS=mise.toml",
+  "batten",
+  "mutate",
+  "census",
+]
 inputs = ["mise-tasks", "policy", "mise.toml"]
 tools = [["batten", "step", "config"]]
 
