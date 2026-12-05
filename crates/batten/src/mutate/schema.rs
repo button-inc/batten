@@ -20773,6 +20773,17 @@ mod tests {
 
     /// A scratch checkout of two packages and a lockfile: `p`, whose
     /// `src/lib.rs` holds one comparison to mutate, and `b` beside it.
+    /// A lockfile in which `b` reaches the registry crate `dep`, whose
+    /// checksum is `checksum`: an entry an unprobed package builds against.
+    fn lock_naming(checksum: &str) -> String {
+        format!(
+            "version = 4\n\n[[package]]\nname = \"b\"\nversion = \"0.1.0\"\ndependencies = [\"dep\"]\n\n\
+             [[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n\n\
+             [[package]]\nname = \"p\"\nversion = \"0.1.0\"\n"
+        )
+    }
+
     fn two_package_tree() -> std::path::PathBuf {
         let root = crate::scratch::scratch("schema-build-key");
         for (path, text) in [
@@ -20783,7 +20794,7 @@ mod tests {
             ),
             ("b/Cargo.toml", "[package]\nname = \"b\"\n"),
             ("b/src/lib.rs", "pub fn g() {}\n"),
-            ("Cargo.lock", "version = 4\n"),
+            ("Cargo.lock", &lock_naming("aa")),
         ] {
             let at = root.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -20845,7 +20856,15 @@ mod tests {
         );
         for (why, now) in [
             ("an unprobed package's source", edited("b/src/lib.rs")),
-            ("the lockfile", edited("Cargo.lock")),
+            // AN ENTRY THE UNPROBED PACKAGE REACHES MOVES (6a5a91b6e keys each
+            // package on the lock entries it reaches, never the whole file):
+            // `dep`'s checksum, the file restored after.
+            ("the lockfile", {
+                std::fs::write(root.join("Cargo.lock"), lock_naming("bb")).unwrap();
+                let now = edited("Cargo.lock");
+                std::fs::write(root.join("Cargo.lock"), lock_naming("aa")).unwrap();
+                now
+            }),
             ("the toolchain", digests(&ids, b"rustc 2")),
         ] {
             assert_ne!(

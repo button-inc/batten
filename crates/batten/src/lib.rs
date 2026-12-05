@@ -38109,8 +38109,8 @@ mod tests {
 
     /// Fails by: a lap whose engine sources moved never building them (the
     /// digest test inverted, so the gate falls back to `cargo run` per step),
-    /// or the built or reused engine withheld from the gate though nothing
-    /// fell back (CLOUD-2789). The fixture is a library named `batten` with no
+    /// or an engine no build of this tree attests handed to the gate
+    /// (CLOUD-2789, CLOUD-2971). The fixture is a library named `batten` with no
     /// binary, so the build it asks for is quick and writes no `batten`
     /// binary into whatever target directory the case inherits.
     #[test]
@@ -38130,7 +38130,9 @@ mod tests {
         *super::LAP_ENGINE.lock().unwrap() = Some((exe.clone(), String::from("moved-from")));
         let (engine, used) = super::lap_engine(&repo).expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Built, "moved sources are built");
-        assert_eq!(engine.as_deref(), exe.to_str());
+        // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
+        // library and `engine` is never written, so none is handed to a gate.
+        assert_eq!(engine, None, "an unattested engine is never handed over");
         assert_eq!(
             super::LAP_ENGINE
                 .lock()
@@ -38142,7 +38144,9 @@ mod tests {
         );
         let (engine, used) = super::lap_engine(&repo).expect("a lap engine is set");
         assert_eq!(used, super::EngineUse::Reused, "unmoved sources are reused");
-        assert_eq!(engine.as_deref(), exe.to_str());
+        // NO BINARY ATTESTS THIS TREE (CLOUD-2971): the fixture builds a
+        // library and `engine` is never written, so none is handed to a gate.
+        assert_eq!(engine, None, "an unattested engine is never handed over");
     }
 
     /// Fails by: the comparison inverted, so a lap whose `HEAD` stood still says
