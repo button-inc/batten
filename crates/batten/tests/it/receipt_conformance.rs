@@ -547,6 +547,21 @@ fn scenario(case: &Case) -> Outcome {
             );
             outcome
         }
+        // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
+        // must run, and `f-b`, whose input is clean, may still be answered.
+        "A12" => {
+            let (dir, ledger) = fixture("scenario-a12");
+            let first = lap(&dir, "A12");
+            assert!(first.status.success(), "{}", stderr(&first));
+            common::write(&dir, "a.txt", "an uncommitted edit\n");
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "A12");
+            let mut outcome = measure(&out, &ledger, from);
+            if stage_verdicts(&out).get("f-a").map(String::as_str) != Some("ran") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -574,7 +589,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 2;
+const BUILT: usize = 3;
 
 // --- the harness's own cases ---------------------------------------------
 
