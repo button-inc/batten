@@ -17028,6 +17028,20 @@ struct VerifyGate<'a> {
     boundary: &'a exec::Boundary,
 }
 
+/// The lap's verify argv: `$LAND_VERIFY` word-split when set and non-empty,
+/// else the committed `[land] verify` (CLOUD-3044), else empty.
+fn land_verify_command(root: &Path) -> Vec<String> {
+    let declared = std::env::var("LAND_VERIFY").unwrap_or_default();
+    let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
+    if !command.is_empty() {
+        return command;
+    }
+    resolve::committed(root, &resolve::Overrides::default())
+        .ok()
+        .and_then(|config| config.land)
+        .map_or_default(|land| land.verify)
+}
+
 fn run_land_verify_gate(
     gate: &VerifyGate<'_>,
     (last, pulled, receipt): (Option<&str>, bool, &str),
@@ -17043,12 +17057,11 @@ fn run_land_verify_gate(
         registered,
         boundary,
     } = *gate;
-    let declared = std::env::var("LAND_VERIFY").unwrap_or_default();
-    let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
+    let command = land_verify_command(root);
     if command.is_empty() {
         writeln!(
             err,
-            "::error:: land verify: $LAND_VERIFY names no command, and this engine does not know what verifying means in this repository"
+            "::error:: land verify: neither $LAND_VERIFY nor [land] verify names a command, and this engine does not know what verifying means in this repository"
         )?;
         return Ok((ExitCode::Usage, false));
     }
@@ -20682,7 +20695,7 @@ fn run_test_replay(
     let head = crate::git::head_commit(root)?;
     // ONLY THE LAP'S BASELINE NARROWS: an explicit `--base` that is not
     // `$BATTEN_LAP_BASE` is the range the caller asked for, and it wins.
-    let lap = step::env_var(step::LAP_BASE)
+    let lap = step::env_var(exec::LAP_BASE)
         .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {

@@ -206,6 +206,10 @@ pub struct Config {
     /// sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutate: Option<Mutate>,
+    /// What a landing lap verifies the tree with (CLOUD-3044). Absent, a lap
+    /// reads only `$LAND_VERIFY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<Land>,
     /// Programs that only ever READ the operands they are given, so naming a
     /// [`Config::protected`] path is not a mutation (CLOUD-1141).
     ///
@@ -931,6 +935,9 @@ impl Config {
             // environment alone and refuses when that is empty too, so an
             // unreadable authority cannot become a sweep over nothing.
             mutate: None,
+            // Declaring nothing leaves `$LAND_VERIFY` the only verify command,
+            // and a lap with neither refuses as a usage error.
+            land: None,
             // No protected paths means the unknown-program clause has nothing to
             // guard, so an empty reader set costs nothing here and is the honest
             // value: a config declaring nothing declares no readers either.
@@ -1237,6 +1244,20 @@ pub struct Mutate {
     /// the repository root (CLOUD-2974). Absent, there is no task arm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<String>,
+}
+
+/// The `[land]` table: what a landing lap re-proves the tree with.
+///
+/// Declared here so every entry point to a lap verifies the same way: a bare
+/// `batten land lap`, a hook's remedy, a task runner. `$LAND_VERIFY`, when
+/// set and non-empty, still overrides it.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Land {
+    /// The verify gate's argv: a TOML array, never word-split. Its exit is the
+    /// lap's verdict on the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify: Vec<String>,
 }
 
 /// The `[receipt]` table: which receipts a head must carry to be called verified.

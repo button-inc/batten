@@ -540,6 +540,34 @@ fn an_unconfigured_gate_refuses_rather_than_guessing_and_writes_no_record() {
     );
 }
 
+/// CLOUD-3044: the committed `[land] verify` is the gate when `$LAND_VERIFY`
+/// is empty, so a bare `batten land lap` (the remedy hooks name) verifies the
+/// way the task runner's entry does.
+///
+/// Fails by: the config arm unread, which is the unconfigured refusal above
+/// (exit 1, no record) instead of a clean run.
+#[test]
+fn a_declared_land_verify_is_the_gate_when_the_variable_is_empty() {
+    let repo = repo("land-verify-declared");
+    let branch = branch_of(&repo);
+    let passes = gate(&repo, "passes.sh", 0);
+    let config = std::fs::read_to_string(repo.join("batten.toml")).expect("read the config");
+    std::fs::write(
+        repo.join("batten.toml"),
+        format!("{config}\n[land]\nverify = [{passes:?}]\n"),
+    )
+    .expect("write the config");
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-qm", "declare the verify gate"]);
+
+    let (code, out, err) = land_verify(&repo, "");
+    assert_eq!(code, 0, "the declared gate ran and passed: {err}{out}");
+    assert!(
+        lap_record(&repo, &branch).contains("verify clean "),
+        "the declared gate's answer reaches the record"
+    );
+}
+
 /// A gate program in the fixture with `body` as its script.
 fn script(repo: &Path, name: &str, body: &str) -> String {
     let path = repo.join(name);
