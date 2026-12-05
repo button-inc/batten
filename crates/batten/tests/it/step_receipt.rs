@@ -2826,7 +2826,8 @@ fn a_second_run_at_the_same_commit_spawns_no_tool_line() {
     assert_eq!(
         repo.lines("tool.log"),
         spawned,
-        "the second run spawned the tool"
+        "the second run spawned the tool: {}",
+        common::stderr(&out)
     );
     assert_eq!(repo.runs(), 1, "the second run ran the command");
 }
