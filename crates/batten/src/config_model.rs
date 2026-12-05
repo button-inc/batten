@@ -8460,9 +8460,8 @@ impl Config {
 
 /// THE LOADER'S ACCESSORS (CLOUD-2784): unrecorded, because the loader merges,
 /// overrides and validates every part, and recording those would mark every
-/// part read for every verb. Confined to `trust.rs`, `resolve.rs` and
-/// `config.rs` by `clippy.toml`'s `disallowed-methods`, which those three
-/// modules alone allow; any other reader uses the recording accessor.
+/// part read for every verb. Confined to `crate::loader` (`config`, `resolve`, `trust`)
+/// by their visibility; any other reader uses the recording accessor.
 #[allow(
     clippy::ref_option,
     reason = "each accessor returns its field's own type by reference, uniformly across all 74"
@@ -8474,815 +8473,819 @@ impl Config {
 impl Config {
     /// The `unresolvable` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn unresolvable_raw(&self) -> &Vec<Unresolvable> {
+    pub(in crate::loader) fn unresolvable_raw(&self) -> &Vec<Unresolvable> {
         &self.unresolvable
     }
 
     /// The `unresolvable` field, mutably, for the loader.
-    pub(crate) fn unresolvable_mut(&mut self) -> &mut Vec<Unresolvable> {
+    pub(in crate::loader) fn unresolvable_mut(&mut self) -> &mut Vec<Unresolvable> {
         &mut self.unresolvable
     }
 
     /// The `version` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn version_raw(&self) -> &u32 {
+    pub(in crate::loader) fn version_raw(&self) -> &u32 {
         &self.version
     }
 
     /// The `version` field, mutably, for the loader.
-    pub(crate) fn version_mut(&mut self) -> &mut u32 {
+    pub(in crate::loader) fn version_mut(&mut self) -> &mut u32 {
         &mut self.version
     }
 
     /// The `min_batten_version` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn min_batten_version_raw(&self) -> &Option<String> {
+    pub(in crate::loader) fn min_batten_version_raw(&self) -> &Option<String> {
         &self.min_batten_version
     }
 
     /// The `min_batten_version` field, mutably, for the loader.
-    pub(crate) fn min_batten_version_mut(&mut self) -> &mut Option<String> {
+    pub(in crate::loader) fn min_batten_version_mut(&mut self) -> &mut Option<String> {
         &mut self.min_batten_version
     }
 
     /// The `engine` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn engine_raw(&self) -> &Option<Pin> {
+    pub(in crate::loader) fn engine_raw(&self) -> &Option<Pin> {
         &self.engine
     }
 
     /// The `engine` field, mutably, for the loader.
-    pub(crate) fn engine_mut(&mut self) -> &mut Option<Pin> {
+    pub(in crate::loader) fn engine_mut(&mut self) -> &mut Option<Pin> {
         &mut self.engine
     }
 
     /// The `strictness` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn strictness_raw(&self) -> &Option<Strictness> {
+    pub(in crate::loader) fn strictness_raw(&self) -> &Option<Strictness> {
         &self.strictness
     }
 
     /// The `strictness` field, mutably, for the loader.
-    pub(crate) fn strictness_mut(&mut self) -> &mut Option<Strictness> {
+    pub(in crate::loader) fn strictness_mut(&mut self) -> &mut Option<Strictness> {
         &mut self.strictness
     }
 
     /// The `fail_on_warning` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn fail_on_warning_raw(&self) -> &Option<bool> {
+    pub(in crate::loader) fn fail_on_warning_raw(&self) -> &Option<bool> {
         &self.fail_on_warning
     }
 
     /// The `fail_on_warning` field, mutably, for the loader.
-    pub(crate) fn fail_on_warning_mut(&mut self) -> &mut Option<bool> {
+    pub(in crate::loader) fn fail_on_warning_mut(&mut self) -> &mut Option<bool> {
         &mut self.fail_on_warning
     }
 
     /// The `update_notice` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn update_notice_raw(&self) -> &Option<bool> {
+    pub(in crate::loader) fn update_notice_raw(&self) -> &Option<bool> {
         &self.update_notice
     }
 
     /// The `update_notice` field, mutably, for the loader.
-    pub(crate) fn update_notice_mut(&mut self) -> &mut Option<bool> {
+    pub(in crate::loader) fn update_notice_mut(&mut self) -> &mut Option<bool> {
         &mut self.update_notice
     }
 
     /// The `rules` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn rules_raw(&self) -> &Shared<Rule> {
+    pub(in crate::loader) fn rules_raw(&self) -> &Shared<Rule> {
         &self.rules
     }
 
     /// The `rules` field, mutably, for the loader.
-    pub(crate) fn rules_mut(&mut self) -> &mut Shared<Rule> {
+    pub(in crate::loader) fn rules_mut(&mut self) -> &mut Shared<Rule> {
         &mut self.rules
     }
 
     /// The `scope` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn scope_raw(&self) -> &Vec<String> {
+    pub(in crate::loader) fn scope_raw(&self) -> &Vec<String> {
         &self.scope
     }
 
     /// The `scope` field, mutably, for the loader.
-    pub(crate) fn scope_mut(&mut self) -> &mut Vec<String> {
+    pub(in crate::loader) fn scope_mut(&mut self) -> &mut Vec<String> {
         &mut self.scope
     }
 
     /// The `protected` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn protected_raw(&self) -> &Vec<String> {
+    pub(in crate::loader) fn protected_raw(&self) -> &Vec<String> {
         &self.protected
     }
 
     /// The `protected` field, mutably, for the loader.
-    pub(crate) fn protected_mut(&mut self) -> &mut Vec<String> {
+    pub(in crate::loader) fn protected_mut(&mut self) -> &mut Vec<String> {
         &mut self.protected
     }
 
     /// The `ready` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn ready_raw(&self) -> &Option<Ready> {
+    pub(in crate::loader) fn ready_raw(&self) -> &Option<Ready> {
         &self.ready
     }
 
     /// The `ready` field, mutably, for the loader.
-    pub(crate) fn ready_mut(&mut self) -> &mut Option<Ready> {
+    pub(in crate::loader) fn ready_mut(&mut self) -> &mut Option<Ready> {
         &mut self.ready
     }
 
     /// The `lease` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn lease_raw(&self) -> &Option<Lease> {
+    pub(in crate::loader) fn lease_raw(&self) -> &Option<Lease> {
         &self.lease
     }
 
     /// The `lease` field, mutably, for the loader.
-    pub(crate) fn lease_mut(&mut self) -> &mut Option<Lease> {
+    pub(in crate::loader) fn lease_mut(&mut self) -> &mut Option<Lease> {
         &mut self.lease
     }
 
     /// The `receipt` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn receipt_raw(&self) -> &Option<Receipt> {
+    pub(in crate::loader) fn receipt_raw(&self) -> &Option<Receipt> {
         &self.receipt
     }
 
     /// The `receipt` field, mutably, for the loader.
-    pub(crate) fn receipt_mut(&mut self) -> &mut Option<Receipt> {
+    pub(in crate::loader) fn receipt_mut(&mut self) -> &mut Option<Receipt> {
         &mut self.receipt
     }
 
     /// The `board` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn board_raw(&self) -> &Option<crate::board::Board> {
+    pub(in crate::loader) fn board_raw(&self) -> &Option<crate::board::Board> {
         &self.board
     }
 
     /// The `board` field, mutably, for the loader.
-    pub(crate) fn board_mut(&mut self) -> &mut Option<crate::board::Board> {
+    pub(in crate::loader) fn board_mut(&mut self) -> &mut Option<crate::board::Board> {
         &mut self.board
     }
 
     /// The `perf` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn perf_raw(&self) -> &Option<Perf> {
+    pub(in crate::loader) fn perf_raw(&self) -> &Option<Perf> {
         &self.perf
     }
 
     /// The `perf` field, mutably, for the loader.
-    pub(crate) fn perf_mut(&mut self) -> &mut Option<Perf> {
+    pub(in crate::loader) fn perf_mut(&mut self) -> &mut Option<Perf> {
         &mut self.perf
     }
 
     /// The `mutate` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn mutate_raw(&self) -> &Option<Mutate> {
+    pub(in crate::loader) fn mutate_raw(&self) -> &Option<Mutate> {
         &self.mutate
     }
 
     /// The `mutate` field, mutably, for the loader.
-    pub(crate) fn mutate_mut(&mut self) -> &mut Option<Mutate> {
+    pub(in crate::loader) fn mutate_mut(&mut self) -> &mut Option<Mutate> {
         &mut self.mutate
     }
 
     /// The `land` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn land_raw(&self) -> &Option<Land> {
+    pub(in crate::loader) fn land_raw(&self) -> &Option<Land> {
         &self.land
     }
 
     /// The `land` field, mutably, for the loader.
-    pub(crate) fn land_mut(&mut self) -> &mut Option<Land> {
+    pub(in crate::loader) fn land_mut(&mut self) -> &mut Option<Land> {
         &mut self.land
     }
 
     /// The `protected_readers` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn protected_readers_raw(&self) -> &Vec<String> {
+    pub(in crate::loader) fn protected_readers_raw(&self) -> &Vec<String> {
         &self.protected_readers
     }
 
     /// The `protected_readers` field, mutably, for the loader.
-    pub(crate) fn protected_readers_mut(&mut self) -> &mut Vec<String> {
+    pub(in crate::loader) fn protected_readers_mut(&mut self) -> &mut Vec<String> {
         &mut self.protected_readers
     }
 
     /// The `unlanded` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn unlanded_raw(&self) -> &Vec<String> {
+    pub(in crate::loader) fn unlanded_raw(&self) -> &Vec<String> {
         &self.unlanded
     }
 
     /// The `unlanded` field, mutably, for the loader.
-    pub(crate) fn unlanded_mut(&mut self) -> &mut Vec<String> {
+    pub(in crate::loader) fn unlanded_mut(&mut self) -> &mut Vec<String> {
         &mut self.unlanded
     }
 
     /// The `epoch` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn epoch_raw(&self) -> &Option<Epoch> {
+    pub(in crate::loader) fn epoch_raw(&self) -> &Option<Epoch> {
         &self.epoch
     }
 
     /// The `epoch` field, mutably, for the loader.
-    pub(crate) fn epoch_mut(&mut self) -> &mut Option<Epoch> {
+    pub(in crate::loader) fn epoch_mut(&mut self) -> &mut Option<Epoch> {
         &mut self.epoch
     }
 
     /// The `contract` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn contract_raw(&self) -> &Option<Contract> {
+    pub(in crate::loader) fn contract_raw(&self) -> &Option<Contract> {
         &self.contract
     }
 
     /// The `contract` field, mutably, for the loader.
-    pub(crate) fn contract_mut(&mut self) -> &mut Option<Contract> {
+    pub(in crate::loader) fn contract_mut(&mut self) -> &mut Option<Contract> {
         &mut self.contract
     }
 
     /// The `verbs` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn verbs_raw(&self) -> &Vec<crate::verbs::MutatingVerb> {
+    pub(in crate::loader) fn verbs_raw(&self) -> &Vec<crate::verbs::MutatingVerb> {
         &self.verbs
     }
 
     /// The `verbs` field, mutably, for the loader.
-    pub(crate) fn verbs_mut(&mut self) -> &mut Vec<crate::verbs::MutatingVerb> {
+    pub(in crate::loader) fn verbs_mut(&mut self) -> &mut Vec<crate::verbs::MutatingVerb> {
         &mut self.verbs
     }
 
     /// The `patterns` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn patterns_raw(&self) -> &Vec<crate::pattern::NamedPattern> {
+    pub(in crate::loader) fn patterns_raw(&self) -> &Vec<crate::pattern::NamedPattern> {
         &self.patterns
     }
 
     /// The `patterns` field, mutably, for the loader.
-    pub(crate) fn patterns_mut(&mut self) -> &mut Vec<crate::pattern::NamedPattern> {
+    pub(in crate::loader) fn patterns_mut(&mut self) -> &mut Vec<crate::pattern::NamedPattern> {
         &mut self.patterns
     }
 
     /// The `traversals` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn traversals_raw(&self) -> &Vec<crate::traversal::DeclaredTraversal> {
+    pub(in crate::loader) fn traversals_raw(&self) -> &Vec<crate::traversal::DeclaredTraversal> {
         &self.traversals
     }
 
     /// The `traversals` field, mutably, for the loader.
-    pub(crate) fn traversals_mut(&mut self) -> &mut Vec<crate::traversal::DeclaredTraversal> {
+    pub(in crate::loader) fn traversals_mut(
+        &mut self,
+    ) -> &mut Vec<crate::traversal::DeclaredTraversal> {
         &mut self.traversals
     }
 
     /// The `registers` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn registers_raw(&self) -> &Vec<crate::register::DeclaredRegister> {
+    pub(in crate::loader) fn registers_raw(&self) -> &Vec<crate::register::DeclaredRegister> {
         &self.registers
     }
 
     /// The `registers` field, mutably, for the loader.
-    pub(crate) fn registers_mut(&mut self) -> &mut Vec<crate::register::DeclaredRegister> {
+    pub(in crate::loader) fn registers_mut(
+        &mut self,
+    ) -> &mut Vec<crate::register::DeclaredRegister> {
         &mut self.registers
     }
 
     /// The `verdicts` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn verdicts_raw(&self) -> &Shared<DeclaredVerdict> {
+    pub(in crate::loader) fn verdicts_raw(&self) -> &Shared<DeclaredVerdict> {
         &self.verdicts
     }
 
     /// The `verdicts` field, mutably, for the loader.
-    pub(crate) fn verdicts_mut(&mut self) -> &mut Shared<DeclaredVerdict> {
+    pub(in crate::loader) fn verdicts_mut(&mut self) -> &mut Shared<DeclaredVerdict> {
         &mut self.verdicts
     }
 
     /// The `vocabulary` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn vocabulary_raw(&self) -> &Vocabulary {
+    pub(in crate::loader) fn vocabulary_raw(&self) -> &Vocabulary {
         &self.vocabulary
     }
 
     /// The `vocabulary` field, mutably, for the loader.
-    pub(crate) fn vocabulary_mut(&mut self) -> &mut Vocabulary {
+    pub(in crate::loader) fn vocabulary_mut(&mut self) -> &mut Vocabulary {
         &mut self.vocabulary
     }
 
     /// The `redirects` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn redirects_raw(&self) -> &Vec<Redirect> {
+    pub(in crate::loader) fn redirects_raw(&self) -> &Vec<Redirect> {
         &self.redirects
     }
 
     /// The `redirects` field, mutably, for the loader.
-    pub(crate) fn redirects_mut(&mut self) -> &mut Vec<Redirect> {
+    pub(in crate::loader) fn redirects_mut(&mut self) -> &mut Vec<Redirect> {
         &mut self.redirects
     }
 
     /// The `facts` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn facts_raw(&self) -> &Vec<crate::facts::Declared> {
+    pub(in crate::loader) fn facts_raw(&self) -> &Vec<crate::facts::Declared> {
         &self.facts
     }
 
     /// The `facts` field, mutably, for the loader.
-    pub(crate) fn facts_mut(&mut self) -> &mut Vec<crate::facts::Declared> {
+    pub(in crate::loader) fn facts_mut(&mut self) -> &mut Vec<crate::facts::Declared> {
         &mut self.facts
     }
 
     /// The `mints` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn mints_raw(&self) -> &Vec<MintDeclared> {
+    pub(in crate::loader) fn mints_raw(&self) -> &Vec<MintDeclared> {
         &self.mints
     }
 
     /// The `mints` field, mutably, for the loader.
-    pub(crate) fn mints_mut(&mut self) -> &mut Vec<MintDeclared> {
+    pub(in crate::loader) fn mints_mut(&mut self) -> &mut Vec<MintDeclared> {
         &mut self.mints
     }
 
     /// The `recorders` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn recorders_raw(&self) -> &Vec<RecorderDeclared> {
+    pub(in crate::loader) fn recorders_raw(&self) -> &Vec<RecorderDeclared> {
         &self.recorders
     }
 
     /// The `recorders` field, mutably, for the loader.
-    pub(crate) fn recorders_mut(&mut self) -> &mut Vec<RecorderDeclared> {
+    pub(in crate::loader) fn recorders_mut(&mut self) -> &mut Vec<RecorderDeclared> {
         &mut self.recorders
     }
 
     /// The `records` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn records_raw(&self) -> &Vec<RecordDeclared> {
+    pub(in crate::loader) fn records_raw(&self) -> &Vec<RecordDeclared> {
         &self.records
     }
 
     /// The `records` field, mutably, for the loader.
-    pub(crate) fn records_mut(&mut self) -> &mut Vec<RecordDeclared> {
+    pub(in crate::loader) fn records_mut(&mut self) -> &mut Vec<RecordDeclared> {
         &mut self.records
     }
 
     /// The `retention` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn retention_raw(&self) -> &Option<Retention> {
+    pub(in crate::loader) fn retention_raw(&self) -> &Option<Retention> {
         &self.retention
     }
 
     /// The `retention` field, mutably, for the loader.
-    pub(crate) fn retention_mut(&mut self) -> &mut Option<Retention> {
+    pub(in crate::loader) fn retention_mut(&mut self) -> &mut Option<Retention> {
         &mut self.retention
     }
 
     /// The `programs` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn programs_raw(&self) -> &BTreeMap<String, Program> {
+    pub(in crate::loader) fn programs_raw(&self) -> &BTreeMap<String, Program> {
         &self.programs
     }
 
     /// The `programs` field, mutably, for the loader.
-    pub(crate) fn programs_mut(&mut self) -> &mut BTreeMap<String, Program> {
+    pub(in crate::loader) fn programs_mut(&mut self) -> &mut BTreeMap<String, Program> {
         &mut self.programs
     }
 
     /// The `exec_patterns` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn exec_patterns_raw(&self) -> &Vec<OutputPattern> {
+    pub(in crate::loader) fn exec_patterns_raw(&self) -> &Vec<OutputPattern> {
         &self.exec_patterns
     }
 
     /// The `exec_patterns` field, mutably, for the loader.
-    pub(crate) fn exec_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
+    pub(in crate::loader) fn exec_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
         &mut self.exec_patterns
     }
 
     /// The `verify_environment_patterns` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn verify_environment_patterns_raw(&self) -> &Vec<OutputPattern> {
+    pub(in crate::loader) fn verify_environment_patterns_raw(&self) -> &Vec<OutputPattern> {
         &self.verify_environment_patterns
     }
 
     /// The `verify_environment_patterns` field, mutably, for the loader.
-    pub(crate) fn verify_environment_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
+    pub(in crate::loader) fn verify_environment_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
         &mut self.verify_environment_patterns
     }
 
     /// The `exec` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn exec_raw(&self) -> &Option<ExecConfig> {
+    pub(in crate::loader) fn exec_raw(&self) -> &Option<ExecConfig> {
         &self.exec
     }
 
     /// The `exec` field, mutably, for the loader.
-    pub(crate) fn exec_mut(&mut self) -> &mut Option<ExecConfig> {
+    pub(in crate::loader) fn exec_mut(&mut self) -> &mut Option<ExecConfig> {
         &mut self.exec
     }
 
     /// The `mcp` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn mcp_raw(&self) -> &Option<McpConfig> {
+    pub(in crate::loader) fn mcp_raw(&self) -> &Option<McpConfig> {
         &self.mcp
     }
 
     /// The `mcp` field, mutably, for the loader.
-    pub(crate) fn mcp_mut(&mut self) -> &mut Option<McpConfig> {
+    pub(in crate::loader) fn mcp_mut(&mut self) -> &mut Option<McpConfig> {
         &mut self.mcp
     }
 
     /// The `capture` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn capture_raw(&self) -> &Option<CaptureConfig> {
+    pub(in crate::loader) fn capture_raw(&self) -> &Option<CaptureConfig> {
         &self.capture
     }
 
     /// The `capture` field, mutably, for the loader.
-    pub(crate) fn capture_mut(&mut self) -> &mut Option<CaptureConfig> {
+    pub(in crate::loader) fn capture_mut(&mut self) -> &mut Option<CaptureConfig> {
         &mut self.capture
     }
 
     /// The `markers` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn markers_raw(&self) -> &Vec<Marker> {
+    pub(in crate::loader) fn markers_raw(&self) -> &Vec<Marker> {
         &self.markers
     }
 
     /// The `markers` field, mutably, for the loader.
-    pub(crate) fn markers_mut(&mut self) -> &mut Vec<Marker> {
+    pub(in crate::loader) fn markers_mut(&mut self) -> &mut Vec<Marker> {
         &mut self.markers
     }
 
     /// The `waivers` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn waivers_raw(&self) -> &Option<serde_json::Value> {
+    pub(in crate::loader) fn waivers_raw(&self) -> &Option<serde_json::Value> {
         &self.waivers
     }
 
     /// The `waivers` field, mutably, for the loader.
-    pub(crate) fn waivers_mut(&mut self) -> &mut Option<serde_json::Value> {
+    pub(in crate::loader) fn waivers_mut(&mut self) -> &mut Option<serde_json::Value> {
         &mut self.waivers
     }
 
     /// The `deferrals` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn deferrals_raw(&self) -> &Vec<crate::deferral::Deferral> {
+    pub(in crate::loader) fn deferrals_raw(&self) -> &Vec<crate::deferral::Deferral> {
         &self.deferrals
     }
 
     /// The `deferrals` field, mutably, for the loader.
-    pub(crate) fn deferrals_mut(&mut self) -> &mut Vec<crate::deferral::Deferral> {
+    pub(in crate::loader) fn deferrals_mut(&mut self) -> &mut Vec<crate::deferral::Deferral> {
         &mut self.deferrals
     }
 
     /// The `budget` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn budget_raw(&self) -> &Option<Budget> {
+    pub(in crate::loader) fn budget_raw(&self) -> &Option<Budget> {
         &self.budget
     }
 
     /// The `budget` field, mutably, for the loader.
-    pub(crate) fn budget_mut(&mut self) -> &mut Option<Budget> {
+    pub(in crate::loader) fn budget_mut(&mut self) -> &mut Option<Budget> {
         &mut self.budget
     }
 
     /// The `refusal` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn refusal_raw(&self) -> &Option<Ceiling> {
+    pub(in crate::loader) fn refusal_raw(&self) -> &Option<Ceiling> {
         &self.refusal
     }
 
     /// The `refusal` field, mutably, for the loader.
-    pub(crate) fn refusal_mut(&mut self) -> &mut Option<Ceiling> {
+    pub(in crate::loader) fn refusal_mut(&mut self) -> &mut Option<Ceiling> {
         &mut self.refusal
     }
 
     /// The `advisory` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn advisory_raw(&self) -> &Option<Channel> {
+    pub(in crate::loader) fn advisory_raw(&self) -> &Option<Channel> {
         &self.advisory
     }
 
     /// The `advisory` field, mutably, for the loader.
-    pub(crate) fn advisory_mut(&mut self) -> &mut Option<Channel> {
+    pub(in crate::loader) fn advisory_mut(&mut self) -> &mut Option<Channel> {
         &mut self.advisory
     }
 
     /// The `lap_ceiling` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn lap_ceiling_raw(&self) -> &BTreeMap<String, LapCeiling> {
+    pub(in crate::loader) fn lap_ceiling_raw(&self) -> &BTreeMap<String, LapCeiling> {
         &self.lap_ceiling
     }
 
     /// The `lap_ceiling` field, mutably, for the loader.
-    pub(crate) fn lap_ceiling_mut(&mut self) -> &mut BTreeMap<String, LapCeiling> {
+    pub(in crate::loader) fn lap_ceiling_mut(&mut self) -> &mut BTreeMap<String, LapCeiling> {
         &mut self.lap_ceiling
     }
 
     /// The `outcome` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn outcome_raw(&self) -> &Vec<crate::outcome::Signature> {
+    pub(in crate::loader) fn outcome_raw(&self) -> &Vec<crate::outcome::Signature> {
         &self.outcome
     }
 
     /// The `outcome` field, mutably, for the loader.
-    pub(crate) fn outcome_mut(&mut self) -> &mut Vec<crate::outcome::Signature> {
+    pub(in crate::loader) fn outcome_mut(&mut self) -> &mut Vec<crate::outcome::Signature> {
         &mut self.outcome
     }
 
     /// The `hook_output` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn hook_output_raw(&self) -> &Option<HookCeiling> {
+    pub(in crate::loader) fn hook_output_raw(&self) -> &Option<HookCeiling> {
         &self.hook_output
     }
 
     /// The `hook_output` field, mutably, for the loader.
-    pub(crate) fn hook_output_mut(&mut self) -> &mut Option<HookCeiling> {
+    pub(in crate::loader) fn hook_output_mut(&mut self) -> &mut Option<HookCeiling> {
         &mut self.hook_output
     }
 
     /// The `must_land_on` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn must_land_on_raw(&self) -> &Option<String> {
+    pub(in crate::loader) fn must_land_on_raw(&self) -> &Option<String> {
         &self.must_land_on
     }
 
     /// The `must_land_on` field, mutably, for the loader.
-    pub(crate) fn must_land_on_mut(&mut self) -> &mut Option<String> {
+    pub(in crate::loader) fn must_land_on_mut(&mut self) -> &mut Option<String> {
         &mut self.must_land_on
     }
 
     /// The `landed_by` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn landed_by_raw(&self) -> &Option<LandedBy> {
+    pub(in crate::loader) fn landed_by_raw(&self) -> &Option<LandedBy> {
         &self.landed_by
     }
 
     /// The `landed_by` field, mutably, for the loader.
-    pub(crate) fn landed_by_mut(&mut self) -> &mut Option<LandedBy> {
+    pub(in crate::loader) fn landed_by_mut(&mut self) -> &mut Option<LandedBy> {
         &mut self.landed_by
     }
 
     /// The `hook` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn hook_raw(&self) -> &Option<HookConfig> {
+    pub(in crate::loader) fn hook_raw(&self) -> &Option<HookConfig> {
         &self.hook
     }
 
     /// The `hook` field, mutably, for the loader.
-    pub(crate) fn hook_mut(&mut self) -> &mut Option<HookConfig> {
+    pub(in crate::loader) fn hook_mut(&mut self) -> &mut Option<HookConfig> {
         &mut self.hook
     }
 
     /// The `startup` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn startup_raw(&self) -> &Vec<Startup> {
+    pub(in crate::loader) fn startup_raw(&self) -> &Vec<Startup> {
         &self.startup
     }
 
     /// The `startup` field, mutably, for the loader.
-    pub(crate) fn startup_mut(&mut self) -> &mut Vec<Startup> {
+    pub(in crate::loader) fn startup_mut(&mut self) -> &mut Vec<Startup> {
         &mut self.startup
     }
 
     /// The `judge` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn judge_raw(&self) -> &Option<Judge> {
+    pub(in crate::loader) fn judge_raw(&self) -> &Option<Judge> {
         &self.judge
     }
 
     /// The `judge` field, mutably, for the loader.
-    pub(crate) fn judge_mut(&mut self) -> &mut Option<Judge> {
+    pub(in crate::loader) fn judge_mut(&mut self) -> &mut Option<Judge> {
         &mut self.judge
     }
 
     /// The `design` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn design_raw(&self) -> &Option<Design> {
+    pub(in crate::loader) fn design_raw(&self) -> &Option<Design> {
         &self.design
     }
 
     /// The `design` field, mutably, for the loader.
-    pub(crate) fn design_mut(&mut self) -> &mut Option<Design> {
+    pub(in crate::loader) fn design_mut(&mut self) -> &mut Option<Design> {
         &mut self.design
     }
 
     /// The `ci` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn ci_raw(&self) -> &Option<crate::ci::Ci> {
+    pub(in crate::loader) fn ci_raw(&self) -> &Option<crate::ci::Ci> {
         &self.ci
     }
 
     /// The `ci` field, mutably, for the loader.
-    pub(crate) fn ci_mut(&mut self) -> &mut Option<crate::ci::Ci> {
+    pub(in crate::loader) fn ci_mut(&mut self) -> &mut Option<crate::ci::Ci> {
         &mut self.ci
     }
 
     /// The `host` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn host_raw(&self) -> &Option<crate::ci::Host> {
+    pub(in crate::loader) fn host_raw(&self) -> &Option<crate::ci::Host> {
         &self.host
     }
 
     /// The `host` field, mutably, for the loader.
-    pub(crate) fn host_mut(&mut self) -> &mut Option<crate::ci::Host> {
+    pub(in crate::loader) fn host_mut(&mut self) -> &mut Option<crate::ci::Host> {
         &mut self.host
     }
 
     /// The `prune` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn prune_raw(&self) -> &Option<Prune> {
+    pub(in crate::loader) fn prune_raw(&self) -> &Option<Prune> {
         &self.prune
     }
 
     /// The `prune` field, mutably, for the loader.
-    pub(crate) fn prune_mut(&mut self) -> &mut Option<Prune> {
+    pub(in crate::loader) fn prune_mut(&mut self) -> &mut Option<Prune> {
         &mut self.prune
     }
 
     /// The `task` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn task_raw(&self) -> &Option<crate::task::TaskTable> {
+    pub(in crate::loader) fn task_raw(&self) -> &Option<crate::task::TaskTable> {
         &self.task
     }
 
     /// The `task` field, mutably, for the loader.
-    pub(crate) fn task_mut(&mut self) -> &mut Option<crate::task::TaskTable> {
+    pub(in crate::loader) fn task_mut(&mut self) -> &mut Option<crate::task::TaskTable> {
         &mut self.task
     }
 
     /// The `defects` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn defects_raw(&self) -> &Option<Defects> {
+    pub(in crate::loader) fn defects_raw(&self) -> &Option<Defects> {
         &self.defects
     }
 
     /// The `defects` field, mutably, for the loader.
-    pub(crate) fn defects_mut(&mut self) -> &mut Option<Defects> {
+    pub(in crate::loader) fn defects_mut(&mut self) -> &mut Option<Defects> {
         &mut self.defects
     }
 
     /// The `provisions` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn provisions_raw(&self) -> &Vec<Provision> {
+    pub(in crate::loader) fn provisions_raw(&self) -> &Vec<Provision> {
         &self.provisions
     }
 
     /// The `provisions` field, mutably, for the loader.
-    pub(crate) fn provisions_mut(&mut self) -> &mut Vec<Provision> {
+    pub(in crate::loader) fn provisions_mut(&mut self) -> &mut Vec<Provision> {
         &mut self.provisions
     }
 
     /// The `transcript` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn transcript_raw(&self) -> &Option<TranscriptConfig> {
+    pub(in crate::loader) fn transcript_raw(&self) -> &Option<TranscriptConfig> {
         &self.transcript
     }
 
     /// The `transcript` field, mutably, for the loader.
-    pub(crate) fn transcript_mut(&mut self) -> &mut Option<TranscriptConfig> {
+    pub(in crate::loader) fn transcript_mut(&mut self) -> &mut Option<TranscriptConfig> {
         &mut self.transcript
     }
 
     /// The `filed_rows` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn filed_rows_raw(&self) -> &Option<FiledRowsConfig> {
+    pub(in crate::loader) fn filed_rows_raw(&self) -> &Option<FiledRowsConfig> {
         &self.filed_rows
     }
 
     /// The `filed_rows` field, mutably, for the loader.
-    pub(crate) fn filed_rows_mut(&mut self) -> &mut Option<FiledRowsConfig> {
+    pub(in crate::loader) fn filed_rows_mut(&mut self) -> &mut Option<FiledRowsConfig> {
         &mut self.filed_rows
     }
 
     /// The `drain` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn drain_raw(&self) -> &Option<DrainConfig> {
+    pub(in crate::loader) fn drain_raw(&self) -> &Option<DrainConfig> {
         &self.drain
     }
 
     /// The `drain` field, mutably, for the loader.
-    pub(crate) fn drain_mut(&mut self) -> &mut Option<DrainConfig> {
+    pub(in crate::loader) fn drain_mut(&mut self) -> &mut Option<DrainConfig> {
         &mut self.drain
     }
 
     /// The `attribution` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn attribution_raw(&self) -> &Option<Attribution> {
+    pub(in crate::loader) fn attribution_raw(&self) -> &Option<Attribution> {
         &self.attribution
     }
 
     /// The `attribution` field, mutably, for the loader.
-    pub(crate) fn attribution_mut(&mut self) -> &mut Option<Attribution> {
+    pub(in crate::loader) fn attribution_mut(&mut self) -> &mut Option<Attribution> {
         &mut self.attribution
     }
 
     /// The `credential` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn credential_raw(&self) -> &Option<CredentialProbe> {
+    pub(in crate::loader) fn credential_raw(&self) -> &Option<CredentialProbe> {
         &self.credential
     }
 
     /// The `credential` field, mutably, for the loader.
-    pub(crate) fn credential_mut(&mut self) -> &mut Option<CredentialProbe> {
+    pub(in crate::loader) fn credential_mut(&mut self) -> &mut Option<CredentialProbe> {
         &mut self.credential
     }
 
     /// The `forge` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn forge_raw(&self) -> &Option<crate::rest::Forge> {
+    pub(in crate::loader) fn forge_raw(&self) -> &Option<crate::rest::Forge> {
         &self.forge
     }
 
     /// The `forge` field, mutably, for the loader.
-    pub(crate) fn forge_mut(&mut self) -> &mut Option<crate::rest::Forge> {
+    pub(in crate::loader) fn forge_mut(&mut self) -> &mut Option<crate::rest::Forge> {
         &mut self.forge
     }
 
     /// The `commit` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn commit_raw(&self) -> &Option<Commit> {
+    pub(in crate::loader) fn commit_raw(&self) -> &Option<Commit> {
         &self.commit
     }
 
     /// The `commit` field, mutably, for the loader.
-    pub(crate) fn commit_mut(&mut self) -> &mut Option<Commit> {
+    pub(in crate::loader) fn commit_mut(&mut self) -> &mut Option<Commit> {
         &mut self.commit
     }
 
     /// The `bot_lane` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn bot_lane_raw(&self) -> &Option<BotLane> {
+    pub(in crate::loader) fn bot_lane_raw(&self) -> &Option<BotLane> {
         &self.bot_lane
     }
 
     /// The `bot_lane` field, mutably, for the loader.
-    pub(crate) fn bot_lane_mut(&mut self) -> &mut Option<BotLane> {
+    pub(in crate::loader) fn bot_lane_mut(&mut self) -> &mut Option<BotLane> {
         &mut self.bot_lane
     }
 
     /// The `trust` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn trust_raw(&self) -> &Option<Trust> {
+    pub(in crate::loader) fn trust_raw(&self) -> &Option<Trust> {
         &self.trust
     }
 
     /// The `trust` field, mutably, for the loader.
-    pub(crate) fn trust_mut(&mut self) -> &mut Option<Trust> {
+    pub(in crate::loader) fn trust_mut(&mut self) -> &mut Option<Trust> {
         &mut self.trust
     }
 
     /// The `wiring` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn wiring_raw(&self) -> &Option<Wiring> {
+    pub(in crate::loader) fn wiring_raw(&self) -> &Option<Wiring> {
         &self.wiring
     }
 
     /// The `wiring` field, mutably, for the loader.
-    pub(crate) fn wiring_mut(&mut self) -> &mut Option<Wiring> {
+    pub(in crate::loader) fn wiring_mut(&mut self) -> &mut Option<Wiring> {
         &mut self.wiring
     }
 
     /// The `census` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn census_raw(&self) -> &Option<Census> {
+    pub(in crate::loader) fn census_raw(&self) -> &Option<Census> {
         &self.census
     }
 
     /// The `census` field, mutably, for the loader.
-    pub(crate) fn census_mut(&mut self) -> &mut Option<Census> {
+    pub(in crate::loader) fn census_mut(&mut self) -> &mut Option<Census> {
         &mut self.census
     }
 
     /// The `sbom` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn sbom_raw(&self) -> &Option<SbomDeclared> {
+    pub(in crate::loader) fn sbom_raw(&self) -> &Option<SbomDeclared> {
         &self.sbom
     }
 
     /// The `sbom` field, mutably, for the loader.
-    pub(crate) fn sbom_mut(&mut self) -> &mut Option<SbomDeclared> {
+    pub(in crate::loader) fn sbom_mut(&mut self) -> &mut Option<SbomDeclared> {
         &mut self.sbom
     }
 
     /// The `steps` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn steps_raw(&self) -> &Vec<crate::step_table::Step> {
+    pub(in crate::loader) fn steps_raw(&self) -> &Vec<crate::step_table::Step> {
         &self.steps
     }
 
     /// The `steps` field, mutably, for the loader.
-    pub(crate) fn steps_mut(&mut self) -> &mut Vec<crate::step_table::Step> {
+    pub(in crate::loader) fn steps_mut(&mut self) -> &mut Vec<crate::step_table::Step> {
         &mut self.steps
     }
 
     /// The `stages` field, unrecorded, for the loader.
     #[must_use]
-    pub(crate) fn stages_raw(&self) -> &Vec<crate::pipeline::StepRow> {
+    pub(in crate::loader) fn stages_raw(&self) -> &Vec<crate::pipeline::StepRow> {
         &self.stages
     }
 
     /// The `stages` field, mutably, for the loader.
-    pub(crate) fn stages_mut(&mut self) -> &mut Vec<crate::pipeline::StepRow> {
+    pub(in crate::loader) fn stages_mut(&mut self) -> &mut Vec<crate::pipeline::StepRow> {
         &mut self.stages
     }
 }

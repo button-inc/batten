@@ -68,21 +68,20 @@ pub mod collect;
 pub mod commit;
 pub mod completion;
 pub mod config_check;
-pub mod config_model;
 /// THE CONFIG LOADER, ONE HOME (CLOUD-2784): `config`, `resolve` and `trust`
-/// read a config part without recording it, through `Config::*_raw`/`*_mut`,
-/// which `clippy.toml` bans everywhere else. One module holds all three, so the
-/// exclusion is stated once, here, rather than once per file.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
-)]
+/// read a config part without recording it, through `Config::*_raw`/`*_mut`.
+/// Those accessors are `pub(in crate::loader)`, so the compiler confines them
+/// to these three modules and the model that defines them; every other reader
+/// gets the recording accessor. The model lives here for that reason alone and
+/// keeps its `batten::config_model` path.
 #[path = "."]
 pub mod loader {
     pub mod config;
+    pub mod config_model;
     pub mod resolve;
     pub mod trust;
 }
+pub use loader::config_model;
 use loader::{config, resolve, trust};
 pub mod config_reads;
 pub use batten_base::config_edit;
