@@ -4747,6 +4747,30 @@ fn graph_phase(
             record_pass(&row.id);
             return (0, Some(String::from(NO_FILES)));
         }
+        // A HIT IS ANSWERED IN THIS PROCESS (2026-12-05): the child `step run`
+        // asks `answer_before_running` first and exits on a hit, so spawning
+        // it bought a second engine start, config load and tree read per row
+        // (6 execve on an all-hit pre-push, 269.6 ms measured). Only a miss
+        // spawns.
+        if row.is_keyed()
+            && let Ok(Resolved::Run(command)) =
+                resolve_command(&row.id, narrowed.as_deref().unwrap_or_default())
+        {
+            let mut said = Vec::new();
+            if let Some(done) = answer_before_running(&row.id, &[], &command, None, &mut said) {
+                let _ = std::io::stderr().write_all(&said);
+                let code = match done {
+                    Ok(code) => code.code(),
+                    Err(error) => error
+                        .downcast_ref::<crate::error::Passthrough>()
+                        .map_or(ExitCode::Internal.code(), |carried| carried.0),
+                };
+                if code == 0 {
+                    record_pass(&row.id);
+                }
+                return (code, None);
+            }
+        }
         let engine = || {
             std::env::current_exe()
                 .ok()
