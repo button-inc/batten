@@ -2398,6 +2398,47 @@ tools = [["toolv"], ["batten", "step", "config", "--", "rule"]]
 
 const CONFIG_STEPS: [&str; 3] = ["cfg-none", "cfg-rule", "cfg-all"];
 
+/// A row keyed on the bare config line, whose command records reading the
+/// `rule` part as a batten child would (CLOUD-2784).
+const READS_RULE: &str = r#"
+[[step]]
+id = "cfgread"
+inputs = ["input.txt"]
+tools = [["toolv"], ["batten", "step", "untraced"], ["batten", "step", "config"]]
+"#;
+
+/// The command [`READS_RULE`]'s row runs: it appends `rule` to the reads file.
+const RECORDS_RULE: [&str; 3] = ["sh", "-c", "echo rule >>\"$BATTEN_CONFIG_READS\""];
+
+/// Fails by: the bare config line keying every part, so an edit to a part the
+/// run never read (another `[[step]]` row) misses; or the observed set
+/// standing in for the parts the run did read, so an edit to `rule` hits.
+#[test]
+fn a_bare_config_line_keys_the_parts_its_run_read() {
+    let repo = Repo::with_config("config-reads", &format!("{CONFIG_ROWS}{READS_RULE}"));
+    let answer = |repo: &Repo| {
+        let out = repo.run_step(&["cfgread"], &RECORDS_RULE, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+        answer_word(&common::stderr(&out))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(answer(&repo), "miss", "no receipt yet");
+    // THE FIRST NARROWED KEY differs from the every-part one it was recorded
+    // under, so one more run settles it.
+    answer(&repo);
+    assert_eq!(answer(&repo), "hit", "the narrowed key is stable");
+    repo.commit_config(&format!(
+        "{CONFIG_ROWS}{READS_RULE}\n[[step]]\nid = \"unread\"\ninputs = [\"input.txt\"]\ntools = [[\"toolv\"]]\n"
+    ));
+    assert_eq!(answer(&repo), "hit", "a part the run never read moved");
+    repo.commit_config(
+        &format!("{CONFIG_ROWS}{READS_RULE}")
+            .replace("pattern = \"hunter2\"", "pattern = \"hunter3\""),
+    );
+    assert_eq!(answer(&repo), "miss", "the part the run read moved");
+}
+
 impl Repo {
     /// [`Repo::new`] over `config` rather than [`TABLE`], committed.
     fn with_config(name: &str, config: &str) -> Self {
