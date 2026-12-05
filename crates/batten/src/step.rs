@@ -2115,6 +2115,10 @@ pub fn run_step(
     let ran = settled.map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
     if !passed {
+        // A RUN THAT FAILED IS RED IN THE LAP'S COUNT, as a replayed red
+        // receipt is (`answer_red`): measured 4 Dec, a lap whose one step ran
+        // and failed closed with `0 red`.
+        crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
         let run = Ran {
             root: journaled.as_ref().map(|(_, root)| root.as_path()),
             outcome: &ran,
