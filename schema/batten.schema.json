@@ -285,6 +285,17 @@
         }
       ]
     },
+    "land": {
+      "description": "What a landing lap verifies the tree with (CLOUD-3044). Absent, a lap\nreads only `$LAND_VERIFY`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Land"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "landed_by": {
       "description": "Who takes the last step to the landing target (CLOUD-2656): the agent\n(`land`), or a person who merges what the agent pushed. Absent is\n`\"agent\"`, today's behaviour. A fact about the repository's process, so\nauthority-only: neither value is a raise.",
       "anyOf": [
@@ -3058,6 +3069,21 @@
             "null"
           ],
           "maxLength": 1536
+        }
+      },
+      "additionalProperties": false
+    },
+    "Land": {
+      "description": "The `[land]` table: what a landing lap re-proves the tree with.\n\nDeclared here so every entry point to a lap verifies the same way: a bare\n`batten land lap`, a hook's remedy, a task runner. `$LAND_VERIFY`, when\nset and non-empty, still overrides it.",
+      "type": "object",
+      "properties": {
+        "verify": {
+          "description": "The verify gate's argv: a TOML array, never word-split. Its exit is the\nlap's verdict on the tree.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
         }
       },
       "additionalProperties": false

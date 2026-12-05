@@ -6527,8 +6527,10 @@ pub fn head_fact(dir: &Path) -> Result<HeadFact> {
 ///
 /// Raises when the working tree cannot be compared against HEAD.
 pub fn status_fact(dir: &Path) -> Result<StatusFact> {
+    // ONE WALK: `uncommitted` is `changed_paths`' own count, and asking for
+    // both walked the tree twice per step.
     let changed = changed_paths(dir)?;
-    let uncommitted = uncommitted(dir)?;
+    let uncommitted = changed.len();
     Ok(StatusFact {
         changed: changed.into_iter().collect(),
         uncommitted,

@@ -83,7 +83,7 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> ExitCode {
             .flatten()
             .and_then(|upstream| crate::git::resolve_ref(&root, &upstream).ok().flatten())
     {
-        published.push((crate::step::LAP_BASE.to_owned(), tip));
+        published.push((crate::exec::LAP_BASE.to_owned(), tip));
     }
     // TEED, AS `step run` IS (CLOUD-2091, CLOUD-2284): stored alone, a failing
     // command's words reached nobody — this line names no handle, and git shows

@@ -1301,9 +1301,7 @@ pub fn run_env(
 /// lap replayed the branch onto, never a ref of its own.
 pub const BASE: [&str; 3] = ["batten", "step", "base"];
 
-/// The variable naming the lap's base: a full 40-hex commit id, set by `land`
-/// and CI and otherwise by the task runner's environment through `step lap-base`.
-pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
+use crate::exec::LAP_BASE;
 
 /// A variable as this process sees it, and for [`LAP_BASE`] unset or blank,
 /// the lap's base computed here ([`computed_lap_base`]).
@@ -2794,26 +2792,11 @@ fn run_unwatched(
     )
 }
 
-/// `program` as the spawn ladder would launch it ([`crate::rules::spawn_resolving`]):
-/// the resolved executable and any operands it prepends, such as a runner's.
-/// The ladder's own answer, asked without spawning; a program it cannot
-/// resolve stays as written, so the tracer reports it as before.
+/// `program` as the spawn ladder would launch it, from the repository root,
+/// so the tracer runs what the untraced spawn would.
 fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
     let root = crate::git::repo_root(Path::new(".")).ok();
-    crate::rules::spawn_resolving(
-        root.as_deref().map(Path::new),
-        program,
-        |resolved, extra| {
-            Ok((
-                resolved.to_owned(),
-                extra
-                    .iter()
-                    .map(|word| (*word).to_owned())
-                    .collect::<Vec<_>>(),
-            ))
-        },
-    )
-    .unwrap_or_else(|_| (program.to_owned(), Vec::new()))
+    crate::exec::resolved_argv(root.as_deref().map(Path::new), program)
 }
 
 /// One command of a miss, run at the repository root with the watcher's

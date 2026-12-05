@@ -234,6 +234,29 @@ fn signal_code(_status: std::process::ExitStatus) -> i32 {
 /// be a rename but a silent opt-out of the protocol.
 pub const TASK_PGID_MANAGED_ENV: &str = "MISE_TASK_PGID_MANAGED";
 
+/// The variable naming the lap's base: a full 40-hex commit id, set by `land`,
+/// CI and the pre-push hook, and otherwise by the task runner's environment
+/// through `step lap-base`. Here, beside the other variables a child is
+/// published, so a publisher needs no edge to the step engine that reads it.
+pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
+
+/// `program` as the spawn ladder would launch it ([`crate::rules::spawn_resolving`])
+/// from `root`: the resolved executable and any operands it prepends, such as
+/// a runner's, asked without spawning. A program the ladder cannot resolve
+/// stays as written.
+pub(crate) fn resolved_argv(root: Option<&Path>, program: &str) -> (String, Vec<String>) {
+    crate::rules::spawn_resolving(root, program, |resolved, extra| {
+        Ok((
+            resolved.to_owned(),
+            extra
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>(),
+        ))
+    })
+    .unwrap_or_else(|_| (program.to_owned(), Vec::new()))
+}
+
 /// How long a managed group has to die on the forwarded signal before `SIGKILL`.
 ///
 /// A grace period rather than an immediate kill, because the forwarded signal is
