@@ -740,13 +740,38 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
 #[test]
 fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
     let cases = cases();
+    // THE SCENARIOS RUN ON A BOUNDED POOL: each builds its own fixture,
+    // scratch, host and children, so none reads another's state, and run one
+    // after another they cost minutes where the suite owes seconds.
+    let width = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let outcomes: std::sync::Mutex<Vec<Option<Outcome>>> =
+        std::sync::Mutex::new(cases.case.iter().map(|_| None).collect());
+    std::thread::scope(|pool| {
+        for _ in 0..width {
+            pool.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(case) = cases.case.get(at) else {
+                        break;
+                    };
+                    let outcome = scenario(case);
+                    outcomes
+                        .lock()
+                        .expect("no scenario thread poisons the table")[at] = Some(outcome);
+                }
+            });
+        }
+    });
+    let outcomes = outcomes.into_inner().expect("every scenario thread joined");
     // A RED CASE SAYS WHAT IT MEASURED, so the counter it fails on reads as a
     // value beside its name rather than as a name alone.
     let unbuilt: Vec<String> = cases
         .case
         .iter()
-        .filter_map(|case| {
-            let outcome = scenario(case);
+        .zip(outcomes)
+        .filter_map(|(case, outcome)| {
+            let outcome = outcome.expect("every scenario ran");
             judge(case, &outcome)
                 .err()
                 .map(|why| format!("{why} — measured {:?}", outcome.counters))
@@ -1196,6 +1221,50 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // G6: a path outside every step's read set changes; nothing runs.
+        "G6" => after_change(case, |dir| {
+            commit_file(dir, "unread.txt", "unread\n");
+        }),
+        // G7: a path inside one step's read set changes; that step runs.
+        "G7" => after_change(case, |dir| {
+            commit_file(dir, UNITS[0].file, "changed\n");
+        }),
+        // R1: f-b red at H; a change reaching only f-a runs f-a alone, and the
+        // step stays red.
+        "R1" => after_red(
+            case,
+            |dir| commit_file(dir, UNITS[0].file, "changed\n"),
+            &[UNITS[0].step],
+        ),
+        // R2: f-b red at H; a change to what f-b reads runs f-b alone.
+        "R2" => after_red(
+            case,
+            |dir| commit_file(dir, UNITS[1].file, "back\n"),
+            &[UNITS[1].step],
+        ),
+        // D5: the branch is squashed to one commit with its tree unchanged.
+        "D5" => after_change(case, |dir| {
+            let tree = common::git_in(dir, &["rev-parse", "HEAD^{tree}"]);
+            let squashed = common::git_in(dir, &["commit-tree", tree.trim(), "-m", "squashed"]);
+            common::git_in(dir, &["reset", "-q", "--hard", squashed.trim()]);
+        }),
+        // D7: the tip's change is cherry-picked onto another branch from its
+        // parent, so the new branch's tree is the lapped one: nothing runs.
+        "D7" => {
+            let outcome = after_change(case, |dir| {
+                commit_file(dir, UNITS[0].file, "picked\n");
+                let lapped = lap(dir, &case.id);
+                assert!(lapped.status.success(), "{}", stderr(&lapped));
+                let tip = common::git_in(dir, &["rev-parse", "HEAD"]);
+                common::git_in(dir, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+                common::git_in(dir, &["cherry-pick", tip.trim()]);
+            });
+            ran_exactly(outcome, 0)
+        }
+        // D8: the branch is renamed; nothing runs.
+        "D8" => after_change(case, |dir| {
+            common::git_in(dir, &["branch", "-m", "renamed"]);
+        }),
         // C5: a variable one step declares changes value; that step alone runs.
         "C5" => {
             let (dir, ledger) = fixture(&own(case, ""));
@@ -2835,6 +2904,26 @@ fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
     change(&dir);
     let from = ran(&ledger, 0).len();
     measure(&lap(&dir, &case.id), &ledger, from)
+}
+
+/// A red lap at H, `f-b` red because its file is gone, then `change`, then
+/// the lap whose counters are measured; `behaviour` is broken unless exactly
+/// `expect` ran.
+fn after_red(case: &Case, change: impl FnOnce(&Path), expect: &[&str]) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    common::git_in(&dir, &["rm", "-q", UNITS[1].file]);
+    common::git_in(&dir, &["commit", "-qm", "f-b reads nothing"]);
+    let first = lap(&dir, &case.id);
+    assert!(!first.status.success(), "f-b is red at H");
+    change(&dir);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != expect {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// [`after_change`] over a fixture that also carries `unit`'s row and the
