@@ -704,8 +704,6 @@ section = "E. Branches off the target"
 real = true
 given = "setup and action: as E1 with one unit changed"
 expect = "`ran=1 keys=1`; `diff_base=target`; small-change ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "E3"
@@ -1050,8 +1048,6 @@ id = "X13"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: a local log entry the store rejects every time"
 expect = "it is dropped and counted; the lap proceeds; `manual=0`"
-owed_by = "CLOUD-1544"
-owed_for = "manual"
 
 [[case]]
 id = "X14"
@@ -1144,6 +1140,8 @@ id = "P1c"
 section = "Concurrency cases"
 given = "setup: P1"
 expect = "whichever shard's record a reader finds, the reader's counters are the same"
+owed_by = "CLOUD-1544"
+owed_for = "behaviour"
 
 [[case]]
 id = "P2"

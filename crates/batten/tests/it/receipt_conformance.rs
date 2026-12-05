@@ -1107,27 +1107,6 @@ fn scenario_p1(case: &Case) -> Outcome {
             }
             outcome
         }
-        // P1c: P1 twice, the shares lapping in opposite orders, so the record
-        // a reader finds last is the other share's; both readers' counters
-        // are the same.
-        "P1c" => {
-            let forward = Pool::new("p1c-forward");
-            let _ = forward.share((0, 2), true);
-            let _ = forward.share((1, 2), true);
-            let backward = Pool::new("p1c-backward");
-            let _ = backward.share((1, 2), true);
-            let _ = backward.share((0, 2), true);
-            let mut outcome = forward.read();
-            let other = backward.read();
-            let compared = ["ran", "keys", "diffs", "diff_base", "records", "minted"];
-            if compared
-                .iter()
-                .any(|name| outcome.counters.get(*name) != other.counters.get(*name))
-            {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
         // P1b: P1, then a unit is added and the pool runs again: no earlier
         // unit moves share, and the second pass runs only the new unit.
         "P1b" => {
@@ -1629,105 +1608,6 @@ fn scenario_c_4(case: &Case) -> Outcome {
 /// [`scenario_c`], continued: split to stay under the line limit.
 fn scenario_c_5(case: &Case) -> Outcome {
     match case.id.as_str() {
-        // E1: a new branch at a lapped target tip, no change, in a fresh
-        // container: as A2, nothing runs. E2: as E1 with one unit changed:
-        // that unit alone runs, keyed against the target.
-        "E1" => off_target(case, false),
-        "E2" => off_target(case, true),
-        // E3: the target moves past its lapped tip by a commit reaching
-        // `f-b` (r = 1); a branch cut there changes `f-a`: both run.
-        "E3" => {
-            let pool = Pool::new("e3");
-            let tag = format!("e3-{}", std::process::id());
-            let (seed, seed_state) = pool.container();
-            let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let (two, two_state) = pool.container();
-            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            commit_file(&two, UNITS[1].file, "the target, unlapped\n");
-            common::git_in(&two, &["checkout", "-q", "-b", "e3"]);
-            commit_file(&two, UNITS[0].file, "changed on the branch\n");
-            let from = ran(&pool.ledger, 0).len();
-            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
-            let mut outcome = measure(&out, &pool.ledger, from);
-            let mut ran_now = ran(&pool.ledger, from);
-            ran_now.sort();
-            if ran_now != [UNITS[0].step, UNITS[1].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // E4: ten branches, each one unit different, in ten containers at
-        // once: each runs one unit, ten in all.
-        "E4" => {
-            let pool = Pool::new("e4");
-            let (seed, seed_state) = pool.container();
-            let tag = format!("e4-{}", std::process::id());
-            let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let containers: Vec<(PathBuf, PathBuf)> = (0..10).map(|_| pool.container()).collect();
-            let from = ran(&pool.ledger, 0).len();
-            let each: Vec<bool> = std::thread::scope(|scope| {
-                let handles: Vec<_> = containers
-                    .iter()
-                    .enumerate()
-                    .map(|(n, (dir, state))| {
-                        let (host, tag) = (&pool.host, &tag);
-                        scope.spawn(move || {
-                            let pulled = lap_wired(dir, tag, (host, state), &["receipt", "pull"]);
-                            assert!(pulled.status.success(), "{}", stderr(&pulled));
-                            common::git_in(dir, &["checkout", "-q", "-b", &format!("e4-{n}")]);
-                            commit_file(dir, UNITS[0].file, &format!("branch {n}\n"));
-                            // THE LEDGER IS SHARED and the engine prints no
-                            // per-lap count, so each lap answers whether it
-                            // exited green: each branch's distinct `f-a` must
-                            // run, so ten green laps summing to ten is one each.
-                            lap_wired(dir, tag, (host, state), &["land", "verify"])
-                                .status
-                                .success()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join().expect("a branch's lap"))
-                    .collect()
-            });
-            let total = ran(&pool.ledger, from).len();
-            let mut outcome = measured(&[("ran", &total.to_string())]);
-            if !each.iter().all(|&green| green) || total != 10 {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_c_6(case),
-    }
-}
-
-/// [`scenario`], continued.
-fn scenario_c_6(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // X12 at K21, K22 and K23: a lap's push the store applies with its
-        // reply lost, or applies in part; the same command again. The store
-        // then holds exactly what an uninterrupted lap leaves: no duplicate,
-        // nothing lost (I4).
-        "X12" => {
-            use crate::common::state_host::Fault;
-            let control = stopped_push(case, "control", None);
-            let mut outcome = measured(&[]);
-            for (label, fault) in [("k21", Fault::ApplyDropReply), ("k22", Fault::ApplyInPart)] {
-                if stopped_push(case, label, Some(fault)) != control {
-                    outcome.broken.insert(String::from("behaviour"));
-                }
-            }
-            outcome
-        }
-        // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
-        // step's record at (step, HEAD) is already in the shared store, so a
-        // container killed here leaves the fact that the step was owed.
-        #[cfg(target_os = "linux")]
-        "X6" => record_before_first_unit(case),
         // C9, G9: the engine is rebuilt, the scheme unchanged; nothing runs.
         #[cfg(target_os = "linux")]
         "C9" | "G9" => engine_rebuilt(case),
@@ -1821,8 +1701,153 @@ fn scenario_c_6(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_c_6(case),
+    }
+}
+
+/// [`scenario_c_5`], continued: branches off the target, recovery from a
+/// stopped push or a torn store, and a pool read in both orders.
+fn scenario_c_6(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // P1c: P1 twice, the shares lapping in opposite orders, so the record
+        // a reader finds last is the other share's; both readers' counters
+        // are the same.
+        "P1c" => {
+            let forward = Pool::new("p1c-forward");
+            let _ = forward.share((0, 2), true);
+            let _ = forward.share((1, 2), true);
+            let backward = Pool::new("p1c-backward");
+            let _ = backward.share((1, 2), true);
+            let _ = backward.share((0, 2), true);
+            let mut outcome = forward.read();
+            let other = backward.read();
+            let compared = ["ran", "keys", "diffs", "diff_base", "records", "minted"];
+            if compared
+                .iter()
+                .any(|name| outcome.counters.get(*name) != other.counters.get(*name))
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // E1: a new branch at a lapped target tip, no change, in a fresh
+        // container: as A2, nothing runs. E2: as E1 with one unit changed:
+        // that unit alone runs, keyed against the target.
+        "E1" => off_target(case, false),
+        "E2" => off_target(case, true),
+        // E3: the target moves past its lapped tip by a commit reaching
+        // `f-b` (r = 1); a branch cut there changes `f-a`: both run.
+        "E3" => {
+            let pool = Pool::new("e3");
+            let tag = format!("e3-{}", std::process::id());
+            let (seed, seed_state) = pool.container();
+            let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let (two, two_state) = pool.container();
+            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            commit_file(&two, UNITS[1].file, "the target, unlapped\n");
+            common::git_in(&two, &["checkout", "-q", "-b", "e3"]);
+            commit_file(&two, UNITS[0].file, "changed on the branch\n");
+            let from = ran(&pool.ledger, 0).len();
+            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+            let mut outcome = measure(&out, &pool.ledger, from);
+            let mut ran_now = ran(&pool.ledger, from);
+            ran_now.sort();
+            if ran_now != [UNITS[0].step, UNITS[1].step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // E4: ten branches, each one unit different, in ten containers at
+        // once: each runs one unit, ten in all.
+        "E4" => ten_branches(),
+        _ => scenario_c_7(case),
+    }
+}
+
+/// [`scenario_c_6`], continued: recovery from a torn store, a store's
+/// refusal, and a stopped push.
+fn scenario_c_7(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
+        // step's record at (step, HEAD) is already in the shared store, so a
+        // container killed here leaves the fact that the step was owed.
+        #[cfg(target_os = "linux")]
+        "X6" => record_before_first_unit(case),
+        // X7b at K13 with the store unreachable: a green lap, then its local
+        // store torn mid-file, then every store request failing. Every unit
+        // is a candidate and runs; nothing refuses (exit 2).
+        "X7b" => torn_store_unreachable(case),
+        // X13: the store refuses, every time, any push carrying a row of
+        // `f-b` (a pre-receive rule of its own). The rows it refuses are
+        // dropped and counted; the rest publish, the lap exits green, and no
+        // command beyond the plain one is needed (`manual=0`).
+        #[cfg(unix)]
+        "X13" => store_refuses_a_row(case),
+        // X15, the network kinds: each store operation fails once with a
+        // server error, a rate limit, an expired credential or a reset.
+        "X15" => operations_fail(case),
+        // X12 at K21, K22 and K23: a lap's push the store applies with its
+        // reply lost, or applies in part; the same command again. The store
+        // then holds exactly what an uninterrupted lap leaves: no duplicate,
+        // nothing lost (I4).
+        "X12" => {
+            use crate::common::state_host::Fault;
+            let control = stopped_push(case, "control", None);
+            let mut outcome = measured(&[]);
+            for (label, fault) in [("k21", Fault::ApplyDropReply), ("k22", Fault::ApplyInPart)] {
+                if stopped_push(case, label, Some(fault)) != control {
+                    outcome.broken.insert(String::from("behaviour"));
+                }
+            }
+            outcome
+        }
         _ => scenario_c1b(case),
     }
+}
+
+/// E4: ten branches, each one unit different, in ten containers at once.
+fn ten_branches() -> Outcome {
+    let pool = Pool::new("e4");
+    let (seed, seed_state) = pool.container();
+    let tag = format!("e4-{}", std::process::id());
+    let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let containers: Vec<(PathBuf, PathBuf)> = (0..10).map(|_| pool.container()).collect();
+    let from = ran(&pool.ledger, 0).len();
+    let each: Vec<bool> = std::thread::scope(|scope| {
+        let handles: Vec<_> = containers
+            .iter()
+            .enumerate()
+            .map(|(n, (dir, state))| {
+                let (host, tag) = (&pool.host, &tag);
+                scope.spawn(move || {
+                    let pulled = lap_wired(dir, tag, (host, state), &["receipt", "pull"]);
+                    assert!(pulled.status.success(), "{}", stderr(&pulled));
+                    common::git_in(dir, &["checkout", "-q", "-b", &format!("e4-{n}")]);
+                    commit_file(dir, UNITS[0].file, &format!("branch {n}\n"));
+                    // THE LEDGER IS SHARED and the engine prints no
+                    // per-lap count, so each lap answers whether it
+                    // exited green: each branch's distinct `f-a` must
+                    // run, so ten green laps summing to ten is one each.
+                    lap_wired(dir, tag, (host, state), &["land", "verify"])
+                        .status
+                        .success()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a branch's lap"))
+            .collect()
+    });
+    let total = ran(&pool.ledger, from).len();
+    let mut outcome = measured(&[("ran", &total.to_string())]);
+    if !each.iter().all(|&green| green) || total != 10 {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// [`scenario_c`], continued: split to stay under the line limit.
@@ -4177,7 +4202,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 80;
+const BUILT: usize = 81;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -4945,10 +4970,11 @@ fn record_before_first_unit(case: &Case) -> Outcome {
 }
 
 /// X12: a wired container laps (`land verify`) with `fault` on the lap's first
-/// receive-pack, then the same command again; the store's entries after, as
-/// the sorted paths every ref under the state repository holds. Paths, not
-/// blob ids: an entry's bytes carry when it was minted, so two clean laps
-/// differ in bytes and agree in paths.
+/// receive-pack, then the same command again; the store's entries after,
+/// counted per table, across every ref under the state repository. Counts,
+/// not ids or paths: an entry's bytes carry when it was minted and its key
+/// the fixture's own directory, so two clean laps of two fixtures agree in
+/// how many entries each table holds and in nothing finer.
 fn stopped_push(
     case: &Case,
     label: &str,
@@ -4975,17 +5001,17 @@ fn stopped_push(
     let again = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
     assert!(again.status.success(), "{label}: {}", stderr(&again));
     let refs = common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
-    let mut blobs: Vec<String> = refs
-        .lines()
-        .flat_map(|name| {
-            common::git_in(&state_git, &["ls-tree", "-r", "--name-only", name])
-                .lines()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    blobs.sort();
-    blobs
+    let mut tables: BTreeMap<String, usize> = BTreeMap::new();
+    for name in refs.lines() {
+        for path in common::git_in(&state_git, &["ls-tree", "-r", "--name-only", name]).lines() {
+            let table = path.split('/').next().unwrap_or(path).to_owned();
+            *tables.entry(table).or_default() += 1;
+        }
+    }
+    tables
+        .into_iter()
+        .map(|(table, n)| format!("{table}={n}"))
+        .collect()
 }
 
 /// E1, E2: one container laps the target tip and publishes; a fresh container
@@ -5036,6 +5062,120 @@ fn off_target_over(
     let mut outcome = measure(&out, &ledger, from);
     let expected: &[&str] = if change { &[UNITS[0].step] } else { &[] };
     if ran(&ledger, from) != expected {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// X7b: a torn local store with the store unreachable.
+fn torn_store_unreachable(case: &Case) -> Outcome {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, "");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x7b");
+    units_into(&one, &ledger);
+    let state = common::scratch(&own(case, "-state")).join("state");
+    let first = lap_wired(&one, "X7b", (&host, &state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let store = one.join(".git").join("batten-records").join("units.redb");
+    let bytes = std::fs::read(&store).expect("the local store");
+    std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
+    for _ in 0..256 {
+        host.fault_on("git-upload-pack", Fault::Fail);
+        host.fault_on("git-receive-pack", Fault::Fail);
+    }
+    let from = ran(&ledger, 0).len();
+    let out = lap_wired(&one, "X7b", (&host, &state), &["land", "verify"]);
+    let mut outcome = measure(&out, &ledger, from);
+    if out.status.code() == Some(2) || ran(&ledger, from).len() != UNITS.len() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// X13: a row the store refuses every time.
+#[cfg(unix)]
+fn store_refuses_a_row(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = own(case, "");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let hook = state_git.join("hooks").join("pre-receive");
+    std::fs::create_dir_all(hook.parent().expect("hooks")).expect("hooks dir");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nwhile read old new ref; do\n  for blob in $(git ls-tree -r \"$new\" | cut -f1 | cut -d' ' -f3); do\n    if git cat-file -p \"$blob\" | grep -q '{}'; then echo 'rejected: a row this store refuses'; exit 1; fi\n  done\ndone\n",
+            UNITS[1].step
+        ),
+    )
+    .expect("write the store's rule");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+        .expect("make the rule executable");
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x13");
+    units_into(&one, &ledger);
+    let state = common::scratch(&own(case, "-state")).join("state");
+    let out = lap_wired(&one, "X13", (&host, &state), &["land", "verify"]);
+    let mut outcome = measure(&out, &ledger, 0);
+    outcome.counters.insert(
+        String::from("manual"),
+        usize::from(!out.status.success()).to_string(),
+    );
+    let dropped = outcome
+        .counters
+        .get("dropped")
+        .and_then(|dropped| dropped.parse::<u64>().ok())
+        .unwrap_or(0);
+    if dropped == 0 || outcome.counters.get("unpushed").map(String::as_str) != Some("0") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// X15's network kinds: for each, a lap whose first store read and first push
+/// fail that way, then the same command again. The second lap exits green
+/// with nothing unpushed; `manual` counts the kinds that needed more. Disk
+/// full, no file handles and a local I/O error are not replayed here.
+fn operations_fail(case: &Case) -> Outcome {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let mut manual = 0;
+    let mut broken = false;
+    for (label, fault) in [
+        ("fail", Fault::Fail),
+        ("rate", Fault::RateLimited),
+        ("expired", Fault::Expired),
+        ("reset", Fault::Reset),
+    ] {
+        let name = own(case, &format!("-{label}"));
+        let origin = state_repo(&format!("{name}-origin"));
+        let state_git = state_repo(&name);
+        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let one = wired_clone(&name, &host);
+        let ledger = one.with_file_name(format!("ledger-{label}"));
+        units_into(&one, &ledger);
+        let state = common::scratch(&format!("{name}-state")).join("state");
+        host.fault_on("git-upload-pack", fault);
+        host.fault_on("/git-receive-pack", fault);
+        let _ = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
+        let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
+        if !again.status.success() {
+            manual += 1;
+        }
+        if engine_counters(&again).get("unpushed").map(String::as_str) != Some("0") {
+            broken = true;
+        }
+    }
+    let mut outcome = measured(&[("manual", &manual.to_string())]);
+    if broken {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome

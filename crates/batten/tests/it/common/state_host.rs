@@ -122,6 +122,25 @@ pub(crate) enum Fault {
     ApplyDropReply,
     /// Apply the first half of the request's body and answer what that gives.
     ApplyInPart,
+    /// Answer 429 and apply nothing: a rate limit.
+    RateLimited,
+    /// Answer 401 and apply nothing: an expired credential.
+    Expired,
+    /// Apply nothing and close the connection with no reply: a reset.
+    Reset,
+}
+
+impl Fault {
+    /// The status line a refusing fault answers with, or `None` for one that
+    /// answers otherwise.
+    fn refusing(self) -> Option<&'static str> {
+        match self {
+            Self::Fail => Some("500 Internal Server Error"),
+            Self::RateLimited => Some("429 Too Many Requests"),
+            Self::Expired => Some("401 Unauthorized"),
+            _ => None,
+        }
+    }
 }
 
 impl Host {
@@ -302,6 +321,9 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     counted.rpc += 1;
                     counted.bytes_read += body.len() as u64;
                 }
+                if fault == Some(Fault::Reset) {
+                    return;
+                }
                 if fault == Some(Fault::NeverAnswer) {
                     unanswered.lock().unwrap().push(tls);
                     return;
@@ -312,13 +334,13 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     _ => body,
                 };
                 let answer = match fault {
-                    Some(Fault::Fail) => None,
+                    Some(refused) if refused.refusing().is_some() => None,
                     _ => repos
                         .iter()
                         .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
                         .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body)),
                 };
-                if fault != Some(Fault::Fail) {
+                if fault.and_then(Fault::refusing).is_none() {
                     done.lock().unwrap().push(target.clone());
                     signal.notify_all();
                 }
@@ -326,10 +348,10 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     return;
                 }
                 let head = match (&answer, fault) {
-                    (_, Some(Fault::Fail)) => {
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .to_owned()
-                    }
+                    (_, Some(refused)) if refused.refusing().is_some() => format!(
+                        "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        refused.refusing().unwrap_or_default()
+                    ),
                     // THE SMART CONTENT TYPE, which `git` itself requires before it
                     // reads an advertisement as smart HTTP rather than a dumb listing.
                     (Some(body), _) => format!(
@@ -337,8 +359,10 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                         content_type(&target),
                         body.len()
                     ),
-                    (None, _) => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_owned(),
+                    (None, _) => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    }
                 };
                 let _ = tls.write_all(head.as_bytes());
                 if let Some(body) = answer {
