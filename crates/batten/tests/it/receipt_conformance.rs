@@ -305,7 +305,7 @@ fn input_of(file: &str) -> String {
     if let Some(listed) = file.strip_suffix('/') {
         format!("{listed}/**")
     } else {
-        file.trim_start_matches('?').to_owned()
+        file.trim_start_matches(['?', '@']).to_owned()
     }
 }
 
@@ -350,6 +350,11 @@ fn unit_program(unit: &Unit) {
         let _ = std::fs::read_dir(listed)
             .expect("the unit lists its directory")
             .count();
+    } else if let Some(pointer) = unit.file.strip_prefix('@') {
+        // A POINTING UNIT: what it reads next is named by what it reads first,
+        // so a change to the pointer changes the paths it reads.
+        let named = std::fs::read_to_string(pointer).expect("the unit reads its pointer");
+        std::fs::read(named.trim()).expect("the unit reads the file its pointer names");
     } else if let Some(probed) = unit.file.strip_prefix('?') {
         // A PROBING UNIT: it asks whether the path exists and is green
         // either way, so absence is an input it read.
@@ -387,6 +392,20 @@ const LISTER: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_l() {
     unit_program(&LISTER);
+}
+
+/// A unit that reads `ptr.txt`, then the file `ptr.txt` names: B14 adds it.
+const POINTER: Unit = Unit {
+    step: "f-r",
+    file: "@ptr.txt",
+    after: &[],
+};
+
+/// [`POINTER`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_r() {
+    unit_program(&POINTER);
 }
 
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
@@ -1285,6 +1304,27 @@ fn scenario_c(case: &Case) -> Outcome {
             |dir| commit_file(dir, UNITS[1].file, "back\n"),
             &[UNITS[1].step],
         ),
+        // R3: f-b red at H in one container; a fresh container that pulls
+        // laps again: nothing runs, and the step is still red.
+        "R3" => {
+            let pool = Pool::new("r3");
+            common::git_in(&pool.one, &["rm", "-q", UNITS[1].file]);
+            common::git_in(&pool.one, &["commit", "-qm", "f-b reads nothing"]);
+            let tag = format!("r3-{}", std::process::id());
+            let (one, one_state) = pool.container();
+            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+            assert!(!first.status.success(), "f-b is red at H");
+            let (two, two_state) = pool.container();
+            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&pool.ledger, 0).len();
+            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+            let mut outcome = measure(&out, &pool.ledger, from);
+            if out.status.success() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         // D5: the branch is squashed to one commit with its tree unchanged.
         "D5" => after_change(case, |dir| {
             let tree = common::git_in(dir, &["rev-parse", "HEAD^{tree}"]);
@@ -1308,6 +1348,35 @@ fn scenario_c(case: &Case) -> Outcome {
         "D8" => after_change(case, |dir| {
             common::git_in(dir, &["branch", "-m", "renamed"]);
         }),
+        // C3: a configuration part one step reads changes; that step alone
+        // runs. `update_notice` is a part no verb's verdict reads.
+        "C3" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
+            let reading =
+                r#"tools = [["batten", "step", "config", "--", "step", "update_notice"]]"#;
+            assert!(config.contains(probe), "the fixture's rows carry the probe");
+            let config = config
+                .replacen("version = 1\n", "version = 1\nupdate_notice = true\n", 1)
+                .replacen(probe, reading, 1);
+            commit_file(&dir, "batten.toml", &config);
+            let first = lap(&dir, "C3");
+            assert!(first.status.success(), "{}", stderr(&first));
+            commit_file(
+                &dir,
+                "batten.toml",
+                &config.replacen("update_notice = true", "update_notice = false", 1),
+            );
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "C3");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if ran_now != [UNITS[0].step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         // C5: a variable one step declares changes value; that step alone runs.
         "C5" => {
             let (dir, ledger) = fixture(&own(case, ""));
@@ -1365,6 +1434,26 @@ fn scenario_c2(case: &Case) -> Outcome {
         "B5" => with_unit(case, &PROBE, &[], |dir| {
             commit_file(dir, "maybe.txt", "here\n");
         }),
+        // B14: the unit's pointer moves, so it reads a new path: it runs, and
+        // the lap after runs nothing.
+        "B14" => {
+            let outcome = with_unit_then(
+                case,
+                &POINTER,
+                &[
+                    ("ptr.txt", "d1.txt\n"),
+                    ("d1.txt", "one\n"),
+                    ("d2.txt", "two\n"),
+                ],
+                |dir| commit_file(dir, "ptr.txt", "d2.txt\n"),
+                |dir, ledger| {
+                    let from = ran(ledger, 0).len();
+                    let after = lap(dir, "B14");
+                    after.status.success() && ran(ledger, from).is_empty()
+                },
+            );
+            outcome
+        }
         // B11: a commit with an empty tree diff; nothing runs.
         "B11" => after_change(case, |dir| {
             common::git_in(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
@@ -2985,6 +3074,18 @@ fn with_unit(
     seed: &[(&str, &str)],
     change: impl FnOnce(&Path),
 ) -> Outcome {
+    with_unit_then(case, unit, seed, change, |_, _| true)
+}
+
+/// [`with_unit`], then `then` over the fixture and its ledger once the
+/// measured lap is done; `behaviour` is broken where it answers false.
+fn with_unit_then(
+    case: &Case,
+    unit: &Unit,
+    seed: &[(&str, &str)],
+    change: impl FnOnce(&Path),
+    then: impl FnOnce(&Path, &Path) -> bool,
+) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     for (path, text) in seed {
         common::write(&dir, path, text);
@@ -3002,7 +3103,7 @@ fn with_unit(
     let out = lap(&dir, &case.id);
     let ran_now = ran(&ledger, from);
     let mut outcome = measure(&out, &ledger, from);
-    if ran_now != [unit.step] {
+    if ran_now != [unit.step] || !then(&dir, &ledger) {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
