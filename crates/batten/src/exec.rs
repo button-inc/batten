@@ -753,6 +753,12 @@ pub fn is_progress_line(line: &str) -> bool {
     if line.contains("mutate sweep: row ") || line.contains("mutate schema: ") {
         return true;
     }
+    // A STEP'S COUNTERS LINE (CLOUD-3044): `diff_base` is a word, so only the
+    // line carries it; a child step's line dropped here left the lap with no
+    // base to read (conformance E2, a miss that ran in a child).
+    if line.trim_start().starts_with("step counters ") {
+        return true;
+    }
     // A graph node's verdict, the moment it ends (CLOUD-2838): exactly
     // `ok|red <group> <id> <exit> <secs> <pointer>`. The `peak` line, the
     // per-group `ran`/`skipped` lines and the end-of-lap red list are other
