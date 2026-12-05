@@ -664,6 +664,46 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
+        // B1/B13: a green lap at H, then a commit that changes a path no
+        // unit reads; the lap at the new head runs and keys nothing.
+        "B1" | "B13" => {
+            let (dir, ledger) = fixture(&format!("scenario-{}", case.id.to_lowercase()));
+            let first = lap(&dir, &case.id);
+            assert!(first.status.success(), "{}", stderr(&first));
+            commit_file(&dir, "unread.txt", "no unit reads this\n");
+            let from = ran(&ledger, 0).len();
+            measure(&lap(&dir, &case.id), &ledger, from)
+        }
+        // B9: A → B → A. Laps at A and at B, then the tree returns to A.
+        "B9" => {
+            let (dir, ledger) = fixture("scenario-b9");
+            let first = lap(&dir, "B9");
+            assert!(first.status.success(), "{}", stderr(&first));
+            commit_file(&dir, "a.txt", "an edit\n");
+            let second = lap(&dir, "B9");
+            assert!(second.status.success(), "{}", stderr(&second));
+            commit_file(&dir, "a.txt", "a.txt\n");
+            let from = ran(&ledger, 0).len();
+            measure(&lap(&dir, "B9"), &ledger, from)
+        }
+        // B21: laps at H and H+1, then a reset to H: as A1.
+        "B21" => {
+            let (dir, ledger) = fixture("scenario-b21");
+            let first = lap(&dir, "B21");
+            assert!(first.status.success(), "{}", stderr(&first));
+            commit_file(&dir, "a.txt", "an edit\n");
+            let second = lap(&dir, "B21");
+            assert!(second.status.success(), "{}", stderr(&second));
+            common::git_in(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "B21");
+            let mut outcome = measure(&out, &ledger, from);
+            if !out.status.success() || outcome.counters.get("ran").map(String::as_str) != Some("0")
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -680,6 +720,13 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
         counters,
         broken: BTreeSet::new(),
     }
+}
+
+/// `path` written with `text` in the repository at `dir` and committed.
+fn commit_file(dir: &Path, path: &str, text: &str) {
+    common::write(dir, path, text);
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", path]);
 }
 
 /// How many invocations the `rustc` shim's ledger holds.
