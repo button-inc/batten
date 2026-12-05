@@ -306,8 +306,14 @@ fn input_of(file: &str) -> String {
         format!("{listed}/**")
     } else if file.starts_with('$') {
         UNITS[0].file.to_owned()
+    } else if let Some(read) = file.strip_prefix('%') {
+        read.to_owned()
+    } else if file.starts_with('@') {
+        // A POINTING UNIT reads whatever its pointer names, so its row
+        // declares every text file the pointer can name.
+        String::from("*.txt")
     } else {
-        file.trim_start_matches(['?', '@']).to_owned()
+        file.trim_start_matches('?').to_owned()
     }
 }
 
@@ -352,6 +358,17 @@ fn unit_program(unit: &Unit) {
         let _ = std::fs::read_dir(listed)
             .expect("the unit lists its directory")
             .count();
+    } else if let Some(read) = unit.file.strip_prefix('%') {
+        // A FLAKY UNIT: its key is its file, its verdict is a sentinel beside
+        // the ledger, outside the tree, so one key can hold both verdicts.
+        std::fs::read(read).expect("the unit reads its file");
+        let ledger = std::env::args()
+            .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
+            .expect("the row names its ledger");
+        assert!(
+            !ledger.with_file_name(FLAKY_SENTINEL).exists(),
+            "the flaky unit fails while its sentinel stands"
+        );
     } else if let Some(variable) = unit.file.strip_prefix('$') {
         // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
         // then the file every unit reads.
@@ -428,6 +445,39 @@ const ENV_READER: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_e() {
     unit_program(&ENV_READER);
+}
+
+/// A unit that reads `ignored.txt`, a path the fixture's `.gitignore` names:
+/// A11 adds it.
+const IGNORED: Unit = Unit {
+    step: "f-i",
+    file: "ignored.txt",
+    after: &[],
+};
+
+/// [`IGNORED`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_i() {
+    unit_program(&IGNORED);
+}
+
+/// The file whose presence beside the ledger turns [`FLAKY`] red.
+const FLAKY_SENTINEL: &str = "flaky-fails";
+
+/// A unit whose verdict flips with [`FLAKY_SENTINEL`] while its key holds:
+/// A7 and P5 add it.
+const FLAKY: Unit = Unit {
+    step: "f-x",
+    file: "%x.txt",
+    after: &[],
+};
+
+/// [`FLAKY`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_x() {
+    unit_program(&FLAKY);
 }
 
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
@@ -796,7 +846,15 @@ fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
                     let Some(case) = cases.case.get(at) else {
                         break;
                     };
-                    let outcome = scenario(case);
+                    // A SCENARIO THAT PANICS IS A FAILURE OF THAT CASE, NOT OF
+                    // THE TABLE: it is recorded as broken on `panicked`, so the
+                    // judge still names every other case's verdict.
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(case)))
+                            .unwrap_or_else(|_| Outcome {
+                                counters: BTreeMap::new(),
+                                broken: [String::from("panicked")].into(),
+                            });
                     outcomes
                         .lock()
                         .expect("no scenario thread poisons the table")[at] = Some(outcome);
@@ -1117,6 +1175,8 @@ fn scenario_p1(case: &Case) -> Outcome {
         "P7" => scenario_p7(case),
         #[cfg(target_os = "linux")]
         "P4" => scenario_p4(),
+        // P5: two writers publish opposite verdicts for one key: A7.
+        "P5" => opposite_verdicts(case),
         #[cfg(target_os = "linux")]
         "P11" => killed_after_one_push("p11"),
         // P8: a container dies between two pushes: its pushed receipt answers
@@ -1291,6 +1351,38 @@ fn scenario_c_1(case: &Case) -> Outcome {
             }
             outcome
         }
+        // A11: a unit reads a file git ignores; a second container holding
+        // different content there, after pulling the first's receipts, runs
+        // that unit.
+        "A11" => {
+            let pool = Pool::new("a11");
+            common::write(&pool.one, ".gitignore", "ignored.txt\n");
+            let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+            commit_file(
+                &pool.one,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&IGNORED, &pool.ledger)),
+            );
+            pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+            let tag = format!("a11-{}", std::process::id());
+            let (one, one_state) = pool.container();
+            common::write(&one, IGNORED.file, "one\n");
+            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+            assert!(first.status.code().is_some(), "{}", stderr(&first));
+            let (two, two_state) = pool.container();
+            common::write(&two, IGNORED.file, "two\n");
+            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&pool.ledger, 0).len();
+            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+            let ran_now = ran(&pool.ledger, from);
+            let mut outcome = measure(&out, &pool.ledger, from);
+            if ran_now != [IGNORED.step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        "A7" => opposite_verdicts(case),
         // E5: two branches in two containers make the identical change; the
         // second, after pulling the first's receipts, runs nothing.
         "E5" => {
@@ -1302,6 +1394,7 @@ fn scenario_c_1(case: &Case) -> Outcome {
             };
             let (one, one_state) = pool.container();
             change(&one, "one");
+            pushed(&pool, &one, "HEAD:refs/heads/one");
             let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
             assert!(first.status.success(), "{}", stderr(&first));
             let (two, two_state) = pool.container();
@@ -1346,6 +1439,7 @@ fn scenario_c_2(case: &Case) -> Outcome {
             let pool = Pool::new("r3");
             common::git_in(&pool.one, &["rm", "-q", UNITS[1].file]);
             common::git_in(&pool.one, &["commit", "-qm", "f-b reads nothing"]);
+            pushed(&pool, &pool.one, "HEAD:refs/heads/work");
             let tag = format!("r3-{}", std::process::id());
             let (one, one_state) = pool.container();
             let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
@@ -3641,6 +3735,66 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
         sound(&dir, true, &not_run),
         Err(vec![String::from("f-a re-executes false, lap said true")])
     );
+}
+
+/// A7 and P5: two containers at one head publish opposite verdicts for the
+/// flaky unit's one key; a third pulls both and laps. The unit runs once and
+/// the lap is not green.
+fn opposite_verdicts(case: &Case) -> Outcome {
+    let pool = Pool::new(&case.id.to_lowercase());
+    common::write(&pool.one, "x.txt", "x\n");
+    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    commit_file(
+        &pool.one,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&FLAKY, &pool.ledger)),
+    );
+    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+    let tag = format!("{}-{}", case.id.to_lowercase(), std::process::id());
+    let sentinel = pool.ledger.with_file_name(FLAKY_SENTINEL);
+    let (green, green_state) = pool.container();
+    let passed = lap_wired(
+        &green,
+        &tag,
+        (&pool.host, &green_state),
+        &["land", "verify"],
+    );
+    assert!(passed.status.success(), "{}", stderr(&passed));
+    std::fs::write(&sentinel, "").expect("raise the sentinel");
+    let (red, red_state) = pool.container();
+    let failed = lap_wired(&red, &tag, (&pool.host, &red_state), &["land", "verify"]);
+    assert!(
+        !failed.status.success(),
+        "the flaky unit is red in the second container"
+    );
+    let (third, third_state) = pool.container();
+    let pulled = lap_wired(
+        &third,
+        &tag,
+        (&pool.host, &third_state),
+        &["receipt", "pull"],
+    );
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(
+        &third,
+        &tag,
+        (&pool.host, &third_state),
+        &["land", "verify"],
+    );
+    let ran_now = ran(&pool.ledger, from);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    if ran_now != [FLAKY.step] || out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// `refspec` pushed from `dir` to the pool's loopback origin, as a branch's
+/// commits reach its remote before another container reads its receipts.
+fn pushed(pool: &Pool, dir: &Path, refspec: &str) {
+    let out = git_over(&pool.host, dir, &["push", "-q", "origin", refspec]);
+    assert!(out.status.success(), "{}", stderr(&out));
 }
 
 /// `git` against the loopback host, trusting its CA, never prompting.
