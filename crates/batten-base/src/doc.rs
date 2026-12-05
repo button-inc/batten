@@ -870,6 +870,20 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["repeat a session's state from an earlier turn or a summary"],
     },
     VendoredDoc {
+        id: "call pin now",
+        why: Some(
+            "A pinned program reached bare runs another version or misses the project's environment",
+        ),
+        act: &["run it as `mise exec -- <program>` or through its task"],
+        dont: &["call the bare binary from PATH"],
+    },
+    VendoredDoc {
+        id: "turn skip pending",
+        why: Some("A lap's exit notice never resumes a stopped session"),
+        act: &["start the next owed work while the lap runs"],
+        dont: &["end the turn to wait for the lap"],
+    },
+    VendoredDoc {
         id: "dispatch row unready",
         why: Some("A builder handed an ungroomed row builds on a premise nobody checked"),
         act: &[

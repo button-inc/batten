@@ -413,12 +413,13 @@ pub(crate) fn at_root(name: &str) -> PathBuf {
 /// never copied, so a suite exercising a row cannot drift from the row the
 /// engine runs (the `line_sources` a copy pins is exactly the field that rots).
 pub(crate) fn committed_rule(id: &str) -> batten::config_model::Rule {
-    batten::config::load(&at_root("batten.toml"))
-        .expect("the committed config loads")
-        .rules
-        .into_iter()
+    let config = batten::config::load(&at_root("batten.toml")).expect("the committed config loads");
+    config
+        .rules()
+        .iter()
         .find(|rule| rule.id == id)
         .unwrap_or_else(|| panic!("the committed config declares `{id}`"))
+        .clone()
 }
 
 /// Every tracked file in this repository declaring a `MUTANT` row at column

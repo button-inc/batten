@@ -3835,7 +3835,7 @@ struct CensusGap {
 fn census_gaps(config: &str, cases: &[ShapeCase]) -> Vec<CensusGap> {
     let parsed = batten::config::parse(config, "batten.toml").expect("parse the config");
     let rows: Vec<&batten::config_model::Rule> = parsed
-        .rules
+        .rules()
         .iter()
         .filter(|rule| {
             rule.kind == batten::config_model::RuleKind::Shape
@@ -3966,7 +3966,7 @@ fn marked_committed_config_fixture(name: &str) -> PathBuf {
     // would keep passing after the row's `while_marker` moved underneath it.
     let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
     let family = parsed
-        .rules
+        .rules()
         .iter()
         .find(|rule| rule.id == name)
         .and_then(|rule| rule.while_marker.clone())
@@ -4010,7 +4010,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // `run_hook_in_promoted`), so it is judged with promotion on.
     let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
     let promoted_rows: std::collections::BTreeSet<&str> = parsed
-        .rules
+        .rules()
         .iter()
         .filter(|rule| rule.severity() == batten::severity::RuleSeverity::Advise)
         .map(|rule| rule.id.as_str())

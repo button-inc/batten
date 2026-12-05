@@ -45,6 +45,10 @@
 //! no fallback to a built-in grammar and no directory walk. A named directory
 //! with no `batten.toml` is could-not-look, for exactly `--config-from`'s reason.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
+)]
 use crate::attribution::AttributionExt as _;
 use crate::census::ShellCensusExt as _;
 use crate::commit::CommitExt as _;
@@ -117,7 +121,7 @@ pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> 
     // public repository, refused because nothing had named it. That is this seam's
     // own failure mode wearing the fix's clothes. [`declare_for_process`] is the
     // writer that covers a verb which reads the forge without loading policy.
-    if let Some(forge) = config.forge.clone() {
+    if let Some(forge) = config.forge_raw().clone() {
         crate::rest::declare(forge);
     }
     Ok(config)
@@ -164,7 +168,7 @@ pub fn declare_for_process(dir: &Path) {
     // THE PARSE OF EXACTLY THESE BYTES, WITHOUT READING THEM, where the stamp
     // names them (2026-11-16): the read was most of this prologue's cost.
     if let Some(config) = warm_config(&path, &path.to_string_lossy()) {
-        if let Some(forge) = config.forge.clone() {
+        if let Some(forge) = config.forge_raw().clone() {
             crate::rest::declare(forge);
         }
         return;
@@ -798,18 +802,18 @@ fn refuse_dated(key: &str, present: bool) -> Result<()> {
 
 /// [`refuse_dated`] over each of [`DATED_KEYS`] in `config`.
 fn refuse_dated_tables(config: &Config) -> Result<()> {
-    refuse_dated(DATED_KEYS[0], config.waivers.is_some())?;
+    refuse_dated(DATED_KEYS[0], config.waivers_raw().is_some())?;
     refuse_dated(
         DATED_KEYS[1],
         config
-            .perf
+            .perf_raw()
             .as_ref()
             .is_some_and(|perf| perf.exempt.is_some()),
     )?;
     refuse_dated(
         DATED_KEYS[2],
         config
-            .hook
+            .hook_raw()
             .as_ref()
             .is_some_and(|hook| hook.handlers.iter().any(|row| row.expires.is_some())),
     )
@@ -1509,9 +1513,13 @@ fn collect_text_leaves(
 /// and this is the block with a rationale of its own rather than one more
 /// `under(...)` call in the list.
 fn validate_remedy_tables(config: &Config) -> Result<()> {
-    let rule_ids: Vec<String> = config.rules.iter().map(|rule| rule.id.clone()).collect();
+    let rule_ids: Vec<String> = config
+        .rules_raw()
+        .iter()
+        .map(|rule| rule.id.clone())
+        .collect();
     let remedies = config
-        .redirects
+        .redirects_raw()
         .iter()
         .flat_map(|entry| {
             std::iter::once((
@@ -1525,7 +1533,7 @@ fn validate_remedy_tables(config: &Config) -> Result<()> {
                     .map(|read| (format!("redirect[{}].read", entry.glob), read)),
             )
         })
-        .chain(config.verbs.iter().filter_map(|verb| {
+        .chain(config.verbs_raw().iter().filter_map(|verb| {
             verb.redirect
                 .as_deref()
                 .map(|text| (format!("verb[{}].redirect", verb.verb), text))
@@ -1552,15 +1560,15 @@ fn validate_remedy_tables(config: &Config) -> Result<()> {
 fn validate_module_vocabulary(config: &Config) -> Result<()> {
     under(
         Native::PatternTableRefused,
-        crate::pattern::validate(&config.patterns),
+        crate::pattern::validate(config.patterns_raw()),
     )?;
     under(
         Native::TraversalTableRefused,
-        crate::traversal::validate(&config.traversals),
+        crate::traversal::validate(config.traversals_raw()),
     )?;
     under(
         Native::RegisterTableRefused,
-        crate::register::validate(&config.registers),
+        crate::register::validate(config.registers_raw()),
     )
 }
 
@@ -1579,14 +1587,14 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // adds an inert one has still written something that cannot mean anything.
     under(
         Native::VerbTableRefused,
-        crate::verbs::validate(&config.verbs),
+        crate::verbs::validate(config.verbs_raw()),
     )?;
     // The deferral table, at parse for the same reason (CLOUD-759): a row whose
     // `reaches` is not a version could never be compared, so it would read as a
     // watched condition while nothing watched it.
     under(
         Native::DeferralTableRefused,
-        crate::deferral::validate(&config.deferrals),
+        crate::deferral::validate(config.deferrals_raw()),
     )?;
     // The post-tool signature table, at parse for the pattern table's reason
     // (CLOUD-945): a row naming a class this build cannot resolve is an arm that
@@ -1594,7 +1602,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // route has never been walked.
     under(
         Native::OutcomeTableRefused,
-        crate::outcome::validate(&config.outcome),
+        crate::outcome::validate(config.outcome_raw()),
     )?;
     // The named-regex table, at parse for the identical reason (CLOUD-885): a
     // malformed expression is a config fault, and refusing it here means
@@ -1610,7 +1618,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // actually emit needs the compiled bundles and lives in `policy::load`.
     under(
         Native::VerdictTableRefused,
-        crate::verdict::validate(&config.verdicts, &config.vocabulary),
+        crate::verdict::validate(config.verdicts_raw(), config.vocabulary_raw()),
     )?;
     // THE RULE-ID GRAMMAR (CLOUD-1638), here rather than in `rules::validate`
     // because this is where both halves are in scope: the ids are on the rule
@@ -1632,7 +1640,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // a key this build has since retired: enforcing it there makes ADOPTING the
     // grammar unlandable, because the base of every comparison is the revision
     // before the adoption.
-    if !config.vocabulary.is_empty() && grammar == Grammar::Enforced {
+    if !config.vocabulary_raw().is_empty() && grammar == Grammar::Enforced {
         // A COLLAPSED ID IS GOVERNED BY THE CLASS REGISTRY, NOT BY THIS LIST.
         //
         // Where the id IS a class token, the class's own validation already
@@ -1661,7 +1669,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
         // for the other reason: they are never held to a consumer's lists at all.
         let vendored = crate::config_check::preset::verdict_rows();
         let declared: std::collections::BTreeSet<&str> = config
-            .verdicts
+            .verdicts_raw()
             .iter()
             .map(|entry| entry.id.as_str())
             .chain(vendored.iter().map(|entry| entry.id.as_str()))
@@ -1669,11 +1677,12 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
             .collect();
         under(Native::RuleTableRefused, {
             let mut first = Ok(());
-            for rule in &config.rules {
+            for rule in config.rules_raw() {
                 if declared.contains(rule.id.as_str()) {
                     continue;
                 }
-                if let Err(error) = crate::verdict::check_rule_id(&rule.id, &config.vocabulary) {
+                if let Err(error) = crate::verdict::check_rule_id(&rule.id, config.vocabulary_raw())
+                {
                     first = Err(error);
                     break;
                 }
@@ -1683,7 +1692,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     }
     under(
         Native::RedirectTableRefused,
-        crate::config_check::redirect::validate(&config.redirects),
+        crate::config_check::redirect::validate(config.redirects_raw()),
     )?;
     validate_remedy_tables(config)?;
     // And the MCP table, at load for the identical reason (CLOUD-1260). Every
@@ -1691,7 +1700,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // leave its root, a reduction over no fields at all — so it is knowable
     // without a network and belongs where a config fault is reported, rather than
     // being discovered by the one dispatch that needed it.
-    if let Some(mcp) = &config.mcp {
+    if let Some(mcp) = &config.mcp_raw() {
         crate::config_check::mcp::validate(mcp)?;
     }
     // And `[receipt] verified_by`, which names checks that must be WRITABLE
@@ -1701,7 +1710,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // and `receipt verified` reported it missing forever, pointing at the
     // absence rather than at the name that guaranteed it. The inert-typo class
     // every table above is refused at load for.
-    if let Some(receipt) = &config.receipt {
+    if let Some(receipt) = &config.receipt_raw() {
         crate::config_check::receipt::validate_verified_by(&receipt.verified_by)?;
     }
     // And the marker table, for the identical reason in the identical shape
@@ -1711,14 +1720,14 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // test below is what stops the next table arriving orphaned the same way.
     under(
         Native::MarkerTableRefused,
-        crate::config_check::markers::validate(&config.markers),
+        crate::config_check::markers::validate(config.markers_raw()),
     )?;
     // And the action table, where "validated only by the runner" would be worst
     // of all: an action is a command, and a row that loads clean but names no
     // event is a side effect the operator believes is attached and which fires
     // at no moment. Refused at load, so the failure lands on the config rather
     // than as silence at the event.
-    if let Some(hook) = &config.hook {
+    if let Some(hook) = &config.hook_raw() {
         crate::config_check::action::validate(&hook.actions)?;
         crate::config_check::handler::validate(&hook.handlers)?;
         crate::config_check::githook::validate(&hook.git)?;
@@ -1731,11 +1740,11 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // coverage. `run_rule` still calls `Rule::validate` as defence in depth.
     under(
         Native::RuleTableRefused,
-        crate::config_check::rules::validate_in(&config.rules, text, source),
+        crate::config_check::rules::validate_in(config.rules_raw(), text, source),
     )?;
     under(
         Native::OutputTableRefused,
-        crate::config_check::outputs::validate(&config.exec_patterns),
+        crate::config_check::outputs::validate(config.exec_patterns_raw()),
     )?;
     // The same validator over the second pattern table, and deliberately the
     // same class: both are `OutputPattern`, so an empty id, an empty literal, an
@@ -1745,7 +1754,9 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     // inert-typo shape this call site exists to refuse.
     under(
         Native::VerifyEnvironmentTableRefused,
-        crate::config_check::outputs::validate_environment(&config.verify_environment_patterns),
+        crate::config_check::outputs::validate_environment(
+            config.verify_environment_patterns_raw(),
+        ),
     )?;
     // NO DATE DECIDES A VERDICT (CLOUD-2973): the dated waiver and perf
     // exemption tables and a handler's `expires` are removed from the engine,
@@ -1753,15 +1764,15 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     under(Native::WaiverTableRefused, refuse_dated_tables(config))?;
     under(
         Native::FactTableRefused,
-        crate::facts::validate(&config.facts),
+        crate::facts::validate(config.facts_raw()),
     )?;
     // The cross-table half (CLOUD-859), which needs both lists and so cannot live
     // in either one's own validator: a `named` receipt row over an agent-sourced
     // check is a gate no record can satisfy.
-    crate::config_check::rules::validate_keying(&config.facts, &config.rules)?;
+    crate::config_check::rules::validate_keying(config.facts_raw(), config.rules_raw())?;
     under(
         Native::MintTableRefused,
-        crate::config_check::mint::validate(&config.mints),
+        crate::config_check::mint::validate(config.mints_raw()),
     )?;
     // AFTER the pattern table is validated, because a recorder's `section` names
     // a pattern id and the refusal for a missing one is only honest once the ids
@@ -1769,10 +1780,10 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
     under(
         Native::RecorderTableRefused,
         crate::config_check::recorder::validate(
-            &config.recorders,
-            &config.programs,
+            config.recorders_raw(),
+            config.programs_raw(),
             &config
-                .patterns
+                .patterns_raw()
                 .iter()
                 .map(|pattern| pattern.id.clone())
                 .collect(),
@@ -1808,26 +1819,26 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // validates is a refusal that cannot fire (CLOUD-253).
     under(
         Native::RecordTableRefused,
-        crate::config_check::record::validate(&config.records, &config.recorders),
+        crate::config_check::record::validate(config.records_raw(), config.recorders_raw()),
     )?;
     // `[[forge.query]]` rows (CLOUD-843), AFTER the record table because each
     // row writes a family a `[[record]]` row must declare, and that refusal is
     // only honest once the declarations are known to be well formed. A plain
     // `?` rather than `under(..)`: `[forge]` is a singleton table, which the
     // `Vec<T>` census does not reach, exactly as `[ci]` and `[perf]` below.
-    if let Some(forge) = &config.forge {
-        crate::config_check::forge_query::validate(&forge.query, &config.records)?;
+    if let Some(forge) = &config.forge_raw() {
+        crate::config_check::forge_query::validate(&forge.query, config.records_raw())?;
     }
     // `[budget]` is a table rather than a list, so the census below (which scans
     // `Vec<T>` fields) does not reach it — but the failure it guards against is
     // the same one: a table that parses and gates nothing. A `[budget]` header
     // with no `[budget.instructions]` under it is refused here (CLOUD-50).
-    crate::config_check::budget::validate(config.budget.as_ref())?;
+    crate::config_check::budget::validate(config.budget_raw().as_ref())?;
     // `[records] budget = 0` would empty the unit store at every lap entry,
     // which is every record re-run for nothing (CLOUD-2979): refused, as a
     // budget that bounds nothing is unset rather than zero.
     if config
-        .retention
+        .retention_raw()
         .as_ref()
         .is_some_and(|retention| retention.budget == Some(0))
     {
@@ -1838,27 +1849,29 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // Same shape, same reason, one table over: a `[refusal]` ceiling nothing can
     // satisfy is refused at load rather than discovered by the first person it
     // fires on.
-    crate::config_check::refusal::validate(config.refusal.as_ref()).map_err(UsageError::raise)?;
+    crate::config_check::refusal::validate(config.refusal_raw().as_ref())
+        .map_err(UsageError::raise)?;
     // Same shape, same reason, one table over: a ceiling nothing can satisfy is
     // refused at load rather than discovered by the first advisory it silences.
-    crate::config_check::advisory::validate(config.advisory.as_ref()).map_err(UsageError::raise)?;
+    crate::config_check::advisory::validate(config.advisory_raw().as_ref())
+        .map_err(UsageError::raise)?;
     // One table over again: a session ceiling nothing can satisfy is refused at
     // load rather than discovered by the first hook it silences.
-    crate::config_check::hookcost::validate(config.hook_output.as_ref())
+    crate::config_check::hookcost::validate(config.hook_output_raw().as_ref())
         .map_err(UsageError::raise)?;
     // Validated at parse, like `[[verb]]` and `[[marker]]`: CLOUD-242's lesson
     // is that a table nothing validates is coverage that means nothing.
-    if let Some(ci) = &config.ci {
+    if let Some(ci) = &config.ci_raw() {
         ci.validate()?;
     }
-    if let Some(defects) = &config.defects {
+    if let Some(defects) = &config.defects_raw() {
         defects.validate()?;
     }
     // Same reason again, and the rows are the kind that decide the wrong thing
     // rather than fail: a malformed `expires` still COMPARES, so a short date
     // lapses a row that has not and the path silently drops to the ordinary
     // threshold. The shell could only refuse the row it happened to reach.
-    if let Some(perf) = &config.perf {
+    if let Some(perf) = &config.perf_raw() {
         perf.validate()?;
     }
     // Same reason, sharpened by what this table's values ARE: two floors, each
@@ -1866,25 +1879,25 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // arithmetic is checkable and nothing else checks it, so a floor that
     // disagrees with its own recorded basis would otherwise reach the disk
     // decision looking exactly like a measured one (CLOUD-1030).
-    if let Some(prune) = &config.prune {
+    if let Some(prune) = &config.prune_raw() {
         prune.validate()?;
     }
     // Same reason: a `[task] program_root` that names no directory is refused
     // where the error can name the key.
-    if let Some(task) = &config.task {
+    if let Some(task) = &config.task_raw() {
         task.validate()?;
     }
     // Same reason, plus one specific to this table: every one of its values is a
     // regular expression, and an uncompilable pattern is a rule that silently
     // matches nothing. Refused here, where the error names the key, rather than
     // at the gate, where it would look like a clean commit.
-    if let Some(attribution) = &config.attribution {
+    if let Some(attribution) = &config.attribution_raw() {
         attribution.validate()?;
     }
     // Same reason, and the same specific one: `subject_pattern` is a regular
     // expression, so an uncompilable value is a convention that matches nothing
     // and passes every commit silently.
-    if let Some(commit) = &config.commit {
+    if let Some(commit) = &config.commit_raw() {
         commit.validate()?;
     }
     // Same reason again, and here the value being refused is a WRITE TARGET
@@ -1893,14 +1906,14 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // with `..`, is the one way that write reaches the tracked tree — so it is
     // refused at load, where `config lint` names the key, rather than at the
     // write, where the mutation has already happened (CLOUD-1704).
-    if let Some(wiring) = &config.wiring {
+    if let Some(wiring) = &config.wiring_raw() {
         wiring.validate().map_err(UsageError::raise)?;
     }
     // A census row that counts nothing while reading as covered — a manifest with
     // no command key, an unparseable glob — is refused at load, where the key is
     // named, rather than read as a tree with no shell in it (CLOUD-843).
     if let Some(shell) = config
-        .census
+        .census_raw()
         .as_ref()
         .and_then(|census| census.shell.as_ref())
     {
@@ -1909,39 +1922,39 @@ fn validate_sections(config: &Config, grammar: Grammar) -> Result<()> {
     // An `[sbom]` table whose subject or record names could not be a path
     // component would fail at the first write, after a minute of scanning; it is
     // refused at load, where the key is named (CLOUD-843).
-    if let Some(sbom) = &config.sbom {
+    if let Some(sbom) = &config.sbom_raw() {
         sbom.validate()?;
     }
     // `[transcript]` is a table too, so the census does not reach it either; the
     // guarded failure is a `path` key present and blank, which would resolve to
     // the repository root and read as an unparseable transcript (CLOUD-95).
-    crate::config_check::transcript::validate(config.transcript.as_ref())?;
+    crate::config_check::transcript::validate(config.transcript_raw().as_ref())?;
     // A step row keying nothing, trusting no tool, or reading a pathspec this
     // build cannot — each a receipt that answers for bytes nobody checked — is
     // refused here, where the row is named (CLOUD-843).
     under(
         Native::StepTableRefused,
-        crate::step_table::validate(&config.steps),
+        crate::step_table::validate(config.steps_raw()),
     )?;
     // A pin that can never match, a name that owns a cache path twice, an empty
     // required field: each is refused here rather than at fetch time, where the
     // failure would blame the artifact for a typo in this file.
     under(
         Native::ProvisionTableRefused,
-        crate::config_check::provision::validate(&config.provisions),
+        crate::config_check::provision::validate(config.provisions_raw()),
     )?;
     // A row that could never decide, a repair that runs nothing, an id declared
     // twice: each refused here rather than once per session, where the failure
     // would look like a broken container instead of a typo in this file.
     under(
         Native::StartupTableRefused,
-        crate::config_check::startup::validate(&config.startup),
+        crate::config_check::startup::validate(config.startup_raw()),
     )?;
     // A preset install parameterised and never placed, placed and never
     // parameterised, or given a list it cannot install (CLOUD-2633).
     under(
         Native::StartupTableRefused,
-        crate::config_check::startup::validate_installs(&config.rules, &config.startup),
+        crate::config_check::startup::validate_installs(config.rules_raw(), config.startup_raw()),
     )?;
     // LAST, after every table validator, so a multi-fault config still reports
     // its table's class first. Working tree only: a config read from a git ref is
@@ -3227,7 +3240,7 @@ fn parse_remembered_with(
         // an entry for an authority with a row this build cannot read would come
         // back with that list empty and the "enforces nothing" report silent
         // (code review of CLOUD-2315). Such an authority re-parses every call.
-        if config.unresolvable.is_empty()
+        if config.unresolvable_raw().is_empty()
             && let Some((Some(path), key)) = &persisted
         {
             write_cached_parse(path, key, &config);
@@ -3336,7 +3349,7 @@ fn warm_parse(path: &Path, source: &str) -> Option<Result<std::sync::Arc<Config>
     let gated = || -> Result<std::sync::Arc<Config>> {
         crate::engine::check(&read_head(path)?, source, crate::engine::running_stamp)?;
         check_min_version(&config, source)?;
-        if let Some(forge) = config.forge.clone() {
+        if let Some(forge) = config.forge_raw().clone() {
             crate::rest::declare(forge);
         }
         Ok(std::sync::Arc::clone(&config))
@@ -3433,9 +3446,9 @@ fn declared_from_cache(text: &str, source: &str) -> bool {
     if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
-    let forge = with_remembered(text, source, |config| config.forge.clone()).or_else(|| {
+    let forge = with_remembered(text, source, |config| config.forge_raw().clone()).or_else(|| {
         let config = read_cached_parse(&parse_cache_path(source)?, &parse_cache_key(text, source))?;
-        let forge = config.forge.clone();
+        let forge = config.forge_raw().clone();
         remember(text, source, std::sync::Arc::new(config));
         Some(forge)
     });
@@ -3703,11 +3716,11 @@ fn parse_ungated_with(text: &str, source: &str, grammar: Grammar) -> Result<Conf
         };
         (config, pruned.dropped)
     };
-    config.unresolvable = dropped;
-    if config.version != SUPPORTED_VERSION {
+    *config.unresolvable_mut() = dropped;
+    if *config.version_raw() != SUPPORTED_VERSION {
         return Err(UsageError::raise(format!(
             "unsupported config version {} in {source}; this build supports version {SUPPORTED_VERSION}",
-            config.version
+            config.version_raw()
         )));
     }
     // NORMALISE BEFORE VALIDATING, so every later reader — the gates, the
@@ -3726,8 +3739,8 @@ fn parse_ungated_with(text: &str, source: &str, grammar: Grammar) -> Result<Conf
     // `no-todo` is that consumer's whole name for the row, not a spelling of a
     // three-word one — and rewriting it to `no todo` would rename a row nobody
     // asked to rename. Measured: 22 cases failed on exactly that.
-    if !config.vocabulary.is_empty() {
-        for rule in &mut config.rules {
+    if !config.vocabulary_raw().is_empty() {
+        for rule in config.rules_mut() {
             rule.id = crate::verdict::normalise_rule_id(&rule.id);
         }
     }
@@ -3766,7 +3779,7 @@ pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Equal-or-newer runs. An unparseable version on either side is refused rather
 /// than skipped, because "cannot compare" is not "compatible".
 fn check_min_version(config: &Config, source: &str) -> Result<()> {
-    let Some(required) = config.min_batten_version.as_deref() else {
+    let Some(required) = config.min_batten_version_raw().as_deref() else {
         return Ok(()); // The file does not speak to a minimum: nothing to gate.
     };
     let required = semver::Version::parse(required).map_err(|err| {
@@ -3930,10 +3943,9 @@ pub const DEFAULTS_NOTE: &str =
 /// compile at the one site that has to decide what it means.
 #[must_use]
 pub fn defaults() -> Config {
-    Config {
-        rules: default_rules().into(),
-        ..Config::declaring_nothing()
-    }
+    let mut config = Config::declaring_nothing();
+    *config.rules_mut() = default_rules().into();
+    config
 }
 
 /// The rules a repository gets when it has declared none.
@@ -4700,7 +4712,10 @@ mod tests {
         let pruned = prune_unresolvable::<Config>(&source, false);
         let config = pruned.config.expect("every unreadable row is dropped");
         assert_eq!(pruned.dropped.len(), 3);
-        assert_eq!((config.verdicts.len(), config.rules.len()), (1, 1));
+        assert_eq!(
+            (config.verdicts_raw().len(), config.rules_raw().len()),
+            (1, 1)
+        );
     }
 
     #[test]
@@ -4718,7 +4733,7 @@ mod tests {
     fn a_rule_id_is_left_as_written_without_a_vocabulary() {
         let text = "version = 1\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"*\"\n\
                     pattern = \"x\"\nseverity = \"deny\"\n";
-        assert_eq!(parse(text, "test").unwrap().rules[0].id, "no-todo");
+        assert_eq!(parse(text, "test").unwrap().rules_raw()[0].id, "no-todo");
     }
 
     #[test]
@@ -4872,7 +4887,7 @@ mod tests {
         let expected = cfg!(unix).then(|| vec![String::from("BATTEN_FORGE_WARM")]);
         assert_eq!(
             loaded
-                .forge
+                .forge_raw()
                 .as_ref()
                 .map(|forge| forge.credential_names.clone()),
             expected
@@ -5439,7 +5454,13 @@ mod tests {
                 not_deserialized = true;
                 continue;
             }
-            let Some(rest) = line.trim().strip_prefix("pub ") else {
+            // A field line at the struct's own indent, `pub` or private (the
+            // fields went private behind accessors, CLOUD-2784).
+            let Some(rest) = line
+                .strip_prefix("    ")
+                .filter(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                .map(|rest| rest.strip_prefix("pub ").unwrap_or(rest))
+            else {
                 continue;
             };
             if std::mem::take(&mut not_deserialized) {
@@ -5722,14 +5743,14 @@ mod tests {
     #[test]
     fn minimal_config_parses() {
         let config = parse("version = 1\n", "test").unwrap();
-        assert_eq!(config.version, 1);
-        assert_eq!(config.min_batten_version, None);
+        assert_eq!(*config.version_raw(), 1);
+        assert_eq!(*config.min_batten_version_raw(), None);
     }
 
     #[test]
     fn optional_fields_round_trip() {
         let config = parse("version = 1\nmin_batten_version = \"0.0.0\"\n", "test").unwrap();
-        assert_eq!(config.min_batten_version.as_deref(), Some("0.0.0"));
+        assert_eq!(config.min_batten_version_raw().as_deref(), Some("0.0.0"));
     }
 
     #[test]
@@ -5745,7 +5766,7 @@ mod tests {
     #[test]
     fn strictness_round_trips_through_toml() {
         let config = parse("version = 1\nstrictness = \"strict\"\n", "test").unwrap();
-        assert_eq!(config.strictness, Some(Strictness::Strict));
+        assert_eq!(*config.strictness_raw(), Some(Strictness::Strict));
     }
 
     #[test]
@@ -5759,11 +5780,13 @@ mod tests {
         // The config surface of the one promotion setting (CLOUD-49). Absent is
         // distinct from `false`: only the former lets a later layer claim the key.
         let config = parse("version = 1\nfail_on_warning = true\n", "test").unwrap();
-        assert_eq!(config.fail_on_warning, Some(true));
+        assert_eq!(*config.fail_on_warning_raw(), Some(true));
         let off = parse("version = 1\nfail_on_warning = false\n", "test").unwrap();
-        assert_eq!(off.fail_on_warning, Some(false));
+        assert_eq!(*off.fail_on_warning_raw(), Some(false));
         assert_eq!(
-            parse("version = 1\n", "test").unwrap().fail_on_warning,
+            *parse("version = 1\n", "test")
+                .unwrap()
+                .fail_on_warning_raw(),
             None
         );
     }
@@ -5800,7 +5823,7 @@ mod tests {
 
         let base = parse_base(text, "origin/main:batten.toml")
             .expect("a base carrying a retired key is still comparable");
-        assert_eq!(base.version, SUPPORTED_VERSION);
+        assert_eq!(*base.version_raw(), SUPPORTED_VERSION);
 
         let err = parse(text, "batten.toml").unwrap_err();
         assert!(
@@ -6225,7 +6248,7 @@ mod tests {
         // drop is reported through `config show` rather than through equality
         // — `config_forward_compatible.rs` is the case that holds that.
         let mut want = config.clone();
-        want.unresolvable = Vec::new();
+        *want.unresolvable_mut() = Vec::new();
         parse(&emitted, "round-trip").is_ok_and(|reread| reread == want)
     }
 
@@ -6299,7 +6322,7 @@ mod tests {
         // `fuzz/properties.rs` — determinism, the clamp's totality, sortedness —
         // holds over it exactly as it does over the honest one.
         let mut coerced = honest.clone();
-        coerced.strictness = Some(Strictness::Permissive);
+        *coerced.strictness_mut() = Some(Strictness::Permissive);
         assert!(
             parse(&emit(&coerced).unwrap(), "test").is_ok(),
             "the wrong value is still a valid config, which is what makes it silent"
@@ -6336,7 +6359,7 @@ mod tests {
         let (config, present) = load_authority(Path::new("does/not/exist/batten.toml")).unwrap();
         assert_eq!(present, Authority::Absent);
         assert_eq!(config, defaults());
-        assert_eq!(config.version, SUPPORTED_VERSION);
+        assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
     }
 
     /// CLOUD-2095: the prologue's forge read costs no full config load, and
@@ -6410,7 +6433,7 @@ mod tests {
         // the ignored value. Cleared here BY NAME, so any other field the
         // encoding drops still fails this case.
         let mut expected = parsed.clone();
-        if let Some(prune) = expected.prune.as_mut() {
+        if let Some(prune) = expected.prune_mut().as_mut() {
             prune.warm = None;
             prune.cold = None;
             prune.regrowable = None;
@@ -6469,7 +6492,7 @@ mod tests {
         fs::write(&path, "version = 1\nstrictness = \"strict\"\n").unwrap();
         let (config, present) = load_authority(&path).unwrap();
         assert_eq!(present, Authority::Present);
-        assert_eq!(config.strictness, Some(Strictness::Strict));
+        assert_eq!(*config.strictness_raw(), Some(Strictness::Strict));
     }
 
     #[test]
@@ -6521,7 +6544,7 @@ mod tests {
         // starter, over the other artifact a fresh consumer can arrive through.
         let config = defaults();
         assert!(
-            !config.rules.is_empty(),
+            !config.rules_raw().is_empty(),
             "the default layer ships no rule: a zero-config `check` would gate nothing"
         );
     }
@@ -6530,7 +6553,7 @@ mod tests {
     fn the_default_rules_pass_the_validator() {
         // Held to the validator every committed rule passes, so a hand-written
         // literal cannot ship a shape the loader would refuse from a file.
-        crate::config_check::rules::validate(&defaults().rules)
+        crate::config_check::rules::validate(defaults().rules_raw())
             .expect("the default rules validate");
     }
 
@@ -6539,7 +6562,7 @@ mod tests {
         // `check` refuses a spawning kind outright, so a default rule carrying
         // one would make the zero-config run exit 1 — the one exit CLOUD-70 says
         // a missing authority must never produce.
-        for rule in &defaults().rules {
+        for rule in defaults().rules_raw() {
             assert!(
                 !rule.kind.carries_ambient_authority(),
                 "default rule {} spawns, so `batten check` would refuse the whole run",
@@ -6559,8 +6582,8 @@ mod tests {
         // `resolve`, and stating them again here would be a second defaults
         // table — two answers to one question, free to drift.
         let config = defaults();
-        assert_eq!(config.strictness, None);
-        assert_eq!(config.fail_on_warning, None);
+        assert_eq!(*config.strictness_raw(), None);
+        assert_eq!(*config.fail_on_warning_raw(), None);
     }
 
     #[test]
@@ -6568,7 +6591,7 @@ mod tests {
         // Non-negotiable rule 1, at the one place a compiled-in policy could
         // break it: every default rule must be meaningful in any repository, so
         // it names no path a particular project happens to have.
-        for rule in &defaults().rules {
+        for rule in defaults().rules_raw() {
             assert_eq!(rule.glob.as_deref(), Some("**/*"));
         }
     }
@@ -6589,7 +6612,7 @@ mod tests {
         // The shipped batten.example.toml must actually load (DoD: it round-trips).
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.example.toml");
         let config = load(&example).expect("batten.example.toml loads");
-        assert_eq!(config.version, SUPPORTED_VERSION);
+        assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
     }
 
     #[test]
@@ -6599,7 +6622,7 @@ mod tests {
         // a reader copies by hand, and the two are gated separately until the
         // retirement lands (CLOUD-206's follow-up).
         let config = parse(crate::init::STARTER, CONFIG_FILE).expect("the starter loads");
-        assert_eq!(config.version, SUPPORTED_VERSION);
+        assert_eq!(*config.version_raw(), SUPPORTED_VERSION);
     }
 
     /// A well-formed rule table with the given `severity` and `scope` lines
@@ -6618,13 +6641,13 @@ mod tests {
             "test",
         )
         .unwrap();
-        assert_eq!(config.rules.len(), 1);
+        assert_eq!(config.rules_raw().len(), 1);
         assert_eq!(
-            config.rules[0].severity(),
+            config.rules_raw()[0].severity(),
             crate::severity::RuleSeverity::Advise
         );
         assert_eq!(
-            config.rules[0].scope,
+            config.rules_raw()[0].scope,
             crate::preset_catalog::RuleScope::Tree
         );
     }
@@ -6691,15 +6714,15 @@ mod tests {
         )
         .expect("an unknown key costs its own row, never the file");
         assert!(
-            dropped.rules.is_empty(),
+            dropped.rules_raw().is_empty(),
             "the row this build cannot resolve must not be enforced"
         );
         assert_eq!(
-            dropped.unresolvable.len(),
+            dropped.unresolvable_raw().len(),
             1,
             "and it must be reported rather than silently discarded"
         );
-        assert_eq!(dropped.unresolvable[0].line(), "rule r");
+        assert_eq!(dropped.unresolvable_raw()[0].line(), "rule r");
 
         let refused = parse(&rule_config("severity = \"nonesuch\"\n", ""), "test").unwrap_err();
         assert!(
@@ -6722,7 +6745,11 @@ mod tests {
         let source = dir.join(CONFIG_FILE).to_string_lossy().into_owned();
         let parsed =
             parse_remembered_with(&text, &source, true).expect("an unknown key costs its row");
-        assert_eq!(parsed.unresolvable.len(), 1, "the fixture drops its row");
+        assert_eq!(
+            parsed.unresolvable_raw().len(),
+            1,
+            "the fixture drops its row"
+        );
         let entry = parse_cache_path(&source).expect("a cache path");
         assert!(
             crate::cache::read(&entry, &parse_cache_key(&text, &source)).is_none(),

@@ -345,7 +345,7 @@ fn live_classes() -> Vec<batten::config_model::DeclaredVerdict> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = batten::config::load(&root.join("batten.toml"))
         .expect("this repository's committed config loads");
-    batten::policy::registry_for(&config.verdicts)
+    batten::policy::registry_for(config.verdicts())
         .expect("the committed registry resolves")
         .into_iter()
         .filter(|class| !class.retired())

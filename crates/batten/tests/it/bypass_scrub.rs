@@ -60,11 +60,11 @@ fn a_rule_declaring_bypass_env_is_refused_at_load() {
     // switched off never reaches the policy.
     let config =
         batten::config::load(&root.join("batten.toml")).expect("the file itself still reads");
-    assert!(config.rules.is_empty(), "the hatched row is not loaded");
+    assert!(config.rules().is_empty(), "the hatched row is not loaded");
     assert!(
-        format!("{:?}", config.unresolvable).contains("no-touching"),
+        format!("{:?}", config.unresolvable()).contains("no-touching"),
         "the refused row is named: {:?}",
-        config.unresolvable
+        config.unresolvable()
     );
 }
 

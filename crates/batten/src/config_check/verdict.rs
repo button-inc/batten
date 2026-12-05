@@ -1274,6 +1274,15 @@ refusal per id, so a second Stop passes.",
         routes: &[read("rule read first", "AGENTS.md")],
         applicability: Applicability::Advice,
     },
+    VendoredVerdict {
+        id: "turn skip pending",
+        gloss: "the turn is ending while a land lap runs and the operator did not speak in it",
+        class: "A turn the operator did not open is ending while this clone's `land` lap holds \
+its lock, and the lap's exit notice cannot resume a stopped session (CLOUD-3031). Start the next \
+owed work; one refusal per turn, so a second Stop passes.",
+        routes: &[read("rule read first", "AGENTS.md")],
+        applicability: Applicability::Advice,
+    },
 ];
 
 /// Every class the binary ships, as the registry carries them.

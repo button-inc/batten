@@ -13776,7 +13776,7 @@ target = "policy/claim-order-is-stated.rego"
 id = "turn run loose"
 gloss = "this session has taken several turns in a row without doing anything"
 class = """
-Several turns in a row with no tool call between them. The count is the trailing run, so a single action clears it and a session thinking between actions never reaches this — what it names is a session that has stopped acting. It is an effective bound on a suspected feedback path rather than a proof of one: the remedy is to act, or to end the turn and say what is blocking. Where the waiting is real, a backgrounded task re-invokes the session when it exits, so the notification IS the wake-up and a turn with something backgrounded is the designed state rather than one to fill.
+Several turns in a row with no tool call between them. The count is the trailing run, so a single action clears it and a session thinking between actions never reaches this — what it names is a session that has stopped acting. It is an effective bound on a suspected feedback path rather than a proof of one: the remedy is to act, never to poll. A backgrounded task is never a reason to end a turn (CLOUD-3031): its exit notice interrupts work in progress and does not resume a stopped session, so while one runs, start the next piece of work rather than polling it. End the turn only to answer the operator, or when no work you can start remains.
 """
 [[verdict.route]]
 id = "module read first"

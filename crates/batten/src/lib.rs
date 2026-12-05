@@ -1260,7 +1260,7 @@ fn forge_round(
 ) -> Result<ExitCode> {
     use forge_event::write_cursor;
     let config = resolve::committed(root, overrides)?;
-    let forge = config.forge.unwrap_or_default();
+    let forge = config.forge().clone().unwrap_or_default();
     let Ok(common) = git::common_dir(root) else {
         writeln!(err, "forge poll: the git common dir does not resolve")?;
         return Ok(ExitCode::Internal);
@@ -1272,7 +1272,7 @@ fn forge_round(
     let input = forge_event::RoundInput {
         root,
         common_dir: Path::new(&common),
-        mcp: config.mcp.as_ref(),
+        mcp: config.mcp().as_ref(),
         slug: slug.as_ref(),
     };
     let forge_event::Round::Read {
@@ -7630,7 +7630,7 @@ mod unexported_verdict_tests {
 fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
         .ok()
-        .and_then(|config| config.retention)
+        .and_then(|config| config.retention().clone())
         .and_then(|retention| retention.budget)
     else {
         return;
@@ -11304,7 +11304,7 @@ fn run_preset_eject(target: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let root = Path::new(".");
     let site = config::authority_site(root, None);
     let (committed, _) = config::load_site(&site)?;
-    let ejection = preset::eject(root, &site.path, &committed.rules, target)?;
+    let ejection = preset::eject(root, &site.path, committed.rules(), target)?;
     for path in &ejection.written {
         writeln!(out, "{path} ejected")?;
     }
@@ -13953,7 +13953,7 @@ fn run_land_lap(
     let authority = resolved.join(crate::config_model::CONFIG_FILE);
     let stages = if authority.exists() {
         match config::load(&authority) {
-            Ok(loaded) => loaded.stages,
+            Ok(loaded) => loaded.stages().clone(),
             Err(error) => {
                 writeln!(
                     err,
@@ -17039,7 +17039,7 @@ fn land_verify_command(root: &Path) -> Vec<String> {
     }
     resolve::committed(root, &resolve::Overrides::default())
         .ok()
-        .and_then(|config| config.land)
+        .and_then(|config| config.land().clone())
         .map_or_default(|land| land.verify)
 }
 
@@ -17262,7 +17262,7 @@ fn lap_ceiling(
     }
     let loaded = config::load_shared(&root.join(crate::config_model::CONFIG_FILE));
     let (limits, readable) = match loaded {
-        Ok(config) => (config.lap_ceiling.get(scenario.as_str()).cloned()?, true),
+        Ok(config) => (config.lap_ceiling().get(scenario.as_str()).cloned()?, true),
         Err(_) => (crate::config_model::LapCeiling::default(), false),
     };
     Some(land::Ceiling {
@@ -17351,7 +17351,7 @@ fn verify_environment(root: &Path) -> Vec<crate::config_model::OutputPattern> {
     let site = config::authority_site(&anchor, None);
     config::load_site(&site)
         .ok()
-        .map_or_default(|(loaded, _)| loaded.verify_environment_patterns)
+        .map_or_default(|(loaded, _)| loaded.verify_environment_patterns().clone())
 }
 
 /// One tick between reads of the cancelled run, in seconds. `pr_watch::pause`
@@ -17661,7 +17661,7 @@ fn lease_config(root: &Path, overrides: &resolve::Overrides) -> Option<crate::co
     let site = config::authority_site(&anchored, overrides.config_in.as_deref().map(Path::new));
     config::load_site(&site)
         .ok()
-        .and_then(|(loaded, _)| loaded.lease)
+        .and_then(|(loaded, _)| loaded.lease().clone())
 }
 
 /// The staleness reading, over the declared landing paths.
@@ -20270,7 +20270,7 @@ fn mutate_table(
         }
     };
     if let Some(dropped) = config
-        .unresolvable
+        .unresolvable()
         .iter()
         .find(|dropped| dropped.section == "mutate")
     {
@@ -20283,7 +20283,7 @@ fn mutate_table(
         )?;
         return Ok(Err(ExitCode::Usage));
     }
-    Ok(Ok(config.mutate))
+    Ok(Ok(config.mutate().clone()))
 }
 
 /// `batten mutate`: does each declared gate have a mutation its declared suite
@@ -21453,7 +21453,7 @@ fn conserves_arms(text: &str, source: &str) -> Option<std::collections::BTreeMap
     let Ok(parsed) = config::parse_base(text, source) else {
         return None;
     };
-    for rule in &parsed.rules {
+    for rule in parsed.rules() {
         let Some(conserves) = rule.conserves.as_ref() else {
             continue;
         };
@@ -28576,6 +28576,10 @@ fn ladder_rungs(
     if block.is_none() {
         *block = unread_session_block(policy, envelope, root);
     }
+    // A SELF-DRIVEN TURN ENDING UNDER A LIVE LAP (CLOUD-3031), the fifth.
+    if block.is_none() {
+        *block = idle_under_lap_block(policy, envelope, root);
+    }
     // RULE 2 — the consumer's declared `[[hook.handler]] on = "stop"` rows, in
     // declaration order, the first that speaks. This is where a program reading
     // the transcript lives (this repository's stranded-finding check reaches
@@ -29337,6 +29341,67 @@ fn unanswered_operator_block(
         &config.verdicts,
         TURN_ANSWER_MISSING,
         &[verdict::Subject::Line { path, line }],
+        refusal::Fix::None,
+    ))
+}
+
+/// The receipt family recording that a Stop was refused for ending a
+/// self-driven turn under a live lap (CLOUD-3031), one `<session> <turn>` line
+/// per turn.
+const IDLE_REFUSED: &str = "idle-refused";
+
+/// Refuse a Stop that ends a self-driven turn while this clone's `land` lap
+/// holds its lock (CLOUD-3031).
+///
+/// # Why
+///
+/// A lap's exit notice interrupts work in progress and never resumes a stopped
+/// session, so a turn that ends while a lap runs idles the session for the
+/// whole lap. Measured on #1276: every stall in one session followed a lap
+/// start, and the Stop advice (`commit ship missing`) only told the session to
+/// start the lap already running.
+///
+/// # What it decides on
+///
+/// The lap's own lock ([`land_under_way`]) and the transcript: a turn the
+/// operator opened ([`transcript::Stream::operator_spoke_this_turn`]) may end
+/// to answer them, which is `AGENTS.md`'s one other reason to end a turn.
+///
+/// # The bound
+///
+/// One refusal per turn, keyed on the session and the count of turns ended so
+/// far; a second Stop over the same turn passes, so a session with nothing
+/// startable can still end (CLOUD-889's loop).
+fn idle_under_lap_block(
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+    root: &Path,
+) -> Option<refusal::Refusal> {
+    if !land_under_way().held {
+        return None;
+    }
+    let source = envelope.transcript.as_deref()?;
+    let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
+        return None;
+    };
+    let stream = transcript::tally_appended(Path::new(source), shape)?.0;
+    if stream.operator_spoke_this_turn() {
+        return None;
+    }
+    let git_dir = crate::git::found_store_git_dir(root)?;
+    let session = envelope.session.as_deref().unwrap_or("-");
+    let receipt = recorder::record_path(&git_dir, IDLE_REFUSED, session, None);
+    let key = format!("{session} {}", stream.turns_ended());
+    if already_marked(Some(&receipt), &key) {
+        return None;
+    }
+    if let Some(parent) = receipt.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    crate::durable::append(&receipt, &key).ok()?;
+    Some(refusal::Refusal::engine(
+        crate::error::Native::TurnSkipPending,
+        &[verdict::artifact(&key)],
         refusal::Fix::None,
     ))
 }
@@ -31121,7 +31186,7 @@ fn capture_budget_at(root: &Path) -> Option<crate::config_model::CaptureConfig> 
     // clone of the whole authority made and dropped to keep it.
     config::load_shared(&root.join(crate::config_model::CONFIG_FILE))
         .ok()?
-        .capture
+        .capture()
         .clone()
 }
 
@@ -31345,7 +31410,7 @@ fn reach_of(start: &Path, placed: Option<&[PathBuf]>, home: Option<&Path>) -> ho
     let grade = home.filter(|_| outward).and_then(|home| {
         let loaded = config::load(&home.join(crate::config_model::CONFIG_FILE)).ok()?;
         Some(rules::native_grade(
-            &loaded.rules,
+            loaded.rules(),
             crate::config_model::NativeGate::RepositoryReach,
         ))
     });
@@ -35832,7 +35897,7 @@ fn run_config(
                 // NO BASE, SO NO CEILING WAS COMPARED (CLOUD-2993): say so once,
                 // as a pointer, and leave the exit exactly as it was.
                 if config::load_shared(&Path::new(".").join(crate::config_model::CONFIG_FILE))
-                    .is_ok_and(|config| !config.lap_ceiling.is_empty())
+                    .is_ok_and(|config| !config.lap_ceiling().is_empty())
                 {
                     writeln!(err, "lap ceiling: no base to compare")?;
                 }
@@ -35899,7 +35964,7 @@ fn run_doctor(
 fn run_doctor_forge(overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
     let config = resolve::committed(Path::new("."), overrides)?;
     let probes = config
-        .forge
+        .forge()
         .as_ref()
         .map_or_default(|forge| forge.probe.as_slice());
     let slug = repo_slug(Path::new("."));

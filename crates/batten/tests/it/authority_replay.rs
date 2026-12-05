@@ -80,23 +80,23 @@ fn root() -> PathBuf {
 fn grammar() -> batten::ready::Grammar {
     let config =
         batten::config::load(&root().join("batten.toml")).expect("the committed config loads");
-    batten::ready::Grammar::resolve(&config.patterns)
+    batten::ready::Grammar::resolve(config.patterns())
         .expect("the committed config declares the whole Ready grammar")
         .with_prose_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.prose_dialect_required_from.clone()),
         )
         .with_pressure_test_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.pressure_test_required_from.clone()),
         )
         .with_prior_art_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.prior_art_required_from.clone()),
         )

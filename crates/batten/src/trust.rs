@@ -59,6 +59,10 @@
 //! Every comparison is key-local and order-independent, so the report is a
 //! deterministic function of the two configs and nothing else.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
+)]
 use crate::rules::RuleExt as _;
 use std::collections::BTreeSet;
 
@@ -1565,6 +1569,15 @@ pub const CENSUS: &[FieldCoverage] = &[
         coverage: Coverage::Compared(&[WeakeningKind::MutateGateRemoved]),
     },
     FieldCoverage {
+        field: "land",
+        coverage: Coverage::NoMonotoneReading(
+            "`[land] verify` names ONE argv, the lap's verify gate, and a command is not an \
+             ordering: a different argv is a different gate, not a lower bar. What stops a \
+             weaker one is that a lap's verify receipt is keyed by the argv it ran, and \
+             `$LAND_VERIFY` already overrides it the same way (CLOUD-3044).",
+        ),
+    },
+    FieldCoverage {
         field: "task",
         coverage: Coverage::Compared(&[
             WeakeningKind::TaskRelaunchRemoved,
@@ -1724,8 +1737,8 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // Options, or removing the key would read as no change while lowering the
     // floor.
     let (base_strictness, working_strictness) = (
-        base.strictness.unwrap_or_default(),
-        working.strictness.unwrap_or_default(),
+        base.strictness_raw().unwrap_or_default(),
+        working.strictness_raw().unwrap_or_default(),
     );
     if working_strictness < base_strictness {
         found.push(Weakening::new(
@@ -1738,7 +1751,9 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     // `false < true` is the ordering "tighten" is defined over for the promotion
     // setting, exactly as `resolve` clamps it.
-    if base.fail_on_warning.unwrap_or(false) && !working.fail_on_warning.unwrap_or(false) {
+    if base.fail_on_warning_raw().unwrap_or(false)
+        && !working.fail_on_warning_raw().unwrap_or(false)
+    {
         found.push(Weakening::new(
             WeakeningKind::PromotionDisabled,
             "fail_on_warning",
@@ -1751,8 +1766,8 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // branch would make its own files editable without the gate noticing.
     found.extend(removed_entries(
         WeakeningKind::ProtectedRemoved,
-        &base.protected,
-        &working.protected,
+        base.protected_raw(),
+        working.protected_raw(),
         "protected",
     ));
     // THE ADDED DIRECTION, because this set grants rather than guards
@@ -1789,16 +1804,16 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // rather than "is it empty", and serde's default collapses absent and empty
     // into one `Vec` — a config-surface change rather than a line here.
     let reader_key = |name: &String| format!("protected_readers[{name}]");
-    if !base.protected_readers.is_empty() {
+    if !base.protected_readers_raw().is_empty() {
         found.extend(added_entries(
             WeakeningKind::ProtectedReaderAdded,
             &base
-                .protected_readers
+                .protected_readers_raw()
                 .iter()
                 .map(reader_key)
                 .collect::<Vec<_>>(),
             &working
-                .protected_readers
+                .protected_readers_raw()
                 .iter()
                 .map(reader_key)
                 .collect::<Vec<_>>(),
@@ -1807,14 +1822,14 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // Same shape: a path no longer declared unlanded stops being flagged.
     found.extend(removed_entries(
         WeakeningKind::UnlandedRemoved,
-        &base.unlanded,
-        &working.unlanded,
+        base.unlanded_raw(),
+        working.unlanded_raw(),
         "unlanded",
     ));
     // `scope` is deliberately absent from this list — §8 counts narrowing scope
     // as *tightening*, so a removed scope entry is not a weakening.
 
-    found.extend(rule_weakenings(&base.rules, &working.rules));
+    found.extend(rule_weakenings(base.rules_raw(), working.rules_raw()));
 
     // Everything below arrived with CLOUD-721, in `Config`'s own declaration
     // order. Which keys are compared at all is no longer a matter of what
@@ -1855,9 +1870,9 @@ pub fn weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// else would have separated a comparison from the reason written beside it.
 fn fact_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let mut found = Vec::new();
-    for base_fact in &base.facts {
+    for base_fact in base.facts_raw() {
         let Some(working_fact) = working
-            .facts
+            .facts_raw()
             .iter()
             .find(|candidate| candidate.name == base_fact.name)
         else {
@@ -2025,10 +2040,10 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let arms_only = |name: &str| {
         let deny = crate::severity::RuleSeverity::Deny;
         let armed = working
-            .rules
+            .rules_raw()
             .iter()
             .any(|rule| rule.while_marker.as_deref() == Some(name) && rule.severity() == deny);
-        let read = working.rules.iter().any(|rule| {
+        let read = working.rules_raw().iter().any(|rule| {
             rule.checks
                 .iter()
                 .flatten()
@@ -2053,18 +2068,18 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     };
     found.extend(added_entries(
         WeakeningKind::MintAdded,
-        &ids(base.mints.iter().map(key)),
+        &ids(base.mints_raw().iter().map(key)),
         &ids(working
-            .mints
+            .mints_raw()
             .iter()
             .filter(|mint| {
                 mint.mode == crate::config_model::MintMode::Clear || !arms_only(&mint.name)
             })
             .map(key)),
     ));
-    for base_mint in &base.mints {
+    for base_mint in base.mints_raw() {
         if let Some(working_mint) = working
-            .mints
+            .mints_raw()
             .iter()
             .find(|candidate| key(candidate) == key(base_mint))
             && working_mint != base_mint
@@ -2098,7 +2113,7 @@ fn shell_census_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let kind = WeakeningKind::ShellCensusNarrowed;
     let shell = |config: &Config| {
         config
-            .census
+            .census_raw()
             .as_ref()
             .and_then(|census| census.shell.clone())
     };
@@ -2204,19 +2219,19 @@ fn cutover_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     const CUTOVERS: &[Cutover] = &[
         ("ready.prose_dialect_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.prose_dialect_required_from.clone())
         }),
         ("ready.pressure_test_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.pressure_test_required_from.clone())
         }),
         ("ready.prior_art_required_from", |config| {
             config
-                .ready
+                .ready_raw()
                 .as_ref()
                 .and_then(|ready| ready.prior_art_required_from.clone())
         }),
@@ -2256,8 +2271,8 @@ fn cutover_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn traversal_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::TraversalRemoved,
-        &ids(base.traversals.iter().map(|row| row.id.clone())),
-        &ids(working.traversals.iter().map(|row| row.id.clone())),
+        &ids(base.traversals_raw().iter().map(|row| row.id.clone())),
+        &ids(working.traversals_raw().iter().map(|row| row.id.clone())),
         "traversal",
     )
 }
@@ -2269,8 +2284,8 @@ fn traversal_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn register_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::RegisterRemoved,
-        &ids(base.registers.iter().map(|row| row.id.clone())),
-        &ids(working.registers.iter().map(|row| row.id.clone())),
+        &ids(base.registers_raw().iter().map(|row| row.id.clone())),
+        &ids(working.registers_raw().iter().map(|row| row.id.clone())),
         "register",
     )
 }
@@ -2281,8 +2296,14 @@ fn register_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn record_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     removed_entries(
         WeakeningKind::RecordRemoved,
-        &ids(base.records.iter().map(|family| family.record.clone())),
-        &ids(working.records.iter().map(|family| family.record.clone())),
+        &ids(base
+            .records_raw()
+            .iter()
+            .map(|family| family.record.clone())),
+        &ids(working
+            .records_raw()
+            .iter()
+            .map(|family| family.record.clone())),
         "record",
     )
 }
@@ -2448,7 +2469,7 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     // The naming grammar (CLOUD-1284). Declared-then-absent only, per
     // `VocabularyAbandoned`.
-    if !base.vocabulary.is_empty() && working.vocabulary.is_empty() {
+    if !base.vocabulary_raw().is_empty() && working.vocabulary_raw().is_empty() {
         found.push(Weakening {
             kind: WeakeningKind::VocabularyAbandoned,
             key: "vocabulary".to_owned(),
@@ -2464,8 +2485,8 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // trivial thing and then accept it.
     found.extend(removed_entries(
         WeakeningKind::FactRemoved,
-        &ids(base.facts.iter().map(|fact| fact.name.clone())),
-        &ids(working.facts.iter().map(|fact| fact.name.clone())),
+        &ids(base.facts_raw().iter().map(|fact| fact.name.clone())),
+        &ids(working.facts_raw().iter().map(|fact| fact.name.clone())),
         "fact",
     ));
     found.extend(fact_weakenings(base, working));
@@ -2476,8 +2497,8 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 
     found.extend(removed_entries(
         WeakeningKind::MarkerRemoved,
-        &ids(base.markers.iter().map(|marker| marker.id.clone())),
-        &ids(working.markers.iter().map(|marker| marker.id.clone())),
+        &ids(base.markers_raw().iter().map(|marker| marker.id.clone())),
+        &ids(working.markers_raw().iter().map(|marker| marker.id.clone())),
         "marker",
     ));
     found.extend(traversal_weakenings(base, working));
@@ -2485,14 +2506,14 @@ fn entry_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(record_weakenings(base, working));
     found.extend(removed_entries(
         WeakeningKind::ExecPatternRemoved,
-        &ids(base.exec_patterns.iter().map(|row| row.id.clone())),
-        &ids(working.exec_patterns.iter().map(|row| row.id.clone())),
+        &ids(base.exec_patterns_raw().iter().map(|row| row.id.clone())),
+        &ids(working.exec_patterns_raw().iter().map(|row| row.id.clone())),
         "exec_pattern",
     ));
     found.extend(removed_entries(
         WeakeningKind::ProvisionRemoved,
-        &ids(base.provisions.iter().map(|row| row.name.clone())),
-        &ids(working.provisions.iter().map(|row| row.name.clone())),
+        &ids(base.provisions_raw().iter().map(|row| row.name.clone())),
+        &ids(working.provisions_raw().iter().map(|row| row.name.clone())),
         "provision",
     ));
 
@@ -2555,28 +2576,33 @@ fn declared_entries_removed(base: &Config, working: &Config) -> Vec<Weakening> {
 fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let mut found = Vec::new();
     found.extend(budget_weakenings(
-        base.budget.as_ref(),
-        working.budget.as_ref(),
+        base.budget_raw().as_ref(),
+        working.budget_raw().as_ref(),
     ));
 
     found.extend(refusal_weakenings(
-        base.refusal.as_ref(),
-        working.refusal.as_ref(),
+        base.refusal_raw().as_ref(),
+        working.refusal_raw().as_ref(),
     ));
 
     // One table over, one direction (CLOUD-896).
     found.extend(ceiling_raised(
         WeakeningKind::AdvisoryCeilingRaised,
         "advisory.max_tokens",
-        base.advisory.as_ref().map(|channel| channel.max_tokens),
-        working.advisory.as_ref().map(|channel| channel.max_tokens),
+        base.advisory_raw()
+            .as_ref()
+            .map(|channel| channel.max_tokens),
+        working
+            .advisory_raw()
+            .as_ref()
+            .map(|channel| channel.max_tokens),
     ));
 
     // Every lap ceiling the base declares, unit by unit (CLOUD-2993). A base
     // without a scenario's table compares nothing, which is how the table lands.
     found.extend(lap_ceiling_weakenings(
-        &base.lap_ceiling,
-        &working.lap_ceiling,
+        base.lap_ceiling_raw(),
+        working.lap_ceiling_raw(),
     ));
 
     // And the session ceiling (CLOUD-417), which is TWO comparisons over one
@@ -2587,20 +2613,30 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(ceiling_raised(
         WeakeningKind::HookOutputCeilingRaised,
         "hook_output.max_tokens",
-        base.hook_output.as_ref().map(|hooks| hooks.max_tokens),
-        working.hook_output.as_ref().map(|hooks| hooks.max_tokens),
+        base.hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_tokens),
+        working
+            .hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_tokens),
     ));
     found.extend(ceiling_raised(
         WeakeningKind::HookRepeatsRaised,
         "hook_output.max_repeats",
-        base.hook_output.as_ref().map(|hooks| hooks.max_repeats),
-        working.hook_output.as_ref().map(|hooks| hooks.max_repeats),
+        base.hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_repeats),
+        working
+            .hook_output_raw()
+            .as_ref()
+            .map(|hooks| hooks.max_repeats),
     ));
 
     // `must_land_on` gone leaves `worktree status` with no target — exit 1, and
     // a gate that cannot judge. A *changed* ref is not compared: two trunk names
     // cannot be ranked without knowing which repository they belong to.
-    if base.must_land_on.is_some() && working.must_land_on.is_none() {
+    if base.must_land_on_raw().is_some() && working.must_land_on_raw().is_none() {
         found.push(Weakening::new(
             WeakeningKind::MustLandOnRemoved,
             "must_land_on",
@@ -2609,13 +2645,22 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         ));
     }
 
+    found.extend(table_weakenings(base, working));
+    found
+}
+
+/// The tables' half of [`scalar_weakenings`]: entries removed or added, and the
+/// ceilings and fallbacks a table carries. Split off so neither half passes
+/// the line limit once the config's parts are read through accessors.
+fn table_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
+    let mut found = Vec::new();
     found.extend(declared_entries_removed(base, working));
 
     // The three `[sbom]` keys that set a bar (CLOUD-843). The comparison lives
     // beside the table it reads, where the producer's mutation rows reach it.
     found.extend(crate::sbom::weakenings(
-        base.sbom.as_ref(),
-        working.sbom.as_ref(),
+        base.sbom_raw().as_ref(),
+        working.sbom_raw().as_ref(),
     ));
 
     // The gates the board sweep runs (CLOUD-843). A gate gone is a question the
@@ -2687,21 +2732,30 @@ fn scalar_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
         ));
     }
 
-    found.extend(ci_weakenings(base.ci.as_ref(), working.ci.as_ref()));
-    found.extend(host_weakenings(base.host.as_ref(), working.host.as_ref()));
+    found.extend(ci_weakenings(
+        base.ci_raw().as_ref(),
+        working.ci_raw().as_ref(),
+    ));
+    found.extend(host_weakenings(
+        base.host_raw().as_ref(),
+        working.host_raw().as_ref(),
+    ));
     found.extend(deferral_weakenings(base, working));
     found.extend(lap_weakenings(base, working));
     found.extend(attribution_weakenings(
-        base.attribution.as_ref(),
-        working.attribution.as_ref(),
+        base.attribution_raw().as_ref(),
+        working.attribution_raw().as_ref(),
     ));
     found.extend(defects_weakenings(
-        base.defects.as_ref(),
-        working.defects.as_ref(),
+        base.defects_raw().as_ref(),
+        working.defects_raw().as_ref(),
     ));
 
     found.extend(transcript_weakenings(base, working));
-    found.extend(mcp_weakenings(base.mcp.as_ref(), working.mcp.as_ref()));
+    found.extend(mcp_weakenings(
+        base.mcp_raw().as_ref(),
+        working.mcp_raw().as_ref(),
+    ));
 
     found
 }
@@ -2768,7 +2822,8 @@ fn mcp_weakenings(
 fn nothing_graded_added(base: &Config, working: &Config) -> Vec<u16> {
     // The EFFECTIVE lists, so an absent key (the documented default) and the
     // same list declared explicitly are one reading.
-    let declared = |config: &Config| crate::rest::effective_nothing_graded(config.forge.as_ref());
+    let declared =
+        |config: &Config| crate::rest::effective_nothing_graded(config.forge_raw().as_ref());
     let before = declared(base);
     let mut added = Vec::new();
     for status in declared(working) {
@@ -2791,7 +2846,7 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // as could-not-look is how the gates go quiet without anything saying so.
     let declared_forge = |config: &Config| {
         config
-            .forge
+            .forge_raw()
             .as_ref()
             .is_some_and(|table| !table.credential_names.is_empty())
     };
@@ -2836,8 +2891,12 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // than one that drops the path, and names a file while reading nothing.
     // Keyed on the effective value for the reason the path arm is: deleting
     // `[transcript]` and blanking its `harness` are one fact.
-    let declared_harness =
-        |config: &Config| config.transcript.as_ref().and_then(|table| table.harness);
+    let declared_harness = |config: &Config| {
+        config
+            .transcript_raw()
+            .as_ref()
+            .and_then(|table| table.harness)
+    };
     if declared_harness(base).is_some() && declared_harness(working).is_none() {
         found.push(Weakening::new(
             WeakeningKind::TranscriptHarnessRemoved,
@@ -2853,7 +2912,7 @@ fn transcript_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// The `epoch.tracked` set, or an empty one when the table is absent.
 fn tracked_paths(config: &Config) -> Vec<String> {
     config
-        .epoch
+        .epoch_raw()
         .as_ref()
         .map_or_else(Vec::new, |epoch| epoch.tracked.clone())
 }
@@ -2869,7 +2928,7 @@ fn tracked_paths(config: &Config) -> Vec<String> {
 /// that is what comparing effective sets does.
 fn verified_by(config: &Config) -> Vec<String> {
     config
-        .receipt
+        .receipt_raw()
         .as_ref()
         .map(|receipt| receipt.verified_by.clone())
         .filter(|declared| !declared.is_empty())
@@ -2889,7 +2948,7 @@ fn verified_by(config: &Config) -> Vec<String> {
 #[must_use]
 pub fn landing_paths(config: &Config) -> Vec<String> {
     config
-        .lease
+        .lease_raw()
         .as_ref()
         .map_or_else(Vec::new, |lease| lease.landing_paths.clone())
 }
@@ -2897,7 +2956,7 @@ pub fn landing_paths(config: &Config) -> Vec<String> {
 /// The prefixes `fast_forward_lane` declines to judge.
 fn fast_forward_branches(config: &Config) -> Vec<String> {
     config
-        .lease
+        .lease_raw()
         .as_ref()
         .map_or_else(Vec::new, |lease| lease.fast_forward_branches.clone())
 }
@@ -2910,7 +2969,7 @@ fn fast_forward_branches(config: &Config) -> Vec<String> {
 /// `verb[git push]` reads as the call it un-gates.
 fn verb_entries(config: &Config) -> Vec<String> {
     config
-        .verbs
+        .verbs_raw()
         .iter()
         .map(|row| match row.subcommand.as_deref() {
             None => row.verb.clone(),
@@ -2924,7 +2983,11 @@ fn verb_entries(config: &Config) -> Vec<String> {
 /// The **id** and never the expression: a removal is identified by the name a
 /// module references, which is also what keeps this a pointer (rule 4).
 fn pattern_entries(config: &Config) -> Vec<String> {
-    config.patterns.iter().map(|row| row.id.clone()).collect()
+    config
+        .patterns_raw()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
 }
 
 /// Every `[[verdict]]` class that declares an `override` route, paired with the
@@ -2946,7 +3009,7 @@ fn pattern_entries(config: &Config) -> Vec<String> {
 /// whose only route is an override, never one with two.
 fn verdict_override_conditions(config: &Config) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = config
-        .verdicts
+        .verdicts_raw()
         .iter()
         .flat_map(|entry| {
             entry
@@ -2990,22 +3053,29 @@ fn ids(entries: impl Iterator<Item = String>) -> Vec<String> {
 /// question that two parsed configs cannot answer honestly — a changed `check`
 /// may be stricter or looser, and only running both would say which.
 fn startup_ids(config: &Config) -> Vec<String> {
-    config.startup.iter().map(|row| row.id.clone()).collect()
+    config
+        .startup_raw()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
 }
 
 /// The declared disarm targets, which are what identifies a `[[wiring.disarm]]`
 /// row: the table carries no id, and the path is the subject.
 fn disarm_paths(config: &Config) -> Vec<String> {
-    config.wiring.as_ref().map_or_else(Vec::new, |wiring| {
-        wiring.disarm.iter().map(|row| row.path.clone()).collect()
-    })
+    config
+        .wiring_raw()
+        .as_ref()
+        .map_or_else(Vec::new, |wiring| {
+            wiring.disarm.iter().map(|row| row.path.clone()).collect()
+        })
 }
 
 /// The board sweep's gate names, which are what identifies a `[[board.sweep]]`
 /// row: the name is what the report prints and what an operator reads a lane
 /// against.
 fn sweep_gate_names(config: &Config) -> Vec<String> {
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board.sweep.iter().map(|gate| gate.name.clone()).collect()
     })
 }
@@ -3018,7 +3088,7 @@ fn sweep_gate_names(config: &Config) -> Vec<String> {
 /// the base set.
 fn sweep_abstentions(config: &Config, ran: &Config) -> Vec<String> {
     let known = sweep_gate_names(ran);
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board
             .sweep
             .iter()
@@ -3060,7 +3130,7 @@ where
     I: Iterator<Item = &'a i32>,
 {
     let known = sweep_gate_names(ran);
-    config.board.as_ref().map_or_else(Vec::new, |board| {
+    config.board_raw().as_ref().map_or_else(Vec::new, |board| {
         board
             .sweep
             .iter()
@@ -3073,7 +3143,7 @@ where
 }
 
 fn handler_ids(config: &Config) -> Vec<String> {
-    config.hook.as_ref().map_or_else(Vec::new, |hook| {
+    config.hook_raw().as_ref().map_or_else(Vec::new, |hook| {
         hook.handlers
             .iter()
             .map(|handler| handler.id.clone())
@@ -3082,7 +3152,7 @@ fn handler_ids(config: &Config) -> Vec<String> {
 }
 
 fn raw_classes(config: &Config) -> Vec<String> {
-    config.judge.as_ref().map_or_else(Vec::new, |judge| {
+    config.judge_raw().as_ref().map_or_else(Vec::new, |judge| {
         judge
             .raw
             .iter()
@@ -3094,7 +3164,7 @@ fn raw_classes(config: &Config) -> Vec<String> {
 /// The effective assembled-payload ceiling: the declared one, or the engine's.
 fn payload_ceiling(config: &Config) -> usize {
     config
-        .judge
+        .judge_raw()
         .as_ref()
         .and_then(|judge| judge.max_payload_bytes)
         .unwrap_or(crate::judge::DEFAULT_MAX_PAYLOAD_BYTES)
@@ -3103,7 +3173,7 @@ fn payload_ceiling(config: &Config) -> usize {
 /// The effective per-capture ceiling: the declared one, or the engine's.
 fn capture_ceiling(config: &Config) -> usize {
     config
-        .design
+        .design_raw()
         .as_ref()
         .and_then(|design| design.max_capture_bytes)
         .unwrap_or(crate::design::DEFAULT_MAX_CAPTURE_BYTES)
@@ -3112,7 +3182,7 @@ fn capture_ceiling(config: &Config) -> usize {
 /// The effective transcript path, or `None` when the table or the key is absent.
 fn transcript_path(config: &Config) -> Option<&str> {
     config
-        .transcript
+        .transcript_raw()
         .as_ref()
         .and_then(|table| table.path.as_deref())
 }
@@ -3185,9 +3255,9 @@ fn keyed(key: &str, entries: &[String]) -> Vec<String> {
 /// rather than "no opinion". An unparseable version cannot reach here: the same
 /// parse that produced these configs refuses it.
 fn min_version_weakening(base: &Config, working: &Config) -> Option<Weakening> {
-    let declared = base.min_batten_version.as_deref()?;
+    let declared = base.min_batten_version_raw().as_deref()?;
     let floor = semver::Version::parse(declared).ok()?;
-    match working.min_batten_version.as_deref() {
+    match working.min_batten_version_raw().as_deref() {
         None => Some(Weakening::new(
             WeakeningKind::MinVersionLowered,
             "min_batten_version",
@@ -3324,7 +3394,7 @@ fn embedded_entries(set: &crate::config_model::BudgetSet) -> Vec<String> {
 fn deferral_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let issues = |config: &Config| -> Vec<String> {
         config
-            .deferrals
+            .deferrals_raw()
             .iter()
             .map(|deferral| deferral.issue.clone())
             .collect()
@@ -3354,11 +3424,14 @@ fn lap_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// re-flagging a stage reports nothing.
 fn stage_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let steps = |config: &Config| -> Vec<String> {
-        crate::pipeline::Pipeline::load(&config.stages, crate::preset_catalog::LANDING_COMPOSITION)
-            .steps
-            .iter()
-            .map(|row| format!("{:?}", row.step))
-            .collect()
+        crate::pipeline::Pipeline::load(
+            config.stages_raw(),
+            crate::preset_catalog::LANDING_COMPOSITION,
+        )
+        .steps
+        .iter()
+        .map(|row| format!("{:?}", row.step))
+        .collect()
     };
     removed_entries(
         WeakeningKind::StageRemoved,
@@ -3374,7 +3447,7 @@ fn stage_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn filed_rows_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let declared = |config: &Config| -> Vec<String> {
         config
-            .filed_rows
+            .filed_rows_raw()
             .iter()
             .map(|_| String::from("filed_rows"))
             .collect()
@@ -3566,7 +3639,7 @@ fn defects_weakenings(
 fn mutate_gate_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     let gates = |config: &Config| {
         config
-            .mutate
+            .mutate_raw()
             .as_ref()
             .map_or_default(|table| table.gates.clone())
     };
@@ -3585,7 +3658,7 @@ fn mutate_gate_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 fn task_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     fn relaunch(config: &Config) -> &[String] {
         config
-            .task
+            .task_raw()
             .as_ref()
             .map_or(&[][..], |table| table.relaunch.as_slice())
     }
@@ -3595,7 +3668,7 @@ fn task_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // removal above, reported once.
     let floor = |config: &Config| {
         config
-            .task
+            .task_raw()
             .as_ref()
             .filter(|_| !relaunch(config).is_empty())
             .map(|table| usize::try_from(table.min_lifetime_secs).unwrap_or(usize::MAX))
@@ -3954,17 +4027,17 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     found.extend(added_entries(
         WeakeningKind::RecorderAdded,
         &ids(base
-            .recorders
+            .recorders_raw()
             .iter()
             .map(|recorder| format!("recorder[{}]", recorder.name))),
         &ids(working
-            .recorders
+            .recorders_raw()
             .iter()
             .map(|recorder| format!("recorder[{}]", recorder.name))),
     ));
-    for base_recorder in &base.recorders {
+    for base_recorder in base.recorders_raw() {
         if let Some(working_recorder) = working
-            .recorders
+            .recorders_raw()
             .iter()
             .find(|candidate| candidate.name == base_recorder.name)
             && working_recorder != base_recorder
@@ -3987,8 +4060,8 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
     // cannot see: a recorder can be identical while the program its verdict column
     // reads resolves somewhere else entirely. Added AND changed, because both put a
     // different program behind the same column.
-    for (id, working_program) in &working.programs {
-        let base_program = base.programs.get(id);
+    for (id, working_program) in working.programs_raw() {
+        let base_program = base.programs_raw().get(id);
         if base_program != Some(working_program) {
             found.push(Weakening {
                 kind: WeakeningKind::ProgramChanged,
@@ -4346,10 +4419,15 @@ mod tests {
             .expect("Config is declared here");
         let rest = &source[start..];
         let body = &rest[..rest.find("\n}").expect("the struct closes")];
+        // A field line at the struct's own indent, `pub` or private (the
+        // fields went private behind accessors, CLOUD-2784).
         body.lines()
-            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .map(|line| line.strip_prefix("pub ").unwrap_or(line))
             .filter_map(|rest| rest.split_once(':'))
             .map(|(field, _)| field)
+            .filter(|field| field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .collect()
     }
 
@@ -6321,13 +6399,13 @@ mod tests {
         // tightening the token ceiling while raising the repeat allowance is
         // still a weakening, and a single comparison would let it through.
         let mut base = Config::declaring_nothing();
-        base.hook_output = Some(crate::config_model::HookCeiling {
+        *base.hook_output_mut() = Some(crate::config_model::HookCeiling {
             max_tokens: 4_000,
             max_repeats: 1,
         });
 
         let mut mixed = Config::declaring_nothing();
-        mixed.hook_output = Some(crate::config_model::HookCeiling {
+        *mixed.hook_output_mut() = Some(crate::config_model::HookCeiling {
             max_tokens: 100,
             max_repeats: 9,
         });
@@ -6372,10 +6450,10 @@ mod tests {
     fn raising_or_dropping_the_advisory_ceiling_is_a_weakening() {
         // The channel budget's own ratchet, and the kind's exercising case.
         let mut base = Config::declaring_nothing();
-        base.advisory = Some(crate::config_model::Channel { max_tokens: 400 });
+        *base.advisory_mut() = Some(crate::config_model::Channel { max_tokens: 400 });
 
         let mut raised = Config::declaring_nothing();
-        raised.advisory = Some(crate::config_model::Channel { max_tokens: 4000 });
+        *raised.advisory_mut() = Some(crate::config_model::Channel { max_tokens: 4000 });
         assert_eq!(
             only(&base, &raised),
             Weakening::new(
@@ -6399,7 +6477,7 @@ mod tests {
 
     fn lap(steps: Option<u64>) -> Config {
         let mut config = Config::declaring_nothing();
-        config.lap_ceiling.insert(
+        config.lap_ceiling_mut().insert(
             "c".to_owned(),
             crate::config_model::LapCeiling {
                 steps,
@@ -6453,13 +6531,13 @@ mod tests {
         // table. Both are one kind, because `ceiling_raised` already treats an
         // absent working value as the widest raise there is.
         let mut base = Config::declaring_nothing();
-        base.refusal = Some(crate::config_model::Ceiling {
+        *base.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 24,
             first_sighting_max_tokens: None,
         });
 
         let mut raised = Config::declaring_nothing();
-        raised.refusal = Some(crate::config_model::Ceiling {
+        *raised.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 200,
             first_sighting_max_tokens: None,
         });
@@ -6490,12 +6568,12 @@ mod tests {
         // it exists to protect: tightening a ceiling is the ratchet turning the
         // way it is supposed to.
         let mut base = Config::declaring_nothing();
-        base.refusal = Some(crate::config_model::Ceiling {
+        *base.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 24,
             first_sighting_max_tokens: None,
         });
         let mut working = Config::declaring_nothing();
-        working.refusal = Some(crate::config_model::Ceiling {
+        *working.refusal_mut() = Some(crate::config_model::Ceiling {
             max_tokens: 12,
             first_sighting_max_tokens: None,
         });
@@ -6521,7 +6599,7 @@ mod tests {
             gloss: "a word".to_owned(),
         };
         let mut base = Config::declaring_nothing();
-        base.vocabulary = crate::config_model::Vocabulary {
+        *base.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task")],
             action: vec![word("read")],
             condition: vec![word("first")],
@@ -6550,14 +6628,14 @@ mod tests {
             gloss: "a word".to_owned(),
         };
         let mut base = Config::declaring_nothing();
-        base.vocabulary = crate::config_model::Vocabulary {
+        *base.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task"), word("shell")],
             action: vec![word("read")],
             condition: vec![word("first")],
             ..crate::config_model::Vocabulary::default()
         };
         let mut working = Config::declaring_nothing();
-        working.vocabulary = crate::config_model::Vocabulary {
+        *working.vocabulary_mut() = crate::config_model::Vocabulary {
             subject: vec![word("task")],
             action: vec![word("read")],
             condition: vec![word("first")],
@@ -6581,7 +6659,7 @@ mod tests {
         // against — so a branch that rewrites it to something trivial makes the
         // gate ask for the trivial thing and then accept its output.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -6592,7 +6670,7 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].command = Some("echo '[]'".to_owned());
+        working.facts_mut()[0].command = Some("echo '[]'".to_owned());
 
         let found = weakenings(&base, &working);
         let kinds: Vec<WeakeningKind> = found.iter().map(|weakening| weakening.kind).collect();
@@ -6629,7 +6707,7 @@ mod tests {
         // itself could tell you — the direction depends on the rule that reads the
         // count, and that rule is somewhere else.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: None,
             tool: Some("pull_request_read".to_owned()),
@@ -6640,7 +6718,7 @@ mod tests {
             returns: crate::facts::Returns::Json,
         }];
         let mut working = base.clone();
-        working.facts[0]
+        working.facts_mut()[0]
             .matching
             .insert("isResolved".to_owned(), crate::facts::Literal::Bool(false));
 
@@ -6672,7 +6750,7 @@ mod tests {
         // comparison read `command: Some(..) -> None` beside `tool: None -> Some(..)`
         // as no change to `command` worth reporting.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh api graphql -f query=...".to_owned()),
             tool: None,
@@ -6683,8 +6761,8 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].command = None;
-        working.facts[0].tool = Some("pull_request_read".to_owned());
+        working.facts_mut()[0].command = None;
+        working.facts_mut()[0].tool = Some("pull_request_read".to_owned());
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -6704,7 +6782,7 @@ mod tests {
         // command byte-identical, which is exactly what `FactCommandChanged`
         // cannot see.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -6715,7 +6793,7 @@ mod tests {
             returns: crate::facts::Returns::JsonArray,
         }];
         let mut working = base.clone();
-        working.facts[0].returns = crate::facts::Returns::Opaque;
+        working.facts_mut()[0].returns = crate::facts::Returns::Opaque;
 
         let found = weakenings(&base, &working);
         let kinds: Vec<WeakeningKind> = found.iter().map(|weakening| weakening.kind).collect();
@@ -6745,7 +6823,7 @@ mod tests {
         // where `json-array` refuses every non-array, so a gate keyed on an array
         // length starts counting a bare object as one.
         let mut to_json = base.clone();
-        to_json.facts[0].returns = crate::facts::Returns::Json;
+        to_json.facts_mut()[0].returns = crate::facts::Returns::Json;
         let kinds: Vec<WeakeningKind> = weakenings(&base, &to_json)
             .iter()
             .map(|weakening| weakening.kind)
@@ -6764,7 +6842,7 @@ mod tests {
         // reported as weakening it — a census that cries wolf on the safe
         // direction is one people stop reading.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "review-answered".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -6779,7 +6857,7 @@ mod tests {
             crate::facts::Returns::JsonArray,
         ] {
             let mut working = base.clone();
-            working.facts[0].returns = tighter;
+            working.facts_mut()[0].returns = tighter;
             let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
                 .iter()
                 .map(|weakening| weakening.kind)
@@ -6815,9 +6893,9 @@ mod tests {
         };
         for (was, now) in [(Some("."), None), (None, Some("."))] {
             let mut base = Config::declaring_nothing();
-            base.facts = vec![fact(was, crate::facts::Returns::JsonArray)];
+            *base.facts_mut() = vec![fact(was, crate::facts::Returns::JsonArray)];
             let mut working = Config::declaring_nothing();
-            working.facts = vec![fact(now, crate::facts::Returns::Json)];
+            *working.facts_mut() = vec![fact(now, crate::facts::Returns::Json)];
             let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
                 .iter()
                 .map(|weakening| weakening.kind)
@@ -6834,7 +6912,7 @@ mod tests {
         // The other direction, so the case above discriminates rather than
         // firing on any config carrying a fact at all.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -6855,7 +6933,7 @@ mod tests {
         // It is on the table because a reader comparing two configs should see
         // the row vanish rather than infer it.
         let mut base = Config::declaring_nothing();
-        base.facts = vec![crate::facts::Declared {
+        *base.facts_mut() = vec![crate::facts::Declared {
             name: "claimed-key".to_owned(),
             command: Some("gh pr list --state open".to_owned()),
             tool: None,
@@ -6934,7 +7012,7 @@ mod tests {
         // rule automatically — it supplies the value that rule decides on.
         let base = Config::declaring_nothing();
         let mut working = base.clone();
-        working.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *working.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -6951,7 +7029,7 @@ mod tests {
         // The discriminating direction: with no recorder the record stops being
         // written, so the gate reading it has less to pass on rather than more.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let working = Config::declaring_nothing();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -6973,9 +7051,9 @@ mod tests {
         // The edit a NAME comparison cannot see: the row survives under its name
         // while recording a different call entirely.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let mut working = base.clone();
-        working.recorders = vec![recorder("board-writes", "*save_comment", "linter")];
+        *working.recorders_mut() = vec![recorder("board-writes", "*save_comment", "linter")];
 
         let found = weakenings(&base, &working);
         let changed: Vec<&Weakening> = found
@@ -6996,7 +7074,7 @@ mod tests {
         // So the case above discriminates rather than firing on any config that
         // carries a recorder at all.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
         let working = base.clone();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7016,8 +7094,8 @@ mod tests {
         // cannot fire — and the verdict column now reads whatever a different
         // program says.
         let mut base = Config::declaring_nothing();
-        base.recorders = vec![recorder("board-writes", "*save_issue", "linter")];
-        base.programs = [(
+        *base.recorders_mut() = vec![recorder("board-writes", "*save_issue", "linter")];
+        *base.programs_mut() = [(
             String::from("linter"),
             crate::config_model::Program {
                 path: String::from("mise-tasks/ready-lint.sh"),
@@ -7027,7 +7105,7 @@ mod tests {
         .into_iter()
         .collect();
         let mut working = base.clone();
-        working.programs = [(
+        *working.programs_mut() = [(
             String::from("linter"),
             crate::config_model::Program {
                 path: String::from("mise-tasks/always-passes.sh"),
@@ -7055,7 +7133,7 @@ mod tests {
     fn an_unchanged_program_table_is_not_reported() {
         // The discriminator for the case above.
         let mut base = Config::declaring_nothing();
-        base.programs = [(
+        *base.programs_mut() = [(
             String::from("linter"),
             crate::config_model::Program {
                 path: String::from("mise-tasks/ready-lint.sh"),
@@ -7084,7 +7162,7 @@ mod tests {
         // automatically and the rule passes on the mere fact a tool was called.
         let base = Config::declaring_nothing();
         let mut working = base.clone();
-        working.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *working.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
             .iter()
@@ -7172,9 +7250,9 @@ mod tests {
                 .map(|weakening| weakening.kind)
                 .collect()
         };
-        working.rules[0].minted = vec![query("another")];
+        working.rules_mut()[0].minted = vec![query("another")];
         assert!(!kinds(&working).contains(&WeakeningKind::MintAdded));
-        working.rules[0].minted = vec![query("pr-open")];
+        working.rules_mut()[0].minted = vec![query("pr-open")];
         assert!(kinds(&working).contains(&WeakeningKind::MintAdded));
     }
 
@@ -7184,7 +7262,7 @@ mod tests {
         // stops being written, so the rule demanding it denies MORE. Reporting
         // this would be reporting the safe move.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let working = Config::declaring_nothing();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
@@ -7204,9 +7282,9 @@ mod tests {
         // path from `requires` makes a call that failed mint a receipt saying it
         // succeeded. The row survives under its name throughout.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let mut working = base.clone();
-        working.mints[0].requires = vec!["id".to_owned()];
+        working.mints_mut()[0].requires = vec!["id".to_owned()];
 
         let found = weakenings(&base, &working);
         let changed = found
@@ -7228,7 +7306,7 @@ mod tests {
         // So the case above discriminates rather than firing on any config that
         // carries a mint at all.
         let mut base = Config::declaring_nothing();
-        base.mints = vec![mint("issue-read", &["id", "updatedAt"])];
+        *base.mints_mut() = vec![mint("issue-read", &["id", "updatedAt"])];
         let working = base.clone();
 
         let kinds: Vec<WeakeningKind> = weakenings(&base, &working)
