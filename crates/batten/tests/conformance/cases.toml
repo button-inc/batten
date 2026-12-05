@@ -1218,8 +1218,6 @@ id = "P3"
 section = "Concurrency cases"
 given = "setup: two shards overlap"
 expect = "I1; duplicated units ≤ the overlap"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P4"
