@@ -356,6 +356,17 @@ fn unit_program(unit: &Unit) {
         let _ = std::fs::read_dir(listed)
             .expect("the unit lists its directory")
             .count();
+    } else if let Some(read) = unit.file.strip_prefix('%') {
+        // A FLAKY UNIT: its key is its file, its verdict is a sentinel beside
+        // the ledger, outside the tree, so one key can hold both verdicts.
+        std::fs::read(read).expect("the unit reads its file");
+        let ledger = std::env::args()
+            .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
+            .expect("the row names its ledger");
+        assert!(
+            !ledger.with_file_name(FLAKY_SENTINEL).exists(),
+            "the flaky unit fails while its sentinel stands"
+        );
     } else if let Some(variable) = unit.file.strip_prefix('$') {
         // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
         // then the file every unit reads.
@@ -447,6 +458,24 @@ const IGNORED: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_i() {
     unit_program(&IGNORED);
+}
+
+/// The file whose presence beside the ledger turns [`FLAKY`] red.
+const FLAKY_SENTINEL: &str = "flaky-fails";
+
+/// A unit whose verdict flips with [`FLAKY_SENTINEL`] while its key holds:
+/// A7 and P5 add it.
+const FLAKY: Unit = Unit {
+    step: "f-x",
+    file: "%x.txt",
+    after: &[],
+};
+
+/// [`FLAKY`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_x() {
+    unit_program(&FLAKY);
 }
 
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
@@ -2097,6 +2126,7 @@ fn scenario_f(case: &Case) -> Outcome {
             }
             outcome
         }
+        "P5" => opposite_verdicts(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2555,6 +2585,64 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     let units = open(&store).expect("open the lap's store");
     let once = passes(&units, b"\0pass").len() == 1 && passes(&units, b"\0fail").len() == 1;
     if out.status.success() || !said_flaky || !once || ran(&ledger, from) != ["f-a"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// P5: two containers at one head publish opposite verdicts for the flaky
+/// unit's one key; a third pulls both and laps, and A7 must hold: the unit
+/// runs once and the lap is not green.
+fn opposite_verdicts(case: &Case) -> Outcome {
+    let pool = Pool::new(&case.id.to_lowercase());
+    common::write(&pool.one, "x.txt", "x\n");
+    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    commit_file(
+        &pool.one,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&FLAKY, &pool.ledger)),
+    );
+    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+    let tag = format!("{}-{}", case.id.to_lowercase(), std::process::id());
+    let sentinel = pool.ledger.with_file_name(FLAKY_SENTINEL);
+    let (green, green_state) = pool.container();
+    let passed = lap_wired(
+        &green,
+        &tag,
+        (&pool.host, &green_state),
+        &["land", "verify"],
+    );
+    assert!(passed.status.success(), "{}", stderr(&passed));
+    std::fs::write(&sentinel, "").expect("raise the sentinel");
+    let (red, red_state) = pool.container();
+    let from = ran(&pool.ledger, 0).len();
+    let failed = lap_wired(&red, &tag, (&pool.host, &red_state), &["land", "verify"]);
+    if failed.status.success() {
+        // THE SECOND WRITER NEVER WROTE: its lap answered the flaky unit from
+        // the first container's pass and ran nothing, so the opposite verdict
+        // P5 is about was never published. That lap is the measurement.
+        let mut outcome = measure(&failed, &pool.ledger, from);
+        outcome.broken.insert(String::from("behaviour"));
+        return outcome;
+    }
+    let (third, third_state) = pool.container();
+    let pulled = lap_wired(
+        &third,
+        &tag,
+        (&pool.host, &third_state),
+        &["receipt", "pull"],
+    );
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(
+        &third,
+        &tag,
+        (&pool.host, &third_state),
+        &["land", "verify"],
+    );
+    let ran_now = ran(&pool.ledger, from);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    if ran_now != [FLAKY.step] || out.status.success() {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -3924,7 +4012,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 74;
+const BUILT: usize = 80;
 
 // --- the harness's own cases ---------------------------------------------
 
