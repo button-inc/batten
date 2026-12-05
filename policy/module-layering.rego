@@ -98,6 +98,12 @@ declared_modules := {
 	# pid. It reaches `record`, `step` and `git`; `land`, `lib`, `step` and
 	# `mutate` read it.
 	"lap_counts",
+	# `config_reads` (CLOUD-2784): the config parts a process read, appended as
+	# read; a leaf the config accessors write through.
+	"config_reads",
+	# `owner_marker` (CLOUD-2968): a quoted owner answer parsed from prose; a
+	# leaf `mint` and `asked` read, so `mint` no longer reaches `asked`.
+	"owner_marker",
 	# `version` (CLOUD-2906, batten-base): the one semver reader every version
 	# string is parsed through; a leaf.
 	"version",
