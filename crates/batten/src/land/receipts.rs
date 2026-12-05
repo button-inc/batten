@@ -1603,6 +1603,13 @@ pub fn pull_rows(
             if units.row(table, &key).ok().flatten().is_some() {
                 continue;
             }
+            // A REVOCATION'S BURIAL LIST IS APPLIED, NOT JUST STORED (#1276): an
+            // immutable table's held key is final to an import, so a revoked
+            // row's old body is buried here when its list first arrives.
+            if batten_facts::unit_store::is_burial_list(&key) {
+                mutable.push((false, table.to_owned(), key, id));
+                continue;
+            }
             missing += 1;
             if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob) {
                 by_table.entry(table.to_owned()).or_default().push(body);
@@ -1618,7 +1625,13 @@ pub fn pull_rows(
                 body_of(&blobs, repo, id, lease::ObjectKind::Blob)
                     .ok()
                     .and_then(|body| batten_facts::unit_store::decode_row(&body))
-                    .is_some_and(|row| units.settle(table, &row).unwrap_or(false))
+                    .is_some_and(|row| {
+                        if batten_facts::unit_store::MUTABLE.contains(&table.as_str()) {
+                            units.settle(table, &row).unwrap_or(false)
+                        } else {
+                            units.import_burials(table, &row).unwrap_or(false)
+                        }
+                    })
             })
             .count();
         if missing > 0 || settled > 0 {
