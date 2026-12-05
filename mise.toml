@@ -454,7 +454,6 @@ RUSTC_WRAPPER = "{% if os() != 'windows' %}{{ exec(command='{ ' ~ env.BATTEN_BIN
 # ONLY A COMMIT ID'S SHAPE IS TAKEN from the exec, one 40-character word: an
 # engine that prints anything else (an older one without the verb, a stub under
 # test) leaves it unset, and `step base` refuses a value that is not hex.
-BATTEN_LAP_BASE = "{% if get_env(name='BATTEN_LAP_BASE', default='') != '' %}{{ get_env(name='BATTEN_LAP_BASE') }}{% else %}{% set lap = exec(command='{ ' ~ env.BATTEN_BIN | default(value='false') ~ ' step lap-base || ' ~ config_root ~ '/target/release/batten step lap-base || batten step lap-base; } 2>/dev/null || true') | trim %}{% if lap | length == 40 and lap | split(pat=' ') | length == 1 %}{{ lap }}{% endif %}{% endif %}"
 # THE COMPILER CACHE IS WIRED AND OFF (CLOUD-2907). `batten` execs
 # `BATTEN_RUSTC_NEXT` in front of rustc for a unit under `CARGO_HOME` only,
 # after its disk guard; set it to `sccache` to turn the chain on. It is NOT set
@@ -1832,7 +1831,7 @@ run = "{{vars.batten}} mutate sweep"
 #MUTANT-SUITE crates/batten/tests/it/mutate_schema.rs
 description = "Gate: every mutant cargo-mutants makes of this branch's Rust change since the lap's base is caught"
 # THE LAP OWNS THE BASE (CLOUD-2973): a standalone `mise run mutant:rust` judges
-# the change since `[env]`'s `BATTEN_LAP_BASE`, the one base every step of a lap
+# the change since `BATTEN_LAP_BASE` (set by `land`, else computed where read), the one base every step of a lap
 # reads, so no task carries a base of its own. Under `mutant`'s
 # `MUTANT_WHOLE_TREE` the base is never read (`mutate::changed_since`), so the
 # schedule lists `--workspace` (CLOUD-2849).
@@ -4731,7 +4730,7 @@ run = [
 description = "The step graph's first two tiers — invoked through `verify`'s one fan"
 # THE BASE VARIABLES, ONCE (CLOUD-2974): a row's `run` spells `${BASE_SHA}`
 # and the others, and this env reaches every process the graph starts.
-env = { BASE_SHA = "{{ env.BATTEN_LAP_BASE }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ env.BATTEN_LAP_BASE }}", TEST_REPLAY_BASE = "{{ env.BATTEN_LAP_BASE }}", DIST_HOST = "{{vars.dist_host}}" }
+env = { BASE_SHA = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", HEAD_SHA = "HEAD", CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", TEST_REPLAY_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}", DIST_HOST = "{{vars.dist_host}}" }
 run = "{{vars.batten}} step graph run ci=3 suite=1 commit-lint zizmor batten-check cross=2 darwin-link=2 semver dist=1 mutant=1 perf=1"
 
 # `step cover` as a fan node, so it reports over a red lap too (CLOUD-2904).
@@ -4764,7 +4763,7 @@ run = [
 # above, for `config-lint`'s `--config-from`.
 [tasks."verify:config-lint"]
 description = "`config-lint` against the verify lap's trusted base — invoked through `verify:gated`"
-env = { CONFIG_LINT_BASE = "{{ env.BATTEN_LAP_BASE }}" }
+env = { CONFIG_LINT_BASE = "{{ get_env(name='BATTEN_LAP_BASE', default='') }}" }
 run = "mise run config-lint"
 
 [tasks.commit-msg]
