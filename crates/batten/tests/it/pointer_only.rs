@@ -2156,13 +2156,6 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
-    // `step lap-target` prints one directory: a pointer, never content.
-    Verb {
-        path: "step lap-target",
-        args: &[],
-        stdin: Stdin::Nothing,
-        disposition: Disposition::PointerOnly,
-    },
     // `step cover` (CLOUD-2788) names roster checks and the variable that maps
     // them; it reads no file a canary is seeded in, only the pass records.
     Verb {
