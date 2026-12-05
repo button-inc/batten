@@ -1272,6 +1272,47 @@ pub(crate) fn committed(dir: &Path, overrides: &Overrides) -> Result<crate::conf
     .map(|(config, _, _)| std::sync::Arc::unwrap_or_clone(config))
 }
 
+/// [`committed`] with no override, SHARED and remembered for the process
+/// (5 Dec): one all-hit pre-push read, hashed and cloned the ~22,000-line
+/// authority 15 times from one call site (callgrind: blake3 47%, the TOML
+/// parse 26% of instructions). Keyed by the file's canonical path, length and
+/// modification time, so an edited authority is read again; a file whose
+/// metadata cannot be read is never remembered.
+///
+/// # Errors
+///
+/// As [`committed`].
+pub(crate) fn committed_here(dir: &Path) -> Result<std::sync::Arc<crate::config_model::Config>> {
+    type Held = Option<(
+        PathBuf,
+        u64,
+        std::time::SystemTime,
+        std::sync::Arc<crate::config_model::Config>,
+    )>;
+    static HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    let file = dir.join(crate::config_model::CONFIG_FILE);
+    let stamp = std::fs::canonicalize(&file).ok().and_then(|path| {
+        let meta = std::fs::metadata(&path).ok()?;
+        Some((path, meta.len(), meta.modified().ok()?))
+    });
+    if let Some((path, len, modified)) = &stamp
+        && let Ok(held) = HELD.lock()
+        && let Some((held_path, held_len, held_modified, config)) = held.as_ref()
+        && held_path == path
+        && held_len == len
+        && held_modified == modified
+    {
+        return Ok(std::sync::Arc::clone(config));
+    }
+    let (config, _, _) = authority(dir, None, None)?;
+    if let Some((path, len, modified)) = stamp
+        && let Ok(mut held) = HELD.lock()
+    {
+        *held = Some((path, len, modified, std::sync::Arc::clone(&config)));
+    }
+    Ok(config)
+}
+
 /// [`resolve`], with the env layer supplied by `env` so it is testable without
 /// mutating the process environment.
 ///
