@@ -290,7 +290,7 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
     ];
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\nrun = [{}]\n\
-         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"step\"]]\n\
+         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]\n\
          depends_on = [{}]\n\n",
         unit.step,
         argv.iter()
@@ -2185,11 +2185,152 @@ fn scenario_f(case: &Case) -> Outcome {
             outcome
         }
         "P5" => opposite_verdicts(case),
+        _ => scenario_k(case),
+    }
+}
+
+/// [`scenario`], continued: what a key holds of the engine and the scheme
+/// (CLOUD-3033, CLOUD-3042).
+fn scenario_k(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // A3b: one container laps on engine N, a rebuilt N+1, then N again.
+        #[cfg(target_os = "linux")]
+        "A3b" => engines_in_turn(case),
+        // B19: one engine source file changes; no fixture unit compiles or
+        // reads engine source, so nothing runs (no key holds the engine's
+        // sources or digest).
+        "B19" => after_change(case, |dir| {
+            commit_file(dir, "crates/batten/src/lib.rs", "// an engine edit\n");
+        }),
+        // C8: the scheme rises by one; every unit of every step runs.
+        "C8" => scheme_raised(case),
+        // C13: laps on schemes v, v + 1 and v at one head, one store.
+        "C13" => schemes_in_turn(case),
+        // A4: a green lap at H, then three laps: the same lap again stores
+        // nothing new (I7), so the receipt rows after the third are the first's.
+        "A4" => laps_again(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
         },
     }
+}
+
+/// A4: a green lap at H, then three more at H. An identical (key, verdict)
+/// is never stored twice (I7): the receipt rows after the last lap are the
+/// rows after the first, and the last lap runs nothing.
+fn laps_again(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let receipts = || {
+        batten_facts::unit_store::open(&store)
+            .expect("open the lap's store")
+            .scan_prefix(batten_facts::unit_store::STEP, b"")
+            .expect("the receipt rows")
+            .into_iter()
+            .map(|row| row.key)
+            .collect::<BTreeSet<_>>()
+    };
+    let before = receipts();
+    for _ in 0..2 {
+        let again = lap(&dir, &case.id);
+        assert!(again.status.success(), "{}", stderr(&again));
+    }
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    if receipts() != before || !ran(&ledger, from).is_empty() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// The variables a lap on scheme `v + raise` runs under (a debug engine's
+/// [`batten::step::SCHEME_RAISE_ENV`]).
+fn raised(raise: &str) -> [(&'static str, &str); 1] {
+    [(batten::step::SCHEME_RAISE_ENV, raise)]
+}
+
+/// C8: a green lap at H, then a lap on the next scheme: no key carries over,
+/// so every unit of every step runs.
+fn scheme_raised(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(&dir, &case.id, None, &raised("1"));
+    let mut outcome = measure(&out, &ledger, from);
+    if ran(&ledger, from).len() != UNITS.len() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// C13: laps on scheme v, then v + 1, then v again, at one head and one
+/// store. The third lap runs nothing, and nothing the v + 1 lap stored is
+/// gone after it: the store holds at least what it held.
+fn schemes_in_turn(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let next = lap_env(&dir, &case.id, None, &raised("1"));
+    assert!(next.status.success(), "{}", stderr(&next));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let held = || {
+        batten_facts::unit_store::open(&store)
+            .expect("open the lap's store")
+            .stored_bytes()
+            .expect("the store's size")
+    };
+    let before = held();
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, &case.id), &ledger, from);
+    if held() < before {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// A3b: a green lap at H on engine N, then N+1 (a rebuilt engine of the same
+/// scheme), then N again, all in one container. The third lap runs nothing,
+/// and the local store survived both switches. `rpc` is A1's: an unwired lap
+/// reaches no store host, so neither lap makes a request.
+#[cfg(target_os = "linux")]
+fn engines_in_turn(case: &Case) -> Outcome {
+    let pool = Pool::new(&case.id.to_lowercase());
+    let (dir, state) = pool.container();
+    let tag = format!("{}-{}", case.id, std::process::id());
+    let verify = ["land", "verify"];
+    let lap_in = |(dir, state): (&Path, &Path), envs: &[(&str, &str)]| {
+        let rpc = pool.host.traffic().rpc;
+        let out = lap_wired_env(dir, &tag, (&pool.host, state), &verify, envs);
+        (out, pool.host.traffic().rpc - rpc)
+    };
+    // A1'S TRAFFIC, the bound: another container of the pool laps twice.
+    let (a1_dir, a1_state) = pool.container();
+    let (seed, _) = lap_in((&a1_dir, &a1_state), &[]);
+    assert!(seed.status.success(), "{}", stderr(&seed));
+    let (_, a1_rpc) = lap_in((&a1_dir, &a1_state), &[]);
+    let here = |envs: &[(&str, &str)]| lap_in((&dir, &state), envs);
+    let (first, _) = here(&[]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let engine = rebuilt_engine(&common::scratch(&own(case, "-engine")));
+    let rebuilt = format!("{} step graph run lap", engine.display());
+    let (other, _) = here(&[("LAND_VERIFY", &rebuilt)]);
+    assert!(other.status.success(), "{}", stderr(&other));
+    let from = ran(&pool.ledger, 0).len();
+    let (out, rpc) = here(&[]);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    outcome
+        .counters
+        .insert(String::from("rpc"), rpc.to_string());
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    if rpc != a1_rpc || !store.is_file() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// The steps and the history an F case runs at: the document's 79 and 2,000.
