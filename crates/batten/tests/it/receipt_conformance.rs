@@ -2126,20 +2126,28 @@ fn scenario_f(case: &Case) -> Outcome {
         // F2: F1 plus a one-path change: the counters are B2's.
         "F2" => at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n")),
         // F4: a store holding 1,000,000 receipts and 1,000,000 step records
-        // over 10,000 branches: A1's and B2's counters do not move with it.
-        // The 10,000 published entries not yet imported, and A2 and E2, are
-        // still owed (the dispatcher's 18:05Z ruling on the case's words).
+        // over 10,000 branches, and 10,000 published entries not yet
+        // imported: A1's, A2's, B2's and E2's counters do not move with it.
+        // The remote entries are seeded on the store host's refs directly,
+        // after the pull, so the measured lap is the one that meets them.
         "F4" => {
             let mut outcome = seeded(case, "A1", |_| {});
             let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
             outcome.broken.extend(changed.broken);
-            outcome.broken.insert(String::from("behaviour"));
+            let fresh = scenario_a2_over(case, &[], |_, _| {}, seed_both);
+            if !states_hold(&fresh, &["A1", "A2"]) {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            let branched = off_target_over(case, true, seed_both);
+            if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
             outcome
         }
         // F5: a fresh container on the 2,000-commit branch: as A2, whose own
         // expectation is A1's counters plus one record listing.
         "F5" => {
-            let mut outcome = scenario_a2_over(case, &[], scale_into);
+            let mut outcome = scenario_a2_over(case, &[], scale_into, |_, _| {});
             if !states_hold(&outcome, &["A1", "A2"]) {
                 outcome.broken.insert(String::from("behaviour"));
             }
@@ -2284,6 +2292,84 @@ fn seed_store(dir: &Path) {
                 .expect("seed the store");
         }
     }
+}
+
+/// The published entries F4's store host holds that no pull has imported.
+const SEED_REMOTE: usize = 10_000;
+
+/// F4's two seeds at once: the container's own store ([`seed_store`]) and
+/// the host's ([`seed_remote`]).
+fn seed_both(dir: &Path, state_git: &Path) {
+    seed_store(dir);
+    seed_remote(state_git);
+}
+
+/// [`SEED_REMOTE`] receipts published on the host's state repository and
+/// never pulled: one commit on slot `0f`, laid out as `publish` lays rows
+/// (`<table>/<shard>/<key hex>`, one encoded row per blob), written by one
+/// `git fast-import` rather than through `receipt publish`.
+fn seed_remote(state_git: &Path) {
+    use batten_facts::unit_store::{NO_ORIGIN, Row, STEP, encode_row};
+    use std::io::Write as _;
+    let mut stream: Vec<u8> = Vec::new();
+    let message = b"seeded entries\n";
+    let _ = write!(
+        stream,
+        "commit refs/heads/batten/store/0f\ncommitter c <c@example.com> 1700000000 +0000\ndata {}\n",
+        message.len()
+    );
+    stream.extend_from_slice(message);
+    // ON TOP OF A SLOT A PUBLISH ALREADY WROTE, so its rows stay and the
+    // update is a fast-forward fast-import accepts.
+    {
+        use batten::capture::Streamed as _;
+        let tip = common::git_command(
+            state_git,
+            &["rev-parse", "--verify", "-q", "refs/heads/batten/store/0f"],
+        )
+        .streamed_output()
+        .expect("run git rev-parse");
+        if tip.status.success() {
+            let _ = writeln!(stream, "from {}", stdout(&tip).trim());
+        }
+    }
+    for index in 0..SEED_REMOTE {
+        let mut key = vec![0xfe_u8; 8];
+        key.extend_from_slice(&(index as u64).to_be_bytes());
+        let hex: String = key.iter().fold(String::new(), |mut hex, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+            hex
+        });
+        let body = encode_row(&Row {
+            key,
+            value: b"seeded".to_vec(),
+            commit: String::from("seed"),
+            sealed: false,
+            exported: true,
+            step: String::from("seed"),
+            branch: String::from("seed/remote"),
+            minter: NO_ORIGIN.to_owned(),
+        });
+        let _ = write!(
+            stream,
+            "M 100644 inline {STEP}/{}/{hex}\ndata {}\n",
+            &hex[..2],
+            body.len()
+        );
+        stream.extend_from_slice(&body);
+        stream.push(b'\n');
+    }
+    let path = state_git.join("seed.stream");
+    std::fs::write(&path, stream).expect("write the seed stream");
+    {
+        use batten::capture::Streamed as _;
+        let imported = common::git_command(state_git, &["fast-import", "--quiet"])
+            .stdin(std::fs::File::open(&path).expect("open the seed stream"))
+            .streamed_output()
+            .expect("run git fast-import");
+        assert!(imported.status.success(), "{}", stderr(&imported));
+    }
+    std::fs::remove_file(&path).unwrap_or_default();
 }
 
 /// An F4 arm: the two-unit fixture over a seeded store, one green lap,
@@ -3790,7 +3876,7 @@ fn scenario_a2(case: &Case) -> Outcome {
 
 /// [`scenario_a2`], the fresh container's lap run with `envs` set.
 fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
-    scenario_a2_over(case, envs, |_, _| {})
+    scenario_a2_over(case, envs, |_, _| {}, |_, _| {})
 }
 
 /// [`scenario_a2_with`], with `extend` applied to the first container's
@@ -3799,6 +3885,7 @@ fn scenario_a2_over(
     case: &Case,
     envs: &[(&str, &str)],
     extend: impl FnOnce(&Path, &Path),
+    before_measure: impl FnOnce(&Path, &Path),
 ) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
@@ -3806,7 +3893,7 @@ fn scenario_a2_over(
     let state_git = state_repo(&own(case, ""));
     let host = https_host(
         &own(case, ""),
-        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
     let one = wired_clone(&own(case, ""), &host);
     let ledger = one.with_file_name("ledger-a2");
@@ -3823,6 +3910,7 @@ fn scenario_a2_over(
     let two = wired_second(&own(case, ""), &one, &host);
     let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
+    before_measure(&two, &state_git);
     let from = ran(&ledger, 0).len();
     measure(
         &lap_wired_env(&two, "A2", (&host, &states.1), &["land", "verify"], envs),
@@ -4822,13 +4910,23 @@ fn stopped_push(
 /// E1, E2: one container laps the target tip and publishes; a fresh container
 /// pulls, cuts a branch there, changes `f-a`'s file when `change`, and laps.
 fn off_target(case: &Case, change: bool) -> Outcome {
+    off_target_over(case, change, |_, _| {})
+}
+
+/// [`off_target`], with `before_measure` applied to the second container and
+/// the host's state repository after the pull, before the measured lap.
+fn off_target_over(
+    case: &Case,
+    change: bool,
+    before_measure: impl FnOnce(&Path, &Path),
+) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let origin = state_repo(&own(case, "-origin"));
     let state_git = state_repo(&own(case, ""));
     let host = https_host(
         &own(case, ""),
-        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
     let one = wired_clone(&own(case, ""), &host);
     let ledger = one.with_file_name(format!("ledger-{}", case.id));
@@ -4851,6 +4949,7 @@ fn off_target(case: &Case, change: bool) -> Outcome {
     if change {
         commit_file(&two, UNITS[0].file, "changed on the branch\n");
     }
+    before_measure(&two, &state_git);
     let from = ran(&ledger, 0).len();
     let out = lap_wired(&two, &case.id, (&host, &states.1), &["land", "verify"]);
     let mut outcome = measure(&out, &ledger, from);
