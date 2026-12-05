@@ -249,7 +249,8 @@ pub fn requires_line(root: &Path) -> Result<bool> {
     }
     Ok(crate::config::load_site(&site)?
         .0
-        .ci
+        .ci()
+        .as_ref()
         .and_then(|ci| ci.required_linear_history)
         .unwrap_or(true))
 }
@@ -1781,7 +1782,7 @@ pub fn red_head_owed(root: &Path, branch: &str) -> Option<Vec<String>> {
     let enabled = site.path.is_file()
         && crate::config::load_site(&site).is_ok_and(|(config, _)| {
             config
-                .rules
+                .rules()
                 .iter()
                 .any(|rule| rule.preset.as_deref() == Some(RED_HEAD))
         });

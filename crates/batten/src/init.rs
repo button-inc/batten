@@ -138,7 +138,7 @@ mod tests {
     fn the_starter_parses_as_a_config() {
         let config =
             config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
-        assert_eq!(config.version, crate::config_model::SUPPORTED_VERSION);
+        assert_eq!(*config.version(), crate::config_model::SUPPORTED_VERSION);
     }
 
     /// `check` on a freshly scaffolded repository must gate something. An empty
@@ -149,7 +149,7 @@ mod tests {
         let config =
             config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
         assert!(
-            !config.rules.is_empty(),
+            !config.rules().is_empty(),
             "the starter ships no rule: the first `check` would report on nothing"
         );
     }
@@ -162,7 +162,7 @@ mod tests {
     fn no_starter_rule_fires_on_the_starter_itself() {
         let config =
             config::parse(STARTER, crate::config_model::CONFIG_FILE).expect("the starter parses");
-        for rule in &config.rules {
+        for rule in config.rules() {
             let Some(glob) = rule.glob.as_deref() else {
                 continue;
             };

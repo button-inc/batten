@@ -933,13 +933,13 @@ impl Vocabulary<'_> {
 impl<'a> From<&'a crate::config_model::Config> for Vocabulary<'a> {
     fn from(config: &'a crate::config_model::Config) -> Self {
         Vocabulary {
-            patterns: &config.patterns,
-            verdicts: &config.verdicts,
-            words: (!config.vocabulary.is_empty()).then_some(&config.vocabulary),
-            recorders: &config.recorders,
-            registers: &config.registers,
-            traversals: &config.traversals,
-            records: &config.records,
+            patterns: &config.patterns(),
+            verdicts: &config.verdicts(),
+            words: (!config.vocabulary().is_empty()).then_some(&config.vocabulary()),
+            recorders: &config.recorders(),
+            registers: &config.registers(),
+            traversals: &config.traversals(),
+            records: &config.records(),
         }
     }
 }

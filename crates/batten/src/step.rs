@@ -330,7 +330,7 @@ fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
 /// the run's own.
 fn declared(step: &str) -> Option<Step> {
     let config = crate::resolve::committed(Path::new("."), &Overrides::default()).ok()?;
-    config.steps.into_iter().find(|row| row.id == step)
+    config.steps().iter().find(|row| row.id == step).cloned()
 }
 
 /// `[receipt] runner_config`: the runner files a traced read of is not
@@ -338,7 +338,7 @@ fn declared(step: &str) -> Option<Step> {
 fn runner_config() -> Vec<String> {
     crate::resolve::committed(Path::new("."), &Overrides::default())
         .ok()
-        .and_then(|config| config.receipt)
+        .and_then(|config| config.receipt().clone())
         .map_or_default(|receipt| receipt.runner_config)
 }
 
@@ -900,7 +900,7 @@ fn base_answer(
         return answer_for(step, here.key.as_deref()?);
     }
     let config = crate::resolve::committed(root, &Overrides::default()).ok()?;
-    let target = crate::worktree::land_target(root, config.must_land_on.as_deref())
+    let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
         .ok()
         .flatten();
     // THE BRANCH'S OWN COMMITS: `target..HEAD`, or with no target resolvable,
@@ -3499,7 +3499,7 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
     let steps = crate::resolve::committed(root, &Overrides::default())
-        .map_or_default(|config| config.steps);
+        .map_or_default(|config| config.steps().clone());
     let passed = |target: &str| {
         let members: Vec<&Step> = steps
             .iter()
@@ -4497,7 +4497,7 @@ fn run_graph_over(
         }
     };
     let steps = match crate::resolve::committed(Path::new("."), &Overrides::default()) {
-        Ok(config) => config.steps,
+        Ok(config) => config.steps().clone(),
         Err(error) => {
             writeln!(err, "step graph: the step table did not load: {error}")?;
             return Ok(ExitCode::Usage);

@@ -1543,7 +1543,7 @@ pub fn diagnose_config(dir: &Path) -> Check {
         // green `doctor` over one is the same vacuous pass one layer along.
         // This is the arm that gives the drop an exit code rather than a
         // message: `config show` names the rows, and nothing else was reading.
-        Ok(config) if !config.unresolvable.is_empty() => {
+        Ok(config) if !config.unresolvable().is_empty() => {
             Check::failed(CONFIG, "config-rows-dropped")
         }
         Ok(_) => match resolve::resolve(dir, &crate::Overrides::default()) {

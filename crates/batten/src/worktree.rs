@@ -338,7 +338,7 @@ pub fn declared_trunk(root: &Path) -> Result<Option<Trunk>> {
     let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let site = crate::config::authority_site(&authority, None);
     let declared = if site.path.is_file() {
-        crate::config::load_site(&site)?.0.must_land_on
+        crate::config::load_site(&site)?.0.must_land_on().clone()
     } else {
         None
     };
@@ -363,7 +363,9 @@ pub fn committed_trunk(
     if overrides.config_from.is_none() && overrides.config_in.is_none() {
         return declared_trunk(root);
     }
-    let declared = crate::resolve::committed(root, overrides)?.must_land_on;
+    let declared = crate::resolve::committed(root, overrides)?
+        .must_land_on()
+        .clone();
     land_trunk(root, declared.as_deref())
 }
 

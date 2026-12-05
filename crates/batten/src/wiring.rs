@@ -1371,7 +1371,7 @@ mod tests {
             })
             .filter_map(|hook| hook.get("timeout"))
             .collect();
-        if !pin_is_bounded(config.engine.as_ref(), hook::BOUNDED_SINCE) {
+        if !pin_is_bounded(config.engine().as_ref(), hook::BOUNDED_SINCE) {
             assert!(
                 bounded.is_empty(),
                 "the pinned engine installs inline, so its SessionStart takes no bound: {bounded:?}"

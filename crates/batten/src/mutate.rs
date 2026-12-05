@@ -205,7 +205,8 @@ fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
         .get_or_init(|| {
             crate::resolve::committed(Path::new("."), &crate::resolve::Overrides::default())
                 .ok()?
-                .mutate
+                .mutate()
+                .clone()
         })
         .as_ref()
 }
