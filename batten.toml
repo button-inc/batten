@@ -12612,6 +12612,19 @@ wiring = [".claude/settings.json"]
 # toolbox address is `[mcp.source.endpoint_contains] Claude_Code_Remote`, the
 # governed name is `[mcp] permission_aliases`, and the bare `mcp__<server>` allow
 # rule is honoured on the owner's recorded answer.
+#
+# BATTEN IS EVERY GIT HOOK (CLOUD-2339, CLOUD-2701): `batten wiring gate` links
+# each githooks(5) name in this clone to the batten binary, which dispatches on
+# argv[0] through this table and holds the re-entry guard itself. It retires
+# `.claude/hooks/git-hook.sh`, the authored body that stood between git and
+# this file. The argv is that body's own command, unchanged; reaching `hk`
+# without `mise exec` (about 270 ms of a hook, measured 4 Dec) is CLOUD-2633's
+# spawn by the pin's resolved path.
+[hook.git]
+pre-commit = ["mise", "exec", "--", "hk", "run", "pre-commit", "--profile", "!slow"]
+commit-msg = ["mise", "exec", "--", "hk", "run", "commit-msg", "--profile", "!slow"]
+pre-push = ["mise", "exec", "--", "hk", "run", "pre-push", "--profile", "!slow"]
+
 [[hook.handler]]
 id = "connector-allow-guard"
 on = "pre-tool"
