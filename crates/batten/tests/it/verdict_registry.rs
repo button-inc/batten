@@ -51,7 +51,7 @@ fn row(id: &str, module: &str) -> Rule {
 
 /// Write `source` as a module in a fresh scratch tree and return both.
 fn tree(name: &str, source: &str) -> (PathBuf, String) {
-    let root = common::scratch(&format!("verdict-registry-{name}"));
+    let root = common::scratch_repo(&format!("verdict-registry-{name}"));
     fs::write(root.join("gate.rego"), source).expect("write module");
     (root, "gate.rego".to_owned())
 }
@@ -349,7 +349,7 @@ fn a_consumer_row_colliding_with_a_vendored_class_is_refused() {
 /// which is the wrongly-refusing gate AGENTS.md calls a defect.
 #[test]
 fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
-    let root = common::scratch("verdict-registry-preset");
+    let root = common::scratch_repo("verdict-registry-preset");
     let preset: Rule = serde_json::from_value(serde_json::json!({
         "id": "hygiene",
         "kind": "policy",
