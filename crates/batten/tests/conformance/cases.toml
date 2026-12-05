@@ -1140,8 +1140,6 @@ id = "T1"
 section = "Deadlines, partitions and resources"
 given = "fault: a unit never returns"
 expect = "the lap record's last line is the `wait` line naming that unit; nothing ends the wait but a kill; killed there, no receipt is minted; re-invoking runs that unit only"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "T2"
