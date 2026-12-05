@@ -5380,6 +5380,9 @@ mod tests {
         ),
         // Not a table: a census over every table's prose, run last (CLOUD-1642).
         ("meter_text(config)", Native::ProseColumnRefused),
+        // Not a table: the retired dated tables, `[[waiver]]` among them,
+        // refused wherever they are still spelled (CLOUD-2789).
+        ("refuse_dated_tables(config)", Native::WaiverTableRefused),
     ];
 
     /// Tables proven well formed somewhere else, each with the reason. Listing
