@@ -697,7 +697,7 @@ fn an_interpreter_writing_through_a_heredoc_body_is_refused() {
 /// about readers when it is evidence about substitution.
 #[test]
 fn a_declared_reader_may_still_read_a_protected_path() {
-    assert_allowed(&format!("taplo lint {AUTHORITY}"));
+    assert_allowed(&format!("mise exec -- taplo lint {AUTHORITY}"));
 }
 
 /// THE LIVE REPRO CLOUD-1804 REPORTED, and it is red without `crate::readers`.
@@ -790,7 +790,7 @@ fn a_named_program_whose_mutating_rows_do_not_match_is_still_allowed() {
 /// — otherwise it would refuse most of what an agent runs.
 #[test]
 fn an_unknown_program_is_untouched_away_from_a_protected_path() {
-    assert_allowed("python3 -c \"open('target/debug/scratch','w')\"");
+    assert_allowed("mise exec -- python3 -c \"open('target/debug/scratch','w')\"");
     assert_allowed("perl -pi -e s/a/b/ README.md");
 }
 

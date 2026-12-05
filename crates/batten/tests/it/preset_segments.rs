@@ -197,8 +197,8 @@ fn another_tool_is_not_judged_wherever_it_sits() {
     // `gh` is projected a subcommand as git is (CLOUD-2354), so `push` reaches
     // the module and only the program anchor tells the two apart; `hg` has no
     // subcommand at all and would pass with the anchor deleted.
-    assert_allowed("gh push --force origin main");
-    assert_allowed("cd /tmp && gh push --force origin main");
+    assert_allowed("mise exec -- gh push --force origin main");
+    assert_allowed("cd /tmp && mise exec -- gh push --force origin main");
 }
 
 #[test]
