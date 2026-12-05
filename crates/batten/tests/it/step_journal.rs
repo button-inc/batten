@@ -1257,14 +1257,9 @@ fn a_nextest_step_killed_mid_suite_reruns_only_unfinished_cases() {
 /// Fails by: the row's `journal` line dropped (a kill restarts all its cases).
 #[test]
 fn the_traced_row_answers_per_case_after_a_kill() {
-    let table: toml::Table = common::committed_config()
-        .parse()
-        .expect("batten.toml is TOML");
-    let journal = table
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
+    let steps = common::committed_steps();
+    let journal = steps
+        .iter()
         .find(|row| row.get("id").and_then(toml::Value::as_str) == Some("test:traced"))
         .and_then(|row| row.get("journal"))
         .and_then(toml::Value::as_str);
