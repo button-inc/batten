@@ -701,8 +701,6 @@ section = "E. Branches off the target"
 real = true
 given = "setup and action: new branch at a lapped target tip, no change, fresh container"
 expect = "as A2"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "E2"
@@ -718,8 +716,6 @@ id = "E3"
 section = "E. Branches off the target"
 given = "setup and action: new branch cut from a target commit never lapped, `r` units reached by the target's unlapped commits, one unit changed"
 expect = "`ran = 1 + r`; `Δ` is the nearest recorded target ancestor to HEAD; `keys = |reach(Δ)|`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "E4"
@@ -1156,8 +1152,6 @@ id = "P1c"
 section = "Concurrency cases"
 given = "setup: P1"
 expect = "whichever shard's record a reader finds, the reader's counters are the same"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P2"
