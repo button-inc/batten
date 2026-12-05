@@ -3571,6 +3571,14 @@
             "maxLength": 1536
           }
         },
+        "presets": {
+          "description": "The directory the consumer keeps its presets in, one subdirectory per\npreset of `.rego` modules, relative to the repository root (CLOUD-2974).\nAbsent, there is no preset arm. Declared here, never only in a task\nrunner's environment, so a bare `mutate census` counts what a lap does.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
         "scope": {
           "description": "Narrows which tracked files the census's declaration arm reads, in\n[`Config::scope`]'s include/exclude grammar. Absent means every tracked\nfile — the declaration arm is opt-in by the `#MUTANT` lines a file\ncarries, so there is no population to bound by default.",
           "type": "array",
@@ -3578,6 +3586,14 @@
             "type": "string",
             "maxLength": 1536
           }
+        },
+        "tasks": {
+          "description": "The task manifest whose inline blocks may declare mutants, relative to\nthe repository root (CLOUD-2974). Absent, there is no task arm.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
         }
       },
       "additionalProperties": false
