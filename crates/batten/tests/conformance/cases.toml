@@ -982,8 +982,6 @@ id = "X6"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K6"
 expect = "the step's record at (step, HEAD) is already in the shared store, written before the first unit started"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X6b"
