@@ -1357,7 +1357,7 @@ use crate::exec::LAP_BASE;
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
 pub fn env_var(name: &str) -> Option<String> {
-    let set = std::env::var(name).ok();
+    let set = crate::exec::published_var(name).or_else(|| std::env::var(name).ok());
     if name != LAP_BASE {
         return set;
     }
@@ -4850,7 +4850,20 @@ fn graph_phase(
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.
-        let code = match crate::exec::run_with(&argv, &[], &settings, &mut report) {
+        // WHAT A HOOK PUBLISHED REACHES THE NODE (5 Dec): run in the hook's
+        // own process, the graph hands its children the pairs the hook would
+        // have put in a spawned graph's environment.
+        let published = crate::exec::published();
+        let root = (!published.is_empty())
+            .then(|| crate::git::repo_root(Path::new(".")).ok())
+            .flatten();
+        let spawned = match root {
+            Some(root) => {
+                crate::exec::run_in_with_env(&root, &argv, &[], &settings, &published, &mut report)
+            }
+            None => crate::exec::run_with(&argv, &[], &settings, &mut report),
+        };
+        let code = match spawned {
             Ok(code) => code.code(),
             Err(error) => error
                 .downcast_ref::<crate::error::Passthrough>()
