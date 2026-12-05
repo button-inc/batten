@@ -2181,11 +2181,10 @@ impl Pool {
         let pulled = lap_wired(&dir, &case, (&self.host, &state), &["receipt", "pull"]);
         assert!(pulled.status.success(), "{}", stderr(&pulled));
         let from = ran(&self.ledger, 0).len();
-        measure(
-            &lap_wired(&dir, &case, (&self.host, &state), &["land", "verify"]),
-            &self.ledger,
-            from,
-        )
+        let out = lap_wired(&dir, &case, (&self.host, &state), &["land", "verify"]);
+        let mut outcome = measure(&out, &self.ledger, from);
+        add_ran_captures(&mut outcome, &out, &state);
+        outcome
     }
 }
 
@@ -2406,6 +2405,75 @@ fn engine_counters_outcome(out: &Output, _ledger: &Path) -> Outcome {
         counters: engine_counters(out),
         broken: BTreeSet::new(),
     }
+}
+
+/// Add to `outcome` the counter lines of every node the lap RAN, read from
+/// its captured stderr under `state`. A node that runs keeps its own stream
+/// behind a handle (`stderr:<digest>` on its graph line), so its counters
+/// never reach the lap's stderr; a hit streams its own and is not read again.
+fn add_ran_captures(outcome: &mut Outcome, out: &Output, state: &Path) {
+    let text = stderr(out);
+    let ran: BTreeSet<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("stage "))
+        .filter_map(|rest| {
+            let mut words = rest.split_whitespace();
+            let unit = words.next()?;
+            (words.next()? == "ran").then_some(unit)
+        })
+        .collect();
+    // ONE READ PER HANDLE: a node's line is printed when it ends and again in
+    // its group's list, and a capture read twice counts its keys twice.
+    let handles: BTreeSet<&str> = text
+        .lines()
+        .filter(|line| {
+            line.strip_prefix("step graph: ok lap ")
+                .or_else(|| line.strip_prefix("step graph: red lap "))
+                .and_then(|rest| rest.split_whitespace().next())
+                .is_some_and(|unit| ran.contains(unit))
+        })
+        .filter_map(|line| line.split("stderr:").nth(1))
+        .map(|rest| rest.split([',', ' ']).next().unwrap_or(rest))
+        .collect();
+    for handle in handles {
+        let Some(capture) = find_file(state, &format!("stderr-{handle}")) else {
+            continue;
+        };
+        let captured = std::fs::read_to_string(capture).unwrap_or_default();
+        for (name, value) in captured
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("step counters "))
+            .flat_map(str::split_whitespace)
+            .filter_map(|pair| pair.split_once('='))
+        {
+            let Ok(add) = value.parse::<u64>() else {
+                continue;
+            };
+            let held = outcome
+                .counters
+                .get(name)
+                .and_then(|held| held.parse::<u64>().ok())
+                .unwrap_or(0);
+            outcome
+                .counters
+                .insert(name.to_owned(), (held + add).to_string());
+        }
+    }
+}
+
+/// The first file named `name` under `dir`, searched depth first.
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_file(&path, name) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
@@ -3457,6 +3525,10 @@ fn version_tool(root: &Path, version: &Path) -> PathBuf {
 
 /// The shim's source: append to `ledger`, drop its own directory from `PATH`,
 /// and hand every argument to the next `rustc`, exiting with its code.
+#[expect(
+    clippy::unnecessary_debug_formatting,
+    reason = "the shim is Rust source: a path's Debug form is the quoted literal it needs"
+)]
 fn shim_source(ledger: &Path) -> String {
     // A Rust string literal of the path: `String`'s `Debug` quotes and escapes.
     let ledger = ledger.display().to_string();
