@@ -1170,8 +1170,6 @@ id = "P5"
 section = "Concurrency cases"
 given = "setup: two writers publish opposite verdicts for one key"
 expect = "A7"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P6"
