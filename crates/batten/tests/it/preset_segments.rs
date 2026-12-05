@@ -272,11 +272,12 @@ fn a_groups_closing_paren_does_not_hide_the_last_argument() {
 fn a_closing_paren_does_not_invent_a_deny_either() {
     // The mirror. Stripping a group's punctuation must not make an ordinary
     // grouped command guilty, and must not reach INSIDE a command substitution:
-    // `binary=$(which gh)` is ONE word to `hook::segments`, and its `)` closes
-    // the `$(` within it rather than a group around it.
+    // `binary=$(which hg)` is ONE word to `hook::segments`, and its `)` closes
+    // the `$(` within it rather than a group around it. Not a pinned program:
+    // probing one bare is `pin probe bare`'s own refusal (CLOUD-2633).
     assert_allowed("(git push origin feature)");
     assert_allowed("(hg push --force)");
-    assert_allowed("binary=$(which gh)");
+    assert_allowed("binary=$(which hg)");
 }
 
 /// CLOUD-2691: `+` is git's per-ref force, so a refspec carrying it is a force
