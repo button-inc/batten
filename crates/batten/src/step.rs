@@ -4926,6 +4926,14 @@ fn graph_phase(
         // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
         // pointer a node's verdict line carries ([`logged`]).
         let mut report = Vec::new();
+        // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
+        // command never returns leaves this as the record's last line, so a
+        // reader knows which unit holds the lap without a timer ending it.
+        {
+            let mut out = std::io::stderr().lock();
+            let _ = writeln!(out, "step graph: wait step {}", row.id);
+            let _ = out.flush();
+        }
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.

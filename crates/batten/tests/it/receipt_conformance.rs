@@ -903,6 +903,39 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // T1: unit `f-b` never returns. Before it starts the lap names the
+        // wait, so the lap record's last line is that `wait` line; killed
+        // there, `f-b` minted nothing and the same command runs it alone.
+        #[cfg(target_os = "linux")]
+        "T1" => {
+            let (dir, ledger) = fixture("scenario-t1");
+            let root = dir.parent().expect("the fixture's root").to_path_buf();
+            let (report, go, record) = (root.join("report"), root.join("go"), root.join("record"));
+            common::fifo(&report);
+            common::fifo(&go);
+            let mark = format!("scenario-t1-{}", std::process::id());
+            let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), Some(&record));
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let named = std::fs::read_to_string(&record)
+                .unwrap_or_default()
+                .lines()
+                .last()
+                .is_some_and(|line| line.ends_with("wait step f-b"));
+            let pidfd = rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .expect("a pidfd on the held unit");
+            child.kill().expect("SIGKILL the lap");
+            child.wait().expect("reap the lap");
+            common::await_gone_fd(&pidfd);
+            let from = ran(&ledger, 0).len();
+            let mut outcome = measure(&lap(&dir, &mark), &ledger, from);
+            if !named || ran(&ledger, from) != ["f-b"] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -1055,7 +1088,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 23;
+const BUILT: usize = 24;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -1392,8 +1425,8 @@ fn lap_held(
     dir: &Path,
     case: &str,
     (unit, after): (&str, bool),
-    report: &Path,
-    go: &Path,
+    (report, go): (&Path, &Path),
+    record: Option<&Path>,
 ) -> std::process::Child {
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
@@ -1429,7 +1462,11 @@ fn lap_held(
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(record.map_or_else(std::process::Stdio::null, |path| {
+            std::fs::File::create(path)
+                .expect("create the lap record")
+                .into()
+        }));
     command.spawn().expect("start the lap")
 }
 
@@ -1448,7 +1485,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-unit-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), &report, &go);
+    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
     assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
@@ -1499,7 +1536,7 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-after-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", true), &report, &go);
+    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before = ran(&ledger, 0);
     assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");

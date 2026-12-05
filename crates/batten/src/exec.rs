@@ -759,11 +759,14 @@ pub fn is_progress_line(line: &str) -> bool {
     // shapes, and stay in the stored log.
     if let Some((_, rest)) = line.split_once("step graph: ") {
         let words: Vec<&str> = rest.split_whitespace().collect();
-        return matches!(
-            words.as_slice(),
-            ["ok" | "red", _, _, exit, seconds, _]
-                if exit.parse::<i32>().is_ok() && seconds.parse::<f64>().is_ok()
-        );
+        // A NAMED WAIT, `wait <kind> <name>`, as it starts (conformance T1):
+        // the record's last line when the waited-on thing never returns.
+        return matches!(words.as_slice(), ["wait", _, _])
+            || matches!(
+                words.as_slice(),
+                ["ok" | "red", _, _, exit, seconds, _]
+                    if exit.parse::<i32>().is_ok() && seconds.parse::<f64>().is_ok()
+            );
     }
     line.split_once("stage ").is_some_and(|(_, rest)| {
         let words: Vec<&str> = rest.split_whitespace().collect();
