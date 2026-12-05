@@ -260,9 +260,18 @@ pub fn refresh(root: &Path, declared: &[TaskQuery]) -> TaskFacts {
     // authority joins the keyed configs, so a row edit moves the record too.
     let authority = root.join(crate::config_model::CONFIG_FILE);
     if let Some(groups) = graph_rows(&authority) {
-        configs.push(authority);
+        configs.push(authority.clone());
         expand_graphs(&mut bodies, &groups);
     }
+    // EVERY KEYED ROW IS A STAGE (step 21, 5 Dec): its command moved from a task
+    // body's `step run <id> -- <cmd>` into the row's `run`, which left the
+    // derived stage set empty and `gate run twice` blind to clippy, deny and the
+    // rest. Each keyed row is its own body line, spelled as the body once was.
+    let keyed = keyed_rows(&authority);
+    if !keyed.is_empty() && !configs.contains(&authority) {
+        configs.push(authority);
+    }
+    bodies.extend(keyed);
     if tasks.is_empty() {
         // The manifests were declared and none of them yielded a task. That is
         // could-not-look rather than an empty answer for the reason the header
@@ -299,6 +308,55 @@ fn graph_rows(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
         }
     }
     (!groups.is_empty()).then_some(groups)
+}
+
+/// Each keyed `[[step]]` row (both `inputs` and `tools` declared) as a body
+/// named `[step] <id>` whose one line is `batten step run <id> -- <run>`. A row
+/// whose `run` is a shell script is left out: its words are the script's, not
+/// a stage's program, and reading into it refused `git` and `grep`.
+fn keyed_rows(path: &Path) -> BTreeMap<String, Vec<String>> {
+    let Ok(text) = crate::fsio::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(node) = crate::rules::parse_node(crate::facts::Format::Toml, &text) else {
+        return BTreeMap::new();
+    };
+    let Look::Is(Node::List(rows)) = node.at("step") else {
+        return BTreeMap::new();
+    };
+    let mut found = BTreeMap::new();
+    for row in rows {
+        let (Look::Is(id), Look::Is(_), Look::Is(_), Look::Is(Node::List(run))) = (
+            row.at("id"),
+            row.at("inputs"),
+            row.at("tools"),
+            row.at("run"),
+        ) else {
+            continue;
+        };
+        let Some(id) = id.scalar() else {
+            continue;
+        };
+        let words: Vec<String> = run.iter().filter_map(Node::scalar).collect();
+        let Some(program) = words.first() else {
+            continue;
+        };
+        if matches!(
+            program.rsplit('/').next().unwrap_or(program),
+            "sh" | "bash" | "dash" | "zsh"
+        ) {
+            continue;
+        }
+        let quoted: Vec<String> = words
+            .iter()
+            .map(|word| crate::engine::shell_word(word))
+            .collect();
+        found.insert(
+            format!("[step] {id}"),
+            vec![format!("batten step run {id} -- {}", quoted.join(" "))],
+        );
+    }
+    found
 }
 
 /// Follow every body line naming `step graph run <group>` with that group's
