@@ -1992,6 +1992,15 @@ fn record_as(
     if !receipt.ends_with('\n') {
         receipt.push('\n');
     }
+    // A PASS CARRIES THE RECORD ITS COMMAND WROTE (CLOUD-2789), for a row that
+    // `replays` one: a hit stores the lines again ([`answer_hit`]), so a fresh
+    // clone that hits still has the record a policy reads.
+    if failed.is_none()
+        && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
+        && let Some(text) = crate::record::stored_derived(family)
+    {
+        receipt.push_str(&replay_lines(&text));
+    }
     let _ = std::fmt::Write::write_fmt(
         &mut receipt,
         format_args!("engine {}\n", crate::engine::release()),
@@ -2015,6 +2024,31 @@ fn record_as(
         shown(&expected)
     )?;
     Ok(ExitCode::Success)
+}
+
+/// The line kind a pass's receipt carries a replayed record in (CLOUD-2789).
+const REPLAY: &str = "replay ";
+
+/// `text`'s lines, each as a [`REPLAY`] line of a receipt.
+fn replay_lines(text: &str) -> String {
+    let mut lines = String::new();
+    for line in text.lines() {
+        lines.push_str(REPLAY);
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    lines
+}
+
+/// The record a receipt `body` carries in [`REPLAY`] lines, or `None` where it
+/// carries none.
+fn replayed(body: &str) -> Option<String> {
+    let mut lines = String::new();
+    for line in body.lines().filter_map(|line| line.strip_prefix(REPLAY)) {
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    (!lines.is_empty()).then_some(lines)
 }
 
 /// A pass's receipt line made a failure's: the code after the key, so the key
@@ -2456,7 +2490,19 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
 /// milliseconds: a resumed lap must not look faster than the work was. The
 /// matched record is the one for this key (CLOUD-2784).
 fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
-    let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
+    let body = receipt_read(step, key);
+    let recorded = body.as_deref().and_then(recorded_millis);
+    // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
+    // nothing, so a row whose command writes a record leaves it only this way.
+    if let Some(family) = declared(step).and_then(|row| row.replays)
+        && let Some(text) = body.as_deref().and_then(replayed)
+        && crate::record::restore_derived(&family, &text).is_err()
+    {
+        let _ = writeln!(
+            err,
+            "step hit: {step} — the replayed `{family}` record could not be stored"
+        );
+    }
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
@@ -6144,6 +6190,7 @@ mod tests {
             verdict: group.map(|_| crate::step_table::Verdict::Exit),
             journal: group.map(|_| crate::step_table::Journal::Nextest),
             whole_tree: Vec::new(),
+            replays: None,
             exclude: None,
         };
         let today = r#"row {"id":"s","inputs":["a"],"tools":[["t","--version"]]}"#;
@@ -6189,6 +6236,7 @@ mod tests {
             verdict: None,
             journal: None,
             whole_tree: Vec::new(),
+            replays: None,
             exclude: None,
         };
         // The platform's own shell spells each tool: one that answers, one
@@ -6507,6 +6555,7 @@ mod tests {
             verdict: None,
             journal: None,
             whole_tree: Vec::new(),
+            replays: None,
             exclude: None,
         };
         let held = material(&root, &row, &[], None).expect("the line keys the step");
