@@ -425,7 +425,6 @@ fn an_unspeculated_lap_still_falls_back_to_trunk() {
     common::git_in(&dir, &["branch", "bet"]);
     commit("work.txt");
     let lap_base = |spec: Option<&str>| {
-        use batten::capture::Streamed as _;
         let mut command = common::batten();
         command
             .current_dir(&dir)
