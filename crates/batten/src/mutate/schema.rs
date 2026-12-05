@@ -13456,7 +13456,7 @@ pub fn sweep(
     let classic = schema.classic(handed);
     let built = (mutants.len(), unviable.len(), classic.len());
     announce_built(out, built, started.elapsed().as_secs())?;
-    let format = sweep_format(live, mutants, &schema, unprobed);
+    let format = sweep_format(live, mutants, &schema, unprobed, &resource_ids);
     let skipped = unswitched(&classic, &unviable);
     let (reach, digests, seconds, red) = reached(
         (work.as_path(), target.as_path(), state.as_path()),
@@ -14577,6 +14577,7 @@ fn sweep_format(
     mutants: &[Listed],
     schema: &Schema,
     unprobed: BTreeSet<String>,
+    resources: &std::collections::BTreeMap<String, String>,
 ) -> Format {
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
     let mut cargo_args: Vec<String> = ["--cargo-profile", "test"].map(str::to_owned).to_vec();
@@ -14590,6 +14591,11 @@ fn sweep_format(
         features: super::overlay_features(live),
         cargo_args,
         flags: build_flags(),
+        built: resources
+            .iter()
+            .filter(|(target, _)| target.starts_with(BUILT))
+            .map(|(target, id)| (target.clone(), id.clone()))
+            .collect(),
     }
 }
 
@@ -14772,6 +14778,12 @@ pub struct Format {
     pub cargo_args: Vec<String>,
     /// The code-generation variables the reach run inherited ([`build_flags`]).
     pub flags: std::collections::BTreeMap<String, String>,
+    /// What each build script wrote, by content, as the sweep keyed it
+    /// ([`build_outputs`]) (CLOUD-2784): a reader that never builds keys a
+    /// case including one of these the way the sweep did, never on the whole
+    /// tree. A build script's change moves every digest on its own.
+    #[serde(default)]
+    pub built: std::collections::BTreeMap<String, String>,
 }
 
 impl Format {
@@ -30182,7 +30194,13 @@ pub fn repo() -> u8 {{ scratch() }}
             probed: [String::from("crates/p/src/lib.rs")].into(),
             ..Schema::default()
         };
-        let format = sweep_format(&live, &[mutant], &schema, [String::from("u.rs")].into());
+        let format = sweep_format(
+            &live,
+            &[mutant],
+            &schema,
+            [String::from("u.rs")].into(),
+            &std::collections::BTreeMap::new(),
+        );
         assert_eq!(
             format.cargo_args,
             ["--cargo-profile", "test", "-p", "p"].map(String::from)

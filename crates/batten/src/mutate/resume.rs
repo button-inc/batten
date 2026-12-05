@@ -712,7 +712,8 @@ pub fn held_census(
             .iter()
             .map(|record| (record.case.clone(), record.ran.clone()))
             .collect();
-        let now = schema::test_digests(root, &index, &format.dirs, &cases, resources);
+        let keyed = keyed_resources(resources, &format);
+        let now = schema::test_digests(root, &index, &format.dirs, &cases, &keyed);
         for record in records {
             if now.get(&record.case).and_then(Option::as_deref) != Some(record.tested.as_str()) {
                 census.moved += 1;
@@ -736,6 +737,21 @@ pub fn held_census(
     }
     census.held = held.len();
     Ok((held, census))
+}
+
+/// The resources a format's records are keyed against: the index's, plus
+/// the build's outputs as the sweep that sealed them keyed them.
+///
+/// THE BUILD'S OUTPUTS COME FROM THE FORMAT (CLOUD-2784): this reader never
+/// builds, so the index alone names none of them, and every case including
+/// one keyed on the whole tree and was never held (8967 of 8967 moved).
+fn keyed_resources(
+    resources: &std::collections::BTreeMap<String, String>,
+    format: &schema::Format,
+) -> std::collections::BTreeMap<String, String> {
+    let mut keyed = resources.clone();
+    keyed.extend(format.built.clone());
+    keyed
 }
 
 /// The build half of a key for records read in one format: the build's inputs
@@ -2923,6 +2939,21 @@ mod tests {
             Path::new("/r/target/nextest")
         );
         assert_eq!(default_store(root, None), Path::new("/r/target/nextest"));
+    }
+
+    /// Fails by: the census keying a sealed record without the build outputs
+    /// its format recorded, so a case including one keys on the whole tree.
+    #[test]
+    fn a_formats_build_outputs_are_keyed_as_the_sweep_keyed_them() {
+        let built = String::from("\u{2}built:crates/app");
+        let format = schema::Format {
+            built: [(built.clone(), String::from("out"))].into(),
+            ..schema::Format::default()
+        };
+        let index = [(String::from("src/lib.rs"), String::from("1"))].into();
+        let keyed = keyed_resources(&index, &format);
+        assert_eq!(keyed.get(&built).map(String::as_str), Some("out"));
+        assert_eq!(keyed.get("src/lib.rs").map(String::as_str), Some("1"));
     }
 
     /// Fails by: an edit to a package the sweep never probed left out of the
