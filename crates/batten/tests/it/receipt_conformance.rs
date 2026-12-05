@@ -1430,7 +1430,10 @@ fn scenario_c_1(case: &Case) -> Outcome {
         // R2: f-b red at H; a change to what f-b reads runs f-b alone.
         "R2" => after_red(
             case,
-            |dir| commit_file(dir, UNITS[1].file, "back\n"),
+            |dir| {
+                std::fs::remove_dir_all(dir.join(UNITS[1].file)).expect("drop f-b's directory");
+                commit_file(dir, UNITS[1].file, "back\n");
+            },
             &[UNITS[1].step],
             false,
         ),
@@ -1445,8 +1448,7 @@ fn scenario_c_2(case: &Case) -> Outcome {
         // laps again: nothing runs, and the step is still red.
         "R3" => {
             let pool = Pool::new("r3");
-            common::git_in(&pool.one, &["rm", "-q", UNITS[1].file]);
-            common::git_in(&pool.one, &["commit", "-qm", "f-b reads nothing"]);
+            red_but_keyed(&pool.one);
             pushed(&pool, &pool.one, "HEAD:refs/heads/work");
             let tag = format!("r3-{}", std::process::id());
             let (one, one_state) = pool.container();
@@ -4228,13 +4230,24 @@ fn target_is_main(dir: &Path) {
     );
 }
 
-/// A red lap at H, `f-b` red because its file is gone, then `change`, then
-/// the lap whose counters are measured; `behaviour` is broken unless exactly
-/// `expect` ran.
+/// `f-b` made red at a commit where it still has an input: its file replaced
+/// by a directory holding one file, so the unit's read fails while its
+/// pathspec still names a tracked path. A REMOVED FILE WOULD KEY NOTHING
+/// (`step.rs`: a set that resolves to nothing keys nothing), so the unit
+/// would run on every lap and never be answered red.
+fn red_but_keyed(dir: &Path) {
+    common::git_in(dir, &["rm", "-q", UNITS[1].file]);
+    common::write(dir, &format!("{}/x", UNITS[1].file), "x\n");
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "f-b reads a directory"]);
+}
+
+/// A red lap at H, `f-b` red but keyed ([`red_but_keyed`]), then `change`,
+/// then the lap whose counters are measured; `behaviour` is broken unless
+/// exactly `expect` ran.
 fn after_red(case: &Case, change: impl FnOnce(&Path), expect: &[&str], stays_red: bool) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    common::git_in(&dir, &["rm", "-q", UNITS[1].file]);
-    common::git_in(&dir, &["commit", "-qm", "f-b reads nothing"]);
+    red_but_keyed(&dir);
     let first = lap(&dir, &case.id);
     assert!(!first.status.success(), "f-b is red at H");
     change(&dir);
