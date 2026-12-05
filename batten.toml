@@ -19378,8 +19378,6 @@ id = "lint:clippy"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "env",
-  "CARGO_TARGET_DIR=target/clippy",
   "cargo",
   "clippy",
   "--workspace",
@@ -19421,8 +19419,6 @@ id = "lint:clippy:facts"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "env",
-  "CARGO_TARGET_DIR=target/clippy",
   "cargo",
   "clippy",
   "-p",
@@ -19545,8 +19541,6 @@ id = "lint:clippy:base"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "env",
-  "CARGO_TARGET_DIR=target/clippy",
   "cargo",
   "clippy",
   "-p",
@@ -20418,8 +20412,6 @@ id = "lint:clippy:core"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "env",
-  "CARGO_TARGET_DIR=target/clippy",
   "cargo",
   "clippy",
   "-p",
