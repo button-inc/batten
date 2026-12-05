@@ -2125,6 +2125,17 @@ fn scenario_f(case: &Case) -> Outcome {
         "F1" => at_scale(case, "A1", |_| {}),
         // F2: F1 plus a one-path change: the counters are B2's.
         "F2" => at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n")),
+        // F4: a store holding 1,000,000 receipts and 1,000,000 step records
+        // over 10,000 branches: A1's and B2's counters do not move with it.
+        // The 10,000 published entries not yet imported, and A2 and E2, are
+        // still owed (the dispatcher's 18:05Z ruling on the case's words).
+        "F4" => {
+            let mut outcome = seeded(case, "A1", |_| {});
+            let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
+            outcome.broken.extend(changed.broken);
+            outcome.broken.insert(String::from("behaviour"));
+            outcome
+        }
         // F5: a fresh container on the 2,000-commit branch: as A2, whose own
         // expectation is A1's counters plus one record listing.
         "F5" => {
@@ -2237,6 +2248,54 @@ fn at_scale(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
         String::from("compiles"),
         (shim_lines(&compiles) - compiled_before).to_string(),
     );
+    if !states_hold(&outcome, &[like]) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// The receipts and step records F4's store holds before its laps, over
+/// [`SEED_BRANCHES`] branches.
+const SEED_ROWS: usize = 1_000_000;
+const SEED_BRANCHES: usize = 10_000;
+
+/// F4's store: [`SEED_ROWS`] receipts and as many step records in the
+/// fixture's own unit store, tagged across [`SEED_BRANCHES`] branches, one
+/// transaction per branch and table. Keys are 16 bytes no lap computes.
+fn seed_store(dir: &Path) {
+    use batten_facts::unit_store::{STEP, STEP_AT_COMMIT, open};
+    let units = open(&batten::record::units_path(dir).expect("the fixture's store path"))
+        .expect("open the fixture's store");
+    let per = SEED_ROWS / SEED_BRANCHES;
+    for branch in 0..SEED_BRANCHES {
+        units.set_origin("seed", &format!("seed/{branch}"));
+        let keys: Vec<[u8; 16]> = (0..per)
+            .map(|row| {
+                let mut key = [0_u8; 16];
+                key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
+                key[8..].copy_from_slice(&(row as u64).to_be_bytes());
+                key
+            })
+            .collect();
+        let rows: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (&key[..], &b"seeded"[..])).collect();
+        for table in [STEP, STEP_AT_COMMIT] {
+            units
+                .put_many(table, &rows, "seed")
+                .expect("seed the store");
+        }
+    }
+}
+
+/// An F4 arm: the two-unit fixture over a seeded store, one green lap,
+/// `change`, a second lap, held to `like`'s stated counters.
+fn seeded(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, &format!("-{}", like.to_lowercase())));
+    seed_store(&dir);
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    change(&dir);
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, &case.id), &ledger, from);
     if !states_hold(&outcome, &[like]) {
         outcome.broken.insert(String::from("behaviour"));
     }

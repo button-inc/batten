@@ -792,7 +792,7 @@ owed_for = "bytes_read"
 [[case]]
 id = "F4"
 section = "F. Scale"
-given = "setup: a store holding 1,000,000 receipts, 1,000,000 step records over 10,000 branches, and 10,000 unfolded segments"
+given = "setup: a store holding 1,000,000 receipts, 1,000,000 step records over 10,000 branches, and 10,000 published entries not yet imported"
 expect = "A1, A2, B2 and E2 counters are unchanged"
 owed_by = "CLOUD-3044"
 owed_for = "behaviour"
