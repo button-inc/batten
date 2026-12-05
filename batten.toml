@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { release = "v0.0.224-dev.pr1276.20261205010446+ee08d7b46249" }
+engine = { release = "v0.0.224-dev.pr1276.20261205015321+73231f3516fc" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -12626,7 +12626,14 @@ commit-msg = [
   ["batten", "commit", "check", "--message"],
   ["batten", "attribution", "check", "--message"],
 ]
-pre-push = ["mise", "exec", "--", "hk", "run", "pre-push", "--profile", "!slow"]
+pre-push = [
+  "batten",
+  "step",
+  "graph",
+  "run",
+  "--hook",
+  "commit-check,commit-attribution,config-loads",
+]
 
 [[hook.handler]]
 id = "connector-allow-guard"
