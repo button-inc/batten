@@ -67,7 +67,7 @@ fn rows() -> Vec<Row> {
     let config = batten::config::load(&common::committed_config_file("stub_portability"))
         .expect("the committed config loads");
     config
-        .rules
+        .rules()
         .iter()
         .filter(|rule| is_portability_row(&rule.id))
         .filter_map(|rule| {

@@ -933,13 +933,13 @@ impl Vocabulary<'_> {
 impl<'a> From<&'a crate::config_model::Config> for Vocabulary<'a> {
     fn from(config: &'a crate::config_model::Config) -> Self {
         Vocabulary {
-            patterns: &config.patterns(),
-            verdicts: &config.verdicts(),
-            words: (!config.vocabulary().is_empty()).then_some(&config.vocabulary()),
-            recorders: &config.recorders(),
-            registers: &config.registers(),
-            traversals: &config.traversals(),
-            records: &config.records(),
+            patterns: config.patterns(),
+            verdicts: config.verdicts(),
+            words: (!config.vocabulary().is_empty()).then_some(config.vocabulary()),
+            recorders: config.recorders(),
+            registers: config.registers(),
+            traversals: config.traversals(),
+            records: config.records(),
         }
     }
 }
@@ -9339,15 +9339,11 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         preset.preset = None;
         assert!(source_key(&preset).is_err());
 
-        let mut config: crate::config_model::Config = toml::from_str("version = 1\n").unwrap();
+        let config: crate::config_model::Config = toml::from_str("version = 1\n").unwrap();
         assert!(Vocabulary::from(&config).words.is_none());
-        config
-            .vocabulary
-            .subject
-            .push(crate::config_model::VocabularyWord {
-                word: "x".to_owned(),
-                gloss: "g".to_owned(),
-            });
+        let config: crate::config_model::Config =
+            toml::from_str("version = 1\n[[vocabulary.subject]]\nword = \"x\"\ngloss = \"g\"\n")
+                .unwrap();
         assert!(Vocabulary::from(&config).words.is_some());
     }
 

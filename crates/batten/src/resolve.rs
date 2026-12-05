@@ -62,6 +62,10 @@
 //! default is missing. `--config-from` is the one exception and stays strict;
 //! [`authority`] says why.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
+)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -1298,11 +1302,11 @@ pub fn resolve_with_env(
         value: Strictness::default(),
         contributors: Contributors::unset(),
     };
-    if let Some(value) = repo.strictness {
+    if let Some(value) = repo.strictness_raw() {
         // The authority sets the floor; nothing below it can weaken it, so this
         // is an assignment rather than a clamped raise.
         strictness = Layered {
-            value,
+            value: *value,
             contributors: Contributors::set_by_origin(Source::RepoConfig, origin),
         };
     }
@@ -1313,9 +1317,9 @@ pub fn resolve_with_env(
         value: false,
         contributors: Contributors::unset(),
     };
-    if let Some(value) = repo.fail_on_warning {
+    if let Some(value) = repo.fail_on_warning_raw() {
         fail_on_warning = Layered {
-            value,
+            value: *value,
             contributors: Contributors::set_by_origin(Source::RepoConfig, origin),
         };
     }
@@ -1324,11 +1328,11 @@ pub fn resolve_with_env(
         // Presence, not emptiness: the default layer now carries a rule of its
         // own (CLOUD-70), so "the table is non-empty" no longer implies a
         // committed file said so.
-        rules_source: declared_by(present, !repo.rules.is_empty(), origin),
-        rules: repo.rules.clone(),
-        exec_patterns: repo.exec_patterns.clone(),
-        redirects: repo.redirects.clone(),
-        facts: repo.facts.clone(),
+        rules_source: declared_by(present, !repo.rules_raw().is_empty(), origin),
+        rules: repo.rules_raw().clone(),
+        exec_patterns: repo.exec_patterns_raw().clone(),
+        redirects: repo.redirects_raw().clone(),
+        facts: repo.facts_raw().clone(),
     };
 
     // The three policy-bearing path sets (CLOUD-37), seeded from the authority
@@ -1410,7 +1414,7 @@ pub fn resolve_with_env(
     // A preset row's argv, derived from the authority's own rule rows — never
     // the layered set, for the reason `startup` itself is not layered
     // (CLOUD-2633).
-    resolved.startup = crate::config_model::derive_startup(&repo.startup, &repo.rules);
+    resolved.startup = crate::config_model::derive_startup(repo.startup_raw(), repo.rules_raw());
 
     // CLOUD-332's boundary, decided HERE rather than in `config show`: the
     // resolver is the one authority, and a reader that decided this itself would
@@ -1597,12 +1601,12 @@ impl Paths {
     ) -> Self {
         let authority_set = |declared: bool| declared_by(present, declared, origin);
         Paths {
-            scope_source: authority_set(!repo.scope.is_empty()),
-            protected_source: authority_set(!repo.protected.is_empty()),
-            unlanded_source: authority_set(!repo.unlanded.is_empty()),
-            scope: repo.scope.clone(),
-            protected: repo.protected.clone(),
-            unlanded: repo.unlanded.clone(),
+            scope_source: authority_set(!repo.scope_raw().is_empty()),
+            protected_source: authority_set(!repo.protected_raw().is_empty()),
+            unlanded_source: authority_set(!repo.unlanded_raw().is_empty()),
+            scope: repo.scope_raw().clone(),
+            protected: repo.protected_raw().clone(),
+            unlanded: repo.unlanded_raw().clone(),
         }
     }
 }
@@ -1738,10 +1742,10 @@ fn assemble(
         // is the only place that can know which rows it dropped, and a second
         // reading here would be a second authority over the same question
         // (CLOUD-1428).
-        unresolvable: repo.unresolvable.clone(),
+        unresolvable: repo.unresolvable_raw().clone(),
         authority: present,
-        version: repo.version,
-        min_batten_version: repo.min_batten_version.clone(),
+        version: *repo.version_raw(),
+        min_batten_version: repo.min_batten_version_raw().clone(),
         strictness: strictness.value,
         fail_on_warning: fail_on_warning.value,
         rules: tables.rules,
@@ -1752,68 +1756,68 @@ fn assemble(
         // can only narrow. This one is the mirror: a reader is an ALLOW, so a
         // local file adding one would weaken the protected gate, which is
         // exactly what house style §8's raise-only clause forbids.
-        protected_readers: repo.protected_readers.clone(),
+        protected_readers: repo.protected_readers_raw().clone(),
         // COMMITTED AUTHORITY ONLY, for `protected_readers`' reason one layer
         // over: the threshold is a RATCHET, so a local file setting it would be
         // setting it HIGHER — exempting rows the committed authority refuses —
         // and house style §8 admits only raises. Lowering it is a change to the
         // committed file, where a reviewer sees it.
-        ready: repo.ready.clone(),
-        board: repo.board.clone(),
-        perf: repo.perf.clone(),
+        ready: repo.ready_raw().clone(),
+        board: repo.board_raw().clone(),
+        perf: repo.perf_raw().clone(),
         unlanded: paths.unlanded,
-        epoch: repo.epoch.clone(),
-        contract: repo.contract.clone(),
-        verbs: repo.verbs.clone(),
-        patterns: repo.patterns.clone(),
-        traversals: repo.traversals.clone(),
-        registers: repo.registers.clone(),
-        verdicts: repo.verdicts.clone(),
-        vocabulary: repo.vocabulary.clone(),
+        epoch: repo.epoch_raw().clone(),
+        contract: repo.contract_raw().clone(),
+        verbs: repo.verbs_raw().clone(),
+        patterns: repo.patterns_raw().clone(),
+        traversals: repo.traversals_raw().clone(),
+        registers: repo.registers_raw().clone(),
+        verdicts: repo.verdicts_raw().clone(),
+        vocabulary: repo.vocabulary_raw().clone(),
         redirects: tables.redirects,
         facts: tables.facts,
         // Straight from the authority, never through `tables`: see the field's
         // own note for why the local layer may not reach this one.
-        mints: repo.mints.clone(),
-        recorders: repo.recorders.clone(),
-        records: repo.records.clone(),
-        programs: repo.programs.clone(),
-        markers: repo.markers.clone(),
-        exec: repo.exec,
+        mints: repo.mints_raw().clone(),
+        recorders: repo.recorders_raw().clone(),
+        records: repo.records_raw().clone(),
+        programs: repo.programs_raw().clone(),
+        markers: repo.markers_raw().clone(),
+        exec: *repo.exec_raw(),
         exec_patterns: tables.exec_patterns,
-        budget: repo.budget.clone(),
-        advisory: repo.advisory.clone(),
-        refusal: repo.refusal.clone(),
-        hook_output: repo.hook_output.clone(),
-        must_land_on: repo.must_land_on.clone(),
-        landed_by: repo.landed_by.unwrap_or_default(),
-        hook: repo.hook.clone(),
-        startup: repo.startup.clone(),
-        wiring: repo.wiring.clone(),
-        transcript: repo.transcript.clone(),
-        filed_rows: repo.filed_rows.clone(),
-        attribution: repo.attribution.clone(),
-        commit: repo.commit.clone(),
+        budget: repo.budget_raw().clone(),
+        advisory: repo.advisory_raw().clone(),
+        refusal: repo.refusal_raw().clone(),
+        hook_output: repo.hook_output_raw().clone(),
+        must_land_on: repo.must_land_on_raw().clone(),
+        landed_by: repo.landed_by_raw().unwrap_or_default(),
+        hook: repo.hook_raw().clone(),
+        startup: repo.startup_raw().clone(),
+        wiring: repo.wiring_raw().clone(),
+        transcript: repo.transcript_raw().clone(),
+        filed_rows: repo.filed_rows_raw().clone(),
+        attribution: repo.attribution_raw().clone(),
+        commit: repo.commit_raw().clone(),
         state_repo_optional: repo
-            .receipt
+            .receipt_raw()
             .as_ref()
             .is_some_and(|receipt| receipt.state_repo_optional),
         runner_config: repo
-            .receipt
+            .receipt_raw()
             .as_ref()
             .map_or_default(|receipt| receipt.runner_config.clone()),
-        bot_lane: repo.bot_lane.clone(),
-        census: repo.census.clone(),
-        judge: repo.judge.clone(),
-        design: repo.design.clone(),
-        ci: repo.ci.clone(),
-        host: repo.host.clone(),
-        prune: repo.prune.clone(),
-        task: repo.task.clone(),
-        mcp: repo.mcp.clone(),
-        defects: repo.defects.clone(),
-        provisions: repo.provisions.clone(),
-        drain: repo.drain.clone(),
+        bot_lane: repo.bot_lane_raw().clone(),
+        census: repo.census_raw().clone(),
+        judge: repo.judge_raw().clone(),
+        design: repo.design_raw().clone(),
+        ci: repo.ci_raw().clone(),
+        host: repo.host_raw().clone(),
+        prune: repo.prune_raw().clone(),
+        task: repo.task_raw().clone(),
+        mcp: repo.mcp_raw().clone(),
+        defects: repo.defects_raw().clone(),
+        provisions: repo.provisions_raw().clone(),
+        drain: repo.drain_raw().clone(),
         sources,
         base,
     }
@@ -1835,6 +1839,7 @@ fn attribution(
     paths: &Paths,
     origin: Origin,
 ) -> BTreeMap<&'static str, Contributors> {
+    let receipt = repo.receipt_raw().as_ref();
     let authority_set = |declared: bool| declared_by(present, declared, origin);
     BTreeMap::from([
         // `version` comes from the authority whenever there is one: the key is
@@ -1844,7 +1849,7 @@ fn attribution(
         ("version", authority_set(true)),
         (
             "min_batten_version",
-            authority_set(repo.min_batten_version.is_some()),
+            authority_set(repo.min_batten_version_raw().is_some()),
         ),
         ("strictness", strictness),
         ("fail_on_warning", fail_on_warning),
@@ -1863,142 +1868,152 @@ fn attribution(
         // addition, which is the same shape `verdict`'s note describes.
         (
             "protected_readers",
-            authority_set(!repo.protected_readers.is_empty()),
+            authority_set(!repo.protected_readers_raw().is_empty()),
         ),
         // AUTHORITY-ONLY for `protected_readers`' reason (CLOUD-472): the
         // prose-dialect cutover is a ratchet, so a local file could only move it
         // LATER — exempting rows the committed authority refuses — which is a
         // weakening dressed as a setting, and §8 admits only raises.
-        ("ready", authority_set(repo.ready.is_some())),
-        ("board", authority_set(repo.board.is_some())),
+        ("ready", authority_set(repo.ready_raw().is_some())),
+        ("board", authority_set(repo.board_raw().is_some())),
         // AUTHORITY-ONLY, and the direction is why: a declared family arms a gate,
         // so the dangerous edit is the REMOVAL a local layer must not be able to
         // make (CLOUD-1810).
-        ("records", authority_set(!repo.records.is_empty())),
+        ("records", authority_set(!repo.records_raw().is_empty())),
         // AUTHORITY-ONLY for the same reason, one table over: every row RAISES a
         // path's threshold, so a local layer that could add one would be the
         // weakening §8 refuses.
-        ("perf", authority_set(repo.perf.is_some())),
+        ("perf", authority_set(repo.perf_raw().is_some())),
         // AUTHORITY-ONLY (CLOUD-2010): the enforced set's raise-only channel is
         // `$MUTANT_GATES`, so a local layer has nothing to add, and one that
         // could replace the table could drop a gate from the sweep.
-        ("mutate", authority_set(repo.mutate.is_some())),
+        ("mutate", authority_set(repo.mutate_raw().is_some())),
         ("unlanded", paths.unlanded_source.clone()),
-        ("epoch", authority_set(repo.epoch.is_some())),
-        ("contract", authority_set(repo.contract.is_some())),
-        ("verb", authority_set(!repo.verbs.is_empty())),
-        ("pattern", authority_set(!repo.patterns.is_empty())),
-        ("traversal", authority_set(!repo.traversals.is_empty())),
-        ("register", authority_set(!repo.registers.is_empty())),
+        ("epoch", authority_set(repo.epoch_raw().is_some())),
+        ("contract", authority_set(repo.contract_raw().is_some())),
+        ("verb", authority_set(!repo.verbs_raw().is_empty())),
+        ("pattern", authority_set(!repo.patterns_raw().is_empty())),
+        (
+            "traversal",
+            authority_set(!repo.traversals_raw().is_empty()),
+        ),
+        ("register", authority_set(!repo.registers_raw().is_empty())),
         // Authority-only, like `fact` below and for a related reason (CLOUD-1050):
         // a local row here would not point a gate at chosen output, it would
         // supply the WORDS a committed gate refuses in — the token stays the same
         // and what it means changes, which is a weakening dressed as an addition.
-        ("verdict", authority_set(!repo.verdicts.is_empty())),
+        ("verdict", authority_set(!repo.verdicts_raw().is_empty())),
         // AUTHORITY-ONLY for `verdict`'s own reason, one level sharper
         // (CLOUD-1638): these are the WORDS every class token and every rule id
         // is spelled from, so a local row would not add a name — it would
         // change which names are sayable, and therefore what a committed gate
         // can be renamed to. That is the weakening-dressed-as-an-addition the
         // row above refuses.
-        ("vocabulary", authority_set(!repo.vocabulary.is_empty())),
-        ("marker", authority_set(!repo.markers.is_empty())),
+        (
+            "vocabulary",
+            authority_set(!repo.vocabulary_raw().is_empty()),
+        ),
+        ("marker", authority_set(!repo.markers_raw().is_empty())),
         (
             "exec_pattern",
-            authority_set(!repo.exec_patterns.is_empty()),
+            authority_set(!repo.exec_patterns_raw().is_empty()),
         ),
-        ("exec", authority_set(repo.exec.is_some())),
-        ("redirect", authority_set(!repo.redirects.is_empty())),
+        ("exec", authority_set(repo.exec_raw().is_some())),
+        ("redirect", authority_set(!repo.redirects_raw().is_empty())),
         // Authority-only, like `hook.action` and for the same security reason: a
         // declared command is what a deny asks the agent to run AND what the
         // record is verified against, so a local file able to add a row could
         // point a gate at output it chooses (CLOUD-776).
-        ("fact", authority_set(!repo.facts.is_empty())),
+        ("fact", authority_set(!repo.facts_raw().is_empty())),
         // Authority-only for a stronger form of `fact`'s reason: a local row
         // here would not point a gate at chosen output, it would write the
         // receipt the gate honours (CLOUD-1024).
-        ("mint", authority_set(!repo.mints.is_empty())),
+        ("mint", authority_set(!repo.mints_raw().is_empty())),
         // Authority-only for the STRONGEST form of that reason: a recorder row
         // writes what a gate reads AND names the program whose verdict a column
         // carries, so a local row here could hand a gate an answer of its own
         // choosing while every rule and severity stayed as the authority wrote
         // them (CLOUD-1051).
-        ("recorder", authority_set(!repo.recorders.is_empty())),
+        ("recorder", authority_set(!repo.recorders_raw().is_empty())),
         // Separately, because the indirection is the sharper half: repointing an
         // id here changes what every column reading it records while the recorder
         // rows stay byte-identical.
-        ("program", authority_set(!repo.programs.is_empty())),
-        ("budget", authority_set(repo.budget.is_some())),
+        ("program", authority_set(!repo.programs_raw().is_empty())),
+        ("budget", authority_set(repo.budget_raw().is_some())),
         // The channel ceiling beside the instruction budget, and authority-only
         // for the same reason (CLOUD-896): a ceiling is a bar this repository
         // sets for itself, so a local file raising one would be the weakening
         // `trust.rs` compares the committed bytes to catch.
-        ("advisory", authority_set(repo.advisory.is_some())),
+        ("advisory", authority_set(repo.advisory_raw().is_some())),
         // The mediated refusal line's own ceiling (CLOUD-1050), authority-only for
         // the two above's reason exactly: a local file raising it would be the
         // weakening `trust.rs` compares the committed bytes to catch, and
         // `refusal-ceiling-raised` is the gate that names it.
-        ("refusal", authority_set(repo.refusal.is_some())),
+        ("refusal", authority_set(repo.refusal_raw().is_some())),
         // And the session ceiling beside the per-emission one (CLOUD-417),
         // authority-only for the same reason: a local file raising it would be
         // the weakening the committed-bytes comparison exists to catch.
-        ("hook_output", authority_set(repo.hook_output.is_some())),
-        ("must_land_on", authority_set(repo.must_land_on.is_some())),
-        ("landed_by", authority_set(repo.landed_by.is_some())),
-        ("hook", authority_set(repo.hook.is_some())),
-        ("transcript", authority_set(repo.transcript.is_some())),
-        ("filed_rows", authority_set(repo.filed_rows.is_some())),
-        ("attribution", authority_set(repo.attribution.is_some())),
-        ("commit", authority_set(repo.commit.is_some())),
-        ("bot_lane", authority_set(repo.bot_lane.is_some())),
+        (
+            "hook_output",
+            authority_set(repo.hook_output_raw().is_some()),
+        ),
+        (
+            "must_land_on",
+            authority_set(repo.must_land_on_raw().is_some()),
+        ),
+        ("landed_by", authority_set(repo.landed_by_raw().is_some())),
+        ("hook", authority_set(repo.hook_raw().is_some())),
+        ("transcript", authority_set(repo.transcript_raw().is_some())),
+        ("filed_rows", authority_set(repo.filed_rows_raw().is_some())),
+        (
+            "attribution",
+            authority_set(repo.attribution_raw().is_some()),
+        ),
+        ("commit", authority_set(repo.commit_raw().is_some())),
+        ("bot_lane", authority_set(repo.bot_lane_raw().is_some())),
         // `[receipt]`'s two emitted keys (CLOUD-2939, CLOUD-2789): each is
         // emitted only when set, so a fixture without them never asked for a
         // source, and a config that set `runner_config` failed every read.
         (
             "state_repo_optional",
-            authority_set(
-                repo.receipt
-                    .as_ref()
-                    .is_some_and(|receipt| receipt.state_repo_optional),
-            ),
+            authority_set(receipt.is_some_and(|receipt| receipt.state_repo_optional)),
         ),
         (
             "runner_config",
-            authority_set(
-                repo.receipt
-                    .as_ref()
-                    .is_some_and(|receipt| !receipt.runner_config.is_empty()),
-            ),
+            authority_set(receipt.is_some_and(|receipt| !receipt.runner_config.is_empty())),
         ),
-        ("judge", authority_set(repo.judge.is_some())),
-        ("design", authority_set(repo.design.is_some())),
-        ("ci", authority_set(repo.ci.is_some())),
-        ("host", authority_set(repo.host.is_some())),
-        ("prune", authority_set(repo.prune.is_some())),
-        ("task", authority_set(repo.task.is_some())),
-        ("mcp", authority_set(repo.mcp.is_some())),
-        ("defects", authority_set(repo.defects.is_some())),
-        ("provision", authority_set(!repo.provisions.is_empty())),
+        ("judge", authority_set(repo.judge_raw().is_some())),
+        ("design", authority_set(repo.design_raw().is_some())),
+        ("ci", authority_set(repo.ci_raw().is_some())),
+        ("host", authority_set(repo.host_raw().is_some())),
+        ("prune", authority_set(repo.prune_raw().is_some())),
+        ("task", authority_set(repo.task_raw().is_some())),
+        ("mcp", authority_set(repo.mcp_raw().is_some())),
+        ("defects", authority_set(repo.defects_raw().is_some())),
+        (
+            "provision",
+            authority_set(!repo.provisions_raw().is_empty()),
+        ),
         // The container's declared preconditions (CLOUD-1324). `authority_set`
         // like every sibling above: `[[startup]]` is read from the committed
         // authority alone — a repair is a command run without a flag at session
         // start, so a local file able to add one could run anything under the
         // agent's own session start — and this row is what says so in the
         // provenance the `config show` reader sees.
-        ("startup", authority_set(!repo.startup.is_empty())),
-        ("drain", authority_set(repo.drain.is_some())),
+        ("startup", authority_set(!repo.startup_raw().is_empty())),
+        ("drain", authority_set(repo.drain_raw().is_some())),
         // The launcher scripts to disarm (CLOUD-1704). `authority_set` for
         // `startup`'s reason, one notch sharper: every row names a file this
         // engine REWRITES under the caller's home directory, so a local file
         // able to add one could blank a shell profile or a credential helper.
         // The committed authority is the only place a disarm target may be
         // declared, and this row is what says so in the provenance.
-        ("wiring", authority_set(repo.wiring.is_some())),
+        ("wiring", authority_set(repo.wiring_raw().is_some())),
         // The census declarations (CLOUD-843). `authority_set` for `wiring`'s
         // reason turned the other way: nothing here is written, but every row
         // decides what gets COUNTED, and a local file able to add an exempt glob
         // could make a retirement wave read as progress it never made.
-        ("census", authority_set(repo.census.is_some())),
+        ("census", authority_set(repo.census_raw().is_some())),
     ])
 }
 
@@ -2891,7 +2906,7 @@ mod tests {
         let dir = repo("resolve-zero-config-rules", "version = 1\n", None);
         fs::remove_file(dir.join(crate::config_model::CONFIG_FILE)).unwrap();
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
-        assert_eq!(resolved.rules, config::defaults().rules);
+        assert_eq!(resolved.rules, config::defaults().rules_raw().clone());
         assert!(!resolved.rules.is_empty());
         assert_eq!(resolved.sources["rule"].winner(), Source::Default);
     }

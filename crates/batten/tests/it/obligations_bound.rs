@@ -573,7 +573,7 @@ fn the_committed_row_is_the_one_these_cases_exercise() {
     let committed: Vec<Rule> =
         batten::config::load(&common::committed_config_file("obligations-bound"))
             .expect("the committed config loads")
-            .rules
+            .rules()
             .to_vec();
     let declared = committed
         .iter()

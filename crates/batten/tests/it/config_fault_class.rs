@@ -103,6 +103,11 @@ const FAULTS: &[(&str, &str, &str)] = &[
         "version = 1\n[[marker]]\nid = \"blank\"\ntoken = \"\"\n",
     ),
     (
+        "waiver declare refused",
+        "waiver",
+        "version = 1\n[[waiver]]\nrule = \"x\"\n",
+    ),
+    (
         "rule declare refused",
         "rule",
         "version = 1\n[[rule]]\nid = \"unsevered\"\nkind = \"policy\"\n",

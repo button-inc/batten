@@ -47,6 +47,66 @@ target = "answer-the-operator.rego"
     .to_owned()
 }
 
+const IDLE: &str = "turn skip pending";
+
+/// A turn the model ended of its own accord.
+fn ended() -> serde_json::Value {
+    serde_json::json!({
+        "type": "assistant", "sessionId": common::session_id("s-1"),
+        "message": {"role": "assistant", "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": PROSE}]},
+    })
+}
+
+/// This process holding the fixture's `land` lock, as a live lap does.
+fn hold_land(dir: &Path) {
+    let git_dir = batten::git::git_dir(dir).expect("the fixture has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+}
+
+/// CLOUD-3031: a turn a task notification opened, ending while a lap holds
+/// its lock, is refused once; the second Stop over the same turn passes.
+///
+/// Fails by: the rung unwired, where the Stop exits 0 and says nothing.
+#[test]
+fn a_self_driven_turn_ending_under_a_live_lap_is_refused_once() {
+    let records = [prompt(), said(), ended(), notified(), acted(0), result(0)];
+    let (dir, home, transcript) = fixture("idle-lap", &records);
+    hold_land(&dir);
+    let (first, out) = stopped(&dir, &home, &transcript, false);
+    assert_eq!(first, Some(2), "{out}");
+    assert!(out.contains(IDLE), "{out}");
+    assert!(
+        !out.contains(PROSE),
+        "no session text reaches output\n{out}"
+    );
+    let (second, out) = stopped(&dir, &home, &transcript, false);
+    assert_eq!(second, Some(0), "one refusal per turn\n{out}");
+}
+
+#[test]
+fn a_self_driven_turn_with_no_lap_ends() {
+    let records = [prompt(), said(), ended(), notified(), acted(0), result(0)];
+    let (dir, home, transcript) = fixture("idle-no-lap", &records);
+    let (code, out) = stopped(&dir, &home, &transcript, false);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains(IDLE), "{out}");
+}
+
+#[test]
+fn a_turn_the_operator_opened_may_end_under_a_lap() {
+    let records = [prompt(), said(), ended(), prompt(), said()];
+    let (dir, home, transcript) = fixture("idle-answered", &records);
+    hold_land(&dir);
+    let (code, out) = stopped(&dir, &home, &transcript, false);
+    assert!(!out.contains(IDLE), "{out}");
+    assert_eq!(code, Some(0), "{out}");
+}
+
 /// The operator typing a prompt.
 fn prompt() -> serde_json::Value {
     serde_json::json!({

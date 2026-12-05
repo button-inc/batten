@@ -546,7 +546,7 @@ fn the_corpus_covers_every_rule_kind() {
         let Ok(config) = toml::from_str::<Config>(&text) else {
             continue;
         };
-        for rule in &config.rules {
+        for rule in config.rules() {
             if !covered.contains(&rule.kind) {
                 covered.push(rule.kind);
             }
