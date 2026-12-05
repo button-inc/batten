@@ -64,7 +64,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "the config loader reads every part unrecorded through `Config::*_raw`/`*_mut`; recording them would mark every part read for every verb (CLOUD-2784)"
+    reason = "the config loader reads every part unrecorded, as `rules_raw` here does; recording them would mark every part read for every verb (CLOUD-2784)"
 )]
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
