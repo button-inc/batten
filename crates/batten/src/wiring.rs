@@ -1201,8 +1201,12 @@ pub fn link_git_hooks(dir: &Path, check: bool) -> Result<GateReport> {
         || common.is_some_and(|common| canonical_hooks.starts_with(git::canonical(&common)));
     let mut report = GateReport::default();
     let resolves = |program: &String| crate::doctor::on_path(program);
-    for (name, argv) in &declared {
-        if !argv.first().is_some_and(resolves) {
+    for (name, run) in &declared {
+        if !run
+            .argvs()
+            .iter()
+            .all(|argv| argv.first().is_some_and(resolves))
+        {
             report.runner_unresolved.push(name.clone());
         }
     }

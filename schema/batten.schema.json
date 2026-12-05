@@ -2715,6 +2715,30 @@
         "path"
       ]
     },
+    "GitHookRun": {
+      "description": "One git hook's commands (CLOUD-2974): one argv, or several run in order,\nso `commit-msg` runs both of its checks with no shell between them.",
+      "anyOf": [
+        {
+          "description": "One argv.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
+        },
+        {
+          "description": "Several argvs, run in order.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 1536
+            }
+          }
+        }
+      ]
+    },
     "GitRead": {
       "description": "A git fact a rule declares reading, for the three variants that take no\nparameter (CLOUD-907).\n\nThe parameterised two are [`Rule::refs`] and [`Rule::ranges`]. A closed enum\nrather than a string, for [`SinkKey`]'s reason: a name the config could spell\narbitrarily is a question the engine would have to answer at runtime, and an\nunknown variant here is a load error rather than a fact that silently\nresolves to undefined — which is the shape a Rego predicate reads as \"does\nnot hold\".",
       "oneOf": [
@@ -2924,14 +2948,10 @@
           "type": "boolean"
         },
         "git": {
-          "description": "The git hooks this repository runs, by githooks(5) name, each the argv\nbatten passes git's own arguments and streams through to (CLOUD-2339).\n\nEvery git hook links to the batten binary, which dispatches on argv[0];\na name with no row exits 0. One table, no directory walk (rule 6).",
+          "description": "The git hooks this repository runs, by githooks(5) name, each the argv\nbatten passes git's own arguments and streams through to (CLOUD-2339),\nor a list of such argvs run in order, the first failure denying.\n\nEvery git hook links to the batten binary, which dispatches on argv[0];\na name with no row exits 0. One table, no directory walk (rule 6).",
           "type": "object",
           "additionalProperties": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "maxLength": 1536
-            }
+            "$ref": "#/$defs/GitHookRun"
           }
         },
         "handler": {
@@ -6615,6 +6635,14 @@
               "type": "null"
             }
           ]
+        },
+        "whole_tree": {
+          "description": "The journaled cases that read the whole checkout by design, named\n(CLOUD-2784, kind 3): each keeps the whole-tree key whatever its\nrecorded reads say, so any byte reruns it. Matched on the case's name\nor its trailing `::` path.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1536
+          }
         }
       },
       "additionalProperties": false,

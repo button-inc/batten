@@ -5666,12 +5666,35 @@ pub struct HookConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclusive: bool,
     /// The git hooks this repository runs, by githooks(5) name, each the argv
-    /// batten passes git's own arguments and streams through to (CLOUD-2339).
+    /// batten passes git's own arguments and streams through to (CLOUD-2339),
+    /// or a list of such argvs run in order, the first failure denying.
     ///
     /// Every git hook links to the batten binary, which dispatches on argv[0];
     /// a name with no row exits 0. One table, no directory walk (rule 6).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub git: std::collections::BTreeMap<String, Vec<String>>,
+    pub git: std::collections::BTreeMap<String, GitHookRun>,
+}
+
+/// One git hook's commands (CLOUD-2974): one argv, or several run in order,
+/// so `commit-msg` runs both of its checks with no shell between them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum GitHookRun {
+    /// One argv.
+    One(Vec<String>),
+    /// Several argvs, run in order.
+    Each(Vec<Vec<String>>),
+}
+
+impl GitHookRun {
+    /// Each argv, in running order.
+    #[must_use]
+    pub fn argvs(&self) -> Vec<&[String]> {
+        match self {
+            Self::One(argv) => vec![argv.as_slice()],
+            Self::Each(argvs) => argvs.iter().map(Vec::as_slice).collect(),
+        }
+    }
 }
 
 /// One declared side effect.

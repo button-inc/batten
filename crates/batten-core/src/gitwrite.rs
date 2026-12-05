@@ -2205,6 +2205,62 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
     Ok(())
 }
 
+/// The index of `dir` as a commit object whose parent is `HEAD`, written to
+/// the odb and named by no ref (CLOUD-2974): what the next commit would hold,
+/// so a check run over it reads staged bytes and never the working tree's. A
+/// pre-commit hook links a worktree at it in place of stashing the checkout.
+///
+/// # Errors
+///
+/// A repository or index that will not open, an index entry whose mode is not
+/// a blob, link or gitlink, or an object that will not write.
+pub fn index_commit(dir: &Path) -> Result<String> {
+    let repo = crate::git::open_for_write(dir)?;
+    let index = repo.index().map_err(|err| {
+        anyhow::anyhow!(
+            "gitwrite: the index of {} will not read: {err}",
+            dir.display()
+        )
+    })?;
+    let mut root = Node::default();
+    for entry in index.entries() {
+        let Ok(path) = std::str::from_utf8(entry.path(&index)) else {
+            return Err(anyhow::anyhow!("gitwrite: an index path is not UTF-8"));
+        };
+        let kind = entry
+            .mode
+            .to_tree_entry_mode()
+            .map(|mode| mode.kind())
+            .ok_or_else(|| anyhow::anyhow!("gitwrite: {path} has no tree mode"))?;
+        root.insert(path, (kind, entry.id));
+    }
+    let tree = root.write(&repo)?;
+    let parents: Vec<gix::ObjectId> = repo
+        .head_id()
+        .ok()
+        .map(gix::Id::detach)
+        .into_iter()
+        .collect();
+    let signature = gix::actor::Signature {
+        name: "batten".into(),
+        email: "batten@localhost".into(),
+        time: gix::date::Time::now_utc(),
+    };
+    let commit = gix::objs::Commit {
+        tree,
+        parents: parents.into(),
+        author: signature.clone(),
+        committer: signature,
+        encoding: None,
+        message: "batten: the index, as staged".into(),
+        extra_headers: Vec::new(),
+    };
+    let id = repo
+        .write_object(&commit)
+        .map_err(|err| anyhow::anyhow!("gitwrite: the index commit will not write: {err}"))?;
+    Ok(id.to_string())
+}
+
 /// Make `dest`, a materialised copy of `source`'s `HEAD` tree, a repository at
 /// that same commit — `git clone --shared --no-checkout` plus an index, in-process.
 ///

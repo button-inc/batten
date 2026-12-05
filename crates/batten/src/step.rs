@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use sha2::Digest as _;
 
 use crate::config_model::CONFIG_FILE;
@@ -4367,6 +4367,34 @@ fn ancestor_of(dir: &str, spec: &str) -> bool {
 /// row too. Every red row, a skipped one with the red row it waited on, is
 /// listed once more at the end.
 ///
+/// [`run_graph`] over the bytes the next commit holds (CLOUD-2974): in place
+/// where the working tree matches the index, so a receipt keyed on those bytes
+/// answers it; else in the kept worktree moved to the index
+/// ([`crate::lap_tree::staged`]). The git hooks run this in place of a stash: nothing in the
+/// checkout is written, reset or restored, so an unstaged byte can neither
+/// change a verdict nor be lost by one.
+///
+/// # Errors
+///
+/// An index that will not read, or a staged worktree that will not link.
+pub fn run_graph_staged(
+    groups: &[String],
+    jobs: Option<&str>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let here = std::env::current_dir().context("step graph: no working directory")?;
+    if crate::git::unstaged(&here)? == 0 {
+        return run_graph(groups, jobs, err);
+    }
+    let tree = crate::lap_tree::staged(&here)?;
+    std::env::set_current_dir(&tree.dir)
+        .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
+    let ran = run_graph(groups, jobs, err);
+    std::env::set_current_dir(&here)
+        .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
+    ran
+}
+
 /// A CHILD PROCESS PER NODE, never `run_step` on a thread: `check`, `record`
 /// and `declared` read the working directory, `announce` pushes one phase per
 /// process, and a tee writes to the process's own streams. The spawn is
@@ -4405,6 +4433,10 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
     // EVERY GROUP IS RESOLVED BEFORE ANY ROW RUNS, so a misspelt third group is
     // a usage error, not a refusal an hour in.
     let mut phases: Vec<(&str, Vec<&Step>, Option<std::num::NonZeroUsize>)> = Vec::new();
+    // ROWS NAMED BY ID ARE THE WHOLE RUN (CLOUD-2974): a git hook names the
+    // checks a commit runs, and a dependency it did not name (`tree-clean`, a
+    // lap's ordering row) is not part of that run, so it holds no row back.
+    let mut unnamed: Vec<String> = Vec::new();
     for spelled in groups {
         let (group, bound) = match spelled.split_once('=') {
             None => (spelled.as_str(), jobs),
@@ -4425,9 +4457,24 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
             .collect();
         // A ROW BY ITS ID, WHERE NO GROUP HAS THE NAME (CLOUD-2974): a git hook
         // names the rows it runs, since a row's one group is its lap's, and the
-        // checks a commit runs are a few of the `ci` group's rows.
+        // checks a commit runs are a few of the `ci` group's rows. Ids joined
+        // by commas are ONE phase, run together as a group's rows are.
         if rows.is_empty() {
-            rows = steps.iter().filter(|row| row.id == group).collect();
+            let named: Vec<&str> = group.split(',').collect();
+            rows = steps
+                .iter()
+                .filter(|row| named.contains(&row.id.as_str()))
+                .collect();
+            if rows.len() != named.len() {
+                rows.clear();
+            }
+            for row in &rows {
+                for dependency in &row.depends_on {
+                    if !named.contains(&dependency.as_str()) {
+                        unnamed.push(dependency.clone());
+                    }
+                }
+            }
         }
         if rows.is_empty() {
             writeln!(
@@ -4442,7 +4489,7 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
     // before any row runs, so a SIGKILLed `mise run verify` or `land` takes
     // every node, gate and step under this graph with it.
     crate::exec::end_with_starter();
-    let mut done: BTreeMap<String, i32> = BTreeMap::new();
+    let mut done: BTreeMap<String, i32> = unnamed.into_iter().map(|id| (id, 0)).collect();
     let mut because: BTreeMap<String, String> = BTreeMap::new();
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {

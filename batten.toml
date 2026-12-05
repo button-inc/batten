@@ -20194,6 +20194,12 @@ tools = [
   ],
 ]
 
+# THE CONFIG LOADS, AS A PUSH ASKS (CLOUD-2974): `pre-push` runs it bare.
+[[step]]
+id = "config-loads"
+group = "commit-lint"
+run = ["batten", "config", "lint", "--unresolved"]
+
 [[step]]
 id = "commit-attribution"
 group = "commit-lint"

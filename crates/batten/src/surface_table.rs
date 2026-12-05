@@ -3111,6 +3111,14 @@ pub(crate) const MODULES_DRY_RUN: FlagDecl = FlagDecl::switch(
     "Print each path the cut would write or remove, and write nothing",
 );
 
+/// `--staged` on `step graph run` (CLOUD-2974): judge the index, not the
+/// working tree, as a git hook must.
+pub(crate) const STEP_STAGED: FlagDecl = FlagDecl::switch(
+    "staged",
+    "staged",
+    "Run the rows over the index's bytes: in place where the tree matches it, else in a worktree linked at it",
+);
+
 pub(crate) const STEP_JOBS: FlagDecl = FlagDecl::valued(
     "jobs",
     "jobs",
@@ -7681,7 +7689,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_VERDICT,
         effect: Effect::Unclassified,
-        flags: &[STEP_GROUP, STEP_JOBS],
+        flags: &[STEP_GROUP, STEP_JOBS, STEP_STAGED],
     },
     // `step cover` (CLOUD-2788): reads the roster from the environment, the
     // step table and the pass record, and writes nothing: `read`. Its refusal

@@ -770,6 +770,8 @@ pub enum StepCommand {
         /// At most this many rows at once, as written; `None` is no bound. The
         /// verb parses it, so a bad value is its usage error with a reason.
         jobs: Option<String>,
+        /// Run over the index's bytes, not the working tree's (CLOUD-2974).
+        staged: bool,
     },
 }
 
@@ -3838,6 +3840,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
             ("run", matches) => Some(StepCommand::Graph {
                 groups: matches.get_many::<String>("group")?.cloned().collect(),
                 jobs: matches.get_one::<String>("jobs").cloned(),
+                staged: matches.get_flag("staged"),
             }),
             _ => None,
         },

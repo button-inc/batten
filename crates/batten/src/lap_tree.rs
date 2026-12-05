@@ -118,6 +118,39 @@ impl LapTree {
     }
 }
 
+/// A worktree detached at `owner`'s index (CLOUD-2974), for a git hook whose
+/// checks must read staged bytes, under its own id beside the lap tree, never
+/// the lap tree, so a hook never moves a lap's worktree.
+///
+/// KEPT AND MOVED, NEVER RELINKED PER COMMIT: a fresh link checks out the
+/// whole tree, measured at 1.67 s a hook on 5 Dec, where [`gitwrite::move_detached`]
+/// writes only the files that differ from the last index it held. Crash-only:
+/// a kept tree that is missing, dirty or will not move is removed and linked
+/// fresh at [`gitwrite::index_commit`].
+///
+/// # Errors
+///
+/// An index that will not write as a commit, or a worktree that will not
+/// prune, remove or link.
+pub fn staged(owner: &Path) -> Result<LapTree> {
+    let lap = of(owner)?;
+    let tree = LapTree {
+        dir: lap.dir.with_file_name("staged-tree"),
+        id: lap.id.replacen("batten-lap-", "batten-staged-", 1),
+        ..lap
+    };
+    let commit = gitwrite::index_commit(&tree.owner)?;
+    gitwrite::prune_worktrees(&tree.common, &tree.id)?;
+    let kept = tree.dir.join(".git").is_file()
+        && crate::git::uncommitted(&tree.dir).is_ok_and(|dirty| dirty == 0);
+    if kept && gitwrite::move_detached(&tree.common, &tree.id, &commit).is_ok() {
+        return Ok(tree);
+    }
+    tree.remove()?;
+    gitwrite::link_detached(&tree.common, &tree.dir, &commit, &tree.id)?;
+    Ok(tree)
+}
+
 /// Provision `owner`'s lap worktree at `commit` (CLOUD-2971), in four steps:
 /// prune a dead admin entry; remove a worktree whose marker is missing or says
 /// [`RUNNING`] (the last lap was killed or ended red); remove a [`GREEN`] one
