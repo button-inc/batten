@@ -152,7 +152,16 @@ fn refused(records: &[serde_json::Value], name: &str) -> bool {
 fn a_mid_turn_message_answered_by_tools_alone_is_refused() {
     // The measured shape: the session is working, the operator sends a message,
     // and the next action is another tool call with nothing said.
-    let records = [prompt(), said(), acted(0), result(0), queued(), acted(1)];
+    let records = [
+        prompt(),
+        said(),
+        acted(0),
+        result(0),
+        queued(),
+        acted(1),
+        result(1),
+        acted(2),
+    ];
     assert!(
         refused(&records, "mid-turn"),
         "an ignored mid-turn message must be refused"
@@ -160,8 +169,20 @@ fn a_mid_turn_message_answered_by_tools_alone_is_refused() {
 }
 
 #[test]
+fn the_call_carrying_the_answer_is_not_refused_before_its_text_is_written() {
+    // THE HOST'S ORDER: a message's text block reaches the transcript after
+    // its own call's PreToolUse hook runs, so at hook time the answering
+    // call reads exactly like an unanswered one.
+    let records = [prompt(), said(), acted(0), result(0), queued(), acted(1)];
+    assert!(
+        !refused(&records, "pending"),
+        "the first call after a message may carry an answer not yet on disk"
+    );
+}
+
+#[test]
 fn a_prompt_answered_by_tools_alone_is_refused() {
-    let records = [prompt(), acted(0)];
+    let records = [prompt(), acted(0), result(0), acted(1)];
     assert!(
         refused(&records, "prompt"),
         "a prompt answered only by a tool call must be refused"
@@ -237,6 +258,8 @@ fn a_queued_message_marked_only_by_origin_is_the_operator() {
                            "commandMode": "prompt", "origin": {"kind": "human"}},
         }),
         acted(0),
+        result(0),
+        acted(1),
     ];
     assert!(
         refused(&records, "origin-only"),
@@ -326,7 +349,7 @@ fn a_stop_after_a_task_notification_ends_without_text() {
 /// the same message (CLOUD-889's loop).
 #[test]
 fn the_second_stop_over_the_same_message_is_advice() {
-    let (dir, home, transcript) = fixture("stop-twice", &[prompt(), acted(0)]);
+    let (dir, home, transcript) = fixture("stop-twice", &[prompt(), acted(0), result(0), acted(1)]);
     let (first, out) = stopped(&dir, &home, &transcript, false);
     assert_eq!(first, Some(2), "{out}");
     let (second, out) = stopped(&dir, &home, &transcript, false);
