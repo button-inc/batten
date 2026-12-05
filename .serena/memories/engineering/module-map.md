@@ -19,6 +19,7 @@ row here, so a new module lands with its line.
 - `claim.rs` — whether an issue is pullable, and the receipt that records the pull (CLOUD-272, CLOUD-431; ported off `mise-tasks/claim-check.sh` by CLOUD-1121).
 - `cli.rs` — the other half of the surface: turns parsed `ArgMatches` into the typed `Cli`/`Command` enums `lib::run` dispatches on, so dispatch stays an exhaustive `match` rather than a lookup on strings.
 - `clock.rs` (crate `batten-base`) — the boundary's wall clock in epoch seconds: a leaf, so a module that only needs the time does not reach up into the crate root for it (CLOUD-2789).
+- `owner_marker.rs` — a quoted owner answer in prose, `> owner (asked <at>): <answer>` (CLOUD-2968): a leaf that `mint` digests and `asked` matches against the ledger, kept apart so the parse joins neither to the crate's main cycle.
 - `output.rs` — house-style §3/§4 (CLOUD-42): the `Verbosity` ladder (`silent…trace`, a derived `Ord`, so `admits` is a comparison), and the §4 attended/unattended resolution.
 - `outputs.rs` — `exec` output predicates (CLOUD-117): declared literals that, found in a wrapped command's captured stream, promote a lying exit `0` to a failure.
 - `admission.rs` — issued admissions (CLOUD-1051): an override stops being knowledge and becomes a record.
@@ -54,6 +55,7 @@ row here, so a new module lands with its line.
 - `codemod.rs` (crate `batten-base`) — lossless Rust rewrites through `ra_ap_syntax`'s CST, the substrate a Rust `fix` writes through (CLOUD-1580): output differs from input only at the edited tokens, parser errors are could-not-look and never a silent no-op, and the edition is a required input with no default. A leaf.
 - `fix.rs` (crate `batten-codemods`) — applies rustc's own `MachineApplicable` suggestions through `rustfix`, deciding each unused import across TWO builds (CLOUD-2803): unused only in the non-test build is gated `#[cfg(test)]`, unused in the test build is deleted, and a partial group removal used only by tests is counted and left, never guessed.
 - `config.rs` — loads/validates one `batten.toml` (typed, no unknown keys, required `version`).
+- `config_reads.rs` — the config parts a process read, recorded as they are read (CLOUD-2784): each part is appended to the step's reads file the moment its accessor first reads it, never buffered to exit, so a step keys on the parts its run consulted and a killed run still names them.
 - `config_model.rs` — the config MODEL: `Config`, its sections and the file constants; `config` keeps the load, cache and validators and re-exports every name here, so a module reading only the model does not depend on the load (CLOUD-2789).
 - `config_edit.rs` (crate `batten-base`) — format-preserving edits to a committed config file, the substrate a rule's `fix` writes through (CLOUD-1575): one backend per `Format` (TOML via `toml_edit`), output differs from input only at the edited key, and it reaches `durable` for the crash-safe write.
 - `contract.rs` — the contract-drift predicate (CLOUD-461, CLOUD-525): hash the `[contract] tracked` surface, compare against this session's snapshot, and report the change-set once on the advisory channel.
