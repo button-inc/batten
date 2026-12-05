@@ -23957,6 +23957,31 @@ fn push_repair_record(
     ));
 }
 
+// THE ADVISORY LINES ARE RENDERED HERE, where `hook`, `drain` and `advisory`
+// already meet (CLOUD-2821): an impl in either module would add an edge to
+// `advisory` that `modules.lock` charges as propagation.
+impl advisory::Rendered for hook::Repair {
+    fn rendered(&self) -> String {
+        self.line_text()
+    }
+}
+
+impl advisory::Rendered for drain::Drained {
+    fn rendered(&self) -> String {
+        drain::render(self)
+    }
+}
+
+/// The drain's fixed `unchanged` pointer (CLOUD-166): a repeat says so rather
+/// than falling silent. It carries nothing a caller could word.
+struct DrainUnchanged;
+
+impl advisory::Rendered for DrainUnchanged {
+    fn rendered(&self) -> String {
+        drain::UNCHANGED.to_owned()
+    }
+}
+
 /// The verdict a bare call to a pinned program is refused under.
 const PIN_REACH: &str = "pin reach loose";
 
@@ -28028,8 +28053,9 @@ fn drain_advisories(
             push_drained(advice, rule_refusal);
         }
     } else if repeat && !drained.lines.is_empty() {
-        advice.push(advisory::Advice::drain_unchanged(
+        advice.push(advisory::Advice::drained(
             severity::AdvisoryTier::Advisory,
+            &DrainUnchanged,
         ));
     }
 

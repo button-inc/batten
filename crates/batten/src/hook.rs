@@ -8391,17 +8391,15 @@ impl Assigned {
         while let Some(at) = rest.find('$') {
             out.push_str(&rest[..at]);
             let after = &rest[at + 1..];
-            let (name, used) = match after.strip_prefix('{') {
-                Some(braced) => match braced.find('}') {
-                    Some(end) => (&braced[..end], end + 2),
-                    None => ("", 0),
-                },
-                None => {
-                    let end = after
-                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .unwrap_or(after.len());
-                    (&after[..end], end)
-                }
+            let (name, used) = if let Some(braced) = after.strip_prefix('{') {
+                braced
+                    .find('}')
+                    .map_or(("", 0), |end| (&braced[..end], end + 2))
+            } else {
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                (&after[..end], end)
             };
             match self.0.get(name).filter(|_| !name.is_empty()) {
                 Some(value) => out.push_str(value),
