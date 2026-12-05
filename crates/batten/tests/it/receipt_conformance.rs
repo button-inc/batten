@@ -986,7 +986,7 @@ fn killed_after_one(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-b", false), &report, &go);
+    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
