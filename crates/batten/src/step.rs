@@ -979,7 +979,7 @@ fn base_answer(
         let moved = here.inproc != "-"
             && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc);
         BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
-        counters(
+        base_counters(
             err,
             &format!(
                 "step counters diffs=0 diff_base=record keys={} ran=0",
@@ -1042,7 +1042,7 @@ fn base_answer(
     };
     let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
     BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
-    counters(
+    base_counters(
         err,
         &format!("step counters diffs=1 diff_base={label} keys={candidates} ran=0"),
     );
@@ -1051,6 +1051,18 @@ fn base_answer(
     }
     answer_for(step, record.key.as_deref()?)
 }
+
+/// A base comparison's counters, ONCE A PROCESS: a miss is compared before
+/// the build and again after it (`before_the_build`), and both are one
+/// comparison of one unit, so counting each doubled `diffs` and `keys`.
+fn base_counters(err: &mut dyn Write, line: &str) {
+    if !BASE_REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        counters(err, line);
+    }
+}
+
+/// Whether this process has reported its base comparison's counters.
+static BASE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether this process's base comparison keyed its step: its counters line
 /// counted the key, so the miss that follows must not count it again.

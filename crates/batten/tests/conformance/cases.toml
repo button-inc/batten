@@ -193,8 +193,6 @@ section = "A. Same head"
 real = true
 given = "setup: as A2 — action: the fresh container runs a different engine build, same scheme version"
 expect = "as A2 for all kinds, `E` included"
-owed_by = "CLOUD-3033"
-owed_for = "behaviour"
 
 [[case]]
 id = "A3b"
@@ -512,8 +510,6 @@ section = "C. Parts of the key that are not files"
 real = true
 given = "change: the engine build, scheme version unchanged"
 expect = "`ran=0` for all kinds, `E` included"
-owed_by = "CLOUD-3033"
-owed_for = "ran"
 
 [[case]]
 id = "C10"
@@ -892,8 +888,6 @@ section = "G. By unit kind"
 kinds = ["E"]
 given = "change: the engine build"
 expect = "`ran=0`"
-owed_by = "CLOUD-3033"
-owed_for = "ran"
 
 [[case]]
 id = "R1"
