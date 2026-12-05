@@ -1221,6 +1221,27 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // E5: two branches in two containers make the identical change; the
+        // second, after pulling the first's receipts, runs nothing.
+        "E5" => {
+            let pool = Pool::new("e5");
+            let tag = format!("e5-{}", std::process::id());
+            let change = |dir: &Path, branch: &str| {
+                common::git_in(dir, &["checkout", "-q", "-b", branch]);
+                commit_file(dir, UNITS[0].file, "the same change\n");
+            };
+            let (one, one_state) = pool.container();
+            change(&one, "one");
+            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+            assert!(first.status.success(), "{}", stderr(&first));
+            let (two, two_state) = pool.container();
+            change(&two, "two");
+            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            let from = ran(&pool.ledger, 0).len();
+            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+            measure(&out, &pool.ledger, from)
+        }
         // G6: a path outside every step's read set changes; nothing runs.
         "G6" => after_change(case, |dir| {
             commit_file(dir, "unread.txt", "unread\n");
@@ -3544,13 +3565,14 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
 /// re-run that needs anything but the same command.
 #[test]
 fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
-    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs and the
-    // held unit is awaited through a pidfd, so the case asserts nothing there.
     use crate::common::StateHome as _;
     use crate::common::state_host::{Fault, https_host};
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
     };
+    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs, so the
+    // stopped push's leftovers cannot be counted there and the case asserts
+    // nothing.
     if !cfg!(target_os = "linux") {
         return;
     }
