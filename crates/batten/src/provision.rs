@@ -1467,7 +1467,7 @@ fn credential_declaration_in(start: &Path) -> std::result::Result<CredentialProb
     let config =
         crate::config::load(&at).map_err(|err| format!("{} will not load: {err}", at.display()))?;
     config
-        .credential
+        .credential()
         .clone()
         .ok_or_else(|| "no `[credential]` table is declared".to_owned())
 }

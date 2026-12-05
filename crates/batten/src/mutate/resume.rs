@@ -1424,9 +1424,10 @@ pub fn journal_env(root: &Path) -> DeclaredEnv {
         .ok()
         .and_then(|config| {
             config
-                .steps
-                .into_iter()
+                .steps()
+                .iter()
                 .find(|row| row.journal == Some(crate::step_table::Journal::Nextest))
+                .cloned()
         })
         .and_then(|row| declared_env(row.tools()))
         .unwrap_or_else(DeclaredEnv::fallback)

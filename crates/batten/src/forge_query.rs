@@ -691,7 +691,7 @@ pub fn run(
 ) -> Result<ExitCode> {
     let config = crate::resolve::committed(Path::new("."), overrides)?;
     let Some(query) = config
-        .forge
+        .forge()
         .as_ref()
         .and_then(|forge| forge.query.iter().find(|query| query.id == id))
     else {

@@ -516,7 +516,7 @@ pub fn smells(
     // invariant the pairing states, using the pointer the loader already wrote
     // rather than a second derivation of it.
     let located = Located {
-        rules: without_unresolvable(located.rules, "rule", &config.unresolvable),
+        rules: without_unresolvable(located.rules, "rule", &config.unresolvable()),
         ..located
     };
 
@@ -524,7 +524,7 @@ pub fn smells(
     // verb a pipeline runs. Located by section and index rather than by line:
     // the row's own text is still in the file, but pointing INTO it would be
     // pointing at a key this build cannot name (rule 4).
-    for row in &config.unresolvable {
+    for row in config.unresolvable() {
         found.push(Smell {
             at: Where::Key(row.line()),
             id: SmellId::RowUnresolved,
@@ -551,7 +551,7 @@ pub fn smells(
     // A rule at `allow` is configured off (CLOUD-61): it reads as a gate in the
     // file and is not one. Legal, and occasionally deliberate — which is exactly
     // why it deserves to be named rather than left to be noticed.
-    for (rule, parsed) in located.rules.iter().zip(&config.rules) {
+    for (rule, parsed) in located.rules.iter().zip(config.rules()) {
         // An absent `severity` is a judge row, which cannot be at `allow` because
         // it cannot carry the column at all — so it is not "configured off", it is
         // a kind with no on/off axis. Reporting it here would name every judge row
@@ -699,14 +699,14 @@ fn loaded_from_tree(
 ) -> Result<Vec<crate::policy::Bundle>> {
     let bundles = crate::policy::load_from(
         dir,
-        &config.rules,
+        &config.rules(),
         crate::policy::Vocabulary::from(config),
         crate::policy::ModuleChecks::Run,
         None,
         crate::policy::Sourcing::TreeWherePresent,
     )?;
     let whole = config
-        .rules
+        .rules()
         .iter()
         .filter(|rule| rule.kind == crate::config_model::RuleKind::Policy)
         .all(|rule| crate::policy::sources_in_tree(dir, rule));
@@ -850,7 +850,7 @@ fn explained_by_moves(
             }
             let selectors =
                 |config: &crate::config_model::Config| -> Option<Vec<crate::selector::Selector>> {
-                    let rule = config.rules.iter().find(|rule| rule.id == id)?;
+                    let rule = config.rules().iter().find(|rule| rule.id == id)?;
                     let value = serde_json::to_value(rule).ok()?.get(column)?.clone();
                     let globs: Vec<String> = match value {
                         serde_json::Value::String(glob) => vec![glob],
@@ -980,7 +980,7 @@ pub fn host_drift(
 /// direction for a gate that adds refusals: a deferral is raised only when the
 /// tree can show its condition holds.
 fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
-    if config.deferrals.is_empty() {
+    if config.deferrals().is_empty() {
         return Vec::new();
     }
     // Resolved BESIDE THE CONFIG, never against the process's directory: `config
@@ -991,7 +991,7 @@ fn deferral_smells(config: &Config, source: &str) -> Vec<Smell> {
         return Vec::new();
     };
     config
-        .deferrals
+        .deferrals()
         .iter()
         .filter(|deferral| match deferral.fact {
             crate::deferral::Fact::RustVersion => {
@@ -2066,7 +2066,7 @@ mod tests {
         let config = config::parse(&text, "test").unwrap();
         let bundles = crate::policy::load(
             &dir,
-            &config.rules,
+            &config.rules(),
             crate::policy::Vocabulary::from(&config),
             crate::policy::ModuleChecks::Run,
             None,

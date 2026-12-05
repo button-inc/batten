@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn the_agent_install_sets_the_agent_env_and_the_locked_flags_and_nothing_else() {
         let config = placed("[\"agent\"]");
-        let rows = crate::config_model::derive_startup(&config.startup, &config.rules);
+        let rows = crate::config_model::derive_startup(&config.startup(), &config.rules());
         let prefix = [
             "env",
             "MISE_ENV=agent",
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn an_env_not_listed_is_not_installed() {
         let config = placed("[\"agent\", \"dev\"]");
-        let rows = crate::config_model::derive_startup(&config.startup, &config.rules);
+        let rows = crate::config_model::derive_startup(&config.startup(), &config.rules());
         let repair = rows[0].repair.clone().unwrap();
         assert!(
             repair.contains(&String::from("MISE_ENV=agent,dev")),
@@ -816,7 +816,7 @@ mod tests {
         let config = placed("[\"agent\", \"prod\"]");
         let marker = root.join("repaired");
         let rows: Vec<Startup> =
-            crate::config_model::derive_startup(&config.startup, &config.rules)
+            crate::config_model::derive_startup(&config.startup(), &config.rules())
                 .into_iter()
                 .map(|row| Startup {
                     // The derived selector kept, the tool swapped for one that
@@ -849,11 +849,11 @@ mod tests {
     #[test]
     fn a_preset_rule_listing_no_environments_derives_nothing() {
         let config = placed("[\"agent\"]");
-        let mut rule = config.rules[0].clone();
+        let mut rule = config.rules()[0].clone();
         rule.environments = None;
         assert_eq!(
-            crate::config_model::derive_startup(&config.startup, &[rule]),
-            config.startup.clone()
+            crate::config_model::derive_startup(&config.startup(), &[rule]),
+            config.startup().clone()
         );
     }
 
@@ -921,7 +921,7 @@ mod tests {
         let fixture = dir.join("tool");
         std::fs::write(&fixture, FIXTURE_TOOL).unwrap();
         let config = placed("[\"agent\"]");
-        let derived = crate::config_model::derive_startup(&config.startup, &config.rules);
+        let derived = crate::config_model::derive_startup(&config.startup(), &config.rules());
         let rows = [Startup {
             check: through_fixture(&derived[0].check, &fixture),
             repair: derived[0]
