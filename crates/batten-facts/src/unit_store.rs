@@ -77,7 +77,8 @@ pub const TOMBSTONE: &[u8] = b"\0tombstone\n";
 pub const BURIED: &[u8] = b".buried";
 
 /// The tables whose rows can be replaced or deleted after they are written.
-/// Every other table's key names exactly one value, so a held key is final.
+/// Every other table's key names exactly one value, so a held key is final,
+/// except to a burial list a revocation published (`Units::import_burials`).
 pub const MUTABLE: &[&str] = &[CLAIM];
 
 /// Whether `key` is a burial list rather than a row.
@@ -865,21 +866,76 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn revoke(&self, table: &str, build: &str) -> Result<usize, StoreError> {
-        let doomed: Vec<Vec<u8>> = self
+        self.bury_where(table, "-", &|row| minted_by(&row.minter) == Some(build))
+    }
+
+    /// Buries every live row of `table` that `step` wrote and whose body
+    /// records a failed run (an `exit` field), under `commit`. How many went.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn revoke_failures(
+        &self,
+        table: &str,
+        step: &str,
+        commit: &str,
+    ) -> Result<usize, StoreError> {
+        self.bury_where(table, commit, &|row| {
+            row.step == step
+                && std::str::from_utf8(&row.value).is_ok_and(|body| {
+                    body.lines()
+                        .next()
+                        .is_some_and(|first| first.split_whitespace().any(|field| field == "exit"))
+                })
+        })
+    }
+
+    /// Buries each live row of `table` that `doomed` selects (A REVOCATION
+    /// THAT DELETES IS UNDONE BY THE NEXT PULL, #1276): the tombstone and its
+    /// burial list are published like any put, so the row stays revoked in
+    /// every store that pulls them.
+    fn bury_where(
+        &self,
+        table: &str,
+        commit: &str,
+        doomed: &dyn Fn(&Row) -> bool,
+    ) -> Result<usize, StoreError> {
+        let keys: Vec<Vec<u8>> = self
             .rows(table)?
             .into_iter()
-            .filter(|row| minted_by(&row.minter) == Some(build))
+            .filter(|row| !is_tombstone(&row.value) && !is_burial_list(&row.key) && doomed(row))
             .map(|row| row.key)
             .collect();
-        if doomed.is_empty() {
-            return Ok(0);
+        for key in &keys {
+            self.bury(table, key, commit)?;
         }
-        self.write(table, |handle| {
-            for key in &doomed {
-                handle.remove(key.as_slice()).map_err(fail)?;
-            }
-            Ok(doomed.len())
-        })
+        Ok(keys.len())
+    }
+
+    /// Applies a pulled burial list to the key it guards, in a table whose
+    /// held keys a pull never replaces: the list is merged, and a held body it
+    /// names becomes a tombstone. Whether the store changed.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn import_burials(&self, table: &str, pulled: &Row) -> Result<bool, StoreError> {
+        let Some(guarded) = pulled.key.strip_suffix(BURIED) else {
+            return Ok(false);
+        };
+        let mut changed = self.settle(table, pulled)?;
+        let lines = self
+            .get(table, &pulled.key)?
+            .map_or_default(|value| burials(&value));
+        if let Some(held) = self.get(table, guarded)?
+            && !is_tombstone(&held)
+            && lines.contains(&burial(&held))
+        {
+            self.put(table, guarded, TOMBSTONE, &pulled.commit)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     /// Deletes, in one transaction, every row whose `commit` fails `keep`.
@@ -1287,11 +1343,84 @@ mod tests {
             .scan(STEP)
             .expect("scan")
             .into_iter()
+            .filter(|row| !is_tombstone(&row.value) && !is_burial_list(&row.key))
             .map(|row| row.key)
             .collect();
         assert_eq!(left, [b"none".to_vec(), b"of-c".to_vec(), b"of-x".to_vec()]);
         assert_eq!(minted_by("engine b tool lint"), Some("b"));
         assert_eq!(minted_by("-"), None);
+    }
+
+    /// A REVOCATION REVOKES IN EVERY STORE (#1276): a revoked row crosses as
+    /// a tombstone and its burial list, and a store still holding the old body
+    /// buries it when the list arrives; the next import of the old body does
+    /// not revive it.
+    ///
+    /// Fails by: `revoke` deleting rather than burying (nothing crosses), or an
+    /// imported burial list in an immutable table not applied to its key.
+    #[test]
+    fn a_revoked_row_stays_revoked_in_a_store_that_pulls_it() {
+        let units = open(&crate::scratch::scratch("unit-store-revoke-cross").join("units.redb"))
+            .expect("open the store");
+        let other = open(&crate::scratch::scratch("unit-store-revoke-cross-2").join("units.redb"))
+            .expect("open a second store");
+        units.set_origin("lint", "main");
+        units.set_minter("engine b tool lint");
+        units
+            .put(STEP, b"red", b"t 1ms k exit 2\n", "c")
+            .expect("put the red");
+        for chunk in units.export(STEP).expect("export") {
+            other.import(STEP, &chunk.bytes).expect("import the red");
+        }
+        assert_eq!(units.revoke(STEP, "b").expect("revoke"), 1);
+        let list = buried_key(b"red");
+        let pulled = units
+            .row(STEP, &list)
+            .expect("read")
+            .expect("the burial list");
+        other
+            .import_burials(STEP, &pulled)
+            .expect("apply the burial list");
+        let held = other.get(STEP, b"red").expect("read").expect("a row");
+        assert!(
+            is_tombstone(&held),
+            "the old body is buried in the pulling store"
+        );
+    }
+
+    /// A STEP'S STORED FAILURES GO, AND ONLY THEY (#1276): pin refusals were
+    /// stored as failures, so revoking a step's failures buries each row of
+    /// that step whose body records an exit, and leaves its passes and every
+    /// other step's rows.
+    ///
+    /// Fails by: a pass buried, another step's failure buried, or a failure
+    /// left live.
+    #[test]
+    fn revoking_a_steps_failures_buries_exactly_them() {
+        let units = open(&crate::scratch::scratch("unit-store-revoke-failures").join("units.redb"))
+            .expect("open the store");
+        units.set_origin("lint", "main");
+        units
+            .put(STEP, b"lint-red", b"t 1ms k exit 2\n", "c")
+            .expect("put");
+        units
+            .put(STEP, b"lint-pass", b"t 1ms k\n", "c")
+            .expect("put");
+        units.set_origin("test", "main");
+        units
+            .put(STEP, b"test-red", b"t 1ms k exit 1\n", "c")
+            .expect("put");
+        assert_eq!(units.revoke_failures(STEP, "lint", "c").expect("revoke"), 1);
+        let live = |key: &[u8]| {
+            units
+                .get(STEP, key)
+                .expect("read")
+                .is_some_and(|value| !is_tombstone(&value))
+        };
+        assert_eq!(
+            (live(b"lint-red"), live(b"lint-pass"), live(b"test-red")),
+            (false, true, true)
+        );
     }
 
     /// CLOUD-2979: a row carries the (step, branch) its process set, through

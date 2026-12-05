@@ -7413,7 +7413,9 @@ fn run_receipt(
         ReceiptCommand::Verified => receipt::run_verified(out),
         // A WRONG BUILD'S RECEIPTS GO AS A SET (CLOUD-1544 V2), by the minter
         // every receipt records. A pointer, the count: never the rows.
-        ReceiptCommand::Revoke { build } => {
+        // A REVOCATION BURIES (#1276): the tombstones publish like any put, so a
+        // revoked receipt stays revoked in every container that pulls them.
+        ReceiptCommand::Revoke { build, failures_of } => {
             let Some(units) = git::repo_root(Path::new("."))
                 .ok()
                 .and_then(|root| record::open_units(Path::new(&root)))
@@ -7421,10 +7423,26 @@ fn run_receipt(
                 writeln!(out, "receipt revoke: no unit store in this checkout")?;
                 return Ok(ExitCode::Usage);
             };
-            let revoked = units
-                .revoke(batten_facts::unit_store::STEP, &build)
-                .map_err(|error| UsageError::raise(format!("receipt revoke: {error}")))?;
-            writeln!(out, "receipt revoke: {revoked} receipt(s) of build {build}")?;
+            let table = batten_facts::unit_store::STEP;
+            let (revoked, of) = match (build, failures_of) {
+                (Some(build), None) => (units.revoke(table, &build), format!("build {build}")),
+                (None, Some(step)) => {
+                    let commit =
+                        git::head_commit(Path::new(".")).unwrap_or_else(|_| "-".to_owned());
+                    (
+                        units.revoke_failures(table, &step, &commit),
+                        format!("step {step}'s failures"),
+                    )
+                }
+                _ => {
+                    return Err(UsageError::raise(
+                        "receipt revoke: name a build or `--failures-of <step>`, not both and not neither",
+                    ));
+                }
+            };
+            let revoked =
+                revoked.map_err(|error| UsageError::raise(format!("receipt revoke: {error}")))?;
+            writeln!(out, "receipt revoke: {revoked} receipt(s) of {of}")?;
             Ok(ExitCode::Success)
         }
         // AN ASKED PUBLISH WAITS (CLOUD-1544): no exit joins the drainer, so

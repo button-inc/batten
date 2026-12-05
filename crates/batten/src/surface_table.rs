@@ -6552,14 +6552,21 @@ pub const SURFACE: &[CommandDecl] = &[
     CommandDecl {
         path: "receipt revoke",
         id: "receipt.revoke",
-        about: "Remove every receipt the named engine build minted from this checkout's unit store",
+        about: "Bury every receipt the named engine build minted, or one step's stored failures, so no store that pulls them answers from them",
         data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Write,
-        flags: &[FlagDecl::positional(
-            "build",
-            "The engine build whose receipts are revoked, as each receipt's minter names it",
-        )],
+        flags: &[
+            FlagDecl::positional_optional(
+                "build",
+                "The engine build whose receipts are revoked, as each receipt's minter names it",
+            ),
+            FlagDecl::valued(
+                "failures_of",
+                "failures-of",
+                "Revoke this step's stored failures instead of a build's receipts",
+            ),
+        ],
     },
     // The noun only dispatches; its subtree carries a write verb, so the parent
     // stays unclassified rather than advertising a write-bearing `read` prefix
