@@ -103,7 +103,7 @@ fn steps(name: &str) -> Vec<String> {
 
 /// `verify:gated`'s steps in the order they run (CLOUD-2904): its one
 /// `--continue-on-error` fan is expanded, a `verify:` node into its own run
-/// steps (the graph call, the dist leg, `step cover`) and any other node into
+/// steps (the graph call, `step cover`) and any other node into
 /// `mise run <task>`, then the entries after the fan.
 fn lap() -> Vec<String> {
     steps("verify:gated")
@@ -115,7 +115,7 @@ fn lap() -> Vec<String> {
             members(&step)
                 .into_iter()
                 .flat_map(|node| match node.as_str() {
-                    "verify:tiers" | "verify:dist" | "verify:cover" => steps(&node),
+                    "verify:tiers" | "verify:cover" => steps(&node),
                     _ => vec![format!("mise run {node}")],
                 })
                 .collect()
@@ -206,7 +206,6 @@ fn every_step_is_argv() {
         "verify",
         "verify:gated",
         "verify:tiers",
-        "verify:dist",
         "verify:cover",
         "verify:config-lint",
         "target-prune",
@@ -499,9 +498,12 @@ fn every_variable_a_grouped_row_spells_the_lap_sets() {
             while let Some(at) = rest.find("${") {
                 let tail = &rest[at + 2..];
                 let end = tail.find('}').expect("a closed `${`");
-                let name = &tail[..end];
+                // `${NAME:-default}` cannot be unset at run time: the default
+                // stands in, so only a bare `${NAME}` must be one the lap sets.
+                let spelled = &tail[..end];
+                let name = spelled.split(":-").next().unwrap_or(spelled);
                 assert!(
-                    name == "FILES" || set.iter().any(|k| k == name),
+                    name == "FILES" || spelled.contains(":-") || set.iter().any(|k| k == name),
                     "`${{{name}}}` in a grouped row the lap does not set: {row}"
                 );
                 rest = &tail[end + 1..];
@@ -735,24 +737,56 @@ fn the_lap_carries_no_reclaim_step() {
     }
 }
 
-/// THE LAP'S OWN RANGE AND BASE (CLOUD-1702): the speculative base when `land`
-/// published one, `origin/main` otherwise — and only for the two gates that read
-/// them, so no other step inherits a `BASE_SHA` it never saw before.
+/// THE LAP'S OWN RANGE AND BASE (CLOUD-1702), now the ENGINE'S (CLOUD-2974):
+/// every row that reads a base spells `${BATTEN_LAP_BASE}`, which `step`
+/// computes where the row reads it, and no task exports a base of its own, so
+/// no step inherits one it never saw before.
+///
+/// Fails by: a task exporting a base again (`BASE_SHA`, `CONFIG_LINT_BASE`,
+/// `TEST_REPLAY_BASE`), whose template rendered `''` once its source went; or
+/// the commit-range and replay rows reading anything but the lap's base.
 #[test]
 fn the_commit_range_and_the_trusted_base_are_the_laps_own() {
-    // THE BASE VARIABLES ARE SET ONCE, ON THE GRAPH (CLOUD-2974): every row
-    // spelling `${BASE_SHA}` and the rest expands from `verify:tiers`' env.
-    // ONE BASE PER LAP (CLOUD-2973): each reads `[env]`'s `BATTEN_LAP_BASE`.
-    let base = "{{ env.BATTEN_LAP_BASE }}";
-    assert_eq!(env_of("verify:tiers", "BASE_SHA"), base);
-    assert_eq!(env_of("verify:tiers", "HEAD_SHA"), "HEAD");
-    assert_eq!(env_of("verify:tiers", "CONFIG_LINT_BASE"), base);
-    assert_eq!(env_of("verify:tiers", "TEST_REPLAY_BASE"), base);
-    let verify_gated = task("verify:gated");
-    let keys: Vec<&str> = verify_gated
+    for name in ["verify:tiers", "verify:gated"] {
+        let env = task(name)
+            .get("env")
+            .and_then(toml::Value::as_table)
+            .cloned();
+        for key in [
+            "BASE_SHA",
+            "HEAD_SHA",
+            "CONFIG_LINT_BASE",
+            "TEST_REPLAY_BASE",
+        ] {
+            assert!(
+                env.as_ref().is_none_or(|env| !env.contains_key(key)),
+                "{name} exports {key}: the lap's base is the engine's"
+            );
+        }
+    }
+    let spelled = |id: &str| {
+        step_rows()
+            .into_iter()
+            .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+            .and_then(|row| run_of(&row))
+            .unwrap_or_else(|| panic!("a `{id}` row with an argv"))
+            .join(" ")
+    };
+    for id in ["commit-check", "commit-attribution"] {
+        assert!(
+            spelled(id).ends_with("${BATTEN_LAP_BASE}..HEAD"),
+            "{id} judges the lap's range: {}",
+            spelled(id)
+        );
+    }
+    assert!(
+        spelled("test-replay").ends_with("--base ${BATTEN_LAP_BASE}"),
+        "test-replay replays against the lap's base"
+    );
+    let keys: Vec<String> = task("verify:gated")
         .get("env")
         .and_then(toml::Value::as_table)
-        .map_or_default(|env| env.keys().map(String::as_str).collect());
+        .map_or_default(|env| env.keys().cloned().collect());
     assert_eq!(
         keys,
         ["BATTEN_BIN"],
