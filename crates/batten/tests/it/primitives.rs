@@ -754,8 +754,8 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
     let repo = repo("markers-counted");
     // The tokens written into the tree are read out of the parsed config, so
     // this fixture cannot pass against a crate that hardcodes its own.
-    let waiver = &config.markers[0];
-    let scoped = &config.markers[1];
+    let waiver = &config.markers()[0];
+    let scoped = &config.markers()[1];
 
     repo.write(
         "src/a.txt",
@@ -772,8 +772,8 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
         &format!("{} {}\n", waiver.token, scoped.token),
     );
 
-    let hits = batten::markers::find(&repo.dir, &config.markers).expect("scan for markers");
-    let counts = batten::markers::counts(&config.markers, &hits);
+    let hits = batten::markers::find(&repo.dir, config.markers()).expect("scan for markers");
+    let counts = batten::markers::counts(config.markers(), &hits);
     assert_eq!(
         counts.get(&waiver.id),
         Some(&3),
@@ -795,14 +795,14 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
     let secret = "the-line-body-nobody-should-see";
     repo.write(
         "src/a.txt",
-        &format!("{} {secret}\n", config.markers[0].token),
+        &format!("{} {secret}\n", config.markers()[0].token),
     );
 
-    let hits = batten::markers::find(&repo.dir, &config.markers).expect("scan for markers");
+    let hits = batten::markers::find(&repo.dir, config.markers()).expect("scan for markers");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/a.txt");
     assert_eq!(hits[0].line, 1);
-    assert_eq!(hits[0].marker, config.markers[0].id);
+    assert_eq!(hits[0].marker, config.markers()[0].id);
     let rendered = format!("{hits:?}");
     assert!(
         !rendered.contains(secret),
@@ -814,7 +814,7 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
 fn marker_scanning_is_byte_stable_and_skips_binaries() {
     let config = tables();
     let repo = repo("markers-stable");
-    let token = &config.markers[0].token;
+    let token = &config.markers()[0].token;
     for name in ["src/z.txt", "src/a.txt", "src/m.txt"] {
         repo.write(name, &format!("{token}\n{token}\n"));
     }
@@ -822,8 +822,8 @@ fn marker_scanning_is_byte_stable_and_skips_binaries() {
     // the scan either.
     repo.write_bytes("src/blob.txt", &[0u8, 159, 146, 150]);
 
-    let first = batten::markers::find(&repo.dir, &config.markers).expect("scan");
-    let second = batten::markers::find(&repo.dir, &config.markers).expect("scan again");
+    let first = batten::markers::find(&repo.dir, config.markers()).expect("scan");
+    let second = batten::markers::find(&repo.dir, config.markers()).expect("scan again");
     assert_eq!(first, second, "identical tree, identical hits");
     assert_eq!(first.len(), 6);
     let order: Vec<(&str, usize)> = first
@@ -855,17 +855,17 @@ fn no_markers_configured_finds_nothing() {
 #[test]
 fn the_mutating_verb_table_is_config_driven() {
     let config = tables();
-    batten::verbs::validate(&config.verbs).expect("the fixture table is well formed");
+    batten::verbs::validate(config.verbs()).expect("the fixture table is well formed");
 
     // Both verbs are known only because the fixture config declares them.
-    let destructive = &config.verbs[0];
-    let write = &config.verbs[1];
+    let destructive = &config.verbs()[0];
+    let write = &config.verbs()[1];
     assert_eq!(
-        batten::verbs::classify(&config.verbs, &destructive.verb),
+        batten::verbs::classify(config.verbs(), &destructive.verb),
         Some(destructive)
     );
     assert_eq!(
-        batten::verbs::classify(&config.verbs, &write.verb),
+        batten::verbs::classify(config.verbs(), &write.verb),
         Some(write)
     );
     assert_eq!(
@@ -879,7 +879,7 @@ fn the_mutating_verb_table_is_config_driven() {
 fn an_undeclared_program_is_not_classified_as_mutating() {
     let config = tables();
     assert_eq!(
-        batten::verbs::classify(&config.verbs, "a-program-the-config-never-named"),
+        batten::verbs::classify(config.verbs(), "a-program-the-config-never-named"),
         None,
         "absence of information, which a consumer reads conservatively (§5)"
     );
@@ -891,8 +891,8 @@ fn verbs_are_partitioned_by_the_one_effect_vocabulary() {
     // `destructive` here means what it means everywhere else in the tool.
     let config = tables();
     let destructive =
-        batten::verbs::with_effect(&config.verbs, batten::effect::Effect::Destructive);
-    let write = batten::verbs::with_effect(&config.verbs, batten::effect::Effect::Write);
+        batten::verbs::with_effect(config.verbs(), batten::effect::Effect::Destructive);
+    let write = batten::verbs::with_effect(config.verbs(), batten::effect::Effect::Write);
     assert_eq!(destructive.len(), 1);
     assert_eq!(write.len(), 1);
     assert_ne!(destructive[0].verb, write[0].verb);
@@ -936,7 +936,7 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\n";
     let config = batten::config::parse(valid, "fixture").expect("a valid marker table loads");
-    assert_eq!(config.markers.len(), 1);
+    assert_eq!(config.markers().len(), 1);
 }
 
 #[test]
@@ -961,7 +961,7 @@ fn a_verb_table_that_would_be_inert_is_refused_at_load() {
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n";
     let config = batten::config::parse(valid, "fixture").expect("a valid verb table loads");
-    assert_eq!(config.verbs.len(), 1);
+    assert_eq!(config.verbs().len(), 1);
 
     let unknown = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"nonsense\"\n";
     let err = batten::config::parse(unknown, "fixture").unwrap_err();
@@ -1023,8 +1023,8 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     repo.write("a.txt", "content\n");
 
     let err = batten::rules::run_static(
-        &config.rules,
-        &config.provisions,
+        config.rules(),
+        config.provisions(),
         batten::policy::Vocabulary::from(&config),
         &repo.dir,
     )
@@ -1035,8 +1035,8 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     );
     assert!(
         batten::rules::run_all(
-            &config.rules,
-            &config.provisions,
+            config.rules(),
+            config.provisions(),
             batten::policy::Vocabulary::from(&config),
             &repo.dir
         )
@@ -1089,10 +1089,10 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
     // knows only their shape.
     let config = tables();
     let vocabulary: Vec<String> = config
-        .markers
+        .markers()
         .iter()
         .map(|marker| marker.token.clone())
-        .chain(config.verbs.iter().map(|verb| verb.verb.clone()))
+        .chain(config.verbs().iter().map(|verb| verb.verb.clone()))
         .collect();
 
     // EVERY CRATE'S `src/`, RECURSIVELY (CLOUD-2833): since the split the

@@ -61,7 +61,7 @@ fn records() -> Vec<RenderRecord> {
     let config = batten::config::load(&root().join("batten.toml"))
         .expect("this repository's committed config loads");
     let registry =
-        batten::policy::registry_for(&config.verdicts).expect("the committed registry resolves");
+        batten::policy::registry_for(config.verdicts()).expect("the committed registry resolves");
     refusal_render(&registry).expect("every measured class is declared")
 }
 
@@ -84,7 +84,7 @@ fn arm(
 /// rather than restated: the pointer arm is what a repeat sighting must equal.
 fn compact_line(class: &str, rule: &str) -> String {
     let config = batten::config::load(&root().join("batten.toml")).expect("the config loads");
-    let registry = batten::policy::registry_for(&config.verdicts).expect("the registry resolves");
+    let registry = batten::policy::registry_for(config.verdicts()).expect("the registry resolves");
     batten::refusal::Refusal::from_class(rule, &registry, class, &[], batten::refusal::Fix::None)
         .render_finding(batten::refusal::Arm::Pointer)
 }
@@ -228,7 +228,7 @@ fn the_declared_ceiling_bounds_the_repeat_rather_than_the_sighting() {
     for (class, _) in MEASURED_CLASSES {
         let repeat = arm(&records, class, Strategy::Current, Residency::Warm);
         let sighting = arm(&records, class, Strategy::Current, Residency::Cold);
-        if let Some(ceiling) = config.refusal.as_ref() {
+        if let Some(ceiling) = config.refusal().as_ref() {
             assert!(
                 repeat.tokens <= ceiling.max_tokens,
                 "{class}: the repeat is what the declared ceiling bounds ({} tokens against {})",

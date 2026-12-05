@@ -22,13 +22,15 @@ use crate::common;
 
 /// The `toolchain-is-provisioned` row's repair argv, as the engine loads it.
 fn repair() -> Vec<String> {
-    batten::config::load(&common::committed_config_file("lock_installable"))
-        .expect("the committed config loads")
-        .startup
-        .into_iter()
+    let config = batten::config::load(&common::committed_config_file("lock_installable"))
+        .expect("the committed config loads");
+    config
+        .startup()
+        .iter()
         .find(|row| row.id == "toolchain-is-provisioned")
         .expect("the toolchain-is-provisioned row exists")
         .repair
+        .clone()
         .expect("the row carries a repair")
 }
 

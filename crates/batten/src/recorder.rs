@@ -214,7 +214,7 @@ pub(crate) fn recorded_stores(
 pub(crate) fn recorded_for_digest(root: &Path) -> Option<String> {
     let config = crate::config::load(&root.join(crate::config_model::CONFIG_FILE)).ok();
     let (records, blocked) = match &config {
-        Some(config) => recorded_stores(root, &config.recorders(), &config.records()),
+        Some(config) => recorded_stores(root, config.recorders(), config.records()),
         None => recorded_stores(root, &[], &[]),
     };
     serde_json::to_string(&(records, blocked)).ok()

@@ -725,6 +725,12 @@ pub struct Tally {
     /// records from where the file is, not from 1.
     lines: usize,
     plan_exits: usize,
+    /// An authored operator turn after the last `end_turn` (CLOUD-3031).
+    #[serde(default)]
+    spoke_this_turn: bool,
+    /// How many turns the model ended of its own accord (CLOUD-3031).
+    #[serde(default)]
+    turns_ended: usize,
 }
 
 /// The transcript at `path`, tallied by reading only what was appended since the
@@ -986,11 +992,18 @@ impl Tally {
                             self.operator_marker = Some(true);
                             self.calls_since_marker = 0;
                             self.operator_line = Some(line);
+                            self.spoke_this_turn = true;
                         }
                     }
                 }
             }
-            Event::TurnEnd(_) => self.seen |= Kind::Turns.bit(),
+            Event::TurnEnd(reason) => {
+                self.seen |= Kind::Turns.bit();
+                if *reason == StopReason::EndTurn {
+                    self.spoke_this_turn = false;
+                    self.turns_ended += 1;
+                }
+            }
             Event::ToolCall { .. } => {
                 self.tool_calls += 1;
                 self.seen |= Kind::ToolCalls.bit();
@@ -1065,6 +1078,18 @@ impl Tally {
             agent_turn_run: self.agent_turn_run,
             plan_exits: self.plan_exits,
         }
+    }
+
+    /// As [`Stream::operator_spoke_this_turn`].
+    #[must_use]
+    pub fn operator_spoke_this_turn(&self) -> bool {
+        self.spoke_this_turn
+    }
+
+    /// As [`Stream::turns_ended`].
+    #[must_use]
+    pub fn turns_ended(&self) -> usize {
+        self.turns_ended
     }
 }
 
@@ -1251,6 +1276,34 @@ impl Stream {
             .filter(|record| is_plan_exit(&record.event))
             .count();
         repeats
+    }
+
+    /// Whether the operator spoke in the turn now ending: an authored operator
+    /// turn appears after the last turn the model ended of its own accord
+    /// (`end_turn`). Read backwards, as [`Self::repeats`] is. A turn opened by
+    /// a task notification or a hook carries no authored turn, so it reads
+    /// `false`: a self-driven turn.
+    #[must_use]
+    pub fn operator_spoke_this_turn(&self) -> bool {
+        for record in self.records.iter().rev() {
+            match &record.event {
+                Event::Turn(Role::User, Origin::Authored) => return true,
+                Event::TurnEnd(StopReason::EndTurn) => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// How many turns the model ended of its own accord (`end_turn`) in this
+    /// stream: a turn's ordinal while it runs, so a receipt keyed on it is
+    /// one per turn.
+    #[must_use]
+    pub fn turns_ended(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|record| matches!(record.event, Event::TurnEnd(StopReason::EndTurn)))
+            .count()
     }
 
     /// Fold every record, in file order, into `reads` (CLOUD-2967): an
@@ -2640,11 +2693,14 @@ mod tests {
                 .to_hex()
                 .as_str(),
         );
-        assert!(!entry.exists(), "no whole line, no entry");
+        assert!(!crate::cache::held(&entry), "no whole line, no entry");
         let long = format!("{}\n{}\n{}\n", POOL[0], POOL[3], POOL[4]);
         std::fs::write(&path, &long).expect("append");
         assert_eq!(counted(), Some(whole(&long)));
-        assert!(entry.is_file(), "a whole line folded is recorded");
+        assert!(
+            crate::cache::held(&entry),
+            "a whole line folded is recorded"
+        );
         let short = format!("{}\n", POOL[0]);
         std::fs::write(&path, &short).expect("truncate in place");
         assert_eq!(counted(), Some(whole(&short)), "shorter, same first line");

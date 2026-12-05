@@ -106,39 +106,39 @@ pub struct Config {
     /// each entry is a gate that is OFF, and CLOUD-251's "never a silent pass"
     /// is what makes reporting it half the change.
     #[serde(skip)]
-    pub unresolvable: Vec<Unresolvable>,
+    unresolvable: Vec<Unresolvable>,
     /// The config schema version. Must equal [`SUPPORTED_VERSION`].
-    pub version: u32,
+    version: u32,
     /// The minimum Batten version permitted to read this file (semver).
     /// Enforced at parse time by [`check_min_version`]: a binary below it is
     /// refused with a [`UsageError`] (→ exit `1`) rather than allowed to report
     /// green over rules it does not understand (CLOUD-33).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_batten_version: Option<String>,
+    min_batten_version: Option<String>,
     /// The exact engine this file needs: a release tag or a source digest
     /// (CLOUD-2061). Read from the raw text before the parse by
     /// [`crate::engine::check`]; authority-only, as `min_batten_version` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine: Option<Pin>,
+    engine: Option<Pin>,
     /// How strictly the gates apply. Absent means "this file does not speak to
     /// strictness", which is what lets [`crate::resolve`] attribute the
     /// effective value to the layer that actually set it. Policy-bearing, so an
     /// override may only raise it (§8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strictness: Option<Strictness>,
+    strictness: Option<Strictness>,
     /// Whether a `warn`-severity finding is promoted to a violation (CLOUD-49).
     /// Absent means "this file does not speak to the setting", which is what
     /// lets [`crate::resolve`] attribute the effective value to the layer that
     /// actually set it. Policy-bearing, so an override may only turn it *on*
     /// (§8): `false` over a committed `true` is refused, never applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fail_on_warning: Option<bool>,
+    fail_on_warning: Option<bool>,
     /// Whether `batten engine outdated --notice` may tell a session the pin is
     /// behind (CLOUD-2279). Absent is on; `false` silences it, as `CI` and
     /// `BATTEN_NO_UPDATE_NOTICE` do. Read raw by the notice, never through a
     /// load, so a config this engine cannot load still hears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_notice: Option<bool>,
+    update_notice: Option<bool>,
     /// The declarative rules run against the repository. Absent or empty means
     /// "no rules configured" and nothing is reported. Which of these a given
     /// verb admits is the §5 effect split: `check` runs only non-spawning kinds
@@ -151,7 +151,7 @@ pub struct Config {
     /// never a value quietly assumed.
     #[serde(default, rename = "rule", skip_serializing_if = "Shared::is_empty")]
     #[schemars(with = "Vec<Rule>")]
-    pub rules: Shared<Rule>,
+    rules: Shared<Rule>,
     /// The paths policy applies to, as an **ordered include/exclude list**: a
     /// plain glob includes, a `!`-prefixed glob excludes, and an exclude beats
     /// an include (CLOUD-37). Absent or empty means the set is empty — nothing
@@ -163,17 +163,17 @@ pub struct Config {
     /// token and nothing else; their vocabularies never cross, exactly as
     /// severity's three axes do not (see [`crate::severity`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scope: Vec<String>,
+    scope: Vec<String>,
     /// Paths whose modification is guarded. A plain include set — no `!`
     /// entries — evaluated independently of [`Config::scope`] and
     /// [`Config::unlanded`]. CLOUD-31's config-trust diff defends this set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protected: Vec<String>,
+    protected: Vec<String>,
     /// The refinement gate's consumer-set thresholds (CLOUD-472). Absent means
     /// this file does not speak to them, which every reader takes as
     /// could-not-look rather than as a default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ready: Option<Ready>,
+    ready: Option<Ready>,
     /// The landing mechanism's own paths, for the CI-side staleness read
     /// (CLOUD-1148 §2).
     ///
@@ -182,34 +182,34 @@ pub struct Config {
     /// reading it cannot take would stop every job in the fleet where waving one
     /// matrix through costs one matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease: Option<Lease>,
+    lease: Option<Lease>,
     /// Which receipts a head must carry to be called verified (CLOUD-1338).
     ///
     /// Absent REFUSES rather than exempting, which is the opposite direction to
     /// `[lease]` above and deliberately so: this is a gate about the tree in
     /// hand, where that one is an economy about somebody else's runner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receipt: Option<Receipt>,
+    receipt: Option<Receipt>,
     /// This consumer's board column vocabulary. Absent means this file does not
     /// speak to it, which every reader takes as could-not-look rather than as a
     /// default — see [`Board`] for why a default would be the violation again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board: Option<crate::board::Board>,
+    board: Option<crate::board::Board>,
     /// Accepted invocation-latency regressions (CLOUD-1163 unit 10). Absent
     /// means this file accepts none, which is the safe direction — an absent
     /// table cannot exempt a path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub perf: Option<Perf>,
+    perf: Option<Perf>,
     /// The mutation sweep's committed enforced set (CLOUD-2010). Absent means
     /// this file declares none, and `batten mutate` then reads only the
     /// raise-only `$MUTANT_GATES` — both empty is a usage error, never an empty
     /// sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mutate: Option<Mutate>,
+    mutate: Option<Mutate>,
     /// What a landing lap verifies the tree with (CLOUD-3044). Absent, a lap
     /// reads only `$LAND_VERIFY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub land: Option<Land>,
+    land: Option<Land>,
     /// Programs that only ever READ the operands they are given, so naming a
     /// [`Config::protected`] path is not a mutation (CLOUD-1141).
     ///
@@ -232,28 +232,28 @@ pub struct Config {
     /// allowed because `git`'s mutating rows did not match, not because `git` is
     /// listed below.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protected_readers: Vec<String>,
+    protected_readers: Vec<String>,
     /// Paths whose work is not yet landed. A plain include set, evaluated
     /// independently of the other two: a path may be `unlanded` without being
     /// `protected`, and the sets must never be collapsed (CLOUD-37).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unlanded: Vec<String>,
+    unlanded: Vec<String>,
     /// Which files make up the governing config surface the `config_epoch`
     /// hashes (CLOUD-32). Absent means the default: this file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub epoch: Option<Epoch>,
+    epoch: Option<Epoch>,
     /// Which files carry the contract a running session read at start
     /// (CLOUD-461). Absent means the predicate is not used here, which
     /// [`crate::contract::surface`] reports as **could not look** rather than as
     /// "nothing moved".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contract: Option<Contract>,
+    contract: Option<Contract>,
     /// The mutating-verb table (CLOUD-36): which programs change the world, in
     /// the one §5 effect vocabulary. Consumer-specific by nature, so it lives
     /// here and never in the crate (non-negotiable rule 1); the type and its
     /// lookup are [`crate::verbs`].
     #[serde(default, rename = "verb", skip_serializing_if = "Vec::is_empty")]
-    pub verbs: Vec<crate::verbs::MutatingVerb>,
+    verbs: Vec<crate::verbs::MutatingVerb>,
     /// The named-regex table (CLOUD-885): every expression a policy module may
     /// apply, declared once and referenced by id.
     ///
@@ -265,7 +265,7 @@ pub struct Config {
     /// already-parsed document. The type and its validation are
     /// [`crate::pattern`].
     #[serde(default, rename = "pattern", skip_serializing_if = "Vec::is_empty")]
-    pub patterns: Vec<crate::pattern::NamedPattern>,
+    patterns: Vec<crate::pattern::NamedPattern>,
     /// The declared-walk table (CLOUD-1866): every graph traversal a module may
     /// read the answer of, declared once and referenced by id.
     ///
@@ -281,7 +281,7 @@ pub struct Config {
     /// rather than of the tree's size. The type and its validation are
     /// [`crate::traversal`].
     #[serde(default, rename = "traversal", skip_serializing_if = "Vec::is_empty")]
-    pub traversals: Vec<crate::traversal::DeclaredTraversal>,
+    traversals: Vec<crate::traversal::DeclaredTraversal>,
     /// The declared-key-set table (CLOUD-2005): every set a `reference` rule may
     /// resolve a cited token against, declared once and referenced by id.
     ///
@@ -290,7 +290,7 @@ pub struct Config {
     /// consumer's vocabulary (non-negotiable rule 1). The type, the one GFM row
     /// grammar and the validation are [`crate::register`].
     #[serde(default, rename = "register", skip_serializing_if = "Vec::is_empty")]
-    pub registers: Vec<crate::register::DeclaredRegister>,
+    registers: Vec<crate::register::DeclaredRegister>,
     /// The refusal vocabulary (CLOUD-1050): every verdict a gate may reach for,
     /// its one-line gloss, its class definition and its closed route list.
     ///
@@ -305,7 +305,7 @@ pub struct Config {
     /// [`crate::verdict`].
     #[serde(default, rename = "verdict", skip_serializing_if = "Shared::is_empty")]
     #[schemars(with = "Vec<DeclaredVerdict>")]
-    pub verdicts: Shared<DeclaredVerdict>,
+    verdicts: Shared<DeclaredVerdict>,
     /// The three positional word lists every class and route name is drawn from
     /// (CLOUD-1284), and the tokenizer pin they were measured under.
     ///
@@ -314,7 +314,7 @@ pub struct Config {
     /// new prose. `verdict::validate` holds every name to it, which is what makes
     /// the naming convention a gate rather than a habit.
     #[serde(default, skip_serializing_if = "Vocabulary::is_empty")]
-    pub vocabulary: Vocabulary,
+    vocabulary: Vocabulary,
     /// The per-path-class redirect table (CLOUD-280): what to run instead,
     /// keyed by what is protected rather than by the verb reaching for it.
     ///
@@ -326,7 +326,7 @@ pub struct Config {
     ///
     /// [`MutatingVerb::redirect`]: crate::verbs::MutatingVerb::redirect
     #[serde(default, rename = "redirect", skip_serializing_if = "Vec::is_empty")]
-    pub redirects: Vec<Redirect>,
+    redirects: Vec<Redirect>,
     /// The agent-sourced facts this repository declares (CLOUD-776): a name, and
     /// the command whose output answers it.
     ///
@@ -342,7 +342,7 @@ pub struct Config {
     /// query syntax and a workflow, and the engine knows only that a fact has a
     /// name and a command.
     #[serde(default, rename = "fact", skip_serializing_if = "Vec::is_empty")]
-    pub facts: Vec<crate::facts::Declared>,
+    facts: Vec<crate::facts::Declared>,
     /// Receipts minted from the tool result that earned them (CLOUD-1024).
     ///
     /// The complement of `[[fact]]` above, on the other selector: a fact is keyed
@@ -362,7 +362,7 @@ pub struct Config {
     /// the class `assertion_gates.rs` now refuses. What rule 1 actually requires
     /// is that the engine not CHOOSE them, and that is what this table is for.
     #[serde(default, rename = "mint", skip_serializing_if = "Vec::is_empty")]
-    pub mints: Vec<MintDeclared>,
+    mints: Vec<MintDeclared>,
     /// Records written from the tool result that earned them (CLOUD-1051).
     ///
     /// The third selector on the post-tool event, and the one that can carry a
@@ -376,7 +376,7 @@ pub struct Config {
     /// (The scan this paragraph used to report having run is gone with
     /// [`Config::mints`]' — same false claim, same reason.)
     #[serde(default, rename = "recorder", skip_serializing_if = "Vec::is_empty")]
-    pub recorders: Vec<RecorderDeclared>,
+    recorders: Vec<RecorderDeclared>,
     /// The verb-written record families this repository's producers fill
     /// (CLOUD-1810).
     ///
@@ -397,12 +397,12 @@ pub struct Config {
     /// repository records, and what fills each, are facts about that repository
     /// and never about the engine (non-negotiable rule 1).
     #[serde(default, rename = "record", skip_serializing_if = "Vec::is_empty")]
-    pub records: Vec<RecordDeclared>,
+    records: Vec<RecordDeclared>,
     /// `[records]`: how much the local unit store may hold (CLOUD-2979). Unset,
     /// nothing is ever removed; set, the least recently used (step, branch)
     /// groups go first until the store fits, at lap entry alone.
     #[serde(default, rename = "records", skip_serializing_if = "Option::is_none")]
-    pub retention: Option<Retention>,
+    retention: Option<Retention>,
     /// The programs a `[[recorder]]` may run, by id.
     ///
     /// Named rather than inline so one program has one spelling, which is
@@ -414,7 +414,7 @@ pub struct Config {
         rename = "program",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    pub programs: BTreeMap<String, Program>,
+    programs: BTreeMap<String, Program>,
     /// Output predicates over a wrapped command's captured streams (CLOUD-117):
     /// literals that, found in `batten exec`'s output, promote a lying exit `0`
     /// to a violation. Consumer-specific by nature — which warning means
@@ -426,7 +426,7 @@ pub struct Config {
         rename = "exec_pattern",
         skip_serializing_if = "Vec::is_empty"
     )]
-    pub exec_patterns: Vec<OutputPattern>,
+    exec_patterns: Vec<OutputPattern>,
     /// Output predicates that classify a landing gate's REFUSAL as the
     /// environment's rather than this tree's (CLOUD-861).
     ///
@@ -452,7 +452,7 @@ pub struct Config {
         rename = "verify_environment_pattern",
         skip_serializing_if = "Vec::is_empty"
     )]
-    pub verify_environment_patterns: Vec<OutputPattern>,
+    verify_environment_patterns: Vec<OutputPattern>,
     /// How `batten exec` owns what it dispatched (CLOUD-427). Absent means the
     /// defaults, and the default is today's behaviour: Batten makes no process
     /// group. Authority-only by omission from [`OverrideConfig`] — an uncommitted
@@ -460,7 +460,7 @@ pub struct Config {
     /// orchestrator two levels up is built against the shape the repository
     /// declared. The type and the predicate are [`crate::exec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exec: Option<ExecConfig>,
+    exec: Option<ExecConfig>,
     /// Where a harness keeps its MCP wiring, and what to hand back instead of a
     /// method's full response (CLOUD-1260). Absent means Batten dispatches
     /// nothing and reduces nothing.
@@ -473,7 +473,7 @@ pub struct Config {
     /// only *dispatch a declared method; reduce by a declared projection*. The
     /// type, the transport and the reductions are [`crate::mcp`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<McpConfig>,
+    mcp: Option<McpConfig>,
     /// The bound on RESPONSE captures (CLOUD-918). Absent means the engine
     /// defaults.
     ///
@@ -487,18 +487,18 @@ pub struct Config {
     ///
     /// The type and the eviction are [`crate::capture`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture: Option<CaptureConfig>,
+    capture: Option<CaptureConfig>,
     /// The suppression markers to count (CLOUD-36). Which comment shape waves
     /// a rule through is a property of the repository being gated, never of
     /// Batten; the type and the counting are [`crate::markers`].
     #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<Marker>,
+    markers: Vec<Marker>,
     /// Present only so the load refusal can name it (CLOUD-2973): the dated
     /// `[[waiver]]` table is removed from the engine, because a waived gate is
     /// a dead gate and no date decides a verdict.
     #[serde(default, rename = "waiver", skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub waivers: Option<serde_json::Value>,
+    waivers: Option<serde_json::Value>,
     /// Decisions deferred on a condition the tree can check (CLOUD-759).
     ///
     /// The condition lives here as DATA rather than as prose in a tracker body,
@@ -506,30 +506,30 @@ pub struct Config {
     /// re-read by a human or by nobody, and both measured instances were found by
     /// accident while looking for something else.
     #[serde(default, rename = "deferral", skip_serializing_if = "Vec::is_empty")]
-    pub deferrals: Vec<crate::deferral::Deferral>,
+    deferrals: Vec<crate::deferral::Deferral>,
     /// The thresholds this repository holds itself to (CLOUD-50). Today one:
     /// `[budget.instructions]`, the always-loaded instruction set and what it
     /// may cost. Absent means no budget is declared and none is enforced — a
     /// threshold nobody wrote down is not a threshold of zero. The type and the
     /// predicate are [`crate::budget`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<Budget>,
+    budget: Option<Budget>,
     /// What ONE emitted mediated refusal line may cost (CLOUD-1286). Absent
     /// means no ceiling is declared and none is enforced, on the same reading as
     /// `[budget]` above. The type and the predicate are [`crate::refusal`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<Ceiling>,
+    refusal: Option<Ceiling>,
     /// What ONE emission of the advisory channel may cost, across every producer
     /// (CLOUD-896). Absent means unenforced, on `[budget]`'s reading. The type
     /// and the predicate are [`crate::advisory`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advisory: Option<Channel>,
+    advisory: Option<Channel>,
     /// What one lap of each change scenario may spend, keyed by scenario
     /// (CLOUD-2993): `[lap_ceiling.<scenario>]`. Policy, so it has no
     /// local-override arm, and a raise against the base ref is a
     /// `lap-ceiling-raised` weakening in [`crate::trust`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub lap_ceiling: BTreeMap<String, LapCeiling>,
+    lap_ceiling: BTreeMap<String, LapCeiling>,
 
     /// The post-tool outcome signatures this repository recognises (CLOUD-945).
     ///
@@ -540,12 +540,12 @@ pub struct Config {
     /// an advisory channel that fires on a signature nobody declared is noise
     /// that nobody chose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub outcome: Vec<crate::outcome::Signature>,
+    outcome: Vec<crate::outcome::Signature>,
     /// What this repository's hooks may cost ONE SESSION (CLOUD-417). Absent
     /// means unenforced, on `[budget]`'s reading. The type and the predicate are
     /// [`crate::hookcost`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook_output: Option<HookCeiling>,
+    hook_output: Option<HookCeiling>,
     /// The ref work must land on (CLOUD-51) — the target `worktree status`
     /// judges at-risk work against. Consumer-specific by nature: which ref is
     /// the trunk is a property of the repository being gated, never of Batten
@@ -557,13 +557,13 @@ pub struct Config {
     /// VCS state, the other is which paths policy calls unlanded — and folding
     /// them together would give one key two meanings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub must_land_on: Option<String>,
+    must_land_on: Option<String>,
     /// Who takes the last step to the landing target (CLOUD-2656): the agent
     /// (`land`), or a person who merges what the agent pushed. Absent is
     /// `"agent"`, today's behaviour. A fact about the repository's process, so
     /// authority-only: neither value is a raise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landed_by: Option<LandedBy>,
+    landed_by: Option<LandedBy>,
     /// Side effects this repository attaches to hook events (CLOUD-91), the
     /// house-style §9 extension surface: `[[hook.action]]` names an event and a
     /// command already on the operator's PATH, so repo-specific cleanup or
@@ -571,7 +571,7 @@ pub struct Config {
     /// (non-negotiable rule 1). Absent means the repository attaches nothing.
     /// The type, its validator and the spawn are [`crate::action`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook: Option<HookConfig>,
+    hook: Option<HookConfig>,
     /// What this repository's container must be, and how it is repaired
     /// (CLOUD-1324). Each `[[startup]]` row names a `check` deciding whether
     /// the environment is right and, optionally, the `repair` that makes it so.
@@ -596,7 +596,7 @@ pub struct Config {
     ///
     /// The type, its validator and the spawn are [`crate::startup`].
     #[serde(default, rename = "startup", skip_serializing_if = "Vec::is_empty")]
-    pub startup: Vec<Startup>,
+    startup: Vec<Startup>,
     /// The optional LLM judge's payload-privacy boundary (CLOUD-135): what may
     /// cross into a model call. Absent means no judge is configured; present and
     /// empty means pointers and hashes only, which is also what every field
@@ -606,21 +606,21 @@ pub struct Config {
     /// boundary written after the code it bounds is a boundary that code has
     /// already crossed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub judge: Option<Judge>,
+    judge: Option<Judge>,
     /// The design-evidence audit's one bound (CLOUD-53): how large a single
     /// capture may be. Absent means the engine default — the corpus arrives on
     /// stdin and the predicates are the engine's, so a repository that declares
     /// nothing still gets the full gate. The type and the gates are
     /// [`crate::design`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub design: Option<Design>,
+    design: Option<Design>,
     /// The merge contract this repository commits to (CLOUD-54), **derived**
     /// from the host ruleset. Absent means the contract is not projected here;
     /// present, it is what `config lint --host-rules` compares against. The host
     /// is always the authority — this is a copy a gate polices, never a second
     /// place the fact is decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ci: Option<crate::ci::Ci>,
+    ci: Option<crate::ci::Ci>,
     /// Repository settings the host decides and this tree projects (CLOUD-380).
     ///
     /// `[ci]`'s sibling and held to the same rule: the host is the authority, and
@@ -628,25 +628,25 @@ pub struct Config {
     /// the BRANCH ruleset, this projects the repository object — the settings
     /// whose change weakens a control and today leaves no diff behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<crate::ci::Host>,
+    host: Option<crate::ci::Host>,
     /// What this project's build costs and what to keep of it (CLOUD-1030).
     /// Absent means the repository runs no prune and `batten target prune` has
     /// nothing to decide against — a different claim from a floor of zero, which
     /// is why this is an option rather than a default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prune: Option<Prune>,
+    prune: Option<Prune>,
     /// Where the task programs live and which crashed task Stop relaunches
     /// (CLOUD-2370). Absent means the watchdog is off, and `land`'s reap and
     /// `task alive` fall back to their transitional sources (the environment's
     /// `BATTEN_TASK_PROGRAM_ROOT`, the `--program-root` flag) or, without one,
     /// reap nothing and cannot look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<crate::task::TaskTable>,
+    task: Option<crate::task::TaskTable>,
     /// The append-only defect ledger (CLOUD-52): where it lives and what may be
     /// in it. Absent means this repository keeps no in-tree ledger and the gate
     /// is simply not active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defects: Option<Defects>,
+    defects: Option<Defects>,
     /// Pinned tools this repository provisions (CLOUD-90): version, URL,
     /// checksum, unpack behaviour, binary name. Consumer-specific by nature —
     /// which tools a repository needs is that repository's business, never
@@ -654,7 +654,7 @@ pub struct Config {
     /// this table carries the answer. The type and both halves of the
     /// check/fix pair are [`crate::provision`].
     #[serde(default, rename = "provision", skip_serializing_if = "Vec::is_empty")]
-    pub provisions: Vec<Provision>,
+    provisions: Vec<Provision>,
     /// The completed-session transcript this repository points `check` at
     /// (CLOUD-95). Host-specific, never consumer-specific: which file a host
     /// writes its transcript to is a property of the harness, not of any one
@@ -662,11 +662,11 @@ pub struct Config {
     /// the capability — a different claim from a path that resolves to
     /// nothing, which is why `resolve` answers with three states and not two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<TranscriptConfig>,
+    transcript: Option<TranscriptConfig>,
     /// The isolated review of the rows a claim filed (CLOUD-3003). Absent, the
     /// Stop rung lists nothing and says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filed_rows: Option<FiledRowsConfig>,
+    filed_rows: Option<FiledRowsConfig>,
     /// How the advisory drain paces itself (CLOUD-79): the coalescing window and
     /// the empty-poll give-up count.
     ///
@@ -677,7 +677,7 @@ pub struct Config {
     /// about how often, and an absent table means "no opinion", not "do not
     /// drain". The type and the state machine are [`crate::drain`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drain: Option<DrainConfig>,
+    drain: Option<DrainConfig>,
 
     /// What produced commits may carry about the tooling that made them
     /// (CLOUD-274), enforcing the attribution decision record (CLOUD-268).
@@ -693,7 +693,7 @@ pub struct Config {
     /// `batten.toml`, which run on every gate invocation). The type and the
     /// predicate are [`crate::attribution`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attribution: Option<Attribution>,
+    attribution: Option<Attribution>,
     /// How a session credential is PROVED usable before anything is stripped on
     /// the strength of it (CLOUD-1569).
     ///
@@ -705,7 +705,7 @@ pub struct Config {
     /// Absent means the capability is not declared, which reads as
     /// could-not-look rather than as healthy: no removal is authorised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<CredentialProbe>,
+    credential: Option<CredentialProbe>,
     /// Which forge this repository is hosted on, in the two places the engine
     /// otherwise assumed one (CLOUD-1622).
     ///
@@ -726,7 +726,7 @@ pub struct Config {
     /// how the seam stayed invisible: it worked here, on this forge, and returned
     /// a safe-looking nothing everywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forge: Option<crate::rest::Forge>,
+    forge: Option<crate::rest::Forge>,
     /// The commit-subject convention this repository holds itself to
     /// (CLOUD-701). Absent means no convention is declared and the gate is not
     /// active — which the gate reports as exit 1, never as a clean pass over
@@ -739,7 +739,7 @@ pub struct Config {
     /// not about how a tool is run. The type and the predicate are
     /// [`crate::commit`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<Commit>,
+    commit: Option<Commit>,
     /// The bot lane this repository files rows for (CLOUD-1295). Absent means it
     /// runs none, and the `pr` verbs say so rather than filing against defaults —
     /// a lane assembled from engine literals would be a row asserting a bump
@@ -751,11 +751,11 @@ pub struct Config {
     /// carries the matcher and this table carries the answers. The type and the
     /// predicates are [`crate::bot`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_lane: Option<BotLane>,
+    bot_lane: Option<BotLane>,
     /// How the base-ref authority behaves when the ref cannot be reached
     /// (CLOUD-720). Absent means the strict default: an unreachable ref refuses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trust: Option<Trust>,
+    trust: Option<Trust>,
     /// The launcher-provisioned scripts this host re-arms every spawn
     /// (CLOUD-1704), as the authority states them. Absent means this consumer
     /// declares none, which is every consumer without a launcher.
@@ -766,7 +766,7 @@ pub struct Config {
     /// carries the mechanism and this table carries the paths. The type, its
     /// validator and the write are [`crate::wiring`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wiring: Option<Wiring>,
+    wiring: Option<Wiring>,
     /// The measurements this consumer declares over its own tree (CLOUD-843):
     /// where it writes shell, and which files must stay shell. Absent means the
     /// census has nothing declared to read, which `batten census shell` refuses
@@ -778,7 +778,7 @@ pub struct Config {
     /// shell" is the engine's; where to look is this table's. The type and the
     /// reading are [`crate::census`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub census: Option<Census>,
+    census: Option<Census>,
     /// What `batten sbom` inventories and under which names (CLOUD-843).
     /// Absent means the verb has no subject to name, which it refuses rather
     /// than guessing one.
@@ -788,7 +788,7 @@ pub struct Config {
     /// lives are somebody's layout. The derivation is the engine's; the type and
     /// the reading are [`crate::sbom`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sbom: Option<SbomDeclared>,
+    sbom: Option<SbomDeclared>,
     /// The step cache's table (CLOUD-424, CLOUD-843): each step a caller brackets
     /// with `batten step`, the pathspecs whose index entries key its receipt and
     /// the tool argvs whose answers do. Empty means no step is declared, so every
@@ -800,12 +800,12 @@ pub struct Config {
     /// layered. The row and its validator are [`crate::step_table`]; the cache
     /// that reads the table back lives above this loader and is not named here.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<crate::step_table::Step>,
+    steps: Vec<crate::step_table::Step>,
     /// The lap's stage list (CLOUD-2998): `[[stage]]` rows replace the
     /// `landing-loop` preset's composition whole, and pass the same validator
     /// before any stage spends. Empty means the shipped composition.
     #[serde(default, rename = "stage", skip_serializing_if = "Vec::is_empty")]
-    pub stages: Vec<crate::pipeline::StepRow>,
+    stages: Vec<crate::pipeline::StepRow>,
 }
 
 /// A table shared between the parse and every layer built from it, rather than
@@ -7934,6 +7934,10 @@ pub(crate) const fn unsupported(reason: &'static str) -> HookDisposition {
 /// so the part is recorded as read ([`crate::config_reads::mark`]) and a step
 /// keys on the parts its run consulted. The fields are private, so a read that
 /// skips the record does not compile.
+#[allow(
+    clippy::ref_option,
+    reason = "each accessor returns its field's own type by reference, uniformly across all 74"
+)]
 impl Config {
     /// The `unresolvable` part, recorded as read.
     #[must_use]
@@ -8451,5 +8455,834 @@ impl Config {
     pub fn stages(&self) -> &Vec<crate::pipeline::StepRow> {
         crate::config_reads::mark("stage");
         &self.stages
+    }
+}
+
+/// THE LOADER'S ACCESSORS (CLOUD-2784): unrecorded, because the loader merges,
+/// overrides and validates every part, and recording those would mark every
+/// part read for every verb. Confined to `trust.rs`, `resolve.rs` and
+/// `config.rs` by `clippy.toml`'s `disallowed-methods`, which those three
+/// modules alone allow; any other reader uses the recording accessor.
+#[allow(
+    clippy::ref_option,
+    reason = "each accessor returns its field's own type by reference, uniformly across all 74"
+)]
+#[allow(
+    dead_code,
+    reason = "generated per field; the loader uses the pairs it needs and a new loader read needs no new accessor"
+)]
+impl Config {
+    /// The `unresolvable` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn unresolvable_raw(&self) -> &Vec<Unresolvable> {
+        &self.unresolvable
+    }
+
+    /// The `unresolvable` field, mutably, for the loader.
+    pub(crate) fn unresolvable_mut(&mut self) -> &mut Vec<Unresolvable> {
+        &mut self.unresolvable
+    }
+
+    /// The `version` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn version_raw(&self) -> &u32 {
+        &self.version
+    }
+
+    /// The `version` field, mutably, for the loader.
+    pub(crate) fn version_mut(&mut self) -> &mut u32 {
+        &mut self.version
+    }
+
+    /// The `min_batten_version` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn min_batten_version_raw(&self) -> &Option<String> {
+        &self.min_batten_version
+    }
+
+    /// The `min_batten_version` field, mutably, for the loader.
+    pub(crate) fn min_batten_version_mut(&mut self) -> &mut Option<String> {
+        &mut self.min_batten_version
+    }
+
+    /// The `engine` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn engine_raw(&self) -> &Option<Pin> {
+        &self.engine
+    }
+
+    /// The `engine` field, mutably, for the loader.
+    pub(crate) fn engine_mut(&mut self) -> &mut Option<Pin> {
+        &mut self.engine
+    }
+
+    /// The `strictness` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn strictness_raw(&self) -> &Option<Strictness> {
+        &self.strictness
+    }
+
+    /// The `strictness` field, mutably, for the loader.
+    pub(crate) fn strictness_mut(&mut self) -> &mut Option<Strictness> {
+        &mut self.strictness
+    }
+
+    /// The `fail_on_warning` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn fail_on_warning_raw(&self) -> &Option<bool> {
+        &self.fail_on_warning
+    }
+
+    /// The `fail_on_warning` field, mutably, for the loader.
+    pub(crate) fn fail_on_warning_mut(&mut self) -> &mut Option<bool> {
+        &mut self.fail_on_warning
+    }
+
+    /// The `update_notice` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn update_notice_raw(&self) -> &Option<bool> {
+        &self.update_notice
+    }
+
+    /// The `update_notice` field, mutably, for the loader.
+    pub(crate) fn update_notice_mut(&mut self) -> &mut Option<bool> {
+        &mut self.update_notice
+    }
+
+    /// The `rules` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn rules_raw(&self) -> &Shared<Rule> {
+        &self.rules
+    }
+
+    /// The `rules` field, mutably, for the loader.
+    pub(crate) fn rules_mut(&mut self) -> &mut Shared<Rule> {
+        &mut self.rules
+    }
+
+    /// The `scope` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn scope_raw(&self) -> &Vec<String> {
+        &self.scope
+    }
+
+    /// The `scope` field, mutably, for the loader.
+    pub(crate) fn scope_mut(&mut self) -> &mut Vec<String> {
+        &mut self.scope
+    }
+
+    /// The `protected` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn protected_raw(&self) -> &Vec<String> {
+        &self.protected
+    }
+
+    /// The `protected` field, mutably, for the loader.
+    pub(crate) fn protected_mut(&mut self) -> &mut Vec<String> {
+        &mut self.protected
+    }
+
+    /// The `ready` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn ready_raw(&self) -> &Option<Ready> {
+        &self.ready
+    }
+
+    /// The `ready` field, mutably, for the loader.
+    pub(crate) fn ready_mut(&mut self) -> &mut Option<Ready> {
+        &mut self.ready
+    }
+
+    /// The `lease` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn lease_raw(&self) -> &Option<Lease> {
+        &self.lease
+    }
+
+    /// The `lease` field, mutably, for the loader.
+    pub(crate) fn lease_mut(&mut self) -> &mut Option<Lease> {
+        &mut self.lease
+    }
+
+    /// The `receipt` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn receipt_raw(&self) -> &Option<Receipt> {
+        &self.receipt
+    }
+
+    /// The `receipt` field, mutably, for the loader.
+    pub(crate) fn receipt_mut(&mut self) -> &mut Option<Receipt> {
+        &mut self.receipt
+    }
+
+    /// The `board` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn board_raw(&self) -> &Option<crate::board::Board> {
+        &self.board
+    }
+
+    /// The `board` field, mutably, for the loader.
+    pub(crate) fn board_mut(&mut self) -> &mut Option<crate::board::Board> {
+        &mut self.board
+    }
+
+    /// The `perf` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn perf_raw(&self) -> &Option<Perf> {
+        &self.perf
+    }
+
+    /// The `perf` field, mutably, for the loader.
+    pub(crate) fn perf_mut(&mut self) -> &mut Option<Perf> {
+        &mut self.perf
+    }
+
+    /// The `mutate` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn mutate_raw(&self) -> &Option<Mutate> {
+        &self.mutate
+    }
+
+    /// The `mutate` field, mutably, for the loader.
+    pub(crate) fn mutate_mut(&mut self) -> &mut Option<Mutate> {
+        &mut self.mutate
+    }
+
+    /// The `land` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn land_raw(&self) -> &Option<Land> {
+        &self.land
+    }
+
+    /// The `land` field, mutably, for the loader.
+    pub(crate) fn land_mut(&mut self) -> &mut Option<Land> {
+        &mut self.land
+    }
+
+    /// The `protected_readers` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn protected_readers_raw(&self) -> &Vec<String> {
+        &self.protected_readers
+    }
+
+    /// The `protected_readers` field, mutably, for the loader.
+    pub(crate) fn protected_readers_mut(&mut self) -> &mut Vec<String> {
+        &mut self.protected_readers
+    }
+
+    /// The `unlanded` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn unlanded_raw(&self) -> &Vec<String> {
+        &self.unlanded
+    }
+
+    /// The `unlanded` field, mutably, for the loader.
+    pub(crate) fn unlanded_mut(&mut self) -> &mut Vec<String> {
+        &mut self.unlanded
+    }
+
+    /// The `epoch` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn epoch_raw(&self) -> &Option<Epoch> {
+        &self.epoch
+    }
+
+    /// The `epoch` field, mutably, for the loader.
+    pub(crate) fn epoch_mut(&mut self) -> &mut Option<Epoch> {
+        &mut self.epoch
+    }
+
+    /// The `contract` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn contract_raw(&self) -> &Option<Contract> {
+        &self.contract
+    }
+
+    /// The `contract` field, mutably, for the loader.
+    pub(crate) fn contract_mut(&mut self) -> &mut Option<Contract> {
+        &mut self.contract
+    }
+
+    /// The `verbs` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn verbs_raw(&self) -> &Vec<crate::verbs::MutatingVerb> {
+        &self.verbs
+    }
+
+    /// The `verbs` field, mutably, for the loader.
+    pub(crate) fn verbs_mut(&mut self) -> &mut Vec<crate::verbs::MutatingVerb> {
+        &mut self.verbs
+    }
+
+    /// The `patterns` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn patterns_raw(&self) -> &Vec<crate::pattern::NamedPattern> {
+        &self.patterns
+    }
+
+    /// The `patterns` field, mutably, for the loader.
+    pub(crate) fn patterns_mut(&mut self) -> &mut Vec<crate::pattern::NamedPattern> {
+        &mut self.patterns
+    }
+
+    /// The `traversals` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn traversals_raw(&self) -> &Vec<crate::traversal::DeclaredTraversal> {
+        &self.traversals
+    }
+
+    /// The `traversals` field, mutably, for the loader.
+    pub(crate) fn traversals_mut(&mut self) -> &mut Vec<crate::traversal::DeclaredTraversal> {
+        &mut self.traversals
+    }
+
+    /// The `registers` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn registers_raw(&self) -> &Vec<crate::register::DeclaredRegister> {
+        &self.registers
+    }
+
+    /// The `registers` field, mutably, for the loader.
+    pub(crate) fn registers_mut(&mut self) -> &mut Vec<crate::register::DeclaredRegister> {
+        &mut self.registers
+    }
+
+    /// The `verdicts` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn verdicts_raw(&self) -> &Shared<DeclaredVerdict> {
+        &self.verdicts
+    }
+
+    /// The `verdicts` field, mutably, for the loader.
+    pub(crate) fn verdicts_mut(&mut self) -> &mut Shared<DeclaredVerdict> {
+        &mut self.verdicts
+    }
+
+    /// The `vocabulary` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn vocabulary_raw(&self) -> &Vocabulary {
+        &self.vocabulary
+    }
+
+    /// The `vocabulary` field, mutably, for the loader.
+    pub(crate) fn vocabulary_mut(&mut self) -> &mut Vocabulary {
+        &mut self.vocabulary
+    }
+
+    /// The `redirects` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn redirects_raw(&self) -> &Vec<Redirect> {
+        &self.redirects
+    }
+
+    /// The `redirects` field, mutably, for the loader.
+    pub(crate) fn redirects_mut(&mut self) -> &mut Vec<Redirect> {
+        &mut self.redirects
+    }
+
+    /// The `facts` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn facts_raw(&self) -> &Vec<crate::facts::Declared> {
+        &self.facts
+    }
+
+    /// The `facts` field, mutably, for the loader.
+    pub(crate) fn facts_mut(&mut self) -> &mut Vec<crate::facts::Declared> {
+        &mut self.facts
+    }
+
+    /// The `mints` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn mints_raw(&self) -> &Vec<MintDeclared> {
+        &self.mints
+    }
+
+    /// The `mints` field, mutably, for the loader.
+    pub(crate) fn mints_mut(&mut self) -> &mut Vec<MintDeclared> {
+        &mut self.mints
+    }
+
+    /// The `recorders` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn recorders_raw(&self) -> &Vec<RecorderDeclared> {
+        &self.recorders
+    }
+
+    /// The `recorders` field, mutably, for the loader.
+    pub(crate) fn recorders_mut(&mut self) -> &mut Vec<RecorderDeclared> {
+        &mut self.recorders
+    }
+
+    /// The `records` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn records_raw(&self) -> &Vec<RecordDeclared> {
+        &self.records
+    }
+
+    /// The `records` field, mutably, for the loader.
+    pub(crate) fn records_mut(&mut self) -> &mut Vec<RecordDeclared> {
+        &mut self.records
+    }
+
+    /// The `retention` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn retention_raw(&self) -> &Option<Retention> {
+        &self.retention
+    }
+
+    /// The `retention` field, mutably, for the loader.
+    pub(crate) fn retention_mut(&mut self) -> &mut Option<Retention> {
+        &mut self.retention
+    }
+
+    /// The `programs` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn programs_raw(&self) -> &BTreeMap<String, Program> {
+        &self.programs
+    }
+
+    /// The `programs` field, mutably, for the loader.
+    pub(crate) fn programs_mut(&mut self) -> &mut BTreeMap<String, Program> {
+        &mut self.programs
+    }
+
+    /// The `exec_patterns` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn exec_patterns_raw(&self) -> &Vec<OutputPattern> {
+        &self.exec_patterns
+    }
+
+    /// The `exec_patterns` field, mutably, for the loader.
+    pub(crate) fn exec_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
+        &mut self.exec_patterns
+    }
+
+    /// The `verify_environment_patterns` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn verify_environment_patterns_raw(&self) -> &Vec<OutputPattern> {
+        &self.verify_environment_patterns
+    }
+
+    /// The `verify_environment_patterns` field, mutably, for the loader.
+    pub(crate) fn verify_environment_patterns_mut(&mut self) -> &mut Vec<OutputPattern> {
+        &mut self.verify_environment_patterns
+    }
+
+    /// The `exec` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn exec_raw(&self) -> &Option<ExecConfig> {
+        &self.exec
+    }
+
+    /// The `exec` field, mutably, for the loader.
+    pub(crate) fn exec_mut(&mut self) -> &mut Option<ExecConfig> {
+        &mut self.exec
+    }
+
+    /// The `mcp` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn mcp_raw(&self) -> &Option<McpConfig> {
+        &self.mcp
+    }
+
+    /// The `mcp` field, mutably, for the loader.
+    pub(crate) fn mcp_mut(&mut self) -> &mut Option<McpConfig> {
+        &mut self.mcp
+    }
+
+    /// The `capture` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn capture_raw(&self) -> &Option<CaptureConfig> {
+        &self.capture
+    }
+
+    /// The `capture` field, mutably, for the loader.
+    pub(crate) fn capture_mut(&mut self) -> &mut Option<CaptureConfig> {
+        &mut self.capture
+    }
+
+    /// The `markers` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn markers_raw(&self) -> &Vec<Marker> {
+        &self.markers
+    }
+
+    /// The `markers` field, mutably, for the loader.
+    pub(crate) fn markers_mut(&mut self) -> &mut Vec<Marker> {
+        &mut self.markers
+    }
+
+    /// The `waivers` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn waivers_raw(&self) -> &Option<serde_json::Value> {
+        &self.waivers
+    }
+
+    /// The `waivers` field, mutably, for the loader.
+    pub(crate) fn waivers_mut(&mut self) -> &mut Option<serde_json::Value> {
+        &mut self.waivers
+    }
+
+    /// The `deferrals` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn deferrals_raw(&self) -> &Vec<crate::deferral::Deferral> {
+        &self.deferrals
+    }
+
+    /// The `deferrals` field, mutably, for the loader.
+    pub(crate) fn deferrals_mut(&mut self) -> &mut Vec<crate::deferral::Deferral> {
+        &mut self.deferrals
+    }
+
+    /// The `budget` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn budget_raw(&self) -> &Option<Budget> {
+        &self.budget
+    }
+
+    /// The `budget` field, mutably, for the loader.
+    pub(crate) fn budget_mut(&mut self) -> &mut Option<Budget> {
+        &mut self.budget
+    }
+
+    /// The `refusal` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn refusal_raw(&self) -> &Option<Ceiling> {
+        &self.refusal
+    }
+
+    /// The `refusal` field, mutably, for the loader.
+    pub(crate) fn refusal_mut(&mut self) -> &mut Option<Ceiling> {
+        &mut self.refusal
+    }
+
+    /// The `advisory` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn advisory_raw(&self) -> &Option<Channel> {
+        &self.advisory
+    }
+
+    /// The `advisory` field, mutably, for the loader.
+    pub(crate) fn advisory_mut(&mut self) -> &mut Option<Channel> {
+        &mut self.advisory
+    }
+
+    /// The `lap_ceiling` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn lap_ceiling_raw(&self) -> &BTreeMap<String, LapCeiling> {
+        &self.lap_ceiling
+    }
+
+    /// The `lap_ceiling` field, mutably, for the loader.
+    pub(crate) fn lap_ceiling_mut(&mut self) -> &mut BTreeMap<String, LapCeiling> {
+        &mut self.lap_ceiling
+    }
+
+    /// The `outcome` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn outcome_raw(&self) -> &Vec<crate::outcome::Signature> {
+        &self.outcome
+    }
+
+    /// The `outcome` field, mutably, for the loader.
+    pub(crate) fn outcome_mut(&mut self) -> &mut Vec<crate::outcome::Signature> {
+        &mut self.outcome
+    }
+
+    /// The `hook_output` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn hook_output_raw(&self) -> &Option<HookCeiling> {
+        &self.hook_output
+    }
+
+    /// The `hook_output` field, mutably, for the loader.
+    pub(crate) fn hook_output_mut(&mut self) -> &mut Option<HookCeiling> {
+        &mut self.hook_output
+    }
+
+    /// The `must_land_on` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn must_land_on_raw(&self) -> &Option<String> {
+        &self.must_land_on
+    }
+
+    /// The `must_land_on` field, mutably, for the loader.
+    pub(crate) fn must_land_on_mut(&mut self) -> &mut Option<String> {
+        &mut self.must_land_on
+    }
+
+    /// The `landed_by` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn landed_by_raw(&self) -> &Option<LandedBy> {
+        &self.landed_by
+    }
+
+    /// The `landed_by` field, mutably, for the loader.
+    pub(crate) fn landed_by_mut(&mut self) -> &mut Option<LandedBy> {
+        &mut self.landed_by
+    }
+
+    /// The `hook` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn hook_raw(&self) -> &Option<HookConfig> {
+        &self.hook
+    }
+
+    /// The `hook` field, mutably, for the loader.
+    pub(crate) fn hook_mut(&mut self) -> &mut Option<HookConfig> {
+        &mut self.hook
+    }
+
+    /// The `startup` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn startup_raw(&self) -> &Vec<Startup> {
+        &self.startup
+    }
+
+    /// The `startup` field, mutably, for the loader.
+    pub(crate) fn startup_mut(&mut self) -> &mut Vec<Startup> {
+        &mut self.startup
+    }
+
+    /// The `judge` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn judge_raw(&self) -> &Option<Judge> {
+        &self.judge
+    }
+
+    /// The `judge` field, mutably, for the loader.
+    pub(crate) fn judge_mut(&mut self) -> &mut Option<Judge> {
+        &mut self.judge
+    }
+
+    /// The `design` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn design_raw(&self) -> &Option<Design> {
+        &self.design
+    }
+
+    /// The `design` field, mutably, for the loader.
+    pub(crate) fn design_mut(&mut self) -> &mut Option<Design> {
+        &mut self.design
+    }
+
+    /// The `ci` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn ci_raw(&self) -> &Option<crate::ci::Ci> {
+        &self.ci
+    }
+
+    /// The `ci` field, mutably, for the loader.
+    pub(crate) fn ci_mut(&mut self) -> &mut Option<crate::ci::Ci> {
+        &mut self.ci
+    }
+
+    /// The `host` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn host_raw(&self) -> &Option<crate::ci::Host> {
+        &self.host
+    }
+
+    /// The `host` field, mutably, for the loader.
+    pub(crate) fn host_mut(&mut self) -> &mut Option<crate::ci::Host> {
+        &mut self.host
+    }
+
+    /// The `prune` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn prune_raw(&self) -> &Option<Prune> {
+        &self.prune
+    }
+
+    /// The `prune` field, mutably, for the loader.
+    pub(crate) fn prune_mut(&mut self) -> &mut Option<Prune> {
+        &mut self.prune
+    }
+
+    /// The `task` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn task_raw(&self) -> &Option<crate::task::TaskTable> {
+        &self.task
+    }
+
+    /// The `task` field, mutably, for the loader.
+    pub(crate) fn task_mut(&mut self) -> &mut Option<crate::task::TaskTable> {
+        &mut self.task
+    }
+
+    /// The `defects` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn defects_raw(&self) -> &Option<Defects> {
+        &self.defects
+    }
+
+    /// The `defects` field, mutably, for the loader.
+    pub(crate) fn defects_mut(&mut self) -> &mut Option<Defects> {
+        &mut self.defects
+    }
+
+    /// The `provisions` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn provisions_raw(&self) -> &Vec<Provision> {
+        &self.provisions
+    }
+
+    /// The `provisions` field, mutably, for the loader.
+    pub(crate) fn provisions_mut(&mut self) -> &mut Vec<Provision> {
+        &mut self.provisions
+    }
+
+    /// The `transcript` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn transcript_raw(&self) -> &Option<TranscriptConfig> {
+        &self.transcript
+    }
+
+    /// The `transcript` field, mutably, for the loader.
+    pub(crate) fn transcript_mut(&mut self) -> &mut Option<TranscriptConfig> {
+        &mut self.transcript
+    }
+
+    /// The `filed_rows` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn filed_rows_raw(&self) -> &Option<FiledRowsConfig> {
+        &self.filed_rows
+    }
+
+    /// The `filed_rows` field, mutably, for the loader.
+    pub(crate) fn filed_rows_mut(&mut self) -> &mut Option<FiledRowsConfig> {
+        &mut self.filed_rows
+    }
+
+    /// The `drain` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn drain_raw(&self) -> &Option<DrainConfig> {
+        &self.drain
+    }
+
+    /// The `drain` field, mutably, for the loader.
+    pub(crate) fn drain_mut(&mut self) -> &mut Option<DrainConfig> {
+        &mut self.drain
+    }
+
+    /// The `attribution` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn attribution_raw(&self) -> &Option<Attribution> {
+        &self.attribution
+    }
+
+    /// The `attribution` field, mutably, for the loader.
+    pub(crate) fn attribution_mut(&mut self) -> &mut Option<Attribution> {
+        &mut self.attribution
+    }
+
+    /// The `credential` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn credential_raw(&self) -> &Option<CredentialProbe> {
+        &self.credential
+    }
+
+    /// The `credential` field, mutably, for the loader.
+    pub(crate) fn credential_mut(&mut self) -> &mut Option<CredentialProbe> {
+        &mut self.credential
+    }
+
+    /// The `forge` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn forge_raw(&self) -> &Option<crate::rest::Forge> {
+        &self.forge
+    }
+
+    /// The `forge` field, mutably, for the loader.
+    pub(crate) fn forge_mut(&mut self) -> &mut Option<crate::rest::Forge> {
+        &mut self.forge
+    }
+
+    /// The `commit` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn commit_raw(&self) -> &Option<Commit> {
+        &self.commit
+    }
+
+    /// The `commit` field, mutably, for the loader.
+    pub(crate) fn commit_mut(&mut self) -> &mut Option<Commit> {
+        &mut self.commit
+    }
+
+    /// The `bot_lane` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn bot_lane_raw(&self) -> &Option<BotLane> {
+        &self.bot_lane
+    }
+
+    /// The `bot_lane` field, mutably, for the loader.
+    pub(crate) fn bot_lane_mut(&mut self) -> &mut Option<BotLane> {
+        &mut self.bot_lane
+    }
+
+    /// The `trust` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn trust_raw(&self) -> &Option<Trust> {
+        &self.trust
+    }
+
+    /// The `trust` field, mutably, for the loader.
+    pub(crate) fn trust_mut(&mut self) -> &mut Option<Trust> {
+        &mut self.trust
+    }
+
+    /// The `wiring` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn wiring_raw(&self) -> &Option<Wiring> {
+        &self.wiring
+    }
+
+    /// The `wiring` field, mutably, for the loader.
+    pub(crate) fn wiring_mut(&mut self) -> &mut Option<Wiring> {
+        &mut self.wiring
+    }
+
+    /// The `census` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn census_raw(&self) -> &Option<Census> {
+        &self.census
+    }
+
+    /// The `census` field, mutably, for the loader.
+    pub(crate) fn census_mut(&mut self) -> &mut Option<Census> {
+        &mut self.census
+    }
+
+    /// The `sbom` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn sbom_raw(&self) -> &Option<SbomDeclared> {
+        &self.sbom
+    }
+
+    /// The `sbom` field, mutably, for the loader.
+    pub(crate) fn sbom_mut(&mut self) -> &mut Option<SbomDeclared> {
+        &mut self.sbom
+    }
+
+    /// The `steps` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn steps_raw(&self) -> &Vec<crate::step_table::Step> {
+        &self.steps
+    }
+
+    /// The `steps` field, mutably, for the loader.
+    pub(crate) fn steps_mut(&mut self) -> &mut Vec<crate::step_table::Step> {
+        &mut self.steps
+    }
+
+    /// The `stages` field, unrecorded, for the loader.
+    #[must_use]
+    pub(crate) fn stages_raw(&self) -> &Vec<crate::pipeline::StepRow> {
+        &self.stages
+    }
+
+    /// The `stages` field, mutably, for the loader.
+    pub(crate) fn stages_mut(&mut self) -> &mut Vec<crate::pipeline::StepRow> {
+        &mut self.stages
     }
 }

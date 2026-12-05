@@ -506,6 +506,9 @@ pub enum Native by id {
     /// A final message named a session by id that the turn never read
     /// (CLOUD-2967). Appended last, as above.
     TurnReportUnread => "turn report unread",
+    /// A self-driven turn ended while this clone's `land` lap held its lock
+    /// (CLOUD-3031). Appended last, as above.
+    TurnSkipPending => "turn skip pending",
 }
 }
 

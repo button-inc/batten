@@ -75,10 +75,10 @@ mod tests {
     fn the_file_is_read_as_a_set() {
         let dir = crate::scratch::scratch("config-reads-set");
         let path = dir.join("reads");
-        std::fs::write(&path, "step\nrule\nstep\n\n").unwrap();
+        assert!(std::fs::write(&path, "step\nrule\nstep\n\n").is_ok());
         assert_eq!(
-            read(&path).unwrap().into_iter().collect::<Vec<_>>(),
-            ["rule", "step"]
+            read(&path).map(|parts| parts.into_iter().collect::<Vec<_>>()),
+            Some(vec![String::from("rule"), String::from("step")])
         );
     }
 }

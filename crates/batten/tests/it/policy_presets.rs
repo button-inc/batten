@@ -1625,7 +1625,7 @@ fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
     let (config, _) =
         batten::config::load_authority(&dir.join("batten.toml")).expect("the edited config");
     let cloud = config
-        .rules
+        .rules()
         .iter()
         .find(|rule| rule.id == "cloud")
         .expect("kept");
@@ -1641,7 +1641,7 @@ fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
     );
     let bundles = policy::load(
         &dir,
-        &config.rules,
+        config.rules(),
         policy::Vocabulary::EMPTY,
         policy::ModuleChecks::Run,
         None,

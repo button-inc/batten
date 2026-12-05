@@ -440,7 +440,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
         let changed = changed_between(repo, &base_sha)?;
         let config = crate::config::load(&repo.join("batten.toml"))
             .context("perf-pair: the committed config is what the wired arm adjudicates against, so a config that will not load is a could-not-look rather than a skip")?;
-        let mut registered = registered_paths(&config.rules());
+        let mut registered = registered_paths(config.rules());
         // The authority itself, beside the modules it registers. `wired`'s whole
         // distinction from `hook` is that it reads this file.
         registered.push(String::from("batten.toml"));
@@ -6112,7 +6112,7 @@ mod tests {
         );
         assert!(two.join(".git").is_dir());
         let config = crate::config::parse(&authority, "batten.toml")?;
-        assert_eq!(registered_paths(&config.rules()), ["policy-acquisition"]);
+        assert_eq!(registered_paths(config.rules()), ["policy-acquisition"]);
         Ok(())
     }
 

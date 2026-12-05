@@ -516,7 +516,7 @@ pub fn smells(
     // invariant the pairing states, using the pointer the loader already wrote
     // rather than a second derivation of it.
     let located = Located {
-        rules: without_unresolvable(located.rules, "rule", &config.unresolvable()),
+        rules: without_unresolvable(located.rules, "rule", config.unresolvable()),
         ..located
     };
 
@@ -699,7 +699,7 @@ fn loaded_from_tree(
 ) -> Result<Vec<crate::policy::Bundle>> {
     let bundles = crate::policy::load_from(
         dir,
-        &config.rules(),
+        config.rules(),
         crate::policy::Vocabulary::from(config),
         crate::policy::ModuleChecks::Run,
         None,
@@ -2066,7 +2066,7 @@ mod tests {
         let config = config::parse(&text, "test").unwrap();
         let bundles = crate::policy::load(
             &dir,
-            &config.rules(),
+            config.rules(),
             crate::policy::Vocabulary::from(&config),
             crate::policy::ModuleChecks::Run,
             None,

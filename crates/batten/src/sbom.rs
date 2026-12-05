@@ -350,7 +350,7 @@ pub fn run(
             "{VERB}: no [sbom] table declares a subject, so there is nothing to name"
         )));
     };
-    let answered = answer(&mode, &declared, request, &root, overrides);
+    let answered = answer(&mode, declared, request, &root, overrides);
     match answered {
         Ok(lines) => {
             for line in lines {
@@ -360,7 +360,7 @@ pub fn run(
         }
         Err(error) => match error.downcast::<CouldNotLook>() {
             Ok(CouldNotLook(why)) => {
-                if let Some(family) = stale_record(&mode, &declared) {
+                if let Some(family) = stale_record(&mode, declared) {
                     crate::record::clear_named(VERB, family)?;
                 }
                 writeln!(err, "batten: {VERB}: could not look: {why}")?;
