@@ -23986,6 +23986,19 @@ fn rewrite_through_pin(
     if matches!(rest, hook::Decision::Deny(_) | hook::Decision::Ask(_)) {
         return (rest, None);
     }
+    // THE OTHER ROWS' WARNINGS RIDE THE CALL TOO (5 Dec): the first pass
+    // stopped at the pin row's deny, so a warn row after it (`forge read
+    // first` on a bare `gh` read) was never asked, and the call went out
+    // carrying the pin's note alone. `push_finding` drops a repeat.
+    for (severity, finding) in hook::nonblocking_findings(&unpinned, envelope, facts) {
+        if severity == severity::RuleSeverity::Advise {
+            push_finding(
+                advice,
+                severity::AdvisoryTier::Warning,
+                finding.read_through(&policy.redirects),
+            );
+        }
+    }
     // The grant's own rewrite, where it has one, is what runs under the pin.
     let granted = grant_rewrite(&rest, &unpinned, envelope, facts);
     let (input, command) = match granted
