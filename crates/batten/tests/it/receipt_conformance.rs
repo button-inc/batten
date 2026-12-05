@@ -733,6 +733,7 @@ fn scenario(case: &Case) -> Outcome {
         "E8" => over_budget(case),
         "E9" => cut_from_pruned(case),
         "V1" => minted_names_its_minter(case),
+        "V2" => revoked_build(case),
         // V3: the mint-path census flags an added off-path mint, and the tree
         // holds none, so such an engine change fails the suite.
         "V3" => {
@@ -923,7 +924,7 @@ fn scenario_c(case: &Case) -> Outcome {
         // there, `f-b` minted nothing and the same command runs it alone.
         #[cfg(target_os = "linux")]
         "T1" => {
-            let (dir, ledger) = fixture("scenario-t1");
+            let (dir, ledger) = fixture(&own(case, ""));
             let root = dir.parent().expect("the fixture's root").to_path_buf();
             let (report, go, record) = (root.join("report"), root.join("go"), root.join("record"));
             common::fifo(&report);
@@ -999,6 +1000,36 @@ fn killed_after_one(case: &Case) -> Outcome {
     let again = lap(&dir, &mark);
     common::await_gone_fd(&pidfd);
     measure(&again, &ledger, from)
+}
+
+/// V2: revoke the engine build that minted the lap's receipts; exactly its
+/// receipts go, and the next lap runs every unit only it had receipted, here
+/// both.
+fn revoked_build(case: &Case) -> Outcome {
+    use batten_facts::unit_store::{STEP, minted_by, open};
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, case.id.as_str());
+    assert!(first.status.success(), "{}", stderr(&first));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let build = open(&store)
+        .ok()
+        .and_then(|units| units.scan(STEP).ok())
+        .and_then(|rows| {
+            rows.iter()
+                .find_map(|row| minted_by(&row.minter).map(str::to_owned))
+        })
+        .unwrap_or_default();
+    let revoked = common::batten()
+        .args(["receipt", "revoke", &build])
+        .current_dir(&dir)
+        .output()
+        .expect("run receipt revoke");
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
+    if build.is_empty() || !revoked.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// V1: every receipt a lap minted names the engine build and the judging tool

@@ -1252,6 +1252,8 @@ mod tests {
             "receipt publish".to_owned(),
             "receipt pull".to_owned(),
             "receipt record".to_owned(),
+            // CLOUD-1544 V2: a wrong build's receipts removed as a set, `write`.
+            "receipt revoke".to_owned(),
             "receipt status".to_owned(),
             "receipt verified".to_owned(),
             // The out-of-tree verdict stores' write half (CLOUD-1265). §2
