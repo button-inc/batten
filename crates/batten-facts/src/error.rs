@@ -509,6 +509,9 @@ pub enum Native by id {
     /// A self-driven turn ended while this clone's `land` lap held its lock
     /// (CLOUD-3031). Appended last, as above.
     TurnSkipPending => "turn skip pending",
+    /// Session setup was not dispatched, so every call but a read is held
+    /// (CLOUD-2633). Appended last, as above.
+    SetupRunMissing => "setup run missing",
 }
 }
 

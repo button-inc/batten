@@ -73,6 +73,55 @@ impl Advice {
         }
     }
 
+    /// A repair's record (CLOUD-2633): the repair's own `line_text`, rendered
+    /// from its class and rule id, behind the session's legend where one is
+    /// due. It takes the repair, never text, so no call site words the line.
+    #[must_use]
+    pub fn repaired(
+        tier: AdvisoryTier,
+        repair: &crate::hook::Repair,
+        legend: Option<(&std::path::Path, &str)>,
+    ) -> Advice {
+        let line = repair.line_text();
+        let text = match legend {
+            Some((home, context)) => crate::refusal::with_legend(home, context, &line),
+            None => line,
+        };
+        Advice {
+            tier,
+            text,
+            finding: None,
+            classed: true,
+            full_only: false,
+        }
+    }
+
+    /// A drain's payload (CLOUD-2078): `drain::render`'s lines, every one
+    /// already `rule '<id>' …`. It takes the drain, never text.
+    #[must_use]
+    pub fn drained(tier: AdvisoryTier, drained: &crate::drain::Drained) -> Advice {
+        Advice {
+            tier,
+            text: crate::drain::render(drained),
+            finding: None,
+            classed: true,
+            full_only: false,
+        }
+    }
+
+    /// The drain's fixed `unchanged` pointer (CLOUD-166): a repeat says so
+    /// rather than falling silent. It takes nothing a caller could word.
+    #[must_use]
+    pub fn drain_unchanged(tier: AdvisoryTier) -> Advice {
+        Advice {
+            tier,
+            text: crate::drain::UNCHANGED.to_owned(),
+            finding: None,
+            classed: true,
+            full_only: false,
+        }
+    }
+
     /// One classed entry, rendered through the finding projection at emission.
     #[must_use]
     pub fn finding(tier: AdvisoryTier, refusal: Refusal) -> Advice {
