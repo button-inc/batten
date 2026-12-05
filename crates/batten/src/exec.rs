@@ -259,10 +259,7 @@ pub(crate) fn publish(pairs: Vec<(String, String)>) {
 /// What [`publish`] holds, in order.
 #[must_use]
 pub(crate) fn published() -> Vec<(String, String)> {
-    PUBLISHED
-        .lock()
-        .map(|held| held.clone())
-        .unwrap_or_default()
+    PUBLISHED.lock().ok().map_or_default(|held| held.clone())
 }
 
 /// The published value of `name`, if any.
