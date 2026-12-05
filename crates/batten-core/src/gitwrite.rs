@@ -2234,6 +2234,9 @@ pub fn index_commit(dir: &Path) -> Result<String> {
             .ok_or_else(|| anyhow::anyhow!("gitwrite: {path} has no tree mode"))?;
         root.insert(path, (kind, entry.id));
     }
+    if let Some(cached) = index.tree() {
+        root.adopt(cached, &repo);
+    }
     let tree = root.write(&repo)?;
     let parents: Vec<gix::ObjectId> = repo
         .head_id()
@@ -2418,9 +2421,39 @@ pub fn stage_paths(dir: &Path, paths: &[String]) -> Result<()> {
 struct Node {
     files: std::collections::BTreeMap<String, (gix::objs::tree::EntryKind, gix::ObjectId)>,
     dirs: std::collections::BTreeMap<String, Node>,
+    /// The tree id the index's cache-tree already holds for this directory,
+    /// so [`Node::write`] returns it without building the level (CLOUD-2974).
+    cached: Option<gix::ObjectId>,
 }
 
 impl Node {
+    /// How many blobs this level holds, recursively: what a cache-tree entry's
+    /// `num_entries` counts.
+    fn count(&self) -> usize {
+        self.files.len() + self.dirs.values().map(Node::count).sum::<usize>()
+    }
+
+    /// Take the cache-tree's id for every directory whose entry is valid, counts
+    /// this level's blobs exactly, and names a tree the odb holds, as `git
+    /// write-tree` reuses it: a hook's index differs from `HEAD` in a few
+    /// paths, so all but their directories are written by no one.
+    fn adopt(&mut self, cached: &gix::index::extension::Tree, repo: &gix::Repository) {
+        if cached.num_entries.and_then(|n| usize::try_from(n).ok()) == Some(self.count())
+            && repo.has_object(cached.id)
+        {
+            self.cached = Some(cached.id);
+            return;
+        }
+        for child in &cached.children {
+            let Ok(name) = std::str::from_utf8(&child.name) else {
+                continue;
+            };
+            if let Some(dir) = self.dirs.get_mut(name) {
+                dir.adopt(child, repo);
+            }
+        }
+    }
+
     fn insert(&mut self, path: &str, blob: (gix::objs::tree::EntryKind, gix::ObjectId)) {
         match path.split_once('/') {
             Some((head, rest)) => self
@@ -2435,6 +2468,9 @@ impl Node {
     }
 
     fn write(&self, repo: &gix::Repository) -> Result<gix::ObjectId> {
+        if let Some(id) = self.cached {
+            return Ok(id);
+        }
         let mut entries: Vec<gix::objs::tree::Entry> = Vec::new();
         for (name, (kind, oid)) in &self.files {
             entries.push(gix::objs::tree::Entry {

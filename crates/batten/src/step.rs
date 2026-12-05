@@ -1237,7 +1237,66 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
                 .map(|lines| lines.join("\n")),
         );
     }
-    crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])
+    tool_line_kept(root, tool)
+}
+
+/// A spawned tool line's answer, kept under the executable it names
+/// (CLOUD-2974): a tool line is key material, a pure function of the binary
+/// that answers it, and spawning it costs a hit its whole budget, measured 5
+/// Dec at about 60 ms for `taplo --version` through the mediator against an
+/// 80 ms hit. Keyed on the argv, the executable's path, size, mtime and inode,
+/// and the pin's own configuration, so a changed binary or pin is a miss; a
+/// miss spawns exactly as before, and only an exit-0 answer is kept. An entry
+/// that will not write is a miss next time.
+fn tool_line_kept(root: &Path, tool: &[String]) -> Option<(i32, String)> {
+    let entry = tool
+        .first()
+        .and_then(|program| executable_identity(program))
+        .and_then(|identity| {
+            let pin = crate::pinned::key(&crate::pinned::configs(root)).unwrap_or_default();
+            let mut inputs: Vec<&[u8]> = tool.iter().map(|word| word.as_bytes()).collect();
+            inputs.push(identity.as_bytes());
+            inputs.push(pin.as_bytes());
+            let key = crate::cache::key("batten-tool-line-1", &inputs);
+            let cache = crate::cache::root_under(&crate::state::state_root().ok()?)?;
+            Some(cache.join("tool-lines").join(key))
+        });
+    if let Some(said) = entry
+        .as_ref()
+        .and_then(|path| crate::fsio::read_to_string(path).ok())
+    {
+        return Some((0, said));
+    }
+    let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[]);
+    if let (Some(path), Some((0, out))) = (&entry, &said)
+        && let Some(parent) = path.parent()
+    {
+        std::fs::create_dir_all(parent)
+            .and_then(|()| crate::durable::replace(path, out.as_bytes()))
+            .ok();
+    }
+    said
+}
+
+/// The identity of the executable `program` names: the mediator's installed
+/// copy, else the first on `PATH`, as `path size mtime.nanos inode`. `None`
+/// where neither holds it, which keeps nothing.
+fn executable_identity(program: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let path = crate::pinned::installed_executable(program).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(program))
+            .find(|path| path.is_file())
+    })?;
+    let meta = std::fs::metadata(&path).ok()?;
+    Some(format!(
+        "{} {} {}.{} {}",
+        path.display(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ino()
+    ))
 }
 
 /// The words of `tool` after `head`, where it begins with `head`.
@@ -2908,6 +2967,17 @@ fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
     Some(paths.into_iter().collect())
 }
 
+/// [`files_of`], narrowed to the paths that differ between the commits
+/// `from` and `to` (CLOUD-2974): what a git hook's commit changes. `None` when
+/// either side cannot be read, which widens to every selected file and never
+/// skips one.
+fn changed_files(root: &Path, row: &Step, from: &str, to: &str) -> Option<Vec<String>> {
+    let changed = crate::git::paths_changed_in(root, from, to, row.inputs()).ok()?;
+    let mut files = files_of(root, row)?;
+    files.retain(|path| changed.contains(path));
+    Some(files)
+}
+
 /// A graph node's pointer when a `${FILES}` row had no file to run over.
 const NO_FILES: &str = "no-files";
 
@@ -4400,13 +4470,17 @@ pub fn run_graph_staged(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let here = std::env::current_dir().context("step graph: no working directory")?;
+    // THE COMMIT'S RANGE, `HEAD` TO THE INDEX: the paths a `${FILES}` row is
+    // handed, so a hook judges what the commit changes and nothing else.
+    let index = crate::gitwrite::index_commit(&here)?;
+    let range = (crate::git::head_commit(&here)?, index.clone());
     if crate::git::unstaged(&here)? == 0 {
-        return run_graph(groups, jobs, err);
+        return run_graph_over(groups, jobs, Some(&range), err);
     }
-    let tree = crate::lap_tree::staged(&here)?;
+    let tree = crate::lap_tree::staged(&here, &index)?;
     std::env::set_current_dir(&tree.dir)
         .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
-    let ran = run_graph(groups, jobs, err);
+    let ran = run_graph_over(groups, jobs, Some(&range), err);
     std::env::set_current_dir(&here)
         .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
     ran
@@ -4431,6 +4505,17 @@ pub fn run_graph_staged(
 ///
 /// An I/O error when a line cannot be written.
 pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
+    run_graph_over(groups, jobs, None, err)
+}
+
+/// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
+/// commits differ in (CLOUD-2974).
+fn run_graph_over(
+    groups: &[String],
+    jobs: Option<&str>,
+    range: Option<&(String, String)>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let positive = |text: &str| text.parse::<std::num::NonZeroUsize>().ok();
     let jobs = match jobs.map(positive) {
         None => None,
@@ -4510,7 +4595,7 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
     let mut because: BTreeMap<String, String> = BTreeMap::new();
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {
-        let outcome = graph_phase(group, rows, *bound, &mut done, err);
+        let outcome = graph_phase(group, rows, (*bound, range), &mut done, err);
         because.extend(outcome.because.clone());
         for line in &outcome.lines {
             writeln!(err, "step graph: {line}")?;
@@ -4556,7 +4641,7 @@ const SKIPPED: i32 = -1;
 fn graph_phase(
     group: &str,
     rows: &[&Step],
-    jobs: Option<std::num::NonZeroUsize>,
+    (jobs, range): (Option<std::num::NonZeroUsize>, Option<&(String, String)>),
     done: &mut BTreeMap<String, i32>,
     err: &mut dyn Write,
 ) -> Scheduled {
@@ -4573,10 +4658,17 @@ fn graph_phase(
             .unwrap_or_default()
             .iter()
             .any(|element| element == FILES);
-        if row.is_keyed()
-            && takes_files
-            && files_of(Path::new("."), row).is_some_and(|files| files.is_empty())
-        {
+        // A GIT HOOK'S RANGE NARROWS `${FILES}` TO WHAT THE COMMIT CHANGES
+        // (CLOUD-2974): handed no paths, a row reads every tracked file its
+        // inputs select, which measured 2,576 ms for `merge-conflict-markers`
+        // on a one-file commit.
+        let narrowed = range
+            .filter(|_| takes_files)
+            .and_then(|(from, to)| changed_files(Path::new("."), row, from, to));
+        let selected = narrowed
+            .clone()
+            .or_else(|| takes_files.then(|| files_of(Path::new("."), row)).flatten());
+        if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
             record_pass(&row.id);
             return (0, Some(String::from(NO_FILES)));
         }
@@ -4589,7 +4681,12 @@ fn graph_phase(
             let Some(engine) = engine() else {
                 return (ExitCode::Internal.code(), None);
             };
-            vec![engine, "step".into(), "run".into(), row.id.clone()]
+            let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
+            if let Some(paths) = &narrowed {
+                argv.push("--".into());
+                argv.extend(paths.iter().cloned());
+            }
+            argv
         } else {
             let var = |name: &str| env_var(name);
             let pinned = || {
@@ -4599,7 +4696,7 @@ fn graph_phase(
             };
             match expand_run(
                 row.run.as_deref().unwrap_or_default(),
-                &[],
+                narrowed.as_deref().unwrap_or_default(),
                 &var,
                 &engine,
                 &pinned,

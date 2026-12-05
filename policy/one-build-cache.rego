@@ -1,3 +1,8 @@
+#MUTANT-SUITE crates/batten/tests/it/preapprove.rs
+#MUTANT assignment-unmatched|s@^\tstartswith(word, "CARGO_TARGET_DIR=")$@\tfalse@|a_target_dir_assignment_in_a_segment_is_refused
+#MUTANT segments-unread|s@^\tsome segment in object.get(input.call, "segments", \[\])$@\tfalse@|a_target_dir_assignment_in_a_segment_is_refused
+#MUTANT arguments-unread|s@^\tsome program in input.call.programs$@\tfalse@|a_target_dir_assignment_through_env_is_refused
+#MUTANT event-unchecked|s@^\tobject.get(input.call, "event", "pre-tool") == "pre-tool"$@\ttrue@|a_post_tool_echo_of_a_target_dir_is_not_refused_again
 # METADATA
 # description: |
 #   Every cargo build in a checkout lands in ONE target directory, the
