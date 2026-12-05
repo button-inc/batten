@@ -1519,3 +1519,67 @@ fn a_claim_crosses_as_its_record_alone() {
         "B reads the claim from its record"
     );
 }
+
+/// A RELEASED CLAIM STAYS RELEASED ACROSS CONTAINERS (CLOUD-1544 tombstones):
+/// minted in A and pulled into B, then released in A. The release is a row of
+/// its own, so B, which already holds the claim's key, takes the tombstone on
+/// its next pull and reads no claim.
+///
+/// Fails by: `release` deleting the file and leaving the record (the reader
+/// falls back to it), `pull_rows` skipping a key the store already holds, or
+/// `claimed_token` reading a tombstone as a claim.
+#[test]
+fn a_released_claim_stays_released_in_a_container_that_held_it() {
+    let case = "store-claim-tombstone";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let receipts_one = one.join(".git").join("batten-receipts");
+    let receipts_two = two.join(".git").join("batten-receipts");
+    let issue =
+        batten::claim::Issue::parse(&serde_json::json!({"id": "CLOUD-7", "status": "Todo"}))
+            .unwrap();
+    batten::claim::mint(
+        &receipts_one,
+        "work",
+        &[issue],
+        &batten::claim::Verdict::default(),
+        &batten::claim::Request::default(),
+        None,
+        "2026-12-05T00:00:00Z",
+    )
+    .unwrap();
+    let carry = |from: &Path, to: &Path| {
+        let writer = batten_facts::unit_store::open(&batten::record::units_path(from).unwrap())
+            .expect("writer's store");
+        receipts::publish_rows(REMOTE, &from.join(".git"), &writer, 1).expect("publish");
+        drop(writer);
+        let reader = batten_facts::unit_store::open(&batten::record::units_path(to).unwrap())
+            .expect("reader's store");
+        receipts::pull_rows(REMOTE, &to.join(".git"), &reader).expect("pull");
+    };
+    carry(&one, &two);
+    assert_eq!(
+        batten::claim::claimed_token(&receipts_two, "work").as_deref(),
+        Some("CLOUD-7"),
+        "B holds the claim before the release"
+    );
+
+    batten::claim::release(&receipts_one, "work").unwrap();
+    assert_eq!(
+        batten::claim::claimed_token(&receipts_one, "work"),
+        None,
+        "A reads no claim once released, record included"
+    );
+    carry(&one, &two);
+    assert_eq!(
+        batten::claim::claimed_token(&receipts_two, "work"),
+        None,
+        "B took the tombstone over the claim it held"
+    );
+
+    // A stale copy of the claim pulled again never revives it.
+    carry(&two, &two);
+    assert_eq!(batten::claim::claimed_token(&receipts_two, "work"), None);
+}
