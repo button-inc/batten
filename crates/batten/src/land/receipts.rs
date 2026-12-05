@@ -1423,7 +1423,14 @@ pub fn pull_rows(
         // One ordinary fetch of every slot's tip took 1.17 s for 5.4 MiB, and
         // its `have` window makes every later pull a delta. Keys this store
         // already holds cost bytes in that pack, never a round trip.
-        let (listing, blobs) = slot_listing(remote, repo, &name)?;
+        let (mut listing, mut blobs) = slot_listing(remote, repo, &name, false)?;
+        // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
+        // leaves out blobs its `have` commits reach, so a row whose blob is in
+        // neither the answer nor the odb sends the slot round once more,
+        // whole. Measured before this: `store/09` imported 5 of 3,378.
+        if blob_gap(&listing, &blobs, repo, units) {
+            (listing, blobs) = slot_listing(remote, repo, &name, true)?;
+        }
         let mut missing = 0_usize;
         // ONE IMPORT PER TABLE, NOT PER ROW (CLOUD-3050): each `import` is a
         // durable commit, so an fsync. A chunk is concatenated records, so a
@@ -1468,6 +1475,28 @@ pub fn pull_rows(
         count += imported;
     }
     Ok(count)
+}
+
+/// Whether a row this pull needs has its blob in neither `blobs` (the fetch's
+/// answer) nor `repo`'s odb (CLOUD-3050), so the slot must be fetched whole.
+///
+/// A row is needed when its table is MUTABLE (a held key may be superseded)
+/// or this store does not hold its key. A held key in an immutable table is
+/// never read, so its blob's absence is no gap.
+fn blob_gap(
+    listing: &BTreeMap<String, String>,
+    blobs: &BTreeMap<String, Object>,
+    repo: &Path,
+    units: &batten_facts::unit_store::Units,
+) -> bool {
+    listing.iter().any(|(path, id)| {
+        let Some((table, key)) = row_of(path) else {
+            return false;
+        };
+        let needed = batten_facts::unit_store::MUTABLE.contains(&table)
+            || units.row(table, &key).ok().flatten().is_none();
+        needed && !blobs.contains_key(id) && lease::odb_object(repo, id).is_err()
+    })
 }
 
 /// Import each table's row chunks in one transaction, and how many rows
@@ -1515,8 +1544,12 @@ type SlotListing = (BTreeMap<String, String>, BTreeMap<String, Object>);
 /// Every blob path under slot `name` with its object id, and the objects the
 /// fetch answered with, blobs included. The fetched objects are kept, so the
 /// next exchange is a delta.
-fn slot_listing(remote: &str, repo: &Path, name: &str) -> Result<SlotListing> {
-    let fetched = lease::fetch_filtered(remote, repo, name, true)?;
+fn slot_listing(remote: &str, repo: &Path, name: &str, complete: bool) -> Result<SlotListing> {
+    let fetched = if complete {
+        lease::fetch_complete(remote, repo, name)?
+    } else {
+        lease::fetch_filtered(remote, repo, name, true)?
+    };
     if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
     {
         let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
@@ -2593,6 +2626,71 @@ mod tests {
             body.extend_from_slice(&[*id; 20]);
         }
         body
+    }
+
+    /// **A NEEDED ROW WHOSE BLOB IS NOWHERE SENDS THE SLOT ROUND WHOLE**
+    /// (CLOUD-3050): a clone that once listed slots `blob:none` holds their
+    /// commits without their blobs, and a negotiated fetch then omits them.
+    ///
+    /// Fails by: a gap missed for a missing key whose blob is in neither the
+    /// answer nor the odb (rows silently uncounted, the slot then cached as
+    /// held); a gap claimed when the blob is in the answer or the odb (a full
+    /// fetch every lap); a gap claimed for a held immutable key, whose blob
+    /// is never read; or a held MUTABLE key's absent blob not counted.
+    #[test]
+    fn a_needed_row_whose_blob_is_nowhere_is_a_gap() {
+        use batten_facts::unit_store::{CLAIM, Row, STEP, encode_row, open};
+        let root = crate::scratch::scratch("receipts-blob-gap");
+        let repo = root.join("repo");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let units = open(&root.join("units.redb")).unwrap();
+        let body = |key: &[u8]| {
+            encode_row(&Row {
+                key: key.to_vec(),
+                value: b"v".to_vec(),
+                commit: "c1".to_owned(),
+                sealed: false,
+                exported: false,
+                step: "lint".to_owned(),
+                branch: "feature/x".to_owned(),
+            })
+        };
+        let blob = |key: &[u8]| lease::hashed(lease::ObjectKind::Blob, body(key)).unwrap();
+        let path = |table: &str, key: &[u8]| {
+            let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{table}/00/{hex}")
+        };
+        let (in_answer, in_odb, nowhere, held) =
+            (blob(b"ans"), blob(b"odb"), blob(b"gone"), blob(b"held"));
+        crate::gitwrite::write_objects(&repo, std::slice::from_ref(&in_odb)).unwrap();
+        units.import(STEP, &body(b"held")).unwrap();
+        let answer: BTreeMap<String, Object> = [(in_answer.id.clone(), in_answer.clone())].into();
+        let listing = |rows: &[(&str, &[u8], &Object)]| -> BTreeMap<String, String> {
+            rows.iter()
+                .map(|(table, key, object)| (path(table, key), object.id.clone()))
+                .collect()
+        };
+
+        let covered = listing(&[
+            (STEP, b"ans", &in_answer),
+            (STEP, b"odb", &in_odb),
+            (STEP, b"held", &held),
+        ]);
+        assert!(
+            !super::blob_gap(&covered, &answer, &repo, &units),
+            "every needed blob is in the answer or the odb, and a held key's absent blob is never read"
+        );
+        let missing = listing(&[(STEP, b"ans", &in_answer), (STEP, b"gone", &nowhere)]);
+        assert!(
+            super::blob_gap(&missing, &answer, &repo, &units),
+            "a missing key whose blob is nowhere is a gap"
+        );
+        let mutable = listing(&[(CLAIM, b"held", &held)]);
+        units.import(CLAIM, &body(b"held")).unwrap();
+        assert!(
+            super::blob_gap(&mutable, &answer, &repo, &units),
+            "a held key in a MUTABLE table is still read, so its absent blob is a gap"
+        );
     }
 
     /// **ONE BAD ROW COSTS ONLY ITSELF** (CLOUD-3050): a table's chunks import

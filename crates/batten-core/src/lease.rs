@@ -3678,6 +3678,37 @@ pub fn fetch_filtered(
     reference: &str,
     blobs: bool,
 ) -> Result<Fetched> {
+    fetch_negotiated(remote, repo, reference, blobs, true)
+}
+
+/// `reference`'s WHOLE closure, blobs included, whatever this clone holds
+/// (CLOUD-3050): no `have` window and no "already in hand" shortcut.
+///
+/// **A clone that once fetched `blob:none` holds commits whose blobs it never
+/// received.** [`fetch_filtered`]'s `have` lines name those commits, so the
+/// server leaves out every blob they reach, and its "already in hand" shortcut
+/// answers nothing at all once the tip is local. A reader that needs the
+/// blobs then finds them in neither the answer nor the odb. Measured on a lap
+/// over such a clone: `store/09` imported 5 of 3,378 missing rows. This is the
+/// fetch that cannot leave that gap, at the cost of the full pack (one slot
+/// measured 0.55 s and 573 KiB).
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn fetch_complete(remote: &str, repo: &std::path::Path, reference: &str) -> Result<Fetched> {
+    fetch_negotiated(remote, repo, reference, true, false)
+}
+
+/// [`fetch_filtered`] and [`fetch_complete`]'s one body: `negotiate` false
+/// sends no `have` and skips the "already in hand" shortcut.
+fn fetch_negotiated(
+    remote: &str,
+    repo: &std::path::Path,
+    reference: &str,
+    blobs: bool,
+    negotiate: bool,
+) -> Result<Fetched> {
     let advertisement = advertise(remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
@@ -3702,7 +3733,7 @@ pub fn fetch_filtered(
     // Already in hand: the local odb has it, so there is nothing on the wire to
     // ask for. Reported as a fetch that moved nothing rather than as a no-op,
     // because the caller's next question is "what does the ref read now".
-    if crate::git::has_object(repo, want) {
+    if negotiate && crate::git::has_object(repo, want) {
         return Ok(Fetched {
             head: want.to_owned(),
             objects: Vec::new(),
@@ -3725,7 +3756,11 @@ pub fn fetch_filtered(
             advertised: advertisement.refs.keys().cloned().collect(),
         });
     }
-    let haves = crate::git::recent_commits(repo, HAVE_WINDOW);
+    let haves = if negotiate {
+        crate::git::recent_commits(repo, HAVE_WINDOW)
+    } else {
+        Vec::new()
+    };
     let filter = (!blobs
         && advertisement
             .capabilities
