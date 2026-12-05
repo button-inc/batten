@@ -20214,6 +20214,10 @@ tools = [
 id = "config-loads"
 group = "commit-lint"
 run = ["batten", "config", "lint", "--unresolved"]
+# KEYED (CLOUD-2974): unkeyed it ran on every push, 2.9 s measured 5 Dec, for
+# an answer that changes only with the config and the modules it loads.
+inputs = ["batten.toml", "policy", "schema/batten.schema.json"]
+tools = [["batten", "step", "config"], ["batten", "step", "untraced"]]
 
 [[step]]
 id = "commit-attribution"
