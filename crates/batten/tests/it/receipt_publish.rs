@@ -1462,3 +1462,60 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
         "the own branch's group stayed"
     );
 }
+
+/// THE CLAIM CROSSES AS ITS RECORD ALONE (CLOUD-1544): minted in A, published
+/// from A's unit store, pulled into B's, and read by `claimed_token` in B with
+/// no branch-named ref anywhere.
+///
+/// Fails by: `mint` putting no `claim` record, the publisher or the import
+/// skipping the table, or `claimed_token` reading the file alone.
+#[test]
+fn a_claim_crosses_as_its_record_alone() {
+    let case = "store-claim-record";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let receipts_one = one.join(".git").join("batten-receipts");
+    let issue =
+        batten::claim::Issue::parse(&serde_json::json!({"id": "CLOUD-7", "status": "Todo"}))
+            .unwrap();
+    batten::claim::mint(
+        &receipts_one,
+        "work",
+        &[issue],
+        &batten::claim::Verdict::default(),
+        &batten::claim::Request::default(),
+        None,
+        "2026-12-05T00:00:00Z",
+    )
+    .unwrap();
+    let key = batten::claim::receipt_name("work");
+    let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
+        .expect("A's store");
+    assert!(
+        writer
+            .get(batten_facts::unit_store::CLAIM, key.as_bytes())
+            .unwrap()
+            .is_some(),
+        "mint put the claim record in A's store"
+    );
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    drop(writer);
+    let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
+        .expect("B's store");
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    assert!(
+        reader
+            .get(batten_facts::unit_store::CLAIM, key.as_bytes())
+            .unwrap()
+            .is_some(),
+        "the pull imported the claim record into B's store"
+    );
+    drop(reader);
+    assert_eq!(
+        batten::claim::claimed_token(&two.join(".git").join("batten-receipts"), "work").as_deref(),
+        Some("CLOUD-7"),
+        "B reads the claim from its record"
+    );
+}
