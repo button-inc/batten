@@ -1721,7 +1721,7 @@ fn scenario_c_6(case: &Case) -> Outcome {
             let _ = backward.share((0, 2), true);
             let mut outcome = forward.read();
             let other = backward.read();
-            let compared = ["ran", "keys", "diffs", "diff_base", "records", "minted"];
+            let compared = ["ran", "keys", "diffs", "diff_base", "records", "pushed"];
             if compared
                 .iter()
                 .any(|name| outcome.counters.get(*name) != other.counters.get(*name))
@@ -3051,6 +3051,8 @@ fn publish_spawned(
 struct Pool {
     name: String,
     host: crate::common::state_host::Host,
+    /// The state repository the host serves: what `pushed` is read from.
+    state_git: PathBuf,
     one: PathBuf,
     ledger: PathBuf,
     containers: std::cell::Cell<usize>,
@@ -3064,7 +3066,7 @@ impl Pool {
         let state_git = state_repo(&format!("scenario-{name}"));
         let host = https_host(
             &format!("scenario-{name}"),
-            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
         );
         let one = wired_clone(&format!("scenario-{name}"), &host);
         let ledger = one.with_file_name(format!("ledger-{name}"));
@@ -3072,6 +3074,7 @@ impl Pool {
         Self {
             name: name.to_owned(),
             host,
+            state_git,
             one,
             ledger,
             containers: std::cell::Cell::new(0),
@@ -3179,8 +3182,13 @@ impl Pool {
         let pulled = lap_wired(&dir, &case, (&self.host, &state), &["receipt", "pull"]);
         assert!(pulled.status.success(), "{}", stderr(&pulled));
         let from = ran(&self.ledger, 0).len();
+        let before = store_rows(&self.state_git);
         let out = lap_wired(&dir, &case, (&self.host, &state), &["land", "verify"]);
         let mut outcome = measure(&out, &self.ledger, from);
+        let gained = store_rows(&self.state_git).difference(&before).count();
+        outcome
+            .counters
+            .insert(String::from("pushed"), gained.to_string());
         add_ran_captures(&mut outcome, &out, &state);
         outcome
     }
@@ -5299,4 +5307,20 @@ fn operations_fail(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// The distinct rows the store at `state_git` holds across every ref, a
+/// group's recency stamp aside: what `pushed` is read from (conformance P1c),
+/// as `ran` is read from the units ledger. A row in two slots is one row.
+fn store_rows(state_git: &Path) -> BTreeSet<String> {
+    let refs = common::git_in(state_git, &["for-each-ref", "--format=%(refname)"]);
+    refs.lines()
+        .flat_map(|name| {
+            common::git_in(state_git, &["ls-tree", "-r", "--name-only", name])
+                .lines()
+                .filter(|path| !path.starts_with("group/"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }

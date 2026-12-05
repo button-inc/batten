@@ -1498,7 +1498,9 @@ pub fn refresh() -> usize {
     })
 }
 
-/// Rows this process's drainer pushed (CLOUD-3043's `pushed` counter).
+/// Rows this process's drainer pushed, pass by pass: what tells the drop
+/// path the store has accepted this process's writes. Not a counter the
+/// lap prints; the harness reads `pushed` from the store.
 static PUSHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Rows the store refused alone on every slot, dropped rather than held
@@ -1513,9 +1515,12 @@ pub fn pushed_line() -> Option<String> {
         // `unpushed` (conformance T4, T5): rows still unexported after the
         // last drain, so a lap whose store never answered says how many of
         // its receipts wait in the local store for the next start.
+        // NO `pushed` HERE (conformance P1c): a step child exits without
+        // joining the drainer, so which process exports a row is timing, and
+        // a per-process count summed over a lap moved with it. The harness
+        // reads `pushed` from what the store gained.
         format!(
-            "step counters pushed={} unpushed={} dropped={}",
-            PUSHED.load(std::sync::atomic::Ordering::Relaxed),
+            "step counters unpushed={} dropped={}",
             unexported_receipts(),
             DROPPED.load(std::sync::atomic::Ordering::Relaxed)
         )
