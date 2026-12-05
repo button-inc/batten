@@ -1723,6 +1723,11 @@ fn scenario_c_6(case: &Case) -> Outcome {
             }
             outcome
         }
+        // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
+        // step's record at (step, HEAD) is already in the shared store, so a
+        // container killed here leaves the fact that the step was owed.
+        #[cfg(target_os = "linux")]
+        "X6" => record_before_first_unit(case),
         // C9, G9: the engine is rebuilt, the scheme unchanged; nothing runs.
         #[cfg(target_os = "linux")]
         "C9" | "G9" => engine_rebuilt(case),
@@ -4861,6 +4866,82 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
             }
         }
     }
+}
+
+/// X6: a wired container's lap held at the first unit's start (K6). The shared
+/// store already holds a `step_at_commit` row whose key names HEAD; then the
+/// lap is killed and no process of it survives.
+///
+/// Fails by: the start record left to the background drainer, so the hold is
+/// reached with the record written only locally.
+#[cfg(target_os = "linux")]
+fn record_before_first_unit(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, "");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(
+        &name,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x6");
+    units_into(&one, &ledger);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let root = one.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{name}-{}", std::process::id());
+    let first = UNITS[0].step;
+    let mut child = lap_held(
+        &one,
+        &mark,
+        (first, false),
+        (&report, &go),
+        None,
+        Some((&host, &state)),
+        &[],
+    );
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let head = common::git_in(&one, &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    let slots = common::git_in(
+        &state_git,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/batten/store/",
+        ],
+    );
+    let recorded = slots.lines().any(|slot| {
+        common::git_in(&state_git, &["ls-tree", "-r", "--name-only", slot])
+            .lines()
+            .filter_map(|path| path.strip_prefix("step_at_commit/"))
+            .filter_map(|rest| rest.rsplit('/').next())
+            .filter_map(|hex| {
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()
+            })
+            .any(|key| String::from_utf8_lossy(&key).contains(head))
+    });
+    let held_before = ran(&ledger, 0).is_empty();
+    let pidfd = watch(&pid);
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let _ = rustix::process::kill_process(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::Signal::KILL,
+    );
+    await_gone(&pidfd);
+    let mut outcome = measured(&[]);
+    if !recorded || !held_before || procs_left(&mark) != 0 {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// X12: a wired container laps (`land verify`) with `fault` on the lap's first
