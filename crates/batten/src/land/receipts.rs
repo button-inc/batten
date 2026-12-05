@@ -1850,6 +1850,12 @@ fn step_into(units: &batten_facts::unit_store::Units, path: &str, bytes: &[u8]) 
     let mut row = step;
     row.push(0);
     row.extend_from_slice(&key);
+    // THE ADDRESS IS (KEY, VERDICT) (conformance A7): an opposite verdict for
+    // the same key is kept beside this one, never dropped as already present.
+    row.push(0);
+    row.extend_from_slice(
+        crate::step::verdict_of(std::str::from_utf8(value).unwrap_or_default()).as_bytes(),
+    );
     let table = batten_facts::unit_store::STEP;
     matches!(units.get(table, &row), Ok(None)) && units.put(table, &row, value, commit).is_ok()
 }

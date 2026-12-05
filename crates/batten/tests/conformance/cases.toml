@@ -235,8 +235,6 @@ id = "A7"
 section = "A. Same head"
 given = "setup: one address holds a pass and a failure for `f` — action: lap"
 expect = "`ran=1` (`f`); `f` reported flaky; step not green; an identical (key, verdict) is not stored twice, so I7 holds"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A8"
@@ -847,7 +845,7 @@ id = "F6"
 section = "F. Scale"
 given = "setup: fresh container; a 30,000-unit step whose base record lists one unit open"
 expect = "`keys=1`; `bytes_read` equals B2's"
-owed_by = "CLOUD-3044"
+owed_by = "CLOUD-2784"
 owed_for = "keys"
 
 [[case]]

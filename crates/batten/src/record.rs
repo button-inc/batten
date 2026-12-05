@@ -1194,6 +1194,17 @@ pub fn receipt_key(step: &str, key: &str) -> Vec<u8> {
     bytes
 }
 
+/// The row a step receipt is stored at for `key` and `verdict` (`pass` or
+/// `fail`), conformance A7: the address is (key, verdict), so a pass and a
+/// failure for one key are both kept, and an identical pair is stored once.
+#[must_use]
+pub fn receipt_key_verdict(step: &str, key: &str, verdict: &str) -> Vec<u8> {
+    let mut bytes = receipt_key(step, key);
+    bytes.push(0);
+    bytes.extend_from_slice(verdict.as_bytes());
+    bytes
+}
+
 /// The bullets under a row body's "Mechanism (decided)" heading (CLOUD-2810).
 ///
 /// The heading is matched by its words at any markdown level or in bold
