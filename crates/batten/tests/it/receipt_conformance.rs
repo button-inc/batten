@@ -318,6 +318,11 @@ fn input_of(file: &str) -> String {
 /// The libtest filter that carries a unit's ledger path in [`unit_row`]'s argv.
 const LEDGER_FILTER: &str = "ledger=";
 
+/// The libtest filter that names the file a scaled row's unit reads in place
+/// of its program's own ([`scale_into`]): 77 rows share `f-a`'s program and
+/// each must read the one file it declares.
+const FILE_FILTER: &str = "file=";
+
 /// What a fixture unit does when its row runs it: held before it starts when
 /// `CONFORMANCE_HOLD` names it, then its identity appended to the ledger, then
 /// its file read (a read that fails is the unit's red), then held again when
@@ -382,7 +387,10 @@ fn unit_program(unit: &Unit) {
         // either way, so absence is an input it read.
         let _ = std::fs::metadata(probed).is_ok();
     } else {
-        std::fs::read(unit.file).expect("the unit reads its file");
+        let file = std::env::args()
+            .find_map(|arg| arg.strip_prefix(FILE_FILTER).map(str::to_owned))
+            .unwrap_or_else(|| unit.file.to_owned());
+        std::fs::read(file).expect("the unit reads its file");
     }
     hold("CONFORMANCE_HOLD_AFTER");
 }
@@ -2164,7 +2172,12 @@ fn scale_into(dir: &Path, ledger: &Path) {
         rows.push_str(
             &template
                 .replacen("id = \"f-a\"", &format!("id = \"s-{index}\""), 1)
-                .replacen(&inputs, &format!("inputs = [\"{}\"]", input_of(&file)), 1),
+                .replacen(&inputs, &format!("inputs = [\"{}\"]", input_of(&file)), 1)
+                .replacen(
+                    "\"--exact\"",
+                    &format!("\"{FILE_FILTER}{file}\", \"--exact\""),
+                    1,
+                ),
         );
     }
     commit_file(dir, "batten.toml", &format!("{config}{rows}"));
