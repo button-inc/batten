@@ -67,6 +67,50 @@ pub const CLAIM: &str = "claim";
 /// the next and cannot be spent twice.
 pub const OVERRIDE: &str = "override";
 
+/// The value a deleted row holds (CLOUD-1544): deletion as data, so it
+/// crosses containers as every row does. A reader treats it as absent.
+pub const TOMBSTONE: &[u8] = b"\0tombstone\n";
+
+/// The suffix of a key's burial list: the digest of every body a tombstone
+/// under that key has buried, one per line, so a stale copy of a buried body
+/// pulled from any slot never revives it, whatever was minted since.
+pub const BURIED: &[u8] = b".buried";
+
+/// The tables whose rows can be replaced or deleted after they are written.
+/// Every other table's key names exactly one value, so a held key is final.
+pub const MUTABLE: &[&str] = &[CLAIM];
+
+/// Whether `key` is a burial list rather than a row.
+#[must_use]
+pub fn is_burial_list(key: &[u8]) -> bool {
+    key.ends_with(BURIED)
+}
+
+/// Whether `value` is a [`TOMBSTONE`].
+#[must_use]
+pub fn is_tombstone(value: &[u8]) -> bool {
+    value == TOMBSTONE
+}
+
+/// The burial-list key of `key`.
+fn buried_key(key: &[u8]) -> Vec<u8> {
+    [key, BURIED].concat()
+}
+
+/// A body's line in a burial list.
+fn burial(value: &[u8]) -> String {
+    blake3::hash(value).to_hex().to_string()
+}
+
+/// The lines of a burial list.
+fn burials(value: &[u8]) -> std::collections::BTreeSet<String> {
+    String::from_utf8_lossy(value)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Every table. Export and import iterate this, so a listed table needs no
 /// other registration.
 pub const TABLES: &[&str] = &[
@@ -801,6 +845,88 @@ impl Units {
                 commit,
             })
             .collect())
+    }
+
+    /// Delete `key` as data (CLOUD-1544): its held body joins the key's
+    /// burial list and the row becomes a [`TOMBSTONE`], both published like
+    /// any put. A key with no live row is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn bury(&self, table: &str, key: &[u8], commit: &str) -> Result<(), StoreError> {
+        let Some(held) = self.get(table, key)? else {
+            return Ok(());
+        };
+        if is_tombstone(&held) {
+            return Ok(());
+        }
+        let list = buried_key(key);
+        let mut lines = self
+            .get(table, &list)?
+            .map(|v| burials(&v))
+            .unwrap_or_default();
+        lines.insert(burial(&held));
+        let joined: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        self.put(table, &list, joined.as_bytes(), commit)?;
+        self.put(table, key, TOMBSTONE, commit)
+    }
+
+    /// Settle a pulled row of a [`MUTABLE`] table against the held one, and
+    /// whether the store changed. No clock decides it, only what was buried:
+    ///
+    /// - a burial list is the union of both, so a burial is never forgotten;
+    /// - a pulled body this store has buried is ignored, so no stale copy in
+    ///   any slot revives it;
+    /// - a pulled tombstone replaces a held body it buries;
+    /// - a pulled body fills an absent key or replaces a tombstone;
+    /// - two different live bodies keep the held one.
+    ///
+    /// Burial lists are settled before the rows they guard when a caller
+    /// settles a slot's rows in key order, since `<key>.buried` sorts after
+    /// `<key>`: callers settle lists first (see [`is_burial_list`]).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn settle(&self, table: &str, pulled: &Row) -> Result<bool, StoreError> {
+        let held = self.row(table, &pulled.key)?;
+        if is_burial_list(&pulled.key) {
+            let mut lines = burials(&pulled.value);
+            let before = held
+                .as_ref()
+                .map(|row| burials(&row.value))
+                .unwrap_or_default();
+            if before.is_superset(&lines) {
+                return Ok(false);
+            }
+            lines.extend(before);
+            let joined: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            self.put(table, &pulled.key, joined.as_bytes(), &pulled.commit)?;
+            return Ok(true);
+        }
+        let buried = self
+            .get(table, &buried_key(&pulled.key))?
+            .map(|v| burials(&v))
+            .unwrap_or_default();
+        let take = match held.as_ref().map(|row| row.value.as_slice()) {
+            None => is_tombstone(&pulled.value) || !buried.contains(&burial(&pulled.value)),
+            Some(held) if held == pulled.value.as_slice() => false,
+            Some(held) if is_tombstone(&pulled.value) => buried.contains(&burial(held)),
+            Some(held) if is_tombstone(held) => !buried.contains(&burial(&pulled.value)),
+            Some(_) => false,
+        };
+        if take {
+            let flags = EXPORTED | if pulled.sealed { SEALED } else { 0 };
+            let stored = encode(&pulled.value, &pulled.commit, flags, origin_of(pulled));
+            self.write(table, |handle| {
+                handle
+                    .insert(pulled.key.as_slice(), stored.as_slice())
+                    .map_err(fail)?;
+                Ok(())
+            })?;
+        }
+        Ok(take)
     }
 
     /// Writes a pulled chunk's rows, already marked exported, keeping their
