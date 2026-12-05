@@ -179,6 +179,13 @@ id = "nofiles"
 inputs = ["*.zzz"]
 tools = [["toolv"], ["batten", "step", "untraced"]]
 run = ["sh", "-c", "touch marker", "sh", "${FILES}"]
+
+[[step]]
+id = "replayer"
+inputs = ["input.txt", "probe.rec"]
+tools = [["toolv"], ["batten", "step", "untraced"]]
+replays = "evaluator-io-probe"
+run = ["install", "-D", "probe.rec", ".git/batten-receipts/evaluator-io-probe.${STUB_BRANCH}"]
 "#;
 
 /// Where the keyed family keeps its records.
@@ -3495,4 +3502,58 @@ fn a_batten_row_that_exits_one_or_three_writes_no_receipt() {
             "exit {code} spawns again: {runs}"
         );
     }
+}
+
+/// Fails by: a hit that ran nothing leaving no record, so a fresh store that
+/// hits has none for the reading policy (CLOUD-2789), or a pass whose receipt
+/// does not carry the record its command wrote.
+#[test]
+fn a_hit_in_a_fresh_store_replays_the_record_its_pass_wrote() {
+    let repo = Repo::new("replay-hit");
+    repo.commit_files(&[("probe.rec", "probe passed\n")]);
+    let branch = common::git_in(&repo.dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.trim().replace('/', "-");
+    let env = [("STUB_BRANCH", branch.as_str())];
+    let record = repo
+        .dir
+        .join(".git/batten-receipts")
+        .join(format!("evaluator-io-probe.{branch}"));
+    let out = repo.run_step(&["replayer"], &[], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        repo.receipts()
+            .iter()
+            .any(|body| body.lines().any(|line| line == "replay probe passed")),
+        "the pass carries the record: {:?}",
+        repo.receipts()
+    );
+    std::fs::remove_file(&record).unwrap();
+    let out = repo.run_step(&["replayer"], &[], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        common::stderr(&out).contains("hit "),
+        "{}",
+        common::stderr(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&record).ok().as_deref(),
+        Some("probe passed\n"),
+        "the hit stores the record again"
+    );
+}
+
+/// Fails by: a row that does not declare `replays` carrying replay lines.
+#[test]
+fn a_row_without_replays_writes_no_replay_line() {
+    let repo = Repo::new("replay-none");
+    let out = repo.run_step(&["own"], &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let receipts = repo.receipts();
+    assert!(!receipts.is_empty());
+    assert!(
+        receipts
+            .iter()
+            .all(|body| !body.lines().any(|line| line.starts_with("replay "))),
+        "{receipts:?}"
+    );
 }

@@ -77,6 +77,13 @@ pub struct Step {
     /// or its trailing `::` path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub whole_tree: Vec<String>,
+    /// The `[[record]]` family the step's command writes, replayed on a hit
+    /// (CLOUD-2789): a pass's receipt carries the family's lines, and a hit
+    /// stores them again, so a row whose command writes a record a policy reads
+    /// can take a key at all. Without it a hit in a fresh clone wrote nothing,
+    /// and the reading policy denied for want of the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<String>,
 }
 
 /// How a step's verdict is read.
@@ -306,6 +313,7 @@ mod tests {
             verdict: None,
             journal: None,
             whole_tree: Vec::new(),
+            replays: None,
         }
     }
 
@@ -336,6 +344,7 @@ mod tests {
             verdict: None,
             journal: None,
             whole_tree: Vec::new(),
+            replays: None,
         }
     }
 

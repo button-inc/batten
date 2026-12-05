@@ -2047,6 +2047,35 @@ fn macos_link_reading(
     Ok(lines)
 }
 
+/// The derived reading of `family` stored for this branch, as
+/// [`store_derived`] wrote it; `None` where none is stored or none can be keyed.
+/// What a step row that `replays` the family carries in its receipt (CLOUD-2789).
+#[must_use]
+pub(crate) fn stored_derived(family: &str) -> Option<String> {
+    let root = Path::new(".");
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let branch = git::record_key(root).ok()?;
+    let claim = claim_of(&git_dir, &branch);
+    std::fs::read_to_string(crate::recorder::record_path(
+        &git_dir,
+        family,
+        &branch,
+        claim.as_deref(),
+    ))
+    .ok()
+}
+
+/// Store `derived` as `family`'s reading for this branch: a hit replaying the
+/// lines its receipt carries (CLOUD-2789), through the one writer.
+///
+/// # Errors
+///
+/// As [`store_derived`].
+pub(crate) fn restore_derived(family: &str, derived: &str) -> Result<()> {
+    let family = safe_component("family", family)?;
+    store_derived(&family, derived)
+}
+
 /// Write a derived reading into the policy-readable store for this branch.
 ///
 /// # Errors
