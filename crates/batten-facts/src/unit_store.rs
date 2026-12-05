@@ -149,6 +149,9 @@ const EXPORTED: u8 = 2;
 /// (CLOUD-2979). A row without the bit reads as step `-`, branch `-`, so rows
 /// and chunks written before it decode unchanged.
 const ORIGIN: u8 = 4;
+/// The row carries the engine build and judging tool that minted it, after
+/// its origin (CLOUD-1544 V1). A row without the bit reads as [`NO_ORIGIN`].
+const MINTER: u8 = 8;
 
 /// The step and branch a row with no recorded origin reads as.
 pub const NO_ORIGIN: &str = "-";
@@ -170,6 +173,9 @@ pub struct Row {
     pub step: String,
     /// The branch the record was written on, or [`NO_ORIGIN`].
     pub branch: String,
+    /// The engine build and judging tool that minted the record, or
+    /// [`NO_ORIGIN`] (CLOUD-1544 V1).
+    pub minter: String,
 }
 
 /// The rows of one table written at one commit, ready to publish or just pulled.
@@ -224,6 +230,8 @@ pub struct Units {
     db: Database,
     /// The (step, branch) every `put` of this process stamps its rows with.
     origin: std::sync::Mutex<Option<(String, String)>>,
+    /// The engine build and judging tool every `put` of this process stamps.
+    minter: std::sync::Mutex<Option<String>>,
     /// The groups [`Units::used`] already stamped in this process.
     used: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     /// Called after every `put` commits (CLOUD-1544): the binary's drainer,
@@ -348,6 +356,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
         Ok(db) => Ok(Units {
             db,
             origin: std::sync::Mutex::new(None),
+            minter: std::sync::Mutex::new(None),
             used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             on_put: std::sync::Mutex::new(None),
         }),
@@ -363,9 +372,19 @@ fn definition(table: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> 
 /// A stored value: one flags byte, the commit's length as two bytes, the
 /// commit, then with [`ORIGIN`] the step and the branch each as two length
 /// bytes and the text, then the value.
-fn encode(value: &[u8], commit: &str, flags: u8, origin: Option<(&str, &str)>) -> Vec<u8> {
+fn encode(
+    value: &[u8],
+    commit: &str,
+    flags: u8,
+    origin: Option<(&str, &str)>,
+    minter: Option<&str>,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(3 + commit.len() + value.len());
-    out.push(flags | if origin.is_some() { ORIGIN } else { 0 });
+    out.push(
+        flags
+            | if origin.is_some() { ORIGIN } else { 0 }
+            | if minter.is_some() { MINTER } else { 0 },
+    );
     let mut text = |part: &str| {
         let part = part.as_bytes();
         let len = u16::try_from(part.len()).unwrap_or(u16::MAX);
@@ -376,6 +395,9 @@ fn encode(value: &[u8], commit: &str, flags: u8, origin: Option<(&str, &str)>) -
     if let Some((step, branch)) = origin {
         text(step);
         text(branch);
+    }
+    if let Some(minter) = minter {
+        text(minter);
     }
     out.extend_from_slice(value);
     out
@@ -415,7 +437,7 @@ fn stamp_group(txn: &redb::WriteTransaction, step: &str, branch: &str) -> Result
             highest = highest.max(stamp_of(&row.value).unwrap_or(0));
         }
     }
-    let stored = encode(&(highest + 1).to_le_bytes(), NO_ORIGIN, 0, None);
+    let stored = encode(&(highest + 1).to_le_bytes(), NO_ORIGIN, 0, None, None);
     handle
         .insert(group_key(step, branch).as_slice(), stored.as_slice())
         .map_err(fail)?;
@@ -449,6 +471,11 @@ fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
     } else {
         (NO_ORIGIN.as_bytes(), NO_ORIGIN.as_bytes())
     };
+    let minter = if flags & MINTER != 0 {
+        text(&mut rest, "minter")?
+    } else {
+        NO_ORIGIN.as_bytes()
+    };
     Ok(Row {
         key: key.to_vec(),
         value: rest.to_vec(),
@@ -457,7 +484,22 @@ fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
         exported: flags & EXPORTED != 0,
         step: String::from_utf8_lossy(step).into_owned(),
         branch: String::from_utf8_lossy(branch).into_owned(),
+        minter: String::from_utf8_lossy(minter).into_owned(),
     })
+}
+
+/// The engine build a minter names: `abc` of `engine abc tool lint`.
+#[must_use]
+pub fn minted_by(minter: &str) -> Option<&str> {
+    let mut words = minter.split(' ');
+    (words.next() == Some("engine"))
+        .then(|| words.next())
+        .flatten()
+}
+
+/// A row's minter to encode: `None` where it has none recorded.
+fn minter_of(row: &Row) -> Option<&str> {
+    (row.minter != NO_ORIGIN).then_some(row.minter.as_str())
 }
 
 /// A row's origin to encode: `None` where it has none recorded.
@@ -473,6 +515,15 @@ impl Units {
     pub fn set_origin(&self, step: &str, branch: &str) {
         if let Ok(mut origin) = self.origin.lock() {
             *origin = Some((step.to_owned(), branch.to_owned()));
+        }
+    }
+
+    /// Stamp every row this process puts from now on with `minter`, the
+    /// engine build and judging tool (CLOUD-1544 V1). An imported row keeps
+    /// its own.
+    pub fn set_minter(&self, minter: &str) {
+        if let Ok(mut held) = self.minter.lock() {
+            *held = Some(minter.to_owned());
         }
     }
 
@@ -553,6 +604,7 @@ impl Units {
             origin
                 .as_ref()
                 .map(|(step, branch)| (step.as_str(), branch.as_str())),
+            self.minter.lock().map_err(fail)?.as_deref(),
         );
         // THE ROW AND ITS GROUP'S RECENCY IN ONE TRANSACTION (CLOUD-2979): a
         // kill between them can never leave a row its group does not cover.
@@ -601,12 +653,13 @@ impl Units {
         let tag = origin
             .as_ref()
             .map(|(step, branch)| (step.as_str(), branch.as_str()));
+        let minter = self.minter.lock().map_err(fail)?.clone();
         let mut txn = self.db.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
             for (key, value) in rows {
-                let stored = encode(value, commit, 0, tag);
+                let stored = encode(value, commit, 0, tag, minter.as_deref());
                 handle.insert(*key, stored.as_slice()).map_err(fail)?;
             }
         }
@@ -803,6 +856,32 @@ impl Units {
         })
     }
 
+    /// Remove, in one transaction, every row of `table` that engine build
+    /// `build` minted (CLOUD-1544 V2): a row whose minter reads
+    /// `engine <build> tool …`. A row another build minted, or one with no
+    /// minter recorded, stays. How many rows went.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn revoke(&self, table: &str, build: &str) -> Result<usize, StoreError> {
+        let doomed: Vec<Vec<u8>> = self
+            .rows(table)?
+            .into_iter()
+            .filter(|row| minted_by(&row.minter) == Some(build))
+            .map(|row| row.key)
+            .collect();
+        if doomed.is_empty() {
+            return Ok(0);
+        }
+        self.write(table, |handle| {
+            for key in &doomed {
+                handle.remove(key.as_slice()).map_err(fail)?;
+            }
+            Ok(doomed.len())
+        })
+    }
+
     /// Deletes, in one transaction, every row whose `commit` fails `keep`.
     ///
     /// # Errors
@@ -919,7 +998,13 @@ impl Units {
         };
         if take {
             let flags = EXPORTED | if pulled.sealed { SEALED } else { 0 };
-            let stored = encode(&pulled.value, &pulled.commit, flags, origin_of(pulled));
+            let stored = encode(
+                &pulled.value,
+                &pulled.commit,
+                flags,
+                origin_of(pulled),
+                minter_of(pulled),
+            );
             self.write(table, |handle| {
                 handle
                     .insert(pulled.key.as_slice(), stored.as_slice())
@@ -941,7 +1026,13 @@ impl Units {
         self.write(table, |handle| {
             for row in &rows {
                 let flags = EXPORTED | if row.sealed { SEALED } else { 0 };
-                let stored = encode(&row.value, &row.commit, flags, origin_of(row));
+                let stored = encode(
+                    &row.value,
+                    &row.commit,
+                    flags,
+                    origin_of(row),
+                    minter_of(row),
+                );
                 handle
                     .insert(row.key.as_slice(), stored.as_slice())
                     .map_err(fail)?;
@@ -957,7 +1048,13 @@ fn encode_chunk(rows: &[Row]) -> Vec<u8> {
     let mut out = Vec::new();
     for row in rows {
         let flags = if row.sealed { SEALED } else { 0 };
-        let stored = encode(&row.value, &row.commit, flags, origin_of(row));
+        let stored = encode(
+            &row.value,
+            &row.commit,
+            flags,
+            origin_of(row),
+            minter_of(row),
+        );
         for part in [row.key.as_slice(), stored.as_slice()] {
             let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&len.to_le_bytes());
@@ -1130,6 +1227,71 @@ mod tests {
         if let Some(path) = child_path() {
             write_forever(&path, true);
         }
+    }
+
+    /// CLOUD-1544 V1: a row names the engine build and judging tool that
+    /// minted it, through export and import, its origin read intact before
+    /// it; a row put before any minter was set reads as `-`.
+    /// Fails by: the minter dropped on put or on import, or the minter read
+    /// as part of the value, or the origin misread around it.
+    #[test]
+    fn a_row_names_its_minter_through_export_and_import() {
+        let dir = crate::scratch::scratch("unit-store-minter");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units.put(STEP, b"bare", b"v0", "c0").expect("put bare");
+        units.set_origin("lint", "feature/x");
+        units.set_minter("engine abc tool lint");
+        units.put(STEP, b"kept", b"v1", "c1").expect("put minted");
+        let bare = units.row(STEP, b"bare").expect("read").expect("row");
+        assert_eq!(bare.minter, NO_ORIGIN);
+        let other = open(&crate::scratch::scratch("unit-store-minter-2").join("units.redb"))
+            .expect("open a second store");
+        for chunk in units.export(STEP).expect("export") {
+            other.import(STEP, &chunk.bytes).expect("import");
+        }
+        for store in [&units, &other] {
+            let kept = store.row(STEP, b"kept").expect("read").expect("row");
+            assert_eq!(
+                (
+                    kept.minter.as_str(),
+                    kept.step.as_str(),
+                    kept.branch.as_str(),
+                    kept.value.as_slice()
+                ),
+                (
+                    "engine abc tool lint",
+                    "lint",
+                    "feature/x",
+                    b"v1".as_slice()
+                )
+            );
+        }
+    }
+
+    /// CLOUD-1544 V2: revoking build `b` removes exactly `b`'s rows: a row
+    /// another build minted stays, so does one with no minter, and so does a
+    /// build whose name only starts with `b`.
+    /// Fails by: the build compared as a prefix, the minter's tool read as its
+    /// build, or a row with no minter removed.
+    #[test]
+    fn revoking_a_build_removes_exactly_its_rows() {
+        let dir = crate::scratch::scratch("unit-store-revoke");
+        let units = open(&dir.join("units.redb")).expect("open the store");
+        units.put(STEP, b"none", b"v", "c").expect("put bare");
+        for (build, key) in [("b", b"of-b"), ("bb", b"of-x"), ("c", b"of-c")] {
+            units.set_minter(&format!("engine {build} tool b"));
+            units.put(STEP, key, b"v", "c").expect("put minted");
+        }
+        assert_eq!(units.revoke(STEP, "b").expect("revoke"), 1);
+        let left: Vec<Vec<u8>> = units
+            .scan(STEP)
+            .expect("scan")
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(left, [b"none".to_vec(), b"of-c".to_vec(), b"of-x".to_vec()]);
+        assert_eq!(minted_by("engine b tool lint"), Some("b"));
+        assert_eq!(minted_by("-"), None);
     }
 
     /// CLOUD-2979: a row carries the (step, branch) its process set, through

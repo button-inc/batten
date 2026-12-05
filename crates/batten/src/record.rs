@@ -1100,10 +1100,23 @@ pub fn try_open_units(
     let units = batten_facts::unit_store::open_shared(&path)?;
     let (step, branch) = origin(root);
     units.set_origin(&step, &branch);
+    // EVERY RECEIPT NAMES WHO MINTED IT (CLOUD-1544 V1): the engine build,
+    // its stamp where it carries one and its version where not, and the
+    // judging tool, the step the row is written under.
+    units.set_minter(&minter(&step));
     if let Some(armed) = ON_OPEN.get() {
         armed(root, &units);
     }
     Ok(Some(units))
+}
+
+/// The minter a row of this process records (CLOUD-1544 V1):
+/// `engine <build> tool <step>`.
+#[must_use]
+pub fn minter(step: &str) -> String {
+    let build =
+        crate::engine::running_stamp().unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+    format!("engine {build} tool {step}")
 }
 
 /// Bring the store at or under `budget` bytes (CLOUD-2979): while it is over,

@@ -731,6 +731,21 @@ fn scenario(case: &Case) -> Outcome {
         "E6" => landed_then_branched(case, true),
         "E7" => landed_then_branched(case, false),
         "E8" => over_budget(case),
+        "E9" => cut_from_pruned(case),
+        "V1" => minted_names_its_minter(case),
+        // V3: the mint-path census flags an added off-path mint, and the tree
+        // holds none, so such an engine change fails the suite.
+        "V3" => {
+            let mut outcome = Outcome::default();
+            let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
+            let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
+            if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        #[cfg(target_os = "linux")]
+        "A6" => killed_after_one(case),
         _ => scenario_b(case),
     }
 }
@@ -960,38 +975,138 @@ fn own(case: &Case, suffix: &str) -> String {
     format!("scenario-{}{suffix}", case.id.to_lowercase())
 }
 
-/// E8: the store goes over budget. Groups on `old` and `new` are written, then
-/// a lap on `cur` enters over a one-byte budget: both older groups go (every
-/// group but its own), and a second lap on `cur` runs nothing, so no receipt
-/// a kept record names was removed.
-fn over_budget(case: &Case) -> Outcome {
+/// A6: a lap killed after `j = 1` of `n = 2` units, at concurrency 1 (`f-b`
+/// waits on `f-a`), held at `f-b`'s start; the same container laps again and
+/// runs only the unit the killed lap had not finished.
+#[cfg(target_os = "linux")]
+fn killed_after_one(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let mut child = lap_held(&dir, &mark, ("f-b", false), &report, &go);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let from = ran(&ledger, 0).len();
+    let again = lap(&dir, &mark);
+    common::await_gone_fd(&pidfd);
+    measure(&again, &ledger, from)
+}
+
+/// V1: every receipt a lap minted names the engine build and the judging tool
+/// that minted it, read straight from the lap's store.
+fn minted_names_its_minter(case: &Case) -> Outcome {
+    use batten_facts::unit_store::{STEP, open};
+    let (dir, ledger) = fixture(&own(case, ""));
+    let out = lap(&dir, case.id.as_str());
+    let mut outcome = measure(&out, &ledger, 0);
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let rows = open(&store).ok().and_then(|units| units.scan(STEP).ok());
+    let unnamed = rows.as_ref().map_or(usize::MAX, |rows| {
+        rows.iter()
+            .filter(|row| !(row.minter.starts_with("engine ") && row.minter.contains(" tool ")))
+            .count()
+    });
+    if rows.as_ref().is_none_or(Vec::is_empty) || unnamed != 0 {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// E8 and E9's store: groups on `old`, then `new`, are written with no
+/// budget; then `cur` commits a budget one byte under the store's size and
+/// laps, so its entry removes least recently used groups until the store fits.
+/// The fixture, its ledger, and the groups' stamps before and after.
+fn pruned_to_cur(case: &Case) -> (PathBuf, PathBuf, Stamps, Stamps) {
+    use batten_facts::unit_store::open;
+    let (dir, ledger) = fixture(&own(case, ""));
+    for (branch, text) in [("old", "old\n"), ("new", "new\n")] {
+        common::git_in(&dir, &["checkout", "-qb", branch, "main"]);
+        commit_file(&dir, "a.txt", text);
+        let out = lap(&dir, case.id.as_str());
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let (size, before) = {
+        let units = open(&store).expect("open the lap's store");
+        (
+            units.stored_bytes().expect("its size"),
+            units.groups().expect("its groups"),
+        )
+    };
+    common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
     let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
     common::write(
         &dir,
         "batten.toml",
-        &format!("{config}\n[retention]\nbudget = 1\n"),
+        &format!("{config}\n[records]\nbudget = {}\n", size - 1),
     );
-    commit_file(&dir, "budget.txt", "one byte\n");
-    for (branch, text) in [("old", "old\n"), ("new", "new\n"), ("cur", "cur\n")] {
-        common::git_in(&dir, &["checkout", "-qb", branch]);
-        commit_file(&dir, "a.txt", text);
-        let out = lap(&dir, "E8");
-        if branch == "cur" {
-            let pruned = engine_counters(&out)
-                .get("pruned")
-                .cloned()
-                .unwrap_or_default();
-            let from = ran(&ledger, 0).len();
-            let mut outcome = measure(&lap(&dir, "E8"), &ledger, from);
-            if pruned.parse::<usize>().unwrap_or(0) < 2 {
-                outcome.broken.insert(format!("behaviour: pruned={pruned}"));
-            }
-            return outcome;
-        }
-        assert!(out.status.success(), "{}", stderr(&out));
+    commit_file(&dir, "a.txt", "cur\n");
+    let out = lap(&dir, case.id.as_str());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let after = open(&store)
+        .expect("open the lap's store")
+        .groups()
+        .expect("its groups");
+    (dir, ledger, before, after)
+}
+
+/// A store's (step, branch) groups and their recency stamps.
+type Stamps = BTreeMap<(String, String), u64>;
+
+/// E8: the store goes over budget. Some group goes; every group that went is
+/// older than every group of before that stayed; and a second lap on `cur`
+/// runs nothing, so no receipt a kept record names was removed.
+fn over_budget(case: &Case) -> Outcome {
+    let (dir, ledger, before, after) = pruned_to_cur(case);
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
+    let (gone, kept): (Vec<u64>, Vec<u64>) = {
+        let gone = before
+            .iter()
+            .filter(|(group, _)| !after.contains_key(*group))
+            .map(|(_, stamp)| *stamp)
+            .collect();
+        let kept = before
+            .iter()
+            .filter(|(group, _)| after.contains_key(*group))
+            .map(|(_, stamp)| *stamp)
+            .collect();
+        (gone, kept)
+    };
+    let oldest_first = gone.iter().max() < kept.iter().min() || kept.is_empty();
+    if gone.is_empty() || !oldest_first {
+        outcome.broken.insert(String::from("behaviour"));
     }
-    unreachable!("the loop returns on `cur`")
+    outcome
+}
+
+/// E9: a branch cut from `old`'s commit, after E8 removed the least recently
+/// used groups: every unit not run re-executes to the lap's verdict, so no
+/// skip leans on a removed record.
+fn cut_from_pruned(case: &Case) -> Outcome {
+    let (dir, ledger, _, _) = pruned_to_cur(case);
+    common::git_in(&dir, &["checkout", "-qb", "again", "old"]);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, case.id.as_str());
+    let mut outcome = measure(&out, &ledger, from);
+    let ran_now = ran(&ledger, from);
+    let not_run: Vec<&Unit> = UNITS
+        .iter()
+        .filter(|unit| !ran_now.iter().any(|step| step == unit.step))
+        .collect();
+    if sound(&dir, out.status.success(), &not_run).is_err() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// E6 and E7: a branch commit is lapped, main fast-forwards onto it, and a new
@@ -1088,7 +1203,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 24;
+const BUILT: usize = 29;
 
 // --- the harness's own cases ---------------------------------------------
 
