@@ -3409,7 +3409,7 @@ const WHOLE_TREE: [(&str, &str); 14] = [
     ),
     (
         "mutant-sweep",
-        "the sweep half of `mutant-changed`'s chain, split from it by `d139c05da`: keyed per mutant only through its carry, CLOUD-2959's",
+        "its sweep runs the suite over the repository: a traced shard (`MUTANT_SHARD=1/6000`) read 979 tracked paths outside `crates`, `Cargo.*` and `.cargo`, in every top-level entry; its mutants are held per record (CLOUD-2959's carry)",
     ),
 ];
 
