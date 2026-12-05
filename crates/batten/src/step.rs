@@ -1751,10 +1751,22 @@ fn slot_read(git_dir: &Path, family: &str, step: &str) -> Option<String> {
 /// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
 fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
     if let Some(units) = crate::record::open_units(git_dir) {
+        let key = slot_key(git_dir, family, step);
+        // AN EQUAL VALUE IS ALREADY THE ANSWER (5 Dec): a hit re-recorded the
+        // pass it hit, and each put is a durable commit, 16 fdatasync on one
+        // all-hit pre-push (strace). A read decides it without a write.
+        if units
+            .get(batten_facts::unit_store::STEP, &key)
+            .ok()
+            .flatten()
+            .is_some_and(|held| held == value.as_bytes())
+        {
+            return;
+        }
         let commit = crate::git::head_commit(git_dir).unwrap_or_else(|_| "-".to_owned());
         let _ = units.put(
             batten_facts::unit_store::STEP,
-            &slot_key(git_dir, family, step),
+            &key,
             value.as_bytes(),
             &commit,
         );
