@@ -1262,6 +1262,24 @@ fn scenario_t(case: &Case) -> Outcome {
             }
             outcome
         }
+        "T7" => skewed_times(case),
+        // T8: the engine pin moves on the branch while a lap holds `f-b`
+        // (`f-a` already receipted). Re-invoked after the move, the lap runs
+        // `f-b` and never `f-a`: a pin move is not a change to what it read.
+        #[cfg(target_os = "linux")]
+        "T8" => pin_moves(case),
+        // T6: the disk fills while a receipt is logged. A green lap at H,
+        // then `a.txt` changes, so only `f-a` is owed; the next lap holds `f-a`
+        // at its start while its `step run` gets a one-byte file-size limit,
+        // so the receipt's write fails as on a full disk. That lap fails, and
+        // the next, with space back, runs only the owed unit.
+        #[cfg(target_os = "linux")]
+        "T6" => disk_fills(case),
+        // T9, a lock: a second lap waits on the step lock the first holds
+        // at `f-b`. Its wait is the record's last line; killed there, and
+        // the first lap released, the same command again proceeds.
+        #[cfg(target_os = "linux")]
+        "T9" => lock_held(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -1312,11 +1330,12 @@ fn held_store_call(id: &str) -> Outcome {
     host.await_request(service);
     let mut outcome = Outcome::default();
     let still = child.try_wait().expect("poll the verb").is_none();
-    let named = std::fs::read_to_string(&record)
-        .unwrap_or_default()
-        .lines()
-        .last()
-        .is_some_and(|line| line.starts_with(&format!("wait {kind} https://")));
+    let named = lap_record_last(&one).as_deref() == Some(format!("wait {kind} receipts").as_str())
+        && std::fs::read_to_string(&record)
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with(&format!("wait {kind} https://")));
     child.kill().expect("SIGKILL the verb");
     child.wait().expect("reap the verb");
     let again = verb(&one, &state, &host, STATE_PATH, verb_name);
@@ -1327,6 +1346,185 @@ fn held_store_call(id: &str) -> Outcome {
     if !still || !named || procs_left(&case) != 0 || again.status.code() != Some(0) || !landed {
         outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
+}
+
+/// The last line of the lap record under `dir`'s `.git`: the file holding a
+/// line starting `wait `, which only the lap record carries.
+fn lap_record_last(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(lap_record_path(dir)?).ok()?;
+    text.lines().last().map(str::to_owned)
+}
+
+/// The lap record under `dir`'s `.git`: the file holding a line starting
+/// `wait `, which only the lap record carries.
+fn lap_record_path(dir: &Path) -> Option<PathBuf> {
+    fn walk(path: &Path) -> Option<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            let text = std::fs::read_to_string(path).ok()?;
+            return text
+                .lines()
+                .any(|line| line.starts_with("wait "))
+                .then(|| path.to_path_buf());
+        };
+        entries.flatten().find_map(|entry| walk(&entry.path()))
+    }
+    walk(&dir.join(".git"))
+}
+
+/// Block, on inotify and never a clock, until the lap record under `dir`
+/// ends with `line`; `false` if `child` exits first.
+#[cfg(target_os = "linux")]
+fn await_record_last(dir: &Path, line: &str, child: &mut std::process::Child) -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
+    let mut events = [0_u8; 4096];
+    loop {
+        if lap_record_last(dir).as_deref() == Some(line) {
+            return true;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            return false;
+        }
+        match lap_record_path(dir) {
+            Some(record) => {
+                inotify::add_watch(&watch, &record, inotify::WatchFlags::MODIFY)
+                    .expect("watch the record");
+            }
+            None => {
+                inotify::add_watch(
+                    &watch,
+                    dir.join(".git"),
+                    inotify::WatchFlags::CREATE | inotify::WatchFlags::MODIFY,
+                )
+                .expect("watch the git dir");
+            }
+        }
+        let mut fds = [rustix::event::PollFd::new(
+            &watch,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, None);
+        let _ = rustix::io::read(&watch, &mut events);
+    }
+}
+
+/// Conformance T6: see its arm in [`scenario_t`].
+#[cfg(target_os = "linux")]
+fn disk_fills(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "a.txt", "a changed\n");
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let mut child = lap_held(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .expect("the held unit's stat");
+    let parent: i32 = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+        .and_then(|field| field.parse().ok())
+        .expect("the held unit's parent");
+    rustix::process::prlimit(
+        rustix::process::Pid::from_raw(parent),
+        rustix::process::Resource::Fsize,
+        rustix::process::Rlimit {
+            current: Some(1),
+            maximum: None,
+        },
+    )
+    .expect("limit the step's file size");
+    std::fs::write(&go, "go\n").expect("release the held unit");
+    let full = child.wait().expect("the lap ends on its own");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    if full.success() || !out.status.success() || ran(&ledger, from) != ["f-a"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// Conformance T8: see its arm in [`scenario_t`].
+#[cfg(target_os = "linux")]
+fn pin_moves(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let pinned = config.replacen(
+        "version = 1\n",
+        &format!(
+            "version = 1\nengine = {{ release = \"v{}\" }}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+        1,
+    );
+    commit_file(&dir, "batten.toml", &pinned);
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    common::await_gone_fd(&pidfd);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &mark);
+    let mut outcome = measure(&out, &ledger, from);
+    if !out.status.success() || ran(&ledger, from) != ["f-b"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// Conformance T9: see its arm in [`scenario_t`].
+#[cfg(target_os = "linux")]
+fn lock_held(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let mut first = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
+    std::fs::read_to_string(&report).expect("the held unit reports");
+    let (other_report, other_go) = (root.join("report-2"), root.join("go-2"));
+    let mut second = lap_held(
+        &dir,
+        &mark,
+        ("no-unit", false),
+        (&other_report, &other_go),
+        None,
+        None,
+        &[],
+    );
+    let named = await_record_last(&dir, "wait step-lock f-b", &mut second);
+    second.kill().expect("SIGKILL the waiting lap");
+    second.wait().expect("reap the waiting lap");
+    std::fs::write(&go, "go\n").expect("release the held unit");
+    let held = first.wait().expect("the first lap ends");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &mark);
+    let mut outcome = measure(&out, &ledger, from);
+    if !named || !held.success() || !out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    // A CHILD'S EXIT AND A FETCH ARE T1'S AND T3'S HOLDS; A LOCK IS THIS
+    // ONE. A worktree command, a retention pass, a fold and a write to
+    // a stalled output pipe are not yet held by any scenario, so T9
+    // stays owed for `behaviour` until each is.
+    outcome.broken.insert(String::from("behaviour"));
     outcome
 }
 
@@ -1808,11 +2006,26 @@ fn minted_names_its_minter(case: &Case) -> Outcome {
 /// laps, so its entry removes least recently used groups until the store fits.
 /// The fixture, its ledger, and the groups' stamps before and after.
 fn pruned_to_cur(case: &Case) -> (PathBuf, PathBuf, Stamps, Stamps) {
+    pruned_to_cur_at(case, "", None)
+}
+
+/// [`pruned_to_cur`] in scratch `suffix`, with `skew` (T7): each commit dated
+/// by it, and every store file's times set to `0` (the epoch) before the
+/// `cur` lap, so a removal that read a file or commit time would differ.
+fn pruned_to_cur_at(
+    case: &Case,
+    suffix: &str,
+    skew: Option<[&str; 3]>,
+) -> (PathBuf, PathBuf, Stamps, Stamps) {
     use batten_facts::unit_store::open;
-    let (dir, ledger) = fixture(&own(case, ""));
-    for (branch, text) in [("old", "old\n"), ("new", "new\n")] {
+    let (dir, ledger) = fixture(&own(case, suffix));
+    let dated = |text: &str, path: &str, at: usize| match skew {
+        Some(dates) => commit_dated(&dir, path, text, dates[at]),
+        None => commit_file(&dir, path, text),
+    };
+    for (at, (branch, text)) in [("old", "old\n"), ("new", "new\n")].into_iter().enumerate() {
         common::git_in(&dir, &["checkout", "-qb", branch, "main"]);
-        commit_file(&dir, "a.txt", text);
+        dated(text, "a.txt", at);
         let out = lap(&dir, case.id.as_str());
         assert!(out.status.success(), "{}", stderr(&out));
     }
@@ -1831,7 +2044,10 @@ fn pruned_to_cur(case: &Case) -> (PathBuf, PathBuf, Stamps, Stamps) {
         "batten.toml",
         &format!("{config}\n[records]\nbudget = {}\n", size - 1),
     );
-    commit_file(&dir, "a.txt", "cur\n");
+    dated("cur\n", "a.txt", 2);
+    if skew.is_some() {
+        epoch_times(&dir.join(".git").join("batten-records"));
+    }
     let out = lap(&dir, case.id.as_str());
     assert!(out.status.success(), "{}", stderr(&out));
     let after = open(&store)
@@ -1839,6 +2055,63 @@ fn pruned_to_cur(case: &Case) -> (PathBuf, PathBuf, Stamps, Stamps) {
         .groups()
         .expect("its groups");
     (dir, ledger, before, after)
+}
+
+/// Commit `path` holding `text` with author and committer date `date`.
+fn commit_dated(dir: &Path, path: &str, text: &str, date: &str) {
+    use batten::capture::Streamed as _;
+    common::write(dir, path, text);
+    common::git_in(dir, &["add", "-A"]);
+    let out = common::git_command(dir, &["commit", "-qm", path])
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .streamed_output()
+        .expect("run git commit");
+    assert!(out.status.success(), "commit {path} dated {date}");
+}
+
+/// Set every file under `root` to access and modify time `0`, the epoch.
+fn epoch_times(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            epoch_times(&path);
+        } else if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+            let epoch = std::time::SystemTime::UNIX_EPOCH;
+            let times = std::fs::FileTimes::new()
+                .set_accessed(epoch)
+                .set_modified(epoch);
+            file.set_times(times).expect("set the file's times");
+        }
+    }
+}
+
+/// T7: the same over-budget history with times agreed and with every commit
+/// and store file time skewed. Retention removes the same groups either way,
+/// and a second lap on `cur` runs nothing, so no kept record lost a receipt.
+fn skewed_times(case: &Case) -> Outcome {
+    let (_, _, before, agreed) = pruned_to_cur_at(case, "-agreed", None);
+    let (dir, ledger, skewed_before, skewed) = pruned_to_cur_at(
+        case,
+        "-skewed",
+        Some(["@4102444800 +0000", "@1 +0000", "@2000000000 +0000"]),
+    );
+    let gone = |before: &Stamps, after: &Stamps| -> Vec<(String, String)> {
+        before
+            .keys()
+            .filter(|group| !after.contains_key(*group))
+            .cloned()
+            .collect()
+    };
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
+    if gone(&before, &agreed) != gone(&skewed_before, &skewed) || !ran(&ledger, from).is_empty() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// A store's (step, branch) groups and their recency stamps.
@@ -2115,11 +2388,12 @@ fn scenario_t1(case: &Case) -> Outcome {
         &[],
     );
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let named = std::fs::read_to_string(&record)
-        .unwrap_or_default()
-        .lines()
-        .last()
-        .is_some_and(|line| line.ends_with("wait step f-b"));
+    let named = lap_record_last(&dir).as_deref() == Some("wait step f-b")
+        && std::fs::read_to_string(&record)
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .is_some_and(|line| line.ends_with("wait step f-b"));
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
         rustix::process::PidfdFlags::empty(),

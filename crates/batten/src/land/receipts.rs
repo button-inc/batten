@@ -757,6 +757,8 @@ fn held_slot(
     name: &str,
     keep: impl Fn(&str, &[u8]) -> bool,
 ) -> Result<Held> {
+    // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+    crate::recorder::record_wait_entry(Path::new("."), "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     if advertised.head_of(name) == ZERO {
         return Ok(Held {
@@ -1052,6 +1054,8 @@ fn attempt(
             new: new.clone(),
             name: name.to_owned(),
         };
+        // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+        crate::recorder::record_wait_entry(Path::new("."), "push receipts");
         match lease::swap(remote, &update, &pack)? {
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
@@ -1082,6 +1086,8 @@ fn publish_slot(
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
+    // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+    crate::recorder::record_wait_entry(Path::new("."), "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     let observed = advertised.head_of(name);
     let (head, root, fetched) = if observed == ZERO {
@@ -1134,6 +1140,8 @@ fn publish_slot(
         new: new.clone(),
         name: name.to_owned(),
     };
+    // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+    crate::recorder::record_wait_entry(Path::new("."), "push receipts");
     match lease::swap(remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
@@ -1435,6 +1443,8 @@ pub fn pull_rows(
     repo: &Path,
     units: &batten_facts::unit_store::Units,
 ) -> Result<usize> {
+    // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+    crate::recorder::record_wait_entry(Path::new("."), "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     let mut count = 0;
     for n in 0..SLOTS {
@@ -1644,6 +1654,8 @@ pub fn retain_shared(
     use batten_facts::unit_store::{decode_row, group_stamp};
     let mut removed = 0;
     for _ in 0..RETAIN_PASSES {
+        // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+        crate::recorder::record_wait_entry(Path::new("."), "read receipts");
         let advertised = lease::advertise(remote, Service::UploadPack)?;
         let mut slots = Vec::new();
         for n in 0..SLOTS {
@@ -1733,6 +1745,8 @@ fn replace_slot(
         new: new.clone(),
         name: name.to_owned(),
     };
+    // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
+    crate::recorder::record_wait_entry(Path::new("."), "push receipts");
     let applied = matches!(lease::swap(remote, &update, &pack)?, Outcome::Applied);
     if applied && crate::gitwrite::write_objects(repo, &objects).is_ok() {
         let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
