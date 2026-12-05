@@ -410,6 +410,8 @@ fn an_unspeculated_lap_still_falls_back_to_trunk() {
             .to_owned()
     };
     let trunk = commit("trunk.txt");
+    let origin = dir.to_string_lossy().into_owned();
+    common::git_in(&dir, &["remote", "add", "origin", &origin]);
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", &trunk]);
     common::git_in(
         &dir,

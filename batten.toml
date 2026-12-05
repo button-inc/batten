@@ -21529,10 +21529,20 @@ tools = [
 id = "mutant-pkl"
 group = "mutant"
 depends_on = ["tree-clean"]
-# THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
-# with its task's env, and the row is red if either is. Bare `$NAME` in the
-# script, because `run` expands every `${NAME}` before the shell sees it.
-run = ["mise", "run", "pkl-package"]
+# THE HK PACKAGE THE SWEEP'S VALIDATOR AMENDS, FETCHED IN THE ROW (CLOUD-2974):
+# `pkl-package`'s command, spelled here. Its CA flag is the bundle the proxy
+# names (`SSL_CERT_FILE`), or the system's where none is set.
+run = [
+  "mise",
+  "exec",
+  "pkl",
+  "--",
+  "pkl",
+  "download-package",
+  "--ca-certificates",
+  "${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}",
+  "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1",
+]
 # KEYED ON WHAT IT FETCHES (CLOUD-2784): `pkl-package` downloads the one pkl
 # package `mise.toml` pins, so no other byte can change its answer. The mutant
 # sweep's whole-tree key came with it when `d139c05da` split the chain.
