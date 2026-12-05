@@ -429,6 +429,15 @@ fn a_changed_command_misses() {
     );
 }
 
+/// The answer word of `said` (`hit`, `miss`, `red`, ...): the first word of the
+/// first line that is not a `step counters` line. The at-commit path prints its
+/// counters before the answer, so the raw first word is `step` there.
+fn answer_word(said: &str) -> Option<&str> {
+    said.lines()
+        .find(|line| !line.starts_with("step counters"))
+        .and_then(|line| line.split_whitespace().next())
+}
+
 /// The first word of the `hit`/`miss` line `step run` writes to stderr, found by
 /// its shape rather than its position, so a diagnostic some other layer printed
 /// first cannot stand in for it.
@@ -1182,9 +1191,7 @@ impl Repo {
     fn traced_run(&self, name: &str) -> (Output, String) {
         let out = self.run_step(&["traced"], &[name], &[]);
         let again = self.run_step(&["traced"], &[name], &[]);
-        let after = common::stderr(&again)
-            .split_whitespace()
-            .next()
+        let after = answer_word(&common::stderr(&again))
             .unwrap_or_default()
             .to_owned();
         (out, after)
@@ -1217,9 +1224,7 @@ impl Repo {
     fn wide_answer(&self) -> String {
         let out = self.run_step(&["wide"], &["reada"], &[]);
         assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
-        common::stderr(&out)
-            .split_whitespace()
-            .next()
+        answer_word(&common::stderr(&out))
             .unwrap_or_default()
             .to_owned()
     }
@@ -1325,7 +1330,7 @@ fn a_row_declared_untraced_runs_bare_hits_unchanged_and_misses_on_its_inputs() {
     }
     let again = repo.run_step(&["untraced"], &["tracerpid"], &[]);
     assert!(
-        common::stderr(&again).starts_with("hit"),
+        answer_word(&common::stderr(&again)) == Some("hit"),
         "an unchanged tree hits: {}",
         common::stderr(&again)
     );
@@ -1337,7 +1342,7 @@ fn a_row_declared_untraced_runs_bare_hits_unchanged_and_misses_on_its_inputs() {
     repo.stage("two\n");
     let moved = repo.run_step(&["untraced"], &["tracerpid"], &[]);
     assert!(
-        common::stderr(&moved).starts_with("miss"),
+        answer_word(&common::stderr(&moved)) == Some("miss"),
         "a declared input moving misses: {}",
         common::stderr(&moved)
     );
@@ -1390,7 +1395,7 @@ fn nested_run_passes(repo: &Repo, strace: &str) {
     // be a hit.
     let again = repo.run_step(&["traced"], &["readb"], &[]);
     assert_eq!(
-        common::stderr(&again).split_whitespace().next(),
+        answer_word(&common::stderr(&again)),
         Some("hit"),
         "the nested run recorded its receipt: {}",
         common::stderr(&out)
@@ -1710,7 +1715,7 @@ fn a_write_under_an_ignored_path_is_not_a_hazard() {
         common::stderr(&out)
     );
     assert_eq!(
-        common::stderr(&again).split_whitespace().next(),
+        answer_word(&common::stderr(&again)),
         Some("hit"),
         "traced or not, an ignored write records: {}",
         common::stderr(&out)
@@ -1751,7 +1756,7 @@ fn a_failed_run_is_not_re_run_on_unchanged_inputs_and_returns_its_code() {
         "answered from the failure receipt: {err}"
     );
     assert_eq!(
-        err.split_whitespace().next(),
+        answer_word(&err),
         Some("red"),
         "the answer says red first: {err}"
     );
@@ -3240,15 +3245,18 @@ fn another_argv_does_not_share_an_entry() {
     ));
 }
 
+/// Fails by: diff-level filtering gated behind the `at-commit` tool line
+/// again, which left 56 of 70 keyed rows matching whole keys alone. Every
+/// keyed row takes an entry; the line is inert.
 #[test]
-fn an_unmarked_row_takes_no_entry() {
+fn an_unmarked_keyed_row_takes_an_entry() {
     let repo = Repo::new("at-commit-unmarked");
-    assert!(second_spawns(
+    assert!(!second_spawns(
         &repo,
         (&["unmarked"], &["ok"]),
         (&["unmarked"], &["ok"])
     ));
-    assert!(repo.at_commit_entries().is_empty());
+    assert!(!repo.at_commit_entries().is_empty());
 }
 
 #[test]
