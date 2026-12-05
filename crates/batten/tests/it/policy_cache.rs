@@ -69,7 +69,10 @@ violation contains {"rule": "write refused probe", "verdict": "write refused pro
 /// A scratch root holding `source` as its one module, with state contained.
 fn root_with(name: &str, source: &str) -> std::path::PathBuf {
     common::scratch_state_root();
+    // A REPOSITORY OF ITS OWN (CLOUD-2904): a bare scratch directory let the
+    // load discover upward into this checkout.
     let root = common::scratch(&format!("policy-cache-{name}"));
+    common::init_repo(&root);
     std::fs::write(root.join("cached.rego"), source).expect("write module");
     root
 }
