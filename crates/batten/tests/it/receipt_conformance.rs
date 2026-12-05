@@ -2076,11 +2076,121 @@ fn scenario_t(case: &Case) -> Outcome {
         "T9" => lock_held(case),
         "D3" | "D4" => rebased_onto_lapped_target(case),
         "A7" => pass_and_failure_at_one_key(case),
+        _ => scenario_f(case),
+    }
+}
+
+/// [`scenario`], continued: the scale cases.
+fn scenario_f(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // F1: 2,000 commits and 79 steps, no change: the second lap's
+        // counters are A1's, so neither history nor step count costs a lap.
+        "F1" => at_scale(case, "A1", |_| {}),
+        // F2: F1 plus a one-path change: the counters are B2's.
+        "F2" => at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n")),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
         },
     }
+}
+
+/// The steps and the history an F case runs at: the document's 79 and 2,000.
+const SCALE_STEPS: usize = 79;
+const SCALE_COMMITS: usize = 2_000;
+
+/// [`fixture`] at scale: [`UNITS`] plus rows to [`SCALE_STEPS`], each running
+/// `f-a`'s program over a file of its own, then [`SCALE_COMMITS`] commits of
+/// history on top, written by one `git fast-import`.
+fn scaled_fixture(name: &str) -> (PathBuf, PathBuf) {
+    let (dir, ledger) = fixture(name);
+    let template = unit_row(&UNITS[0], &ledger);
+    let inputs = format!("inputs = [\"{}\"]", input_of(UNITS[0].file));
+    assert!(
+        template.contains(&inputs),
+        "the template row's inputs: {template}"
+    );
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let mut rows = String::new();
+    for index in 0..SCALE_STEPS - UNITS.len() {
+        let file = format!("s/{index}.txt");
+        common::write(&dir, &file, &format!("{file}\n"));
+        rows.push_str(
+            &template
+                .replacen("id = \"f-a\"", &format!("id = \"s-{index}\""), 1)
+                .replacen(&inputs, &format!("inputs = [\"{}\"]", input_of(&file)), 1),
+        );
+    }
+    commit_file(&dir, "batten.toml", &format!("{config}{rows}"));
+    history(&dir, SCALE_COMMITS);
+    (dir, ledger)
+}
+
+/// `count` commits on the current branch, each touching only `history.txt`,
+/// in one `git fast-import` rather than a spawn per commit.
+fn history(dir: &Path, count: usize) {
+    use std::fmt::Write as _;
+    let mut stream = String::new();
+    for index in 0..count {
+        let body = format!("{index}\n");
+        let message = format!("history {index}\n");
+        let _ = write!(
+            stream,
+            "commit refs/heads/main\ncommitter c <c@example.com> {} +0000\n\
+             data {}\n{message}{}M 100644 inline history.txt\ndata {}\n{body}\n",
+            1_700_000_000 + index,
+            message.len(),
+            if index == 0 {
+                "from refs/heads/main^0\n"
+            } else {
+                ""
+            },
+            body.len(),
+        );
+    }
+    let path = dir.join(".git").join("history.stream");
+    std::fs::write(&path, stream).expect("write the history stream");
+    {
+        use batten::capture::Streamed as _;
+        let imported = common::git_command(dir, &["fast-import", "--quiet"])
+            .stdin(std::fs::File::open(&path).expect("open the history stream"))
+            .streamed_output()
+            .expect("run git fast-import");
+        assert!(imported.status.success(), "{}", stderr(&imported));
+    }
+    std::fs::remove_file(&path).unwrap_or_default();
+    common::git_in(dir, &["reset", "-q", "--hard", "main"]);
+}
+
+/// An F case: [`scaled_fixture`], one green lap, `change`, a second lap, its
+/// counters compared with every counter `like`'s expectation states.
+/// `compiles` is counted through the shim, as A1 counts it.
+fn at_scale(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
+    let (dir, ledger) = scaled_fixture(&own(case, ""));
+    let compiles = ledger.with_file_name("compiles");
+    let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
+    let first = lap_with(&dir, &case.id, Some(&shim));
+    assert!(first.status.success(), "{}", stderr(&first));
+    change(&dir);
+    let from = ran(&ledger, 0).len();
+    let compiled_before = shim_lines(&compiles);
+    let mut outcome = measure(&lap_with(&dir, &case.id, Some(&shim)), &ledger, from);
+    outcome.counters.insert(
+        String::from("compiles"),
+        (shim_lines(&compiles) - compiled_before).to_string(),
+    );
+    let reference = cases()
+        .case
+        .into_iter()
+        .find(|other| other.id == like)
+        .unwrap_or_else(|| panic!("a `{like}` case"));
+    if stated(&reference)
+        .iter()
+        .any(|(name, want)| outcome.counters.get(name) != Some(want))
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// T2 and T3: `receipt publish` held at its push (T2) or `receipt pull` held
