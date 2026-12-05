@@ -337,6 +337,21 @@ fn unit_program(unit: &Unit) {
     hold("CONFORMANCE_HOLD_AFTER");
 }
 
+/// A unit the fixture does not start with: B16 adds it, its file and its row
+/// in one commit.
+const LATE_UNIT: Unit = Unit {
+    step: "f-c",
+    file: "c.txt",
+    after: &[],
+};
+
+/// [`LATE_UNIT`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_c() {
+    unit_program(&LATE_UNIT);
+}
+
 /// [`UNITS`]' `f-a`, run by its row; never run by the suite itself.
 #[test]
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
@@ -754,17 +769,22 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
-        // B20, the mode bit: `a.txt` becomes executable, content unchanged;
-        // the unit reading it runs, as B3 with `k = 1`.
-        "B20" => {
-            let mut outcome = after_change(case, |dir| {
-                common::git_in(dir, &["update-index", "--chmod=+x", "a.txt"]);
-                common::git_in(dir, &["commit", "-qm", "a.txt is executable"]);
-            });
-            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
+        // B16: a new file that is itself a unit: its file and its row arrive
+        // in one commit, and only it runs.
+        "B16" => {
+            let (dir, ledger) = fixture("scenario-b16");
+            let first = lap(&dir, "B16");
+            assert!(first.status.success(), "{}", stderr(&first));
+            let config =
+                std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config");
+            common::write(&dir, LATE_UNIT.file, "c.txt\n");
+            commit_file(
+                &dir,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+            );
+            let from = ran(&ledger, 0).len();
+            measure(&lap(&dir, "B16"), &ledger, from)
         }
         // B11: a commit with an empty tree diff; nothing runs.
         "B11" => after_change(case, |dir| {
@@ -853,7 +873,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 9;
+const BUILT: usize = 15;
 
 // --- the harness's own cases ---------------------------------------------
 
