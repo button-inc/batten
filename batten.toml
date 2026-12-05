@@ -12626,7 +12626,7 @@ commit-msg = [
   ["batten", "commit", "check", "--message"],
   ["batten", "attribution", "check", "--message"],
 ]
-pre-push = ["batten", "step", "graph", "run", "commit-check,commit-attribution,config-loads"]
+pre-push = ["mise", "exec", "--", "hk", "run", "pre-push", "--profile", "!slow"]
 
 [[hook.handler]]
 id = "connector-allow-guard"
