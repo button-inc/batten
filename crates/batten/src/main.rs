@@ -235,7 +235,7 @@ fn real_main(
         batten::Entered::Answered(code) => return Ok(code),
         batten::Entered::Parse(entry) => entry,
     };
-    let cli = match batten::cli::try_parse(entry.followed()) {
+    let cli = match batten::cli::try_parse(entry.followed(), args) {
         Ok(cli) => cli,
         Err(failure) => {
             // A HOOK CALL THIS BUILD CANNOT PARSE still goes to the engine its
