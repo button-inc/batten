@@ -1151,11 +1151,130 @@ fn scenario_d(case: &Case) -> Outcome {
             }
             outcome
         }
+        // T2, T3: a store call the host never answers. Before it starts the
+        // verb names the wait, so the record's last line is that `wait` line;
+        // killed there, the same command again completes.
+        #[cfg(target_os = "linux")]
+        "T2" | "T3" => held_store_call(&case.id),
+        // T4: every store request fails for the whole lap. The lap still
+        // judges every unit against the local store, exits not green, and
+        // says how many receipts it could not push.
+        "T4" => {
+            use crate::common::state_host::{Fault, https_host};
+            use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+            let origin = state_repo("scenario-t4-origin");
+            let state_git = state_repo("scenario-t4");
+            let host = https_host(
+                "scenario-t4",
+                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            );
+            let one = wired_clone("scenario-t4", &host);
+            let ledger = one.with_file_name("ledger-t4");
+            units_into(&one, &ledger);
+            for _ in 0..256 {
+                host.fault_on("git-upload-pack", Fault::Fail);
+                host.fault_on("git-receive-pack", Fault::Fail);
+            }
+            let state = common::scratch("scenario-t4-state").join("state");
+            let out = lap_wired(&one, "T4", (&host, &state), &["land", "verify"]);
+            let mut outcome = measure(&out, &ledger, 0);
+            if out.status.success()
+                || outcome.counters.get("unpushed") != outcome.counters.get("ran")
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // T5: the store fails one push mid-lap and then answers again. The
+        // drainer's later pass carries what the failed one left, so the lap
+        // exits with `unpushed=0` and green.
+        "T5" => {
+            use crate::common::state_host::{Fault, https_host};
+            use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+            let origin = state_repo("scenario-t5-origin");
+            let state_git = state_repo("scenario-t5");
+            let host = https_host(
+                "scenario-t5",
+                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+            );
+            let one = wired_clone("scenario-t5", &host);
+            let ledger = one.with_file_name("ledger-t5");
+            units_into(&one, &ledger);
+            host.fault_on("git-receive-pack", Fault::Fail);
+            let state = common::scratch("scenario-t5-state").join("state");
+            let out = lap_wired(&one, "T5", (&host, &state), &["land", "verify"]);
+            let mut outcome = measure(&out, &ledger, 0);
+            if !out.status.success() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
         },
     }
+}
+
+/// T2 and T3: `receipt publish` held at its push (T2) or `receipt pull` held
+/// at its ref listing (T3), its stderr kept as the record. The record's last
+/// line must be `wait push|read <remote>`; the killed verb leaves no process,
+/// and the same command again exits 0, a publish leaving the receipt ref.
+#[cfg(target_os = "linux")]
+fn held_store_call(id: &str) -> Outcome {
+    use crate::common::StateHome as _;
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
+    };
+    let push = id == "T2";
+    let case = format!("scenario-{}-{}", id.to_lowercase(), std::process::id());
+    let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
+    let host = https_host(
+        &case,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let one = wired_clone(&case, &host);
+    let state = common::scratch(&format!("{case}-state")).join("state");
+    mint(&one, &state, "verify");
+    let (service, kind, verb_name) = if push {
+        ("/git-receive-pack", "push", "publish")
+    } else {
+        ("info/refs?service=git-upload-pack", "read", "pull")
+    };
+    host.fault_on(service, Fault::NeverAnswer);
+    let record = common::scratch(&format!("{case}-record")).join("record");
+    let mut held = common::batten();
+    held.args(["receipt", verb_name])
+        .current_dir(&one)
+        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
+        .env("SSL_CERT_FILE", &host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env(MARK, &case)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&record).expect("create the record"));
+    let mut child = held.state_dir(&state).spawn().expect("start the verb");
+    host.await_request(service);
+    let mut outcome = Outcome::default();
+    let still = child.try_wait().expect("poll the verb").is_none();
+    let named = std::fs::read_to_string(&record)
+        .unwrap_or_default()
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with(&format!("wait {kind} https://")));
+    child.kill().expect("SIGKILL the verb");
+    child.wait().expect("reap the verb");
+    let again = verb(&one, &state, &host, STATE_PATH, verb_name);
+    let landed = !push
+        || common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"])
+            .lines()
+            .any(|name| name.starts_with("refs/heads/"));
+    if !still || !named || procs_left(&case) != 0 || again.status.code() != Some(0) || !landed {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// One lap's counters: the engine's `step counters` and the harness's `ran`,
@@ -1941,7 +2060,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 38;
+const BUILT: usize = 42;
 
 // --- the harness's own cases ---------------------------------------------
 

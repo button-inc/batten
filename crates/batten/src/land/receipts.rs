@@ -1371,9 +1371,13 @@ static PUSHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 #[must_use]
 pub fn pushed_line() -> Option<String> {
     DRAIN.get().map(|_| {
+        // `unpushed` (conformance T4, T5): rows still unexported after the
+        // last drain, so a lap whose store never answered says how many of
+        // its receipts wait in the local store for the next start.
         format!(
-            "step counters pushed={}",
-            PUSHED.load(std::sync::atomic::Ordering::Relaxed)
+            "step counters pushed={} unpushed={}",
+            PUSHED.load(std::sync::atomic::Ordering::Relaxed),
+            unexported_receipts()
         )
     })
 }
@@ -1704,6 +1708,30 @@ fn replace_slot(
         let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
     }
     Ok(applied)
+}
+
+/// Step receipts still unexported in the armed store, the `unpushed`
+/// counter (conformance T4): one per unit a lap ran and could not push.
+fn unexported_receipts() -> usize {
+    DRAIN.get().map_or(0, |drain| {
+        drain
+            .units
+            .unexported(batten_facts::unit_store::STEP)
+            .map_or(0, |rows| {
+                // A RECEIPT, NOT A SLOT: the step table also holds each
+                // checkout's slots, which are no unit's verdict.
+                // A slot's key is `<step>\0<family>@<git dir>` (`slot_key`); a
+                // receipt's is `<step>\0<key>`, which holds no `@`.
+                rows.iter()
+                    .filter(|row| {
+                        row.key
+                            .iter()
+                            .position(|byte| *byte == 0)
+                            .is_some_and(|at| !row.key[at..].contains(&b'@'))
+                    })
+                    .count()
+            })
+    })
 }
 
 /// Rows still unexported in the armed store; `0` where nothing is armed.
