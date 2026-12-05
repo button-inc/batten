@@ -7378,7 +7378,18 @@ fn run_receipt(
             receipt::run_status_any(&checks, key, base.as_deref(), json, out)
         }
         ReceiptCommand::Verified => receipt::run_verified(out),
-        ReceiptCommand::Publish => run_receipt_transfer(true, overrides, out),
+        // AN ASKED PUBLISH WAITS (CLOUD-1544): no exit joins the drainer, so
+        // the verb that publishes on purpose drains the store before it returns.
+        ReceiptCommand::Publish => {
+            let moved = run_receipt_transfer(true, overrides, out);
+            // THE STORE IS OPENED, which arms the drainer over whatever a
+            // killed process left, and the join waits for that push.
+            if let Ok(root) = git::repo_root(Path::new(".")) {
+                drop(record::open_units(Path::new(&root)));
+            }
+            land::receipts::join();
+            moved
+        }
         // THE SESSION-START ROUTE NEVER STOPS A SESSION (CLOUD-1544): a
         // developer whose environment names a state repository they cannot
         // reach gets the line the land lap gets, and exit `0`. The plain verb

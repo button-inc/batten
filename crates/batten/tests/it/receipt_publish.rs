@@ -863,8 +863,11 @@ fn a_second_container_hits_the_step_the_first_ran() {
         1,
         "A ran the step"
     );
-    // PUBLISHED ON WRITE (CLOUD-1544): the step's row is in a slot of the
-    // shared store before the process exits, never on a branch-named ref.
+    // PUBLISHED, NEVER ON A BRANCH-NAMED REF (CLOUD-1544): no exit waits on
+    // the drainer, so A publishes on purpose, as its lap's end does, and the
+    // step's receipt is then in a slot of the shared store.
+    let published = in_container(&one, &state_one, &host, &["receipt", "publish"]);
+    assert!(published.status.code().is_some(), "{published:?}");
     let listed: String = slots_in(&state_git)
         .iter()
         .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
@@ -1407,9 +1410,11 @@ fn a_start_pushes_what_a_killed_process_left_unexported() {
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert!(slots_in(&state_git).is_empty(), "nothing left while unset");
 
-    // The next process with it set pushes what the first left.
-    let pulled = in_container(&one, &state, &host, &["receipt", "pull"]);
-    assert_eq!(pulled.status.code(), Some(0), "{pulled:?}");
+    // The next process with it set pushes what the first left: its start
+    // arms the drainer over the leftovers, and `receipt publish` waits for it,
+    // since no exit does (CLOUD-1544, CLOUD-2974).
+    let published = in_container(&one, &state, &host, &["receipt", "publish"]);
+    assert!(published.status.code().is_some(), "{published:?}");
     let listed: String = slots_in(&state_git)
         .iter()
         .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
