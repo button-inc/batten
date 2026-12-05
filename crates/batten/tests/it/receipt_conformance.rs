@@ -562,6 +562,26 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
+        // A5: unit `f-b` red at H (its file is gone), then a lap again: it
+        // answers red from its receipt, runs nothing, and the lap stays red.
+        "A5" => {
+            let (dir, ledger) = fixture("scenario-a5");
+            common::git_in(&dir, &["rm", "-q", "b.txt"]);
+            common::git_in(&dir, &["commit", "-qm", "f-b reads a file that is gone"]);
+            let first = lap(&dir, "A5");
+            assert!(
+                !first.status.success(),
+                "the first lap is red: {}",
+                stderr(&first)
+            );
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "A5");
+            let mut outcome = measure(&out, &ledger, from);
+            if out.status.success() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -589,7 +609,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 3;
+const BUILT: usize = 4;
 
 // --- the harness's own cases ---------------------------------------------
 
