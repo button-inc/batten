@@ -132,11 +132,9 @@ fn refused(command: &str, background: bool) -> (bool, String) {
         home: None,
         grade: None,
     };
-    let facts = batten::hook::Facts {
-        task_bodies: &judge.bodies,
-        reach: &reach,
-        ..batten::hook::Facts::none(&stop)
-    };
+    let facts = batten::hook::Facts::none(&stop)
+        .with_task_bodies(&judge.bodies)
+        .with_reach(&reach);
     let input = batten::hook::module_input(&envelope, &facts).expect("the document");
     let raised = match batten::policy::deny(&judge.bundle, &input) {
         batten::facts::Look::Is(violations) => violations
@@ -460,10 +458,10 @@ fn a_stage_inside_a_script_file_is_refused() {
 /// (#1276, CLOUD-2775): the reach reads the interpreter's spawn calls.
 #[test]
 fn a_stage_a_python_script_spawns_is_refused() {
-    // Under the checkout's own scratch, so the script is in the repository
-    // and `script run loose` (an interpreter running a file from outside it)
-    // is not the refusal that answers.
-    let dir = common::scratch("stage-python-spawn");
+    // A repository of its own: only this module judges here, so no other
+    // row's refusal needs fencing off, and discovery from the script's
+    // directory must not climb into the live checkout (CLOUD-2904).
+    let dir = common::scratch_repo("stage-python-spawn");
     let script = dir.join("ship.py");
     std::fs::write(
         &script,

@@ -6584,6 +6584,21 @@ impl CommitStamp {
 }
 
 impl<'a> Facts<'a> {
+    /// This fact set with the task receipt's bodies resolved: the facts a
+    /// caller outside this crate sets, since the struct is non-exhaustive.
+    #[must_use]
+    pub const fn with_task_bodies(mut self, bodies: &'a crate::taskset::TaskBodies) -> Self {
+        self.task_bodies = bodies;
+        self
+    }
+
+    /// This fact set with where the call stands resolved.
+    #[must_use]
+    pub const fn with_reach(mut self, reach: &'a Reach) -> Self {
+        self.reach = reach;
+        self
+    }
+
     /// The fact set a caller that resolved nothing hands in.
     ///
     /// Every field its could-not-look value, which is what a surface with no
