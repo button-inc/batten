@@ -861,14 +861,18 @@ fn record_at_start(
         inproc: String::from("-"),
         seq: 0,
     };
-    // PUSHED BEFORE ANY UNIT RUNS (conformance X6): a container killed at
-    // its first unit leaves the owed record in the shared store, not only in
-    // a local store the container takes with it. Only a record written now
-    // waits; a re-run at the same head writes none and starts at once.
+    // PUSHED BEFORE ANY UNIT RUNS (conformance X6), and only then: the record
+    // is flagged here and joined to the shared store just before the command
+    // starts (`run_step_once`), so a step a later receipt answers never waits
+    // on the store. A re-run at the same head writes none and never waits.
     if record_write(root, step, &run, at, &record) {
-        crate::land::receipts::join();
+        START_UNPUBLISHED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
+
+/// A start record this process wrote that has not yet been joined to the
+/// shared store (conformance X6).
+static START_UNPUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// THE OWED LIST CLOSES ONCE (CLOUD-3044): the run that found its unit
 /// receipted at `key` writes the record with nothing owed. Only over a tree
@@ -2389,6 +2393,13 @@ fn run_step_once(
         .flatten()
         .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
         .and_then(|strace| Some((strace, run_trace_file(step)?)));
+    // A CONTAINER KILLED AT ITS FIRST UNIT LEAVES THE OWED RECORD SHARED
+    // (conformance X6): the start record reaches the store before the command
+    // runs. A store that never answers holds here at the named
+    // `push receipts` wait, and the same command again proceeds.
+    if START_UNPUBLISHED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        crate::land::receipts::join();
+    }
     let (ran, trace_files) = run_miss(
         (step, &running),
         (journaled.as_ref(), archive, shards),
