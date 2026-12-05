@@ -426,7 +426,7 @@ fn material_with(
     lines.push(format!("host {}", quoted(triple)));
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
-        let var = |name: &str| std::env::var(name).ok();
+        let var = |name: &str| env_var(name);
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
@@ -1191,7 +1191,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
         return answered(Some(String::from("at-commit")));
     }
     if let Some(words) = after(tool, &BASE) {
-        let var = |name: &str| std::env::var(name).ok();
+        let var = |name: &str| env_var(name);
         return answered(base_ask(words).and_then(|ask| base_said(root, &ask, &var)));
     }
     if let Some(words) = after(tool, &EXISTS) {
@@ -1260,6 +1260,41 @@ pub const BASE: [&str; 3] = ["batten", "step", "base"];
 /// The variable naming the lap's base: a full 40-hex commit id, set by `land`
 /// and CI and otherwise by the task runner's environment through `step lap-base`.
 pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
+
+/// A variable as this process sees it, and for [`LAP_BASE`] unset or blank,
+/// the lap's base computed here ([`computed_lap_base`]).
+///
+/// THE BASE IS ASKED WHERE IT IS READ, NEVER IN THE TASK RUNNER'S ENVIRONMENT
+/// (CLOUD-2633): `mise.toml`'s `[env]` spawned `step lap-base` on every `mise`
+/// call, 58-61 ms of every git hook, measured 4 Dec, for a value most calls
+/// never read. `land` and CI still set it, and a set value wins.
+#[must_use]
+pub fn env_var(name: &str) -> Option<String> {
+    let set = std::env::var(name).ok();
+    if name != LAP_BASE {
+        return set;
+    }
+    set.filter(|value| !value.trim().is_empty())
+        .or_else(|| computed_lap_base(Path::new(".")))
+}
+
+/// The merge base of `HEAD` with `BATTEN_SPEC_BASE` when set and non-empty,
+/// else with the declared trunk's tracking ref; `None` when none resolves.
+#[must_use]
+pub fn computed_lap_base(root: &Path) -> Option<String> {
+    let against = std::env::var("BATTEN_SPEC_BASE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            crate::worktree::declared_trunk(root)
+                .ok()
+                .flatten()
+                .map(|trunk| trunk.tracking)
+        })?;
+    batten_core::git::merge_base_of(root, "HEAD", &against)
+        .ok()
+        .flatten()
+}
 
 /// What a `step base` line asks: the content ids of pathspecs at the lap's
 /// base, or the commits over the lap's range.
@@ -1472,7 +1507,7 @@ pub fn run_base(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| std::env::var(name).ok();
+    let var = |name: &str| env_var(name);
     base_verb(paths, log, &var, out, err)
 }
 
@@ -1518,22 +1553,7 @@ fn base_verb(
 ///
 /// `out` or `err` cannot be written.
 pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let root = Path::new(".");
-    let against = std::env::var("BATTEN_SPEC_BASE")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            crate::worktree::declared_trunk(root)
-                .ok()
-                .flatten()
-                .map(|trunk| trunk.tracking)
-        });
-    let fork = against.as_deref().and_then(|against| {
-        batten_core::git::merge_base_of(root, "HEAD", against)
-            .ok()
-            .flatten()
-    });
-    let Some(fork) = fork else {
+    let Some(fork) = computed_lap_base(Path::new(".")) else {
         writeln!(
             err,
             "step lap-base: no merge base of HEAD with the lap's trunk resolves"
@@ -1541,26 +1561,6 @@ pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "{fork}")?;
-    Ok(ExitCode::Success)
-}
-
-/// `step lap-target`: print the one cargo target directory every build of
-/// this checkout uses, the lap's ([`crate::lap_tree::lap_target`] of the
-/// checkout that owns the current directory), exit 0.
-///
-/// ONE CACHE PER CONTAINER: the checkout and the lap each built into their
-/// own directory, so a filtered test run in the checkout compiled every
-/// dependency from nothing beside a warm 24 GB lap cache, and the two copies
-/// spent the disk twice. `mise.toml`'s `[env]` execs this verb, so every
-/// `mise exec -- cargo` and `mise run` lands in the lap's cache.
-///
-/// # Errors
-///
-/// `out` cannot be written.
-pub fn run_lap_target(out: &mut dyn Write) -> Result<ExitCode> {
-    let here = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let owner = crate::lap_tree::owner_of(&here);
-    writeln!(out, "{}", crate::lap_tree::lap_target(&owner).display())?;
     Ok(ExitCode::Success)
 }
 
@@ -2983,7 +2983,7 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
     } else {
         command.to_vec()
     };
-    let var = |name: &str| std::env::var(name).ok();
+    let var = |name: &str| env_var(name);
     let engine = || {
         std::env::current_exe()
             .ok()
@@ -4480,7 +4480,7 @@ fn graph_phase(
             };
             vec![engine, "step".into(), "run".into(), row.id.clone()]
         } else {
-            let var = |name: &str| std::env::var(name).ok();
+            let var = |name: &str| env_var(name);
             let pinned = || {
                 crate::engine::pinned_path(Path::new("."), &Overrides::default())
                     .ok()

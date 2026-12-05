@@ -916,7 +916,6 @@ pub fn run(
             cli::StepCommand::Cover => crate::step::run_cover(out, err),
             cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
             cli::StepCommand::LapBase => crate::step::run_lap_base(out, err),
-            cli::StepCommand::LapTarget => crate::step::run_lap_target(out),
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(&exclude, &patterns, out, err)
             }
@@ -20658,8 +20657,7 @@ fn run_test_replay(
     let head = crate::git::head_commit(root)?;
     // ONLY THE LAP'S BASELINE NARROWS: an explicit `--base` that is not
     // `$BATTEN_LAP_BASE` is the range the caller asked for, and it wins.
-    let lap = std::env::var(step::LAP_BASE)
-        .ok()
+    let lap = step::env_var(step::LAP_BASE)
         .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {
