@@ -86,9 +86,9 @@ placement_pattern := "spawn-placement-entry"
 # A line that escapes a lint, and is not the test-module idiom.
 #
 # THE SECOND CONJUNCT IS NARROW BY CONSTRUCTION, because the exempt set is three
-# named lints in a `[[pattern]]` row rather than a shape. `too_many_arguments`
-# and `cast_precision_loss` are still refused, and both were added by the branch
-# that prompted this rule without anybody counting them.
+# named lints in a `[[pattern]]` row rather than a shape. The escape itself is a
+# spawn's lint, `disallowed_types` (5 Dec): an allow that spawns nothing, such as
+# `too_many_arguments`, is not one.
 escapes(line) if {
 	regex.match(data.batten.patterns[escape_pattern], line)
 	not regex.match(data.batten.patterns[idiom_pattern], line)
@@ -285,7 +285,7 @@ violation contains {
 # be undefined, the body would not hold, and every deny case would read as clean.
 
 vocabulary := {"patterns": {
-	"clippy-lint-escape": `^\s*(?:#!?\[\s*(?:expect|allow)\(\s*)?clippy::[a-z_]+`,
+	"clippy-lint-escape": `^\s*(?:#!?\[\s*(?:expect|allow)\(\s*)?(?:clippy::[a-z_]+\s*,\s*)*clippy::disallowed_types\b`,
 	# THE EXEMPTION'S OWN PATTERN, and omitting it made every case here read the
 	# engine-source arm as absent. `idiom_pattern` names this id, so a vocabulary
 	# without it leaves `data.batten.patterns["clippy-test-idiom"]` undefined —
@@ -437,12 +437,20 @@ test_the_test_module_idiom_is_exempt_under_src_too if {
 	)
 }
 
-# AND THE EXEMPTION IS THREE NAMED LINTS, never a shape. `too_many_arguments` is
-# an escape and stays refused — without this the case above reads as "any added
-# `clippy::` line under `src/` is fine", which is the rule switched off.
-test_a_lint_outside_the_idiom_set_is_still_refused if {
-	count(violation) == 1 with input as tree(
+# A SPAWN'S LINT, NOT EVERY LINT (5 Dec, `batten.toml`'s row). An allow that
+# spawns nothing is no escape, and `disallowed_types` stays one wherever it sits
+# in the list — without the second case the first reads as "any added `clippy::`
+# line under `src/` is fine", which is the rule switched off.
+test_a_lint_that_spawns_nothing_is_not_an_escape if {
+	count(violation) == 0 with input as tree(
 		{"crates/batten/src/thing.rs": ["#[allow(clippy::too_many_arguments)]"]},
+		{"crates/batten/src/thing.rs": []},
+	)
+}
+
+test_a_spawn_lint_after_another_is_still_refused if {
+	count(violation) == 1 with input as tree(
+		{"crates/batten/src/thing.rs": ["#[allow(clippy::too_many_arguments, clippy::disallowed_types)]"]},
 		{"crates/batten/src/thing.rs": []},
 	)
 }

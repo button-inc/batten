@@ -44,7 +44,8 @@ use std::process::Output;
 use common::{batten, git_in, scratch, stderr, stdout, write};
 
 /// The shipped predicate, never a copy of it.
-const MODULE: &str = include_str!("../../../../policy/pr-partition-restated.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("pr-partition-restated.rego"));
 
 /// The shipped configuration, read so the fixture's copy can be held to it.
 /// The FILE WHOLE, not `common::committed_config` (CLOUD-2960): the case holds
@@ -110,7 +111,7 @@ target = "pr-partition-restated.rego"
 fn fixture(name: &str, prose: &str) -> PathBuf {
     let repo = scratch(&format!("pr-partition-{name}"));
     write(&repo, "batten.toml", &config());
-    write(&repo, "pr-partition-restated.rego", MODULE);
+    write(&repo, "pr-partition-restated.rego", MODULE.as_str());
     write(&repo, "prose/notes.md", prose);
     git_in(&repo, &["init", "-q", "-b", "main", "."]);
     // Tracked, because `line_sources` reads the tracked set and a suite over an
@@ -206,7 +207,7 @@ fn an_unreadable_source_is_reported_rather_than_passed() {
     // is what caught the module asking for a cause that cannot occur.
     let repo = scratch("pr-partition-unreadable");
     write(&repo, "batten.toml", &config());
-    write(&repo, "pr-partition-restated.rego", MODULE);
+    write(&repo, "pr-partition-restated.rego", MODULE.as_str());
     std::fs::create_dir_all(repo.join("prose")).expect("create prose dir");
     std::fs::write(repo.join("prose/notes.md"), [0xff, 0xfe, 0x00, 0x80])
         .expect("write invalid utf-8");

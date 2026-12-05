@@ -87,9 +87,7 @@ violation contains {
 }
 
 # The base side of the ledger, empty when the ledger was added whole.
-base_ledger := lines if {
-	lines = delta["base-lines"][ledger]
-} else := []
+base_ledger := object.get(delta, ["base-lines", ledger], [])
 
 on_base(line) if {
 	some held in base_ledger
