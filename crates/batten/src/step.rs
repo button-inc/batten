@@ -4694,6 +4694,22 @@ pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> 
     run_graph_over(groups, jobs, None, err)
 }
 
+/// The rows of `rows` this lap's share takes (CLOUD-1544): a row is this
+/// share's where its id's digest falls in it, so adding a row never moves
+/// another between shares, as a cut by listing position does. A row the share
+/// leaves joins `left`, done for its dependents: another share runs it. Every
+/// row where no share is set.
+fn this_share<'a>(rows: Vec<&'a Step>, left: &mut Vec<String>) -> Vec<&'a Step> {
+    let Some((share, of)) = lap_share() else {
+        return rows;
+    };
+    let (kept, others): (Vec<&Step>, Vec<&Step>) = rows
+        .into_iter()
+        .partition(|row| share_of(&row.id, of) == share);
+    left.extend(others.iter().map(|row| row.id.clone()));
+    kept
+}
+
 /// The variable naming this lap's share of a shard pool, `k/n` with `k < n`
 /// (CLOUD-1544). Unset, or spelt otherwise, the lap runs every row.
 pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
@@ -4802,17 +4818,7 @@ fn run_graph_over(
             )?;
             return Ok(ExitCode::Usage);
         }
-        // A SHARE OF A POOL TAKES ITS ROWS BY IDENTITY (CLOUD-1544): a row is
-        // this share's where its id's digest falls in it, so adding a row never
-        // moves another between shares, as a cut by listing position does. A
-        // row the share leaves is done for its dependents: another share runs it.
-        if let Some((share, of)) = lap_share() {
-            let (kept, left): (Vec<&Step>, Vec<&Step>) = rows
-                .into_iter()
-                .partition(|row| share_of(&row.id, of) == share);
-            unnamed.extend(left.iter().map(|row| row.id.clone()));
-            rows = kept;
-        }
+        rows = this_share(rows, &mut unnamed);
         phases.push((group, rows, bound));
     }
     // A LAP ENDS WITH ITS STARTER (CLOUD-2955): armed once the table resolved,

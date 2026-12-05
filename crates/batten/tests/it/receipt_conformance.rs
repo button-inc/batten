@@ -896,6 +896,39 @@ fn scenario_p1(case: &Case) -> Outcome {
             }
             outcome
         }
+        // P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
+        // its start and never returns. A later lap in a fresh container runs
+        // exactly that share's unfinished unit, and keys only it.
+        "P2" => {
+            let pool = Pool::new("p2");
+            let _ = pool.share((1, 2), true);
+            let held = pool.killed_share((0, 2), "f-a");
+            let mut outcome = pool.read();
+            common::await_gone_fd(&held);
+            let ran_now = outcome.counters.get("ran").cloned();
+            if ran_now.as_deref() != Some("1") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            if outcome.counters.get("keys") != ran_now.as_ref() {
+                outcome.broken.insert(String::from("keys"));
+            }
+            outcome
+        }
+        // P3: two shards overlap: share 0 of 2, then the whole pool (share 0
+        // of 1), each pulling first. A unit both run is a duplicate, and the
+        // duplicates never exceed the overlap (share 0's units).
+        "P3" => {
+            let pool = Pool::new("p3");
+            let narrow = pool.share((0, 2), true);
+            let whole = pool.share((0, 1), true);
+            let duplicated = whole.iter().filter(|unit| narrow.contains(unit)).count();
+            let mut outcome = pool.read();
+            if duplicated > narrow.len() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        "P4" => scenario_p4(),
         "P11" => killed_after_one_push("p11"),
         // P8: a container dies between two pushes: its pushed receipt answers
         // the fresh reader (only `f-b` runs), and the reader's lap ends.
@@ -1101,7 +1134,7 @@ fn scenario_d(case: &Case) -> Outcome {
             common::fifo(&report);
             common::fifo(&go);
             let case = format!("x11-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let pid =
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
@@ -1127,7 +1160,7 @@ fn scenario_d(case: &Case) -> Outcome {
             common::fifo(&report);
             common::fifo(&go);
             let case = format!("x5-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
+            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let pidfd = rustix::process::pidfd_open(
                 rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
@@ -1318,6 +1351,7 @@ fn killed_after_one_push(name: &str) -> Outcome {
         (&report, &go),
         None,
         Some((&host, &states.0)),
+        &[],
     );
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     assert_eq!(ran(&ledger, 0), ["f-a"], "f-a finished, f-b held");
@@ -1435,6 +1469,37 @@ impl Pool {
         ran(&self.ledger, from)
     }
 
+    /// Lap `share` of `of` in a fresh container, held at `unit`'s start, and
+    /// kill it there: a share that never returns. A pidfd on the held unit, to
+    /// await once a later lap has run.
+    fn killed_share(&self, (share, of): (usize, usize), unit: &str) -> std::os::fd::OwnedFd {
+        let (dir, state) = self.container();
+        let case = format!("{}-killed-{}", self.name, std::process::id());
+        let root = common::scratch(&format!("scenario-{}-killed-fifos", self.name));
+        let (report, go) = (root.join("report"), root.join("go"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let spelled = format!("{share}/{of}");
+        let mut child = lap_held(
+            &dir,
+            &case,
+            (unit, false),
+            (&report, &go),
+            None,
+            Some((&self.host, &state)),
+            &[(batten::step::LAP_SHARE_ENV, &spelled)],
+        );
+        let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+        let pidfd = rustix::process::pidfd_open(
+            rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .expect("a pidfd on the held unit");
+        child.kill().expect("SIGKILL the share");
+        child.wait().expect("reap the share");
+        pidfd
+    }
+
     /// Every share of `of` in turn, each pulling first: the total units run.
     fn run_shares(&self, of: usize) -> usize {
         (0..of)
@@ -1480,6 +1545,84 @@ impl Pool {
     }
 }
 
+/// P4: 32 writers publish at once, first to a store with no slot yet,
+/// then to the same store holding the first wave. Every writer exits
+/// green (one that exhausts the slot bound fails), receive-packs stay
+/// within writers × SLOTS, and each wave adds at least one distinct
+/// row per writer (each recorded over a file of its own).
+fn scenario_p4() -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, record as mint, state_repo, wired_clone,
+    };
+    const WRITERS: usize = 32;
+    let case = format!("p4-{}", std::process::id());
+    let origin = state_repo("scenario-p4-origin");
+    let state_git = state_repo("scenario-p4");
+    let host = https_host(
+        "scenario-p4",
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let writers: Vec<(PathBuf, PathBuf)> = (0..WRITERS)
+        .map(|n| {
+            let dir = wired_clone(&format!("scenario-p4-w{n}"), &host);
+            let state = common::scratch(&format!("scenario-p4-w{n}-state")).join("state");
+            (dir, state)
+        })
+        .collect();
+    // EVERY ROW ACROSS THE SLOTS THE STORE HOLDS, by path: listed by the
+    // refs that exist, so a store with no slot yet holds none.
+    let rows = |bare: &Path| -> usize {
+        let slots = common::git_in(
+            bare,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/batten/store/",
+            ],
+        );
+        let mut paths = BTreeSet::new();
+        for name in slots.lines() {
+            let listed = common::git_in(bare, &["ls-tree", "-r", "--name-only", name]);
+            paths.extend(listed.lines().map(str::to_owned));
+        }
+        paths.len()
+    };
+    let mut broken = false;
+    for wave in 0..2 {
+        for (n, (dir, state)) in writers.iter().enumerate() {
+            commit_file(dir, "own.txt", &format!("writer {n}, wave {wave}\n"));
+            mint(dir, state, "verify");
+        }
+        let before = rows(&state_git);
+        let receive = |host: &crate::common::state_host::Host| {
+            host.requests()
+                .iter()
+                .filter(|target| target.ends_with("/git-receive-pack"))
+                .count()
+        };
+        let pushes = receive(&host);
+        let children: Vec<std::process::Child> = writers
+            .iter()
+            .map(|(dir, state)| publish_spawned(dir, &case, (&host, state)))
+            .collect();
+        let green = children
+            .into_iter()
+            .map(|mut child| child.wait().expect("reap a writer"))
+            .filter(std::process::ExitStatus::success)
+            .count();
+        let bound = WRITERS * usize::from(batten::land::receipts::SLOTS);
+        broken |= green != WRITERS
+            || receive(&host) - pushes > bound
+            || rows(&state_git) < before + WRITERS;
+    }
+    let mut outcome = measured(&[]);
+    if broken {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     let mut counters = engine_counters(out);
     counters.insert(String::from("ran"), ran(ledger, from).len().to_string());
@@ -1506,7 +1649,7 @@ fn killed_after_one(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None);
+    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
@@ -1956,6 +2099,7 @@ fn scenario_t1(case: &Case) -> Outcome {
         (&report, &go),
         Some(&record),
         None,
+        &[],
     );
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let named = std::fs::read_to_string(&record)
@@ -2073,7 +2217,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 43;
+const BUILT: usize = 46;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -2413,6 +2557,7 @@ fn lap_held(
     (report, go): (&Path, &Path),
     record: Option<&Path>,
     wired: Option<(&crate::common::state_host::Host, &Path)>,
+    envs: &[(&str, &str)],
 ) -> std::process::Child {
     use crate::common::StateHome as _;
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
@@ -2425,6 +2570,7 @@ fn lap_held(
     let mut command = common::batten();
     command
         .args(["land", "verify"])
+        .envs(envs.iter().copied())
         .env("PATH", path)
         .env(MARK, case)
         .env(
@@ -2483,7 +2629,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-unit-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None);
+    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
     assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
@@ -2534,7 +2680,7 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("held-after-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None, None);
+    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None, None, &[]);
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before = ran(&ledger, 0);
     assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");
