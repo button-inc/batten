@@ -3812,7 +3812,7 @@ fn main() {{
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open({ledger})
+        .open({ledger:?})
         .and_then(|mut file| file.write_all(b"rustc\n"))
         .expect("append to the ledger");
     let own = std::env::current_exe()
