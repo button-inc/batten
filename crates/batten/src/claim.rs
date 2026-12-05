@@ -809,7 +809,7 @@ pub fn mint(
     // store (not a repository) writes the file alone; a store that refuses the
     // row fails the claim, since a claim that cannot cross is one the next
     // container cannot see.
-    if let Some(units) = receipts.parent().and_then(crate::record::open_units) {
+    if let Some(units) = units_beside(receipts) {
         units
             .put(
                 batten_facts::unit_store::CLAIM,
@@ -832,6 +832,15 @@ pub fn mint(
     Ok(dest)
 }
 
+/// The unit store of the repository whose receipts directory is `receipts`
+/// (CLOUD-1544): that directory sits in the store's git directory, so the work
+/// tree [`crate::record::open_units`] resolves from is two levels up. Opened
+/// from the git directory itself, `common_dir` resolved another path and the
+/// claim's record was read from a store that never held it.
+fn units_beside(receipts: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    crate::record::open_units(receipts.parent()?.parent()?)
+}
+
 /// The claim receipt at `receipt`: its file, else the unit-store row keyed by
 /// its file name (CLOUD-1544), which is how a claim minted in another
 /// container reads here after the store's rows are pulled.
@@ -840,7 +849,7 @@ fn claim_text(receipt: &Path) -> Option<String> {
         return Some(text);
     }
     let name = receipt.file_name()?.to_str()?;
-    let units = receipt.parent().and_then(crate::record::open_units)?;
+    let units = receipt.parent().and_then(units_beside)?;
     let row = units
         .get(batten_facts::unit_store::CLAIM, name.as_bytes())
         .ok()
