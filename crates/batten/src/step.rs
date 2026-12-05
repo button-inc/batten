@@ -6559,8 +6559,9 @@ mod tests {
         if cfg!(unix) {
             assert_eq!(
                 key_of(&material),
-                // Moved once by the `scheme 1` line (CLOUD-3033).
-                "eacda357a9731a1acda6046867f6265568382d8679408c99cdf806917bbf55c4",
+                // Moved by the `scheme` line alone (CLOUD-3033): first at
+                // `scheme 1`, then at each rise, now 3 (A7's address).
+                "5b3f824767dfce609724ae991663bfebfaac035726a742c67374bea8eccf8b5b",
                 "{material}"
             );
         }
