@@ -1156,24 +1156,18 @@ id = "T6"
 section = "Deadlines, partitions and resources"
 given = "fault: the local disk fills while logging a receipt"
 expect = "the step fails; re-invoking after space returns runs only owed units"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "T7"
 section = "Deadlines, partitions and resources"
 given = "fault: a container's file times and commit dates are set to any value"
 expect = "retention removes exactly what it removes with the clocks agreed; no receipt or record is dropped; I8"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "T8"
 section = "Deadlines, partitions and resources"
 given = "fault: the engine pin moves on the branch while a lap runs elsewhere"
 expect = "that lap finishes or is re-invoked; `ran` never includes a unit already receipted"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "T9"

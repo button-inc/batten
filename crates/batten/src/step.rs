@@ -3901,11 +3901,16 @@ fn step_lock_ending(
                 });
                 Some((cancel, ender))
             });
-            // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-            crate::recorder::record_wait_entry(
-                root.unwrap_or(Path::new(".")),
-                &format!("step-lock {step}"),
-            );
+            // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), when there is a
+            // live holder to wait on (conformance T1): an uncontended take
+            // waits on nothing, and its entry would bury the wait the step's
+            // command then holds the lap in.
+            if live.is_some() {
+                crate::recorder::record_wait_entry(
+                    root.unwrap_or(Path::new(".")),
+                    &format!("step-lock {step}"),
+                );
+            }
             let taken =
                 batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref());
             if let Some((cancel, ender)) = cancel {
@@ -4998,6 +5003,7 @@ fn graph_phase(
             let _ = writeln!(out, "step graph: wait step {}", row.id);
             let _ = out.flush();
         }
+        crate::recorder::record_wait_entry(Path::new("."), &format!("step {}", row.id));
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.
