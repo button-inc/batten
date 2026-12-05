@@ -59,13 +59,18 @@ fn main() -> ExitCode {
     }
     // AS A GIT HOOK (CLOUD-2339): every git hook links to this binary, and
     // everything after a hook name in argv[0] is git's.
-    if let Some(code) = batten::githook::dispatched(std::env::args_os()) {
-        return code.into();
-    }
+    // A HOOK EITHER ANSWERS OR NAMES THIS ENGINE'S OWN ARGV, which then runs
+    // here in place of this process's argv (5 Dec): no second engine start.
+    let (args, hooked): (Vec<std::ffi::OsString>, Option<String>) =
+        match batten::githook::dispatched(std::env::args_os()) {
+            Some(batten::githook::Hooked::Exit(code)) => return code.into(),
+            Some(batten::githook::Hooked::Run { name, argv }) => (argv, Some(name)),
+            None => (std::env::args_os().collect(), None),
+        };
     // Resolved before parsing, and from the raw argument list, because a *usage*
     // error must still be reported — and at that point `clap` has refused to
     // produce any parsed value to read the mode from.
-    let flags = output::Presentation::from_argv(std::env::args_os().skip(1));
+    let flags = output::Presentation::from_argv(args.iter().skip(1).cloned());
     // NOT `.lock()`. A held `StderrLock` is not reentrant, and `batten exec` tees a
     // child's streams from worker threads — so holding either lock across the run
     // deadlocks the moment a wrapped command actually writes something. Measured:
@@ -91,9 +96,22 @@ fn main() -> ExitCode {
     // the next start pushes what is left, and the land lap joins at its end
     // and refuses green while anything is unexported.
     let _armed = batten::record::ON_OPEN.set(batten::land::receipts::arm);
-    let outcome = real_main(mode, &mut err);
+    let outcome = real_main(mode, &args, &mut err);
     if let Some(line) = batten::land::receipts::pushed_line() {
         batten::step::counters(&mut err, &line);
+    }
+    // THE HOOK'S CONTRACT, NOT THE VERB'S: `0`, or `2` (`hook-command-failed`)
+    // for a run that decided anything else, as a spawned command's exit was
+    // mapped. An internal failure keeps its report and its code.
+    if let Some(name) = hooked {
+        let ran = match &outcome {
+            Ok(_) => true,
+            Err(failure) => failure.downcast_ref::<batten::Passthrough>().is_some(),
+        };
+        if ran {
+            let succeeded = matches!(outcome, Ok(batten::ExitCode::Success));
+            return batten::githook::answer(&name, succeeded, &mut err).into();
+        }
     }
     match outcome {
         Ok(code) => code.into(),
@@ -196,7 +214,11 @@ fn report_usage(rendered: &str, mode: Mode, err: &mut dyn Write) {
     let _ = output::error(mode, err, &text);
 }
 
-fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
+fn real_main(
+    mode: Mode,
+    args: &[std::ffi::OsString],
+    err: &mut dyn Write,
+) -> Result<batten::ExitCode> {
     // Not `parse()`: clap's own exit path uses code 2, which under this contract
     // is the policy verdict. Render the message clap already composed, then map
     // the outcome onto the one table — help and version are a successful answer
@@ -209,7 +231,7 @@ fn real_main(mode: Mode, err: &mut dyn Write) -> Result<batten::ExitCode> {
     // THE PIN IS FOLLOWED FIRST, OVER THE RAW ARGV (CLOUD-2840): a stale binary
     // that parsed first refused what only the pinned engine knows. `try_parse`
     // and `run` both take the entry, so neither is reachable without it.
-    let entry = match batten::enter(&std::env::args_os().collect::<Vec<_>>(), err)? {
+    let entry = match batten::enter(args, err)? {
         batten::Entered::Answered(code) => return Ok(code),
         batten::Entered::Parse(entry) => entry,
     };

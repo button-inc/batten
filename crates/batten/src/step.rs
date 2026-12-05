@@ -4747,6 +4747,24 @@ fn run_graph_over(
     ExitCode::from_code(worst).map_or_else(|| Err(crate::error::Passthrough::raise(worst)), Ok)
 }
 
+/// Spawn one graph node. WHAT A HOOK PUBLISHED REACHES THE NODE (5 Dec): run
+/// in the hook's own process, the graph hands its children the pairs the hook
+/// would have put in a spawned graph's environment.
+fn spawn_node(
+    argv: &[String],
+    settings: &crate::config_model::ExecConfig,
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
+    let published = crate::exec::published();
+    let root = (!published.is_empty())
+        .then(|| crate::git::repo_root(Path::new(".")).ok())
+        .flatten();
+    match root {
+        Some(root) => crate::exec::run_in_with_env(&root, argv, &[], settings, &published, report),
+        None => crate::exec::run_with(argv, &[], settings, report),
+    }
+}
+
 /// The code a skipped row is recorded under: never a code a child exits with,
 /// so the red list can tell a row that ran and failed from one that never ran.
 const SKIPPED: i32 = -1;
@@ -4850,20 +4868,7 @@ fn graph_phase(
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.
-        // WHAT A HOOK PUBLISHED REACHES THE NODE (5 Dec): run in the hook's
-        // own process, the graph hands its children the pairs the hook would
-        // have put in a spawned graph's environment.
-        let published = crate::exec::published();
-        let root = (!published.is_empty())
-            .then(|| crate::git::repo_root(Path::new(".")).ok())
-            .flatten();
-        let spawned = match root {
-            Some(root) => {
-                crate::exec::run_in_with_env(&root, &argv, &[], &settings, &published, &mut report)
-            }
-            None => crate::exec::run_with(&argv, &[], &settings, &mut report),
-        };
-        let code = match spawned {
+        let code = match spawn_node(&argv, &settings, &mut report) {
             Ok(code) => code.code(),
             Err(error) => error
                 .downcast_ref::<crate::error::Passthrough>()
