@@ -772,6 +772,8 @@ pub enum StepCommand {
         jobs: Option<String>,
         /// Run over the index's bytes, not the working tree's (CLOUD-2974).
         staged: bool,
+        /// Run as a git hook: only the first group counts (CLOUD-2974).
+        hook: bool,
     },
 }
 
@@ -3841,6 +3843,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
                 groups: matches.get_many::<String>("group")?.cloned().collect(),
                 jobs: matches.get_one::<String>("jobs").cloned(),
                 staged: matches.get_flag("staged"),
+                hook: matches.get_flag("hook"),
             }),
             _ => None,
         },
