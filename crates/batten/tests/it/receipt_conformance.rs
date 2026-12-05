@@ -566,8 +566,14 @@ fn scenario(case: &Case) -> Outcome {
         // answers red from its receipt, runs nothing, and the lap stays red.
         "A5" => {
             let (dir, ledger) = fixture("scenario-a5");
+            // RED WITH ITS INPUT STILL IN THE INDEX: `b.txt` becomes a
+            // directory, so `cat` fails and the pathspec still selects an
+            // entry to key on. A deleted input keys nothing and is no red
+            // receipt at all, which is not what A5 asks.
             common::git_in(&dir, &["rm", "-q", "b.txt"]);
-            common::git_in(&dir, &["commit", "-qm", "f-b reads a file that is gone"]);
+            common::write(&dir, "b.txt/x", "x\n");
+            common::git_in(&dir, &["add", "-A"]);
+            common::git_in(&dir, &["commit", "-qm", "f-b reads a directory"]);
             let first = lap(&dir, "A5");
             assert!(
                 !first.status.success(),

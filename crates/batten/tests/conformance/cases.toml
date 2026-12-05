@@ -217,8 +217,6 @@ id = "A5"
 section = "A. Same head"
 given = "setup: lap at H with unit `r` red — action: lap again"
 expect = "`ran=0`; step red; lap red; zero-change ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A6"
