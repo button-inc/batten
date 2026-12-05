@@ -3709,13 +3709,19 @@ fn fetch_negotiated(
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
-    // BOUNDED BY A COUNT, never a clock: each attempt reads a new
-    // advertisement, so only a ref swapped again in every gap can exhaust it.
-    let mut attempt = 0;
+    retry_moved(|| fetch_advertised(remote, repo, reference, blobs, negotiate))
+}
+
+/// `attempt` again while it answers [`Moved`], up to [`MOVED_ATTEMPTS`]
+/// calls. BOUNDED BY A COUNT, never a clock: each attempt reads a new
+/// advertisement, so only a ref swapped again in every gap can exhaust it.
+/// Any other answer, success or error, is returned at once.
+fn retry_moved<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut made = 0;
     loop {
-        attempt += 1;
-        match fetch_advertised(remote, repo, reference, blobs, negotiate) {
-            Err(error) if error.is::<Moved>() && attempt < MOVED_ATTEMPTS => {}
+        made += 1;
+        match attempt() {
+            Err(error) if error.is::<Moved>() && made < MOVED_ATTEMPTS => {}
             done => return done,
         }
     }
@@ -7288,6 +7294,46 @@ mod file_remote {
             Some(object.id.clone())
         );
         assert_eq!(fetch_object(&remote, &object.id).expect("object"), object);
+    }
+
+    /// Fails by: a fetch that gives up on the first `not our ref` (the race a
+    /// slot swap between advertisement and request makes), one that retries
+    /// without bound, or one that retries an error that is not that race.
+    #[test]
+    fn a_fetch_whose_ref_moved_asks_again_a_bounded_number_of_times() {
+        fn moved<T>() -> Result<T> {
+            Err(anyhow::Error::new(Moved(
+                "ERR upload-pack: not our ref".to_owned(),
+            )))
+        }
+        let mut calls = 0;
+        let settled = retry_moved(|| {
+            calls += 1;
+            if calls < MOVED_ATTEMPTS {
+                moved()
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(settled.expect("the last attempt answers"), MOVED_ATTEMPTS);
+
+        let mut calls = 0;
+        let exhausted: Result<()> = retry_moved(|| {
+            calls += 1;
+            moved()
+        });
+        assert!(exhausted.expect_err("still moving").is::<Moved>());
+        assert_eq!(calls, MOVED_ATTEMPTS, "bounded by the count");
+
+        let mut calls = 0;
+        let other: Result<()> = retry_moved(|| {
+            calls += 1;
+            Err(anyhow::anyhow!(
+                "lease: upload-pack answered 500 rather than 200"
+            ))
+        });
+        assert!(other.is_err());
+        assert_eq!(calls, 1, "another error is not the race");
     }
 
     /// Fails by: an absent ref answering anything but ZERO, which is the empty
