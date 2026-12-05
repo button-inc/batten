@@ -2876,13 +2876,17 @@ mod tests {
         let dir = crate::scratch::scratch("replay-crate-sources");
         crate::testing::contain_state(&dir.join("state"));
         let repo = dir.join("repo");
+        // `commit_paths` WRITES A TREE OF EXACTLY THE PATHS IT IS GIVEN, so each
+        // commit names every path written so far, or it deletes the crate.
+        let written = std::cell::RefCell::new(std::collections::BTreeSet::new());
         let commit = |files: &[(&str, &str)]| {
             for (path, body) in files {
                 let at = repo.join(path);
                 std::fs::create_dir_all(at.parent().unwrap()).unwrap();
                 std::fs::write(at, body).unwrap();
+                written.borrow_mut().insert((*path).to_owned());
             }
-            let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+            let paths: Vec<String> = written.borrow().iter().cloned().collect();
             crate::gitwrite::commit_paths(&repo, &paths, "fixture").unwrap();
         };
         commit(&[
