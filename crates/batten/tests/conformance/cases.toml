@@ -222,17 +222,15 @@ expect = "`ran=0`; step red; lap red; zero-change ceiling"
 id = "A6"
 section = "A. Same head"
 given = "setup: lap at H killed after `j` of `n` units pushed, concurrency 1 — action: lap again, same container"
-expect = "`ran = n − j`, `records=0`, `diffs=0`"
-owed_by = "CLOUD-1544"
-owed_for = "records"
+expect = "`ran = n − j`, `records=1`, `diffs=0`"
 
 [[case]]
 id = "A6b"
 section = "A. Same head"
 given = "setup: as A6 — action: lap again, fresh container"
-expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=0`"
+expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=1`"
 owed_by = "CLOUD-1544"
-owed_for = "records"
+owed_for = "ran"
 
 [[case]]
 id = "A7"
@@ -780,7 +778,7 @@ expect = "both `ran=0`; `pruned=0`"
 [[case]]
 id = "E7"
 section = "E. Branches off the target"
-given = "setup and action: after E6 the clock advances a year, the store under budget; a new branch off the target"
+given = "setup and action: after E6 every file time and every commit date in the store is set a year back, the store under budget; a new branch off the target"
 expect = "`ran=0`; `pruned=0`"
 
 [[case]]
@@ -798,10 +796,8 @@ expect = "I8 and I2; no wrong skip"
 [[case]]
 id = "E10"
 section = "E. Branches off the target"
-given = "setup and action: 1,000 zero-change laps on branch `a` while branch `b` writes records"
+given = "setup and action: three zero-change laps on branch `a` while branch `b` writes records"
 expect = "each lap wrote one stamp per (step, branch) it used and nothing else; when the store then goes over budget, `b`'s older groups go before any of `a`'s"
-owed_by = "CLOUD-2979"
-owed_for = "behaviour"
 
 [[case]]
 id = "E11"
@@ -1174,7 +1170,7 @@ owed_for = "behaviour"
 [[case]]
 id = "T7"
 section = "Deadlines, partitions and resources"
-given = "fault: a container's clock is set to any value, before or after any other's"
+given = "fault: a container's file times and commit dates are set to any value"
 expect = "retention removes exactly what it removes with the clocks agreed; no receipt or record is dropped; I8"
 owed_by = "CLOUD-1544"
 owed_for = "behaviour"

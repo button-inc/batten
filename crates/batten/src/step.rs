@@ -3105,6 +3105,12 @@ fn run_sharded(
 /// takes no receipt at all.
 pub const PASSES: &str = "step-passes";
 
+/// The PASSES slot family for `tree`: `step-passes#<tree>`, so each tree a
+/// step passed at has its own slot and a revisited tree rewrites nothing.
+fn passes_family(tree: &str) -> String {
+    format!("{PASSES}#{tree}")
+}
+
 /// File that `step` passed at `HEAD`'s tree. Best-effort: a store that will not
 /// take it costs `step cover` a refusal later, never this step its verdict.
 /// Whether `path` is taken back out of the row's `inputs` by its `exclude`.
@@ -3316,7 +3322,11 @@ fn record_pass(step: &str) {
     ) else {
         return;
     };
-    slot_write(&git_dir, PASSES, step, &format!("{tree}\n"));
+    // KEYED BY THE TREE TOO (CLOUD-2979 E10): one slot per checkout flipped
+    // with every branch switch, so a zero-change lap of one branch rewrote what
+    // the other's lap left. A tree already passed finds its equal value and
+    // writes nothing.
+    slot_write(&git_dir, &passes_family(&tree), step, &format!("{tree}\n"));
 }
 
 /// A KNOWN FAILURE IS ANSWERED, NOT RE-RUN (CLOUD-2253): its code, the pointer
@@ -3699,7 +3709,7 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
         writeln!(err, "step cover: HEAD names no tree")?;
         return Ok(ExitCode::Internal);
     };
-    let one = |step: &str| slot_read(&git_dir, PASSES, step);
+    let one = |step: &str| slot_read(&git_dir, &passes_family(&tree), step);
     // A TARGET THAT NAMES A GROUP COVERS ITS CHECK ONLY WHEN EVERY ROW OF THE
     // GROUP PASSED AT THIS TREE (CLOUD-2974), the table loaded as `run_graph`
     // loads it. A target that names no group is one row, as before.
