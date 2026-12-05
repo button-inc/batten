@@ -62,12 +62,15 @@ after.json`, which also reports the frames that vanished. Keep the best
 - **Symbols:**
   - `[profile.release]` strips symbols, so a profiler names only addresses, and
     `program measure unread` refuses that run.
-  - Build `--profile profiling` instead: `release`'s code generation plus line
-    tables. Run it backgrounded; it takes minutes. The binary is
+  - Build `--profile profiling` instead: `perf-arm`'s incremental, LTO-free
+    code generation plus line tables, so a patch rebuilds only what it
+    touched. It locates cost; the shipped code's numbers are cachegrind and
+    hyperfine on `release`. Run it backgrounded. The binary is
     `target/profiling/batten`.
   - std frames resolve to a function, never a line.
-  - LTO folds callers together. The tool reads inline frames from the symbol
-    sidecar; to split one out for good, add `#[inline(never)]` temporarily.
+  - Inlining still folds callers together. The tool reads inline frames from
+    the symbol sidecar; to split one out for good, add `#[inline(never)]`
+    temporarily.
 - **Fixture:** of the paths `batten perf measure` times, `check` and `stop` run
   in `target/perf/check-repo` (a one-rule repo); `hook`, `passthrough`,
   `posttool` and `wired` run at the repo root against its full config. Profile a

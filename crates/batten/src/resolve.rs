@@ -1284,7 +1284,7 @@ pub(crate) fn committed(dir: &Path, overrides: &Overrides) -> Result<crate::conf
 /// As [`committed`].
 pub(crate) fn committed_here(dir: &Path) -> Result<std::sync::Arc<crate::config_model::Config>> {
     type Held = Option<(
-        PathBuf,
+        std::path::PathBuf,
         u64,
         std::time::SystemTime,
         std::sync::Arc<crate::config_model::Config>,
