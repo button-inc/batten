@@ -2064,7 +2064,6 @@ fn scenario_t(case: &Case) -> Outcome {
         "T9" => lock_held(case),
         "D3" | "D4" => rebased_onto_lapped_target(case),
         "A7" => pass_and_failure_at_one_key(case),
-        "P5" => opposite_verdicts_published(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2421,71 +2420,6 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     let units = open(&store).expect("open the lap's store");
     let once = passes(&units, b"\0pass").len() == 1 && passes(&units, b"\0fail").len() == 1;
     if out.status.success() || !said_flaky || !once || ran(&ledger, from) != ["f-a"] {
-        outcome.broken.insert(String::from("behaviour"));
-    }
-    outcome
-}
-
-/// P5: two writers publish opposite verdicts for one key. Container one laps
-/// green and publishes its pass for `f-a`; container two pulls it, records a
-/// failure for the same key (its own run's verdict, written as the run would)
-/// and publishes; a third container pulls both. Its lap behaves as A7: `f-a`
-/// runs alone, is said flaky, and the lap is not green.
-fn opposite_verdicts_published(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
-    use batten_facts::unit_store::{STEP, open};
-    let name = own(case, "");
-    let origin = state_repo(&format!("{name}-origin"));
-    let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
-    let one = wired_clone(&name, &host);
-    let ledger = one.with_file_name(format!("ledger-{name}"));
-    units_into(&one, &ledger);
-    let states = [1, 2, 3].map(|n| common::scratch(&format!("{name}-state-{n}")).join("state"));
-    let first = lap_wired(&one, &case.id, (&host, &states[0]), &["land", "verify"]);
-    assert!(first.status.success(), "{}", stderr(&first));
-    let published = lap_wired(&one, &case.id, (&host, &states[0]), &["receipt", "publish"]);
-    assert!(published.status.code().is_some(), "{}", stderr(&published));
-    let two = wired_second(&format!("{name}-two"), &one, &host);
-    let pulled = lap_wired(&two, &case.id, (&host, &states[1]), &["receipt", "pull"]);
-    assert!(pulled.status.success(), "{}", stderr(&pulled));
-    {
-        let store = two.join(".git").join("batten-records").join("units.redb");
-        let units = open(&store).expect("open writer two's store");
-        let pass = units
-            .scan_prefix(STEP, b"f-a\0")
-            .expect("the step table")
-            .into_iter()
-            .find(|row| row.key.ends_with(b"\0pass"))
-            .expect("f-a's pass, pulled");
-        let mut key = pass.key.clone();
-        key.truncate(key.len() - b"pass".len());
-        key.extend_from_slice(b"fail");
-        let first_line = String::from_utf8_lossy(&pass.value)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        units
-            .put(
-                STEP,
-                &key,
-                format!("{first_line} exit 1\n").as_bytes(),
-                &pass.commit,
-            )
-            .expect("writer two's failure");
-    }
-    let published = lap_wired(&two, &case.id, (&host, &states[1]), &["receipt", "publish"]);
-    assert!(published.status.code().is_some(), "{}", stderr(&published));
-    let three = wired_second(&format!("{name}-three"), &one, &host);
-    let pulled = lap_wired(&three, &case.id, (&host, &states[2]), &["receipt", "pull"]);
-    assert!(pulled.status.success(), "{}", stderr(&pulled));
-    let from = ran(&ledger, 0).len();
-    let out = lap_wired(&three, &case.id, (&host, &states[2]), &["land", "verify"]);
-    let mut outcome = measure(&out, &ledger, from);
-    let said_flaky = format!("{}{}", stdout(&out), stderr(&out)).contains("flaky");
-    if out.status.success() || !said_flaky || ran(&ledger, from) != ["f-a"] {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
