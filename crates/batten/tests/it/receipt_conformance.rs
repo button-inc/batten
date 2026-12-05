@@ -720,6 +720,52 @@ fn scenario(case: &Case) -> Outcome {
                 from,
             )
         }
+        // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
+        // must run, and `f-b`, whose input is clean, may still be answered.
+        "A12" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let first = lap(&dir, "A12");
+            assert!(first.status.success(), "{}", stderr(&first));
+            common::write(&dir, "a.txt", "an uncommitted edit\n");
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "A12");
+            let mut outcome = measure(&out, &ledger, from);
+            if stage_verdicts(&out).get("f-a").map(String::as_str) != Some("ran") {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // A5: unit `f-b` red at H (its file is gone), then a lap again: it
+        // answers red from its receipt, runs nothing, and the lap stays red.
+        // E6: a branch lands by fast-forward; a lap on the target at that
+        // commit, then on a new branch off it. Both answer from the landed
+        // receipts, and retention removes nothing (CLOUD-2979).
+        "E6" => landed_then_branched(case, true),
+        "E7" => landed_then_branched(case, false),
+        "E8" => over_budget(case),
+        "E9" => cut_from_pruned(case),
+        "V1" => minted_names_its_minter(case),
+        "V2" => revoked_build(case),
+        // V3: the mint-path census flags an added off-path mint, and the tree
+        // holds none, so such an engine change fails the suite.
+        "V3" => {
+            let mut outcome = Outcome::default();
+            let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
+            let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
+            if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        #[cfg(target_os = "linux")]
+        "A6" => killed_after_one(case),
+        _ => scenario_p(case),
+    }
+}
+
+/// [`scenario`], continued: the cases that publish.
+fn scenario_p(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // P8b: container one publishes into slot 5, a second writer swaps
         // that slot, and one resumes into it with its stale view. A third
         // clone at a commit carrying both writers' inputs answers every unit
@@ -776,6 +822,13 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_p6(case),
+    }
+}
+
+/// [`scenario`], continued: a push killed mid-swap.
+fn scenario_p6(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // P11: each unit's receipt is pushed before the next unit ends; a
         // wired lap is killed with `f-b` held at its start, after `f-a` (j = 1
         // of n = 2) finished; a fresh container pulls and laps: `ran = n − j`.
@@ -831,6 +884,13 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_p1(case),
+    }
+}
+
+/// [`scenario`], continued: a pool's shares, and the cases after them.
+fn scenario_p1(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // P1: two shares of a pool each lap in their own container; their
         // total `ran` is |U|, and a lap in a further container runs nothing.
         "P1" => {
@@ -874,45 +934,6 @@ fn scenario(case: &Case) -> Outcome {
             }
             outcome
         }
-        // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
-        // must run, and `f-b`, whose input is clean, may still be answered.
-        "A12" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "A12");
-            assert!(first.status.success(), "{}", stderr(&first));
-            common::write(&dir, "a.txt", "an uncommitted edit\n");
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "A12");
-            let mut outcome = measure(&out, &ledger, from);
-            if stage_verdicts(&out).get("f-a").map(String::as_str) != Some("ran") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // A5: unit `f-b` red at H (its file is gone), then a lap again: it
-        // answers red from its receipt, runs nothing, and the lap stays red.
-        // E6: a branch lands by fast-forward; a lap on the target at that
-        // commit, then on a new branch off it. Both answer from the landed
-        // receipts, and retention removes nothing (CLOUD-2979).
-        "E6" => landed_then_branched(case, true),
-        "E7" => landed_then_branched(case, false),
-        "E8" => over_budget(case),
-        "E9" => cut_from_pruned(case),
-        "V1" => minted_names_its_minter(case),
-        "V2" => revoked_build(case),
-        // V3: the mint-path census flags an added off-path mint, and the tree
-        // holds none, so such an engine change fails the suite.
-        "V3" => {
-            let mut outcome = Outcome::default();
-            let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
-            let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
-            if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        #[cfg(target_os = "linux")]
-        "A6" => killed_after_one(case),
         _ => scenario_b(case),
     }
 }
