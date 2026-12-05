@@ -192,6 +192,22 @@ fn task_manifest() -> Option<String> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+        .or_else(|| declared_mutate()?.tasks.clone())
+}
+
+/// The committed `[mutate]` table, read once per process (CLOUD-2974): where
+/// the preset and task arms are declared when no environment overrides them,
+/// so a bare `mutate census` censuses what a lap under the task runner does.
+fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
+    static DECLARED: std::sync::OnceLock<Option<crate::config_model::Mutate>> =
+        std::sync::OnceLock::new();
+    DECLARED
+        .get_or_init(|| {
+            crate::resolve::committed(Path::new("."), &crate::resolve::Overrides::default())
+                .ok()?
+                .mutate
+        })
+        .as_ref()
 }
 
 /// The lap's base, `$BATTEN_LAP_BASE` (CLOUD-2973), against which a sweep
@@ -331,6 +347,7 @@ const UNDECLARED: &str = "undeclared";
 fn presets_dir() -> Option<String> {
     std::env::var("MUTANT_PRESETS")
         .ok()
+        .or_else(|| declared_mutate()?.presets.clone())
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
 }
@@ -9065,7 +9082,7 @@ mod tests {
         let table = |scope: &[&str]| crate::config_model::Mutate {
             gates: Vec::new(),
             scope: scope.iter().map(|glob| (*glob).to_owned()).collect(),
-            command: Vec::new(),
+            ..crate::config_model::Mutate::default()
         };
         let mut scoped = BTreeMap::new();
         declaring_files(&root, &table(&["in/**"]), &mut scoped);
