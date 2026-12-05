@@ -1283,6 +1283,13 @@ owed work; one refusal per turn, so a second Stop passes.",
         routes: &[read("rule read first", "AGENTS.md")],
         applicability: Applicability::Advice,
     },
+    VendoredVerdict {
+        id: "setup run missing",
+        gloss: "session setup was not dispatched, so every call but a read is held",
+        class: "A session's setup installs what its gates run, and it is dispatched once, by the agent: as a background task with the harness's own facility where it has one (Claude Code: the Bash tool with run_in_background), inline where it has none, and never with `&`, `nohup` or a redirect, which lose its exit (CLOUD-2633). Until it is dispatched every call but a read is held, and until it records `ok` a program it installs is held.",
+        routes: &[run("setup run first", "batten startup --repair")],
+        applicability: Applicability::Advice,
+    },
 ];
 
 /// Every class the binary ships, as the registry carries them.

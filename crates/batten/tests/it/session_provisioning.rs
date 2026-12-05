@@ -512,12 +512,20 @@ fn a_step_that_passes_says_nothing() {
     // a passing step adds nothing to it.
     let document: serde_json::Value =
         serde_json::from_str(&door.out).expect("the door says one document");
+    // THE NOTICE IS THE DECLARED CLASS (CLOUD-2633): `setup run missing`,
+    // routing to the dispatch command, and nothing beside it.
+    let notice = document["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
     assert_eq!(
-        document,
-        serde_json::json!({"hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": batten::session_setup::instruction(true),
-        }}),
+        document["hookSpecificOutput"]["hookEventName"], "SessionStart",
+        "{}",
+        door.out
+    );
+    assert!(
+        notice.contains("setup run missing")
+            && notice.contains(batten::session_setup::DISPATCH)
+            && notice.lines().count() == 1,
         "a passing step announces nothing beside the dispatch notice: {}",
         door.out
     );

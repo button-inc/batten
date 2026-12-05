@@ -23912,17 +23912,13 @@ fn push_repair_record(
     let hook::Decision::Repaired(repair) = decision else {
         return;
     };
-    let record = match envelope.context() {
-        Some(context) => refusal::with_legend(hook_session_home(), &context, &repair.line_text()),
-        None => repair.line_text(),
-    };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a repair's own line_text: rendered from its class and rule id by `Repair`, never prose a call site chose"
-    )]
-    advice.push(advisory::Advice::rendered(
+    let context = envelope.context();
+    advice.push(advisory::Advice::repaired(
         severity::AdvisoryTier::Advisory,
-        record,
+        repair,
+        context
+            .as_deref()
+            .map(|context| (hook_session_home(), context)),
     ));
 }
 
@@ -24614,7 +24610,7 @@ fn handle_unless_floored(
         return None;
     }
     config_write_breaks(envelope, overrides, harness)
-        .or_else(|| dispatch_handlers(envelope, harness, raw, overrides, advice))
+        .or_else(|| dispatch_handlers(envelope, raw, overrides, advice))
 }
 
 /// The id a write that would leave the config unloadable is refused under.
@@ -26791,15 +26787,10 @@ fn mediated_payload(raw: &str, tool: &str, params: &serde_json::Value) -> Option
 ///
 /// IN PROCESS ONLY: the payload is spooled and the instruction is pushed on the
 /// advisory channel every hook's advice uses. Nothing is spawned; the agent runs
-/// [`session_setup::DISPATCH`] with its harness's background facility, and the
+/// [`session_setup::DISPATCH`] as `setup run missing`'s route says, and the
 /// install gate holds its calls until it does. Silent on failure, like every
 /// side effect at this boundary.
-fn prepare_session_setup(
-    raw: &str,
-    envelope: &hook::Envelope,
-    harness: crate::config_model::Harness,
-    advice: &mut Vec<advisory::Advice>,
-) {
+fn prepare_session_setup(raw: &str, envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
     let here = hook_authority_root();
     if !here.join(crate::config_model::CONFIG_FILE).exists() {
         return;
@@ -26813,13 +26804,16 @@ fn prepare_session_setup(
     };
     let session = envelope.session.as_deref().unwrap_or_default();
     if session_setup::prepare(&git_dir, raw, session) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "debt, CLOUD-2633: the setup instruction is prose, not a declared verdict; it moves to `Advice::finding` with its own class"
-        )]
-        advice.push(advisory::Advice::rendered(
+        // A DECLARED CLASS, NOT PROSE (CLOUD-2633): `setup run missing`
+        // carries the dispatch command as its route and the harness guidance
+        // in its class text.
+        advice.push(advisory::Advice::finding(
             severity::AdvisoryTier::Warning,
-            session_setup::instruction(harness.backgrounds()),
+            refusal::Refusal::engine(
+                crate::error::Native::SetupRunMissing,
+                &[],
+                refusal::Fix::None,
+            ),
         ));
     }
 }
@@ -26851,7 +26845,6 @@ fn surface_session_setup(envelope: &hook::Envelope, advice: &mut Vec<advisory::A
 /// being that a dispatched program cannot invent a second one.
 fn dispatch_handlers(
     envelope: &hook::Envelope,
-    harness: crate::config_model::Harness,
     raw: &str,
     overrides: &Overrides,
     advice: &mut Vec<advisory::Advice>,
@@ -26874,7 +26867,7 @@ fn dispatch_handlers(
     // the next call. The host's bytes are spooled here because this is where
     // they are in hand, and they are what each row reads on stdin.
     if session_setup::detaches(envelope.event) {
-        prepare_session_setup(raw, envelope, harness, advice);
+        prepare_session_setup(raw, envelope, advice);
         return None;
     }
     let hook_config = hook_table(overrides)?;
@@ -27836,10 +27829,6 @@ fn push_drained(advice: &mut Vec<advisory::Advice>, refusal: refusal::Refusal) {
     ));
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "its two `Advice::rendered` calls are the drain's payload, every line already `rule '<id>' …`, and its fixed `unchanged` pointer: the use the constructor exists for (CLOUD-2078)"
-)]
 fn drain_advisories(
     envelope: &hook::Envelope,
     overrides: &Overrides,
@@ -27983,17 +27972,16 @@ fn drain_advisories(
     // `unchanged` repeat pushes none — it points at a payload the context still
     // holds, and that payload's rule refusals were pushed with it.
     if emitted {
-        advice.push(advisory::Advice::rendered(
+        advice.push(advisory::Advice::drained(
             severity::AdvisoryTier::Advisory,
-            drain::render(&drained),
+            &drained,
         ));
         for rule_refusal in drained_refusals(&records, &drained, registry) {
             push_drained(advice, rule_refusal);
         }
     } else if repeat && !drained.lines.is_empty() {
-        advice.push(advisory::Advice::rendered(
+        advice.push(advisory::Advice::drain_unchanged(
             severity::AdvisoryTier::Advisory,
-            drain::UNCHANGED,
         ));
     }
 
