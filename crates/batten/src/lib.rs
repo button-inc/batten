@@ -7628,28 +7628,45 @@ mod unexported_verdict_tests {
 }
 
 fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
+    // `pruned` IS ALWAYS REPORTED (CLOUD-3043 E6, E7): a lap that removed
+    // nothing says 0, so "landing keeps receipts" is a count, not a silence.
     let Some(budget) = config::load(&root.join(config_model::CONFIG_FILE))
         .ok()
         .and_then(|config| config.retention().clone())
         .and_then(|retention| retention.budget)
     else {
+        let _ = writeln!(err, "step counters pruned=0");
         return;
     };
+    let pruned = retain_local(root, budget, branch, err);
+    let _ = writeln!(err, "step counters pruned={pruned}");
+    retain_shared_at_entry(root, budget, branch, err);
+}
+
+/// The local side of [`retain_at_entry`]: the groups it removed, 0 where no
+/// budget is declared or the store will not open.
+fn retain_local(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) -> usize {
     let Some(units) = record::open_units(root) else {
-        return;
+        return 0;
     };
     match record::retain_recent(&units, budget, branch) {
-        Ok(0) => {}
+        Ok(0) => 0,
         Ok(removed) => {
             let _ = writeln!(
                 err,
                 "records retained under {budget} bytes: {removed} group(s) removed"
             );
+            removed
         }
         Err(error) => {
             let _ = writeln!(err, "records retention skipped: {error}");
+            0
         }
     }
+}
+
+/// The shared side of [`retain_at_entry`].
+fn retain_shared_at_entry(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) {
     // THE SHARED SIDE, BY THE SAME RULE AND BUDGET (CLOUD-1544): inert where
     // the state repository is unset, and never a verdict.
     let value = std::env::var(session::STATE_REPO_ENV).ok();
@@ -16854,6 +16871,11 @@ fn run_land_verify(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    // A STANDALONE VERIFY IS A LAP'S ENTRY TOO (CLOUD-2979): retention runs,
+    // and reports `pruned`, once per lap. Under `land lap` its own entry ran it.
+    if std::env::var_os(land::LAP_GATE).is_none() {
+        retain_at_entry(root, branch, err);
+    }
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
     // supervising task's own `$BATTEN_TASK_PID`.
     let gate = VerifyGate {

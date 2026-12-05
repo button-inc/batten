@@ -776,8 +776,6 @@ id = "E6"
 section = "E. Branches off the target"
 given = "setup and action: a branch lands by fast-forward; lap on the target at that commit; then a new branch off it"
 expect = "both `ran=0`; `pruned=0`"
-owed_by = "CLOUD-2979"
-owed_for = "ran"
 
 [[case]]
 id = "E7"
