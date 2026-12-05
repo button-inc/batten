@@ -128,7 +128,7 @@ fn a_verdict_piped_into_a_pager_or_filter_is_refused() {
     assert_denied("git push origin branch | tail -2");
     assert_denied("mise exec -- cargo clippy | grep -E error");
     assert_denied("mise exec -- cargo test -p batten | wc -l");
-    assert_denied("gh pr merge 42 | tail -1");
+    assert_denied("mise exec -- gh pr merge 42 | tail -1");
     // A filter two stages down substitutes just as completely as an adjacent one.
     assert_denied("mise run verify | sort | tail -3");
 }
@@ -143,7 +143,7 @@ fn a_read_only_query_carries_no_verdict_and_composes_freely() {
     assert_allowed_backgrounded("mise exec -- cargo metadata | mise exec -- jq .packages");
     // `jq` is composition rather than a verdict substitute, so it is not a filter
     // even downstream of a real verdict.
-    assert_allowed("gh pr view 42 --json title | jq -r .title");
+    assert_allowed("mise exec -- gh pr view 42 --json title | mise exec -- jq -r .title");
 }
 
 #[test]
@@ -648,5 +648,5 @@ fn a_verdict_behind_a_global_option_is_still_refused() {
     // Queries stay allowed, so the case discriminates against a matcher that
     // refuses every `-C` or `-R`.
     assert_allowed("git -C /tmp log | tail");
-    assert_allowed("gh -R o/r pr view 42 | tail -3");
+    assert_allowed("mise exec -- gh -R o/r pr view 42 | tail -3");
 }
