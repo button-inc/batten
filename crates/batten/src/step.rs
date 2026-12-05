@@ -866,7 +866,7 @@ fn record_close(
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
 fn answer_for(step: &str, key: &str) -> Option<Answer> {
     let body = receipt_read(step, key)?;
-    if stored_key(&body).as_deref() == Some(key) {
+    if stored_key(&body).as_deref() == Some(key) && replay_ready(step, Some(&body)) {
         return Some(Answer::Hit(key.to_owned()));
     }
     match failure_of(&body, key) {
@@ -1841,7 +1841,8 @@ fn check(
     // last field still has to equal that key for a hit.
     let body = receipt_read(step, &key);
     let stored = body.as_deref().and_then(stored_key);
-    if stored.as_deref() == Some(key.as_str()) {
+    let ready = replay_ready(step, body.as_deref());
+    if stored.as_deref() == Some(key.as_str()) && ready {
         return Answer::Hit(key);
     }
     // A FAILURE AT THIS KEY (CLOUD-2253), read only where `run` wrote it: a
@@ -1854,7 +1855,8 @@ fn check(
     }
     // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
     // only where that run never looked, so its verdict stands for this one.
-    if let (Some(git_dir), Some(material)) = (&git_dir, &material)
+    if ready
+        && let (Some(git_dir), Some(material)) = (&git_dir, &material)
         && let Ok(root) = crate::git::repo_root(Path::new("."))
         && observed_holds(git_dir, &crate::git::canonical(&root), material)
     {
@@ -2028,6 +2030,19 @@ fn record_as(
 
 /// The line kind a pass's receipt carries a replayed record in (CLOUD-2789).
 const REPLAY: &str = "replay ";
+
+/// Whether a receipt `body` can answer `step` as a hit as far as replay goes:
+/// always for a row that declares no `replays`; only when the body carries
+/// [`REPLAY`] lines for one that does (CLOUD-3033's condition for leaving
+/// `SCHEME` alone). A pass written before the line kind existed, or a read-set
+/// hit with no receipt at its key, is then a miss that re-runs, never a hit
+/// that restores nothing.
+fn replay_ready(step: &str, body: Option<&str>) -> bool {
+    let Some(row) = declared(step) else {
+        return true;
+    };
+    row.replays.is_none() || body.and_then(replayed).is_some()
+}
 
 /// `text`'s lines, each as a [`REPLAY`] line of a receipt.
 fn replay_lines(text: &str) -> String {

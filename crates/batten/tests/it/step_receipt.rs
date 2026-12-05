@@ -3542,6 +3542,35 @@ fn a_hit_in_a_fresh_store_replays_the_record_its_pass_wrote() {
     );
 }
 
+/// Fails by: a pass whose receipt carries no `replay` line answering a row
+/// that declares `replays` as a hit, which would restore nothing (CLOUD-3033:
+/// `SCHEME` stays only if that receipt is a miss).
+#[test]
+fn a_replaying_rows_receipt_without_replay_lines_is_a_miss() {
+    let repo = Repo::new("replay-missing");
+    repo.commit_files(&[("probe.rec", "probe passed\n")]);
+    let branch = common::git_in(&repo.dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = branch.trim().replace('/', "-");
+    // The first pass writes its record under another branch's name, so the
+    // receipt it takes carries no `replay` line for this branch.
+    let out = repo.run_step(&["replayer"], &[], &[("STUB_BRANCH", "elsewhere")]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        repo.receipts()
+            .iter()
+            .all(|body| !body.lines().any(|line| line.starts_with("replay "))),
+        "{:?}",
+        repo.receipts()
+    );
+    let out = repo.run_step(&["replayer"], &[], &[("STUB_BRANCH", branch.as_str())]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert!(
+        common::stderr(&out).contains("miss"),
+        "a receipt with no replay line re-runs: {}",
+        common::stderr(&out)
+    );
+}
+
 /// Fails by: a row that does not declare `replays` carrying replay lines.
 #[test]
 fn a_row_without_replays_writes_no_replay_line() {
