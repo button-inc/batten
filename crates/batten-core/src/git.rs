@@ -1812,6 +1812,17 @@ pub fn uncommitted(dir: &Path) -> Result<usize> {
     Ok(working_tree_changes(dir, Changes::All)?.len())
 }
 
+/// How many paths in the working tree differ from the index, untracked
+/// included: zero means a check run here reads exactly the bytes the next
+/// commit holds (CLOUD-2974). A count, as [`uncommitted`] is.
+///
+/// # Errors
+///
+/// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
+pub fn unstaged(dir: &Path) -> Result<usize> {
+    Ok(working_tree_changes(dir, Changes::Unstaged)?.len())
+}
+
 /// The git blob id `git hash-object` would give this text (CLOUD-1024).
 ///
 /// **Here rather than at the caller, because `gix` lives here.**
@@ -1947,6 +1958,9 @@ enum Changes {
     All,
     /// The index against `HEAD` alone — "what would this commit contain".
     Staged,
+    /// The working tree against the index, untracked included — "would a check
+    /// of these files read bytes the commit does not hold" (CLOUD-2974).
+    Unstaged,
 }
 
 /// Every repo-relative path that differs from `HEAD`, staged, unstaged or
@@ -2046,7 +2060,7 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
         };
         tracked.insert(path.to_owned());
         let committed = committed_ids.get(raw).copied();
-        if committed != Some(entry.id) {
+        if committed != Some(entry.id) && want != Changes::Unstaged {
             changed.insert(path.to_owned());
             continue;
         }
@@ -2110,7 +2124,7 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
 
     // Untracked: the crate's one tree walker, so "ignored" means here exactly
     // what it means to every rule that reads the tree.
-    if want == Changes::All {
+    if want != Changes::Staged {
         for path in tree_files(&root)? {
             // `.git` IS NOT TREE CONTENT, and in a LINKED WORKTREE it is a
             // regular FILE rather than the directory every walker skips by
