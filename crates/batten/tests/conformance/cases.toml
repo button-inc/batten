@@ -162,8 +162,6 @@ id = "A0"
 section = "A. Same head"
 given = "setup: no store exists; no receipt anywhere — action: lap"
 expect = "`ran ="
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A0b"
@@ -179,8 +177,6 @@ section = "A. Same head"
 real = true
 given = "setup: green lap at H, records listing none open — action: lap again, same container"
 expect = "`ran=0 keys=0 diffs=0 compiles=0 records=0 pushed=0`; zero-change ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A2"

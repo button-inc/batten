@@ -32,6 +32,14 @@ pub enum Field {
     Cases,
     /// Mutants a step ran.
     Mutants,
+    /// Comparisons a step made against a record or the target (CLOUD-3043).
+    Diffs,
+    /// Keys a step computed because a comparison could not decide.
+    Keys,
+    /// Step records a step wrote.
+    Records,
+    /// Unit-store rows a step's process published.
+    Pushed,
 }
 
 impl Field {
@@ -42,6 +50,10 @@ impl Field {
             Self::Ran => "ran",
             Self::Hit => "hit",
             Self::Red => "red",
+            Self::Diffs => "diffs",
+            Self::Keys => "keys",
+            Self::Records => "records",
+            Self::Pushed => "pushed",
             Self::Cases => "cases",
             Self::Mutants => "mutants",
         }
@@ -54,6 +66,10 @@ impl Field {
             "red" => Self::Red,
             "cases" => Self::Cases,
             "mutants" => Self::Mutants,
+            "diffs" => Self::Diffs,
+            "keys" => Self::Keys,
+            "records" => Self::Records,
+            "pushed" => Self::Pushed,
             _ => return None,
         })
     }
@@ -72,6 +88,14 @@ pub struct Counts {
     pub answered: u64,
     /// Steps that ended red.
     pub red: u64,
+    /// Comparisons the lap's steps made.
+    pub diffs: u64,
+    /// Keys the lap's steps computed.
+    pub keys: u64,
+    /// Step records the lap's steps wrote.
+    pub records: u64,
+    /// Unit-store rows the lap's steps published.
+    pub pushed: u64,
 }
 
 impl Counts {
@@ -81,6 +105,16 @@ impl Counts {
         format!(
             "lap ran {} step(s), {} case(s), {} mutant(s); answered {} step(s), {} red",
             self.steps, self.cases, self.mutants, self.answered, self.red
+        )
+    }
+
+    /// The lap's engine counters (CLOUD-3043), one line, numbers only: what
+    /// its steps compared, keyed, recorded and published, summed.
+    #[must_use]
+    pub fn counters_line(&self) -> String {
+        format!(
+            "step counters diffs={} keys={} records={} pushed={}",
+            self.diffs, self.keys, self.records, self.pushed
         )
     }
 
@@ -108,6 +142,10 @@ impl Counts {
                 Field::Red => &mut counts.red,
                 Field::Cases => &mut counts.cases,
                 Field::Mutants => &mut counts.mutants,
+                Field::Diffs => &mut counts.diffs,
+                Field::Keys => &mut counts.keys,
+                Field::Records => &mut counts.records,
+                Field::Pushed => &mut counts.pushed,
             };
             *slot += n;
             seen = true;
@@ -169,7 +207,9 @@ pub fn clear(git_dir: &Path, pid: u32) {
 
 /// Print the closing line: the counts read, or all zeros where nothing ran.
 pub fn say(counts: Option<Counts>, out: &mut dyn Write) {
-    let _ = writeln!(out, "{}", counts.unwrap_or_default().line());
+    let counts = counts.unwrap_or_default();
+    let _ = writeln!(out, "{}", counts.line());
+    let _ = writeln!(out, "{}", counts.counters_line());
 }
 
 #[cfg(test)]
