@@ -3096,13 +3096,21 @@ pub fn expand_run(
                 rest = "";
                 break;
             };
-            let name = &after[..close];
-            let value = var(name).ok_or_else(|| {
-                crate::error::UsageError::raise(format!(
-                    "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
+            // `${NAME:-default}`: a declared default where the variable is
+            // unset or empty, so a row needs no shell to supply one.
+            let (name, default) = match after[..close].split_once(":-") {
+                Some((name, default)) => (name, Some(default)),
+                None => (&after[..close], None),
+            };
+            let value = var(name)
+                .filter(|value| default.is_none() || !value.is_empty())
+                .or_else(|| default.map(str::to_owned))
+                .ok_or_else(|| {
+                    crate::error::UsageError::raise(format!(
+                        "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
                      unset variable is never an empty string"
-                ))
-            })?;
+                    ))
+                })?;
             expanded.push_str(&value);
             rest = &after[close + 1..];
         }
@@ -6798,6 +6806,23 @@ mod keyed_command_tests {
             format!("{refused:#}").contains("batten engine path"),
             "{refused:#}"
         );
+    }
+
+    #[test]
+    fn a_declared_default_fills_an_unset_or_empty_variable_and_only_those() {
+        let run = vec![String::from("${T:-target}/x")];
+        let none = |_: &str| None;
+        let pinned = || None;
+        let unset = expand_run(&run, &[], &none, &|| None, &pinned).unwrap();
+        assert_eq!(unset, vec![String::from("target/x")]);
+        let empty = |_: &str| Some(String::new());
+        let blank = expand_run(&run, &[], &empty, &|| None, &pinned).unwrap();
+        assert_eq!(blank, vec![String::from("target/x")]);
+        let set = |_: &str| Some(String::from("/t"));
+        let given = expand_run(&run, &[], &set, &|| None, &pinned).unwrap();
+        assert_eq!(given, vec![String::from("/t/x")]);
+        let bare = vec![String::from("${T}")];
+        assert!(expand_run(&bare, &[], &none, &|| None, &pinned).is_err());
     }
 
     #[test]
