@@ -2,9 +2,9 @@
 #MUTANT plan-mode-unread|s@^\tinput.call\["permission-mode"\] == "plan"$@\tinput.call["permission-mode"] == "none"@|a_plan_mode_write_is_refused
 #MUTANT plan-file-refused|s@^\tnot plan_file_write(input.call)$@\ttrue@|the_plan_file_is_writable_in_plan_mode
 #MUTANT unwatch-refused-in-plan|s@^\tnot unwatch_method(input.call.tool)$@\ttrue@|an_unsubscribe_is_preapproved_in_every_mode
-#MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch\(input\)$@\ttrue@|a_plan_mode_session_dispatches_its_setup
+#MUTANT setup-dispatch-refused-in-plan|s@^\tnot setup_dispatch(input)$@\ttrue@|a_plan_mode_session_dispatches_its_setup
 #MUTANT done-setup-dispatch-admitted|s@^\tdoc.facts\["install-pending"\].state != "ok"$@\ttrue@|a_plan_mode_session_dispatches_its_setup
-#MUTANT state-attach-refused-in-plan|s@^\tnot state_attach\(input\)$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
+#MUTANT state-attach-refused-in-plan|s@^\tnot state_attach(input)$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
 #MUTANT attached-state-attach-admitted|s@^\tdoc.facts\["state-repo"\].state == "unattached"$@\ttrue@|a_plan_mode_session_attaches_its_state_repository
 # In plan mode, a call either reads or is refused — never prompted (CLOUD-1949).
 #
