@@ -38,7 +38,7 @@ goes to be unavailable. A harness that offers no spelling for something must rea
 as **unanswered**, never as absent-and-therefore-fine, which is a property only
 the engine can hold. Not `hk
 install`: its generated hook calls `hk` bare, which does not resolve where
-mise's shims are off PATH, so the installed body is `.claude/hooks/git-hook.sh` —
+mise's shims are off PATH, so every git hook links to the batten binary, dispatched through `[hook.git]` (CLOUD-2701) —
 which also refuses to re-enter a gate that is already running, the recursion
 that hung a commit when `doctor` first tried to execute a hook from inside the
 gate.

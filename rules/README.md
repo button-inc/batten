@@ -71,7 +71,7 @@ that each moved file's frontmatter went to its stub, where the trigger lives.
 
 ## What stayed in `.claude/`
 
-`.claude/settings.json` (hook wiring), `.claude/hooks/git-hook.sh`,
+`.claude/settings.json` (hook wiring),
 `.claude/commands/`, and the five pointer stubs. `.serena/memories/**` is a
 second vendor surface with its own loading contract and is **inherited debt named
 rather than folded in** — CLOUD-1152 §2 puts it out of scope, and it needs a row

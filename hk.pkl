@@ -119,7 +119,7 @@ local gate = new Mapping<String, Step> {
     // `slow` tier: it builds the engine, so a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.
     profiles = List("slow")
-    glob = List("hk.pkl", ".claude/hooks/git-hook.sh")
+    glob = List("hk.pkl", "batten.toml")
     // The rule acquires hk's two plans itself (CLOUD-843); nothing is recorded.
     check = "\(batten) step run hook-profile-check"
   }
@@ -1014,7 +1014,7 @@ local fixers = new Mapping<String, Step> {
 //   * every hk entry point — `hk check --all`, `hk fix --all`, CI, and any bare
 //     `hk` a human types — is slow-enabled by default, including one added in
 //     future by someone who never reads this comment;
-//   * `.claude/hooks/git-hook.sh` passes `--profile '!slow'`, whose CLI value wholly
+//   * `batten.toml`'s `[hook.git]` rows pass `--profile '!slow'`, whose CLI value wholly
 //     supplants this list for that one process, so the tier skips at pre-commit.
 //
 // Inverted — steps opting IN and the call sites enabling — a forgotten flag on
