@@ -85,6 +85,14 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
     };
     let config = match resolve::resolve(&root, &resolve::Overrides::default()) {
         Ok(config) => config,
+        // A NAME THE TABLE DOES NOT DECLARE OWES NOTHING, LOADABLE OR NOT
+        // (5 Dec): a rebase across a pin bump checks out a tree pinning the
+        // engine it is replacing, and `reference-transaction` refusing there
+        // aborted every ref update, the abort included. Only a declared name
+        // carries the refusal.
+        Err(_) if declared_raw(&root, name) == Some(false) => {
+            return Hooked::Exit(ExitCode::Success);
+        }
         Err(error) => {
             let _ = writeln!(err, "batten deny hook-config-unloadable at {name}: {error}");
             return Hooked::Exit(ExitCode::Usage);
@@ -159,6 +167,21 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
         }
     }
     Hooked::Exit(ExitCode::Success)
+}
+
+/// Whether the committed authority's raw `[hook.git]` table declares `name`,
+/// read as TOML alone, with no schema, pin or validator: what a hook can still
+/// answer when the config will not resolve. `None` where the file cannot be
+/// read or is not TOML, which keeps the refusal.
+fn declared_raw(root: &Path, name: &str) -> Option<bool> {
+    let text = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE)).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let git = table
+        .get("hook")
+        .and_then(toml::Value::as_table)
+        .and_then(|hook| hook.get("git"))
+        .and_then(toml::Value::as_table);
+    Some(git.is_some_and(|git| git.contains_key(name)))
 }
 
 /// The re-entry marker a git hook publishes to the command it runs.
