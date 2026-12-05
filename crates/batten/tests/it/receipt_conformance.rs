@@ -1747,6 +1747,7 @@ fn aged_a_year(case: &Case) -> Outcome {
         &format!("{config}\n[records]\nbudget = 1099511627776\n"),
     );
     let dated = |args: &[&str]| {
+        use batten::capture::StreamedChild as _;
         let out = common::git_command(&dir, args)
             .env("GIT_AUTHOR_DATE", YEAR_AGO)
             .env("GIT_COMMITTER_DATE", YEAR_AGO)
