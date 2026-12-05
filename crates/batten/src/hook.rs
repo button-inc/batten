@@ -7845,15 +7845,25 @@ pub fn acting_dirs(envelope: &Envelope, start: &Path) -> Option<Vec<std::path::P
     };
     let mut current = start.to_path_buf();
     let mut dirs = Vec::new();
+    let mut assigned = Assigned::default();
     for (_, segment, line) in per_line(&parsed) {
         let tokens: Vec<&str> = line.words.iter().map(String::as_str).collect();
         let handed = &tokens[..tokens.len().saturating_sub(line.redirects.len())];
+        if line.redirects.is_empty() && assigned.record(segment, handed) {
+            continue;
+        }
+        let expanded = assigned.expand_all(handed);
+        let handed: Vec<&str> = expanded.iter().map(String::as_str).collect();
+        let handed = handed.as_slice();
         if is_cd_segment(handed) {
             let dir = placed_cd(segment, handed, &current)?;
             if matches!(segment.terminator, Some(Separator::And | Separator::Semi)) {
                 current = dir;
             }
             continue;
+        }
+        if unplaced_dir_option(handed) {
+            return None;
         }
         dirs.push(
             git_acting_dir(handed, &current)
@@ -7907,15 +7917,25 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
     };
     let mut current = start.to_path_buf();
     let mut sites = Vec::new();
+    let mut assigned = Assigned::default();
     for (_, segment, line) in per_line(&parsed) {
         let tokens: Vec<&str> = line.words.iter().map(String::as_str).collect();
         let handed = &tokens[..tokens.len().saturating_sub(line.redirects.len())];
+        if line.redirects.is_empty() && assigned.record(segment, handed) {
+            continue;
+        }
+        let expanded = assigned.expand_all(handed);
+        let handed: Vec<&str> = expanded.iter().map(String::as_str).collect();
+        let handed = handed.as_slice();
         if is_cd_segment(handed) {
             let dir = placed_cd(segment, handed, &current)?;
             if matches!(segment.terminator, Some(Separator::And | Separator::Semi)) {
                 current = dir;
             }
             continue;
+        }
+        if unplaced_dir_option(handed) {
+            return None;
         }
         if let Some(dir) = git_acting_dir(handed, &current)
             && let Some(program) = effective_program(handed)
@@ -8316,6 +8336,106 @@ fn git_pathspecs(tokens: &[&str], current: &Path) -> Pathspecs {
         dir,
         pathspecs: pathspecs.into_iter().map(str::to_owned).collect(),
     }])
+}
+
+/// The shell variables a command assigned literally before a `cd` that reads
+/// them (CLOUD-3056): `S=/x/y && cd $S` places the `cd` at `/x/y`.
+///
+/// ONLY WHAT A STATIC READING CAN KNOW: a segment of bare `NAME=value` words,
+/// ungrouped, whose `&&` or `;` hands control on, and whose value is
+/// placeable once the names already recorded are expanded. Any other
+/// assignment forgets the name, so a `cd` through it stays unplaceable and the
+/// caller keeps its fallback.
+#[derive(Default)]
+struct Assigned(std::collections::BTreeMap<String, String>);
+
+impl Assigned {
+    /// Records `handed` when it is an assignment-only segment, and says
+    /// whether it was one: such a segment runs no program and acts nowhere.
+    fn record(&mut self, segment: &Segment, handed: &[&str]) -> bool {
+        let pairs: Option<Vec<(&str, &str)>> = handed
+            .iter()
+            .map(|word| {
+                let (name, value) = word.split_once('=')?;
+                let mut chars = name.chars();
+                let valid = chars
+                    .next()
+                    .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+                    && chars.all(|rest| rest.is_ascii_alphanumeric() || rest == '_');
+                valid.then_some((name, value))
+            })
+            .collect();
+        let Some(pairs) = pairs.filter(|pairs| !pairs.is_empty()) else {
+            return false;
+        };
+        let hands_on = !segment.grouped
+            && !segment.nested
+            && segment.construct.is_none()
+            && matches!(segment.terminator, Some(Separator::And | Separator::Semi));
+        for (name, value) in pairs {
+            let value = self.expand(value);
+            if hands_on && placeable(&value) {
+                self.0.insert(name.to_owned(), value);
+            } else {
+                self.0.remove(name);
+            }
+        }
+        true
+    }
+
+    /// `word` with each recorded `$NAME` and `${NAME}` replaced. An unknown
+    /// name is left as written, so the word stays unplaceable.
+    fn expand(&self, word: &str) -> String {
+        let mut out = String::with_capacity(word.len());
+        let mut rest = word;
+        while let Some(at) = rest.find('$') {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 1..];
+            let (name, used) = match after.strip_prefix('{') {
+                Some(braced) => match braced.find('}') {
+                    Some(end) => (&braced[..end], end + 2),
+                    None => ("", 0),
+                },
+                None => {
+                    let end = after
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .unwrap_or(after.len());
+                    (&after[..end], end)
+                }
+            };
+            match self.0.get(name).filter(|_| !name.is_empty()) {
+                Some(value) => out.push_str(value),
+                None => out.push_str(&rest[at..at + 1 + used]),
+            }
+            rest = &rest[at + 1 + used..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Each of `handed`'s words through [`Assigned::expand`].
+    fn expand_all(&self, handed: &[&str]) -> Vec<String> {
+        handed.iter().map(|word| self.expand(word)).collect()
+    }
+}
+
+/// Whether a directory option among `words` names a value no static reading
+/// can resolve (CLOUD-3056): `git -C $S`, `--git-dir=$X`, `make -C $D`,
+/// `cargo --manifest-path $M`. Such a program acts somewhere unknown, so the
+/// call cannot be placed and its caller keeps the fallback, never the
+/// directory the shell started in.
+fn unplaced_dir_option(words: &[&str]) -> bool {
+    const SPACED: [&str; 4] = ["-C", "--git-dir", "--work-tree", "--manifest-path"];
+    words.iter().enumerate().any(|(index, word)| {
+        let value = if SPACED.contains(word) {
+            words.get(index + 1).copied()
+        } else {
+            SPACED[1..]
+                .iter()
+                .find_map(|option| word.strip_prefix(option)?.strip_prefix('='))
+        };
+        value.is_some_and(|value| !placeable(value))
+    })
 }
 
 /// A segment whose program, read through `command`, `builtin` and the
