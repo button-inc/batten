@@ -2662,7 +2662,10 @@ mod tests {
         };
         let blob = |key: &[u8]| lease::hashed(lease::ObjectKind::Blob, body(key)).unwrap();
         let path = |table: &str, key: &[u8]| {
-            let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            let hex = key.iter().fold(String::new(), |mut hex, byte| {
+                let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+                hex
+            });
             format!("{table}/00/{hex}")
         };
         let (in_answer, in_odb, nowhere, held) =

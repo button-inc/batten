@@ -6642,6 +6642,14 @@
             }
           ]
         },
+        "replays": {
+          "description": "The `[[record]]` family the step's command writes, replayed on a hit\n(CLOUD-2789): a pass's receipt carries the family's lines, and a hit\nstores them again, so a row whose command writes a record a policy reads\ncan take a key at all. Without it a hit in a fresh clone wrote nothing,\nand the reading policy denied for want of the record.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
         "run": {
           "description": "The row's own command (CLOUD-2974): what `batten step run <id>` and\n`batten step graph run` start, after `${NAME}` and `${FILES}` expansion.\nOn a keyed row it is key material, as the argv it expands to.",
           "type": [
