@@ -1274,8 +1274,6 @@ id = "P10"
 section = "Concurrency cases"
 given = "setup: a pool runs at H while a lap runs at H+1"
 expect = "the lap's `ran` = the units `H..H+1` reaches, less those receipted meanwhile"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "P11"
