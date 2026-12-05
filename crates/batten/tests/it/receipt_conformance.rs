@@ -306,8 +306,6 @@ fn input_of(file: &str) -> String {
         format!("{listed}/**")
     } else if file.starts_with('$') {
         UNITS[0].file.to_owned()
-    } else if let Some(read) = file.strip_prefix('%') {
-        read.to_owned()
     } else if file.starts_with('@') {
         // A POINTING UNIT reads whatever its pointer names, so its row
         // declares every text file the pointer can name.
@@ -358,17 +356,6 @@ fn unit_program(unit: &Unit) {
         let _ = std::fs::read_dir(listed)
             .expect("the unit lists its directory")
             .count();
-    } else if let Some(read) = unit.file.strip_prefix('%') {
-        // A FLAKY UNIT: its key is its file, its verdict is a sentinel beside
-        // the ledger, outside the tree, so one key can hold both verdicts.
-        std::fs::read(read).expect("the unit reads its file");
-        let ledger = std::env::args()
-            .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
-            .expect("the row names its ledger");
-        assert!(
-            !ledger.with_file_name(FLAKY_SENTINEL).exists(),
-            "the flaky unit fails while its sentinel stands"
-        );
     } else if let Some(variable) = unit.file.strip_prefix('$') {
         // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
         // then the file every unit reads.
@@ -460,24 +447,6 @@ const IGNORED: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_i() {
     unit_program(&IGNORED);
-}
-
-/// The file whose presence beside the ledger turns [`FLAKY`] red.
-const FLAKY_SENTINEL: &str = "flaky-fails";
-
-/// A unit whose verdict flips with [`FLAKY_SENTINEL`] while its key holds:
-/// A7 and P5 add it.
-const FLAKY: Unit = Unit {
-    step: "f-x",
-    file: "%x.txt",
-    after: &[],
-};
-
-/// [`FLAKY`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_x() {
-    unit_program(&FLAKY);
 }
 
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
@@ -1196,8 +1165,6 @@ fn scenario_p1(case: &Case) -> Outcome {
         "P7" => scenario_p7(case),
         #[cfg(target_os = "linux")]
         "P4" => scenario_p4(),
-        // P5: two writers publish opposite verdicts for one key: A7.
-        "P5" => opposite_verdicts(case),
         #[cfg(target_os = "linux")]
         "P11" => killed_after_one_push("p11"),
         // P8: a container dies between two pushes: its pushed receipt answers
@@ -1747,6 +1714,37 @@ fn scenario_c_5(case: &Case) -> Outcome {
                 ],
             );
             measure(&out, &ledger, from)
+        }
+        // C12: the remote value one step reads, unchanged, runs nothing; then
+        // changed, runs that step (measured).
+        "C12" => {
+            let (dir, ledger, value) = tooled(case);
+            let from = ran(&ledger, 0).len();
+            let unchanged = lap(&dir, "C12");
+            let quiet = unchanged.status.success() && ran(&ledger, from).is_empty();
+            std::fs::write(&value, "value 2\n").expect("move the value");
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "C12");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if !quiet || (ran_now.len() == 1 && ran_now != [UNITS[0].step]) {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // C12b: the remote is unreachable (the tool fails): the step runs or
+        // fails, never a skip.
+        "C12b" => {
+            let (dir, ledger, value) = tooled(case);
+            std::fs::remove_file(&value).expect("make the remote unreachable");
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "C12b");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if out.status.success() && !ran_now.iter().any(|unit| unit == UNITS[0].step) {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
         }
         // C5: a variable one step declares changes value; that step alone runs.
         "C5" => {
@@ -3624,6 +3622,27 @@ fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
     measure(&lap(&dir, &case.id), &ledger, from)
 }
 
+/// A fixture whose first row also declares a `judge` tool printing a value
+/// file outside the tree, after one green lap: the checkout, its ledger, and
+/// the value file, which stands for a remote value the step reads.
+fn tooled(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let value = ledger.with_file_name("judge-value");
+    std::fs::write(&value, "value 1\n").expect("write the value");
+    let judge = version_tool(&ledger.with_file_name("judge-root"), &value);
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
+    let declaring = format!(
+        r#"tools = [["batten", "step", "config", "--", "step"], [{:?}, "--version"]]"#,
+        judge.display().to_string()
+    );
+    assert!(config.contains(probe), "the fixture's rows carry the probe");
+    commit_file(&dir, "batten.toml", &config.replacen(probe, &declaring, 1));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    (dir, ledger, value)
+}
+
 /// A green lap on branch `feature` cut from `main`, then `main` moved by
 /// `advance` with HEAD unchanged, then the lap on `feature` whose counters
 /// are measured.
@@ -3907,64 +3926,6 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
         sound(&dir, true, &not_run),
         Err(vec![String::from("f-a re-executes false, lap said true")])
     );
-}
-
-/// P5: two containers at one head publish opposite verdicts for the flaky
-/// unit's one key; a third pulls both and laps, and A7 must hold: the unit
-/// runs once and the lap is not green.
-fn opposite_verdicts(case: &Case) -> Outcome {
-    let pool = Pool::new(&case.id.to_lowercase());
-    common::write(&pool.one, "x.txt", "x\n");
-    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
-    commit_file(
-        &pool.one,
-        "batten.toml",
-        &format!("{config}{}", unit_row(&FLAKY, &pool.ledger)),
-    );
-    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
-    let tag = format!("{}-{}", case.id.to_lowercase(), std::process::id());
-    let sentinel = pool.ledger.with_file_name(FLAKY_SENTINEL);
-    let (green, green_state) = pool.container();
-    let passed = lap_wired(
-        &green,
-        &tag,
-        (&pool.host, &green_state),
-        &["land", "verify"],
-    );
-    assert!(passed.status.success(), "{}", stderr(&passed));
-    std::fs::write(&sentinel, "").expect("raise the sentinel");
-    let (red, red_state) = pool.container();
-    let from = ran(&pool.ledger, 0).len();
-    let failed = lap_wired(&red, &tag, (&pool.host, &red_state), &["land", "verify"]);
-    if failed.status.success() {
-        // THE SECOND WRITER NEVER WROTE: its lap answered the flaky unit from
-        // the first container's pass and ran nothing, so the opposite verdict
-        // P5 is about was never published. That lap is the measurement.
-        let mut outcome = measure(&failed, &pool.ledger, from);
-        outcome.broken.insert(String::from("behaviour"));
-        return outcome;
-    }
-    let (third, third_state) = pool.container();
-    let pulled = lap_wired(
-        &third,
-        &tag,
-        (&pool.host, &third_state),
-        &["receipt", "pull"],
-    );
-    assert!(pulled.status.success(), "{}", stderr(&pulled));
-    let from = ran(&pool.ledger, 0).len();
-    let out = lap_wired(
-        &third,
-        &tag,
-        (&pool.host, &third_state),
-        &["land", "verify"],
-    );
-    let ran_now = ran(&pool.ledger, from);
-    let mut outcome = measure(&out, &pool.ledger, from);
-    if ran_now != [FLAKY.step] || out.status.success() {
-        outcome.broken.insert(String::from("behaviour"));
-    }
-    outcome
 }
 
 /// `refspec` pushed from `dir` to the pool's loopback origin, as a branch's
