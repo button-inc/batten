@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { release = "v0.0.224-dev.pr1276.20261205015321+73231f3516fc" }
+engine = { release = "v0.0.224-dev.pr1276.20261205050222+c09f452ba5eb" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -12020,6 +12020,12 @@ landing_paths = [
 # NOT `[bot_lane] bots`, which keys on a forge login. What decides this question
 # is which workflow lands the branch, and a workflow selects on the name.
 fast_forward_branches = ["renovate/", "sbom-actions/", "release-plz-"]
+
+# THE LAP'S VERIFY GATE (CLOUD-3044), declared here so a bare `batten land lap`,
+# the remedy hooks name, verifies the way `mise run land` does. `$LAND_VERIFY`
+# still overrides it.
+[land]
+verify = ["mise", "run", "verify"]
 
 # THE MUTATION SWEEP'S ENFORCED SET (CLOUD-2010), moved here from `mise.toml`'s
 # `MUTANT_GATES`, which stays a raise-only override and is no longer set.
