@@ -1043,7 +1043,11 @@ pub fn singleton_holder(git_dir: &Path, task: &str) -> Option<String> {
     // (CLOUD-1895), exactly as a dead pid is: refusing here on one sighting made
     // the reclaim unreachable through `mise run`, since the task never started.
     let holder = holder_of(&lock)?;
-    pid_exists(&holder).then_some(holder)
+    // A RECYCLED PID HOLDS NOTHING HERE EITHER (CLOUD-3054): the acquiring path
+    // read the stamped start tick (CLOUD-2840) and this read half did not, so a
+    // dead `land`'s pid, handed to another process, refused the next start as
+    // "a live process".
+    (pid_exists(&holder) && !recycled(&lock, &holder)).then_some(holder)
 }
 
 /// Take a task's lock for `pid`, or report who holds it.
@@ -1568,6 +1572,24 @@ mod tests {
         );
         std::fs::remove_file(lock.join("start")).unwrap_or_default();
         assert!(!recycled(&lock, &own), "no stamp: judged by pid alone");
+    }
+
+    /// The read half answers a recycled pid as the acquiring half does
+    /// (CLOUD-3054): no holder, where it once refused the next start against
+    /// whatever process now carried the dead holder's pid.
+    #[test]
+    fn a_recycled_holder_pid_holds_nothing_to_the_read_half() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let git_dir = registry("task-lock-recycled-read");
+        let own = std::process::id().to_string();
+        let lock = singleton_lock(&git_dir, "land");
+        std::fs::create_dir_all(lock.parent().unwrap_or(&git_dir)).unwrap_or_default();
+        assert!(take(&lock, &own), "premise: the lock is free");
+        assert_eq!(singleton_holder(&git_dir, "land"), Some(own));
+        std::fs::write(lock.join("start"), "1\n").unwrap_or_default();
+        assert_eq!(singleton_holder(&git_dir, "land"), None);
     }
 
     #[test]
