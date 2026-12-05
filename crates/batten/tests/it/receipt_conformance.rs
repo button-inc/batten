@@ -3581,8 +3581,7 @@ fn version_tool(root: &Path, version: &Path) -> PathBuf {
         root,
         "judge",
         &format!(
-            "fn main() {{\n    print!(\"{{}}\", std::fs::read_to_string({:?}).expect(\"the version\"));\n}}\n",
-            version.display().to_string()
+            "fn main() {{\n    print!(\"{{}}\", std::fs::read_to_string({version:?}).expect(\"the version\"));\n}}\n"
         ),
     )
 }
