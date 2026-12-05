@@ -547,9 +547,15 @@ fn at_commit(root: &Path, shards: Option<u32>) -> Option<AtCommit> {
     None
 }
 
-/// Whether `row` may take an at-commit entry: it keys material (both lists
-/// declared), declares [`AT_COMMIT`], and carries no line that reads a ref, the
-/// clock or the working tree outside the commit.
+/// Whether `row` takes an at-commit entry: EVERY keyed row (both lists
+/// declared), except one carrying a line that reads the lap's base or the
+/// inputs digest, which are outside the commit.
+///
+/// NOT OPT-IN. Diff-level filtering is the cache's contract for every step,
+/// and its soundness is the key's: both answer only when no declared input
+/// differs. Gating it behind [`AT_COMMIT`] left 56 of 70 keyed rows matching
+/// whole keys alone (measured 5 Dec). The line is still accepted and now
+/// changes nothing.
 fn qualifies(row: &Step) -> bool {
     let tools = row.tools();
     let line = |tool: &Vec<String>, line: &[&str]| {
@@ -558,10 +564,7 @@ fn qualifies(row: &Step) -> bool {
     let excluded = tools
         .iter()
         .any(|tool| after(tool, &BASE).is_some() || line(tool, &INPUTS_DIGEST));
-    row.inputs.is_some()
-        && row.tools.is_some()
-        && tools.iter().any(|tool| line(tool, &AT_COMMIT))
-        && !excluded
+    row.inputs.is_some() && row.tools.is_some() && !excluded
 }
 
 /// The run a step record is for (CLOUD-3044): its arguments, shards, the argv
