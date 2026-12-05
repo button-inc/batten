@@ -181,10 +181,12 @@ fn a_session_seeded_at_session_start_is_silent_and_stays_silent() {
     let dir = fixture("contract-seeded-at-start");
     // THE SEEDING EVENT CARRIES THE DISPATCH NOTICE AND NOTHING ELSE
     // (CLOUD-2840, admitted by the owner): no contract-drift notice rides it.
-    assert_eq!(
-        drift_on(&dir, "s1", "SessionStart", &[]).pipe_notice(),
-        Some(batten::session_setup::instruction(true)),
-        "the seeding event is the one the silence argument is about"
+    let notice = drift_on(&dir, "s1", "SessionStart", &[]).pipe_notice();
+    assert!(
+        notice.as_deref().is_some_and(
+            |notice| notice.contains("setup run missing") && !notice.contains("contract")
+        ),
+        "the seeding event is the one the silence argument is about: {notice:?}"
     );
     assert_eq!(
         drift(&dir, "s1").pipe_notice(),

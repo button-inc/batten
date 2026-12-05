@@ -657,6 +657,10 @@ struct StepRecord {
     engine: String,
     key: Option<String>,
     owed: bool,
+    /// The digest of the row's IN-PROCESS tool answers (`enforce_half`): read
+    /// with no spawn, so a same-head answer can compare them. `-` where a
+    /// record predates it or was written owed.
+    inproc: String,
     /// Write order among the step's records: one more than the highest any
     /// of them held when written. The only order base 3 reads; no clock.
     seq: u64,
@@ -665,14 +669,15 @@ struct StepRecord {
 impl StepRecord {
     fn encode(&self) -> String {
         format!(
-            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\nseq {}\n",
+            "tree {}\nnonfile {}\nbranch {}\nengine {}\nkey {}\nowed {}\nseq {}\ninproc {}\n",
             self.tree,
             self.nonfile,
             self.branch,
             self.engine,
             self.key.as_deref().unwrap_or("-"),
             u8::from(self.owed),
-            self.seq
+            self.seq,
+            self.inproc
         )
     }
 
@@ -691,6 +696,7 @@ impl StepRecord {
             key: field("key").filter(|key| key != "-"),
             owed: field("owed")? == "1",
             seq: field("seq").and_then(|seq| seq.parse().ok()).unwrap_or(0),
+            inproc: field("inproc").unwrap_or_else(|| String::from("-")),
         })
     }
 }
@@ -847,6 +853,7 @@ fn record_at_start(
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: None,
         owed: true,
+        inproc: String::from("-"),
         seq: 0,
     };
     record_write(root, step, &run, at, &record);
@@ -897,9 +904,11 @@ fn record_close(
     let Some(nonfile) = current_nonfile(root, &row, args, command) else {
         return;
     };
+    let inproc = inproc_of(root, &row, command).unwrap_or_else(|| String::from("-"));
     let record = StepRecord {
         tree,
         nonfile,
+        inproc,
         branch: crate::record::origin(root).1,
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: Some(key.to_owned()),
@@ -962,9 +971,24 @@ fn base_answer(
         })
         .collect();
     if let Some(here) = records.get(&at.head) {
-        // THE SAME COMMIT COMPARES NOTHING AND DECIDES NOTHING NEW: the
-        // counters still say so, so a zero-change lap is measured, not silent.
-        counters(err, "step counters diffs=0 diff_base=record keys=0 ran=0");
+        // THE SAME COMMIT COMPARES NO FILE AND SPAWNS NO TOOL, but compares
+        // what is read in process (`enforce_half`): a baseline or an
+        // admission that moved at an unchanged commit can change the verdict,
+        // and reading it costs no spawn. A record that predates the digest
+        // (`-`) answers as before.
+        let moved = here.inproc != "-"
+            && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc);
+        BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
+        counters(
+            err,
+            &format!(
+                "step counters diffs=0 diff_base=record keys={} ran=0",
+                usize::from(moved)
+            ),
+        );
+        if moved {
+            return None;
+        }
         return answer_for(step, here.key.as_deref()?);
     }
     let config = crate::resolve::committed_here(root).ok()?;
@@ -1318,10 +1342,59 @@ pub const INPUTS_DIGEST: [&str; 5] = ["batten", "enforce", "--half", "tree", "--
 /// [`ENV`](crate::mutate::resume::ENV) line (one that cannot be answered is a
 /// non-zero code, so no key), spawned through the placed boundary for every
 /// other line. `None` where it could not be spawned.
+/// Whether `tool` is answered in this process (`tool_said`'s own arms), so
+/// reading it spawns nothing.
+fn in_process(tool: &[String]) -> bool {
+    let heads: [&[&str]; 5] = [&BASE, &EXISTS, &CONFIG, &UNTRACED, &AT_COMMIT];
+    inputs_digest(tool)
+        || heads.iter().any(|head| after(tool, head).is_some())
+        || after(tool, &crate::mutate::resume::ENV).is_some()
+}
+
+/// Whether `tool` asks for the tree half's inputs digest: `batten enforce
+/// --half tree --inputs-digest`, its program named by any path to a binary
+/// called `batten`, since a row may name the engine by its path.
+fn inputs_digest(tool: &[String]) -> bool {
+    tool.split_first().is_some_and(|(program, rest)| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "batten")
+            && rest
+                .iter()
+                .map(String::as_str)
+                .eq(INPUTS_DIGEST[1..].iter().copied())
+    })
+}
+
+/// The digest of `row`'s in-process tool answers (`enforce_half`), read
+/// with no spawn: `None` where one will not answer.
+fn inproc_of(root: &Path, row: &Step, command: &[String]) -> Option<String> {
+    let mut lines = Vec::new();
+    for tool in row.tools.iter().flatten().filter(|tool| in_process(tool)) {
+        let observed = after(tool, &CONFIG)
+            .is_some_and(<[String]>::is_empty)
+            .then(|| observed_config_said(root, &row.id, command))
+            .flatten();
+        let (code, said) = match observed {
+            Some(said) => (0, said),
+            None => tool_said(root, tool)?,
+        };
+        if code != 0 {
+            return None;
+        }
+        lines.push(format!(
+            "tool {} {}",
+            serde_json::to_string(tool).ok()?,
+            said.trim()
+        ));
+    }
+    Some(crate::tools::digest(lines.join("\n").as_bytes()))
+}
+
 fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
     let answered =
         |said: Option<String>| Some(said.map_or_else(|| (1, String::new()), |said| (0, said)));
-    if tool.iter().map(String::as_str).eq(INPUTS_DIGEST) {
+    if inputs_digest(tool) {
         return answered(tree_inputs_digest_in(root).ok());
     }
     if tool.iter().map(String::as_str).eq(UNTRACED) {
