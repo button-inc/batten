@@ -224,7 +224,7 @@ section = "A. Same head"
 given = "setup: lap at H killed after `j` of `n` units pushed, concurrency 1 — action: lap again, same container"
 expect = "`ran = n − j`, `records=0`, `diffs=0`"
 owed_by = "CLOUD-1544"
-owed_for = "ran"
+owed_for = "records"
 
 [[case]]
 id = "A6b"
@@ -794,8 +794,6 @@ id = "E9"
 section = "E. Branches off the target"
 given = "setup and action: a branch is cut from a commit whose records E8 removed"
 expect = "I8 and I2; no wrong skip"
-owed_by = "CLOUD-2979"
-owed_for = "behaviour"
 
 [[case]]
 id = "E10"
@@ -980,8 +978,6 @@ id = "V1"
 section = "V. Provenance"
 given = "action: read any minted receipt"
 expect = "it names the engine build and the judging tool that minted it"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "V2"
@@ -996,8 +992,6 @@ id = "V3"
 section = "V. Provenance"
 given = "action: an engine change adds a store that mints a receipt outside the one mint path"
 expect = "the build fails"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X1"
