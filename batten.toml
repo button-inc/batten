@@ -21517,43 +21517,11 @@ depends_on = ["tree-clean"]
 # with its task's env, and the row is red if either is. Bare `$NAME` in the
 # script, because `run` expands every `${NAME}` before the shell sees it.
 run = ["mise", "run", "pkl-package"]
-inputs = ["."]
-tools = [
-  ["batten", "step", "config", "--raw"],
-  [
-    "batten",
-    "step",
-    "untraced",
-  ],
-  [
-    "batten",
-    "step",
-    "env",
-    "--",
-    "MUTANT_WHOLE_TREE",
-    "MUTANT_SHARD",
-  ],
-  [
-    "rustc",
-    "--version",
-  ],
-  [
-    "cargo",
-    "--version",
-  ],
-  [
-    "cargo",
-    "nextest",
-    "--version",
-  ],
-  [
-    "batten",
-    "step",
-    "base",
-    "--",
-    ".",
-  ],
-]
+# KEYED ON WHAT IT FETCHES (CLOUD-2784): `pkl-package` downloads the one pkl
+# package `mise.toml` pins, so no other byte can change its answer. The mutant
+# sweep's whole-tree key came with it when `d139c05da` split the chain.
+inputs = ["mise.toml"]
+tools = [["batten", "step", "untraced"]]
 
 # THE LAP'S FIRST TWO TIERS, AS A GRAPH (CLOUD-2785). `verify:gated` runs
 # `step graph run verify-1 verify-2=2`, verify-2 two at a time; these rows

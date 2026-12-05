@@ -3354,7 +3354,7 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 13] = [
+const WHOLE_TREE: [(&str, &str); 14] = [
     (
         "install-check",
         "`batten release install` checks every tracked file for executable magic, so any file can change its answer (CLOUD-2974)",
@@ -3406,6 +3406,10 @@ const WHOLE_TREE: [(&str, &str); 13] = [
     (
         "mutant-changed",
         "keyed per mutant only through its carry, CLOUD-2959's",
+    ),
+    (
+        "mutant-sweep",
+        "the sweep half of `mutant-changed`'s chain, split from it by `d139c05da`: keyed per mutant only through its carry, CLOUD-2959's",
     ),
 ];
 
