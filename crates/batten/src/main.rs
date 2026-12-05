@@ -82,12 +82,16 @@ fn main() -> ExitCode {
     if let Err(failure) = resolution {
         return report(&failure, mode, &mut err);
     }
-    // PUBLISH ON WRITE (CLOUD-1544): every open of the unit store arms the
-    // drainer, and a run that returns joins it, so its rows leave the box
-    // before the process does. A killed run leaves them for the next start.
+    // PUBLISH ON WRITE, NEVER ON EXIT (CLOUD-1544, CLOUD-2974): every open of
+    // the unit store arms the drainer, which pushes in the background while
+    // the run works. No exit waits on it: measured 5 Dec, joining cost a
+    // receipt hit 2,619 ms against 157 ms with no state repository, on every
+    // process, hooks included. A push cut off at exit either landed or did
+    // not (a compare-and-swap; a row is marked exported only after it lands),
+    // the next start pushes what is left, and the land lap joins at its end
+    // and refuses green while anything is unexported.
     let _armed = batten::record::ON_OPEN.set(batten::land::receipts::arm);
     let outcome = real_main(mode, &mut err);
-    batten::land::receipts::join();
     if let Some(line) = batten::land::receipts::pushed_line() {
         batten::step::counters(&mut err, &line);
     }

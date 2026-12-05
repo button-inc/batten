@@ -570,6 +570,66 @@ fn comma_joined_ids_run_as_one_phase() {
     );
 }
 
+/// THE INDEX COMMIT IS `git write-tree` (CLOUD-2974): with a valid cache-tree
+/// for the untouched directory and one staged change in another, the commit
+/// `index_commit` writes holds exactly the tree git would write, and HEAD is
+/// its parent.
+///
+/// Fails by: an adopted cache-tree id for a directory the index changed, or a
+/// count check that never adopts, which this cannot see but costs time.
+#[test]
+fn the_index_commit_holds_the_tree_git_would_write() {
+    let graph = Graph::new("index-commit", "");
+    common::write(&graph.dir, "kept/one.txt", "1\n");
+    common::write(&graph.dir, "kept/deep/two.txt", "2\n");
+    common::write(&graph.dir, "moved/three.txt", "3\n");
+    common::git_in(&graph.dir, &["add", "-A"]);
+    common::git_in(&graph.dir, &["commit", "-qm", "three files"]);
+    // `write-tree` fills the cache-tree, as a commit leaves it.
+    common::git_in(&graph.dir, &["write-tree"]);
+    common::write(&graph.dir, "moved/three.txt", "changed\n");
+    common::git_in(&graph.dir, &["add", "moved/three.txt"]);
+    // FIRST, while `moved/` and the root are invalidated and `kept/` is not.
+    let commit = batten::gitwrite::index_commit(&graph.dir).expect("index commit");
+    let expected = common::git_in(&graph.dir, &["write-tree"])
+        .trim()
+        .to_owned();
+    let head = common::git_in(&graph.dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let tree = common::git_in(&graph.dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    assert_eq!(tree.trim(), expected);
+    let parent = common::git_in(&graph.dir, &["rev-parse", &format!("{commit}^")]);
+    assert_eq!(parent.trim(), head);
+}
+
+/// A HOOK'S `${FILES}` IS WHAT THE COMMIT CHANGES (CLOUD-2974): under
+/// `--staged`, a row is handed the staged paths its inputs select, never every
+/// tracked file, which measured 2,576 ms for a one-file commit.
+///
+/// Fails by: `--staged` handing no range, so the row reads both files.
+#[test]
+fn a_staged_files_row_is_handed_only_the_changed_paths() {
+    let rows = "[[step]]\nid = \"files\"\ngroup = \"hook\"\ninputs = [\"*.txt\"]\n\
+        tools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+        run = [\"sh\", \"-c\", \"printf 'file %s\\\\n' \\\"$@\\\" >>\\\"$GRAPH_LOG\\\"\", \"files\", \"${FILES}\"]\n\n";
+    let graph = Graph::new("staged-files", rows);
+    common::write(&graph.dir, "a.txt", "a\n");
+    common::write(&graph.dir, "b.txt", "b\n");
+    common::git_in(&graph.dir, &["add", "-A"]);
+    common::git_in(&graph.dir, &["commit", "-qm", "two files"]);
+    common::write(&graph.dir, "a.txt", "changed\n");
+    common::git_in(&graph.dir, &["add", "a.txt"]);
+    let out = graph.run(&["--staged", "files"]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    let handed: Vec<String> = graph
+        .events()
+        .into_iter()
+        .filter(|line| line.starts_with("file "))
+        .collect();
+    assert_eq!(handed, vec![String::from("file a.txt")]);
+}
+
 /// A ROW NAMED BY ID RUNS WITHOUT ITS UNNAMED DEPENDENCY (CLOUD-2974): the
 /// hook's list is the whole run, so a lap's ordering row neither runs nor
 /// holds the named row back.

@@ -706,6 +706,22 @@ fn installs_dir() -> PathBuf {
 /// store's archives extract to (`.mise-bins/`, `cargo-dist-<target>/`). A
 /// version that is a link (Rust's is the rustup proxy directory) is followed.
 fn installed_programs(installs: &Path) -> BTreeSet<String> {
+    programs_in(&install_dirs(installs))
+}
+
+/// The executable named `program` in the mediator's install store, the first
+/// a walk of [`install_dirs`] finds; `None` where none is installed.
+#[must_use]
+pub fn installed_executable(program: &str) -> Option<PathBuf> {
+    install_dirs(&installs_dir())
+        .into_iter()
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
+}
+
+/// Every directory the install store keeps programs in: each tool version's
+/// own directory and its `bin/`, one level of nesting deep.
+fn install_dirs(installs: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let children = |dir: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(dir).map_or_default(|entries| {
@@ -726,7 +742,7 @@ fn installed_programs(installs: &Path) -> BTreeSet<String> {
             dirs.push(version);
         }
     }
-    programs_in(&dirs)
+    dirs
 }
 
 /// The directories the mediator installs its tools' programs into, one per

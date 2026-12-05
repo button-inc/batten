@@ -1885,3 +1885,74 @@ fn a_dispatch_with_no_row_line_is_not_judged() {
     let text = format!("{:?}", parsed(&outcome));
     assert!(!text.contains("dispatch row unready"), "{text}");
 }
+
+// ---- one build cache (CLOUD-2904): a written CARGO_TARGET_DIR= is refused ----
+//
+// `policy/one-build-cache.rego`'s mutant suite: each case drives the hook end
+// to end over this repository's committed rows.
+
+/// Whether the hook's verdict for `payload` names `cargo run refused`.
+fn build_cache_refused(payload: &str) -> bool {
+    documents(payload)
+        .iter()
+        .any(|document| document.to_string().contains("cargo run refused"))
+}
+
+/// Fails by: the module never matching the assignment, or no longer reading a
+/// segment's own words, where `X=v cmd` is spelled.
+#[test]
+fn a_target_dir_assignment_in_a_segment_is_refused() {
+    assert!(build_cache_refused(&shell(
+        "default",
+        "cd crates/batten && CARGO_TARGET_DIR=t mise exec -- cargo build"
+    )));
+}
+
+/// Fails by: the module no longer reading a program's arguments, where
+/// `env X=v cmd` under `mise exec` is spelled.
+#[test]
+fn a_target_dir_assignment_through_env_is_refused() {
+    assert!(build_cache_refused(&shell(
+        "default",
+        "mise exec -- env CARGO_TARGET_DIR=t cargo build"
+    )));
+}
+
+/// Fails by: the module matching text that mentions the variable, as its
+/// first form did when it refused its own commit.
+#[test]
+fn a_message_naming_the_target_dir_is_not_refused() {
+    assert!(!build_cache_refused(&shell(
+        "default",
+        "git commit -m 'set CARGO_TARGET_DIR=x from mise'"
+    )));
+}
+
+/// Fails by: the pre-tool check dropped, so a post-tool echo of a refused
+/// command is refused again.
+#[test]
+fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "permission_mode": "default",
+        "tool_name": "Bash",
+        "tool_input": {"command": "CARGO_TARGET_DIR=t mise exec -- cargo build"},
+        "tool_response": {"stdout": "", "stderr": ""},
+    })
+    .to_string();
+    let outcome = common::stdin_run(
+        &mut common::batten(),
+        &root(),
+        &["adjudicate", "--harness", "claude-code"],
+        &payload,
+    );
+    assert!(
+        !format!(
+            "{}{}",
+            stdout(&outcome),
+            String::from_utf8_lossy(&outcome.stderr)
+        )
+        .contains("cargo run refused"),
+        "{outcome:?}"
+    );
+}
