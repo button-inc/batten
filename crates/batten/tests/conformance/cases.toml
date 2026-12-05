@@ -1092,8 +1092,6 @@ id = "X11"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K19, and any kill of a running unit"
 expect = "no receipt is minted for that unit; the step fails; the next lap runs that unit only"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X12"
