@@ -1761,6 +1761,7 @@ run = "mise run --continue-on-error --jobs 1 mutant:declared ::: mutant:rust"
 
 [tasks."mutant:changed"]
 #MUTANT-SUITE crates/batten/tests/it/mutate_schema.rs
+#MUTANT sweep-runner-dropped|s@ mutant:declared ::: mutant:rust"$@ mutant:rust"@|the_laps_base_reaches_both_mutant_runners_and_no_task_sets_its_own
 description = "Gate: every mutant cargo-mutants makes of this branch's Rust change is caught, and every declared Rego, Pkl or manifest gate it touched has a mutation its suite catches"
 # ON ADMISSION, AT LANDING (CLOUD-1746, the owner's 2026-10-16 ruling, with
 # local and CI parity). `verify:mutant-changed` runs it in `verify`, and CI runs
@@ -1829,6 +1830,7 @@ run = "{{vars.batten}} mutate sweep"
 
 [tasks."mutant:rust"]
 #MUTANT-SUITE crates/batten/tests/it/mutate_schema.rs
+#MUTANT own-base-set|s@^env = . NEXTEST_PROFILE = "mutants", @env = { BATTEN_LAP_BASE = "own", NEXTEST_PROFILE = "mutants", @|the_laps_base_reaches_both_mutant_runners_and_no_task_sets_its_own
 description = "Gate: every mutant cargo-mutants makes of this branch's Rust change since the lap's base is caught"
 # THE LAP OWNS THE BASE (CLOUD-2973): a standalone `mise run mutant:rust` judges
 # the change since `BATTEN_LAP_BASE` (set by `land`, else computed where read), the one base every step of a lap
