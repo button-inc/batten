@@ -1113,6 +1113,13 @@ fn scenario_p1(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_p2(case),
+    }
+}
+
+/// [`scenario`], continued.
+fn scenario_p2(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
         // its start and never returns. A later lap in a fresh container runs
         // exactly that share's unfinished unit, and keys only it.
@@ -1657,6 +1664,13 @@ fn scenario_c_5(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_c_6(case),
+    }
+}
+
+/// [`scenario`], continued.
+fn scenario_c_6(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // X12 at K21, K22 and K23: a lap's push the store applies with its
         // reply lost, or applies in part; the same command again. The store
         // then holds exactly what an uninterrupted lap leaves: no duplicate,
@@ -2985,7 +2999,7 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     };
     // A RUN NODE'S COUNTERS ARE THE LAP'S TOO: they sit in its capture under
     // the state root every unwired lap shares.
-    add_ran_captures(&mut outcome, out, &common::scratch_state_root());
+    add_ran_captures(&mut outcome, out, common::scratch_state_root());
     outcome
 }
 
