@@ -413,7 +413,10 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
     // environment leaves it empty where no engine could compute the lap's base.
     // No trunk is could-not-look, which this gate already answers for every
     // setup failure rather than measuring against the wrong base.
-    let base_ref = match crate::step::env_var(BASE_REF_VAR) {
+    // SET ONLY, NEVER COMPUTED: `step::env_var` falls back to a lap base
+    // computed from the process's working directory, which is not `repo`.
+    let set = crate::exec::published_var(BASE_REF_VAR).or_else(|| std::env::var(BASE_REF_VAR).ok());
+    let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
         _ => trunk(repo, "perf-pair")?.tracking,
     };
