@@ -1416,37 +1416,36 @@ pub fn pull_rows(
         {
             continue;
         }
-        // TREES FIRST, NO BLOB (CLOUD-1544): a key's presence in the listing
-        // answers "receipted"; a value is fetched only for a key this store
-        // does not already hold.
-        // ONE EXCHANGE FOR THE SLOT'S MISSING BLOBS (CLOUD-3050): a request per
-        // blob measured 2.2 a second, hours for a fresh clone, silently.
-        let mut missing: BTreeMap<String, String> = BTreeMap::new();
-        for (path, id) in slot_listing(remote, repo, &name)? {
+        // THE WHOLE SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050). Measured on
+        // the 16-slot store (37,207 blobs): a request per blob ran 2.2 a second,
+        // hours for a fresh clone; 1,472 `want` lines in one request drew a 408
+        // after 10 s, because the forge checks each wanted blob's reachability.
+        // One ordinary fetch of every slot's tip took 1.17 s for 5.4 MiB, and
+        // its `have` window makes every later pull a delta. Keys this store
+        // already holds cost bytes in that pack, never a round trip.
+        let (listing, blobs) = slot_listing(remote, repo, &name)?;
+        let (mut missing, mut imported) = (0_usize, 0_usize);
+        for (path, id) in listing {
             let Some((table, key)) = row_of(&path) else {
                 continue;
             };
             if units.row(table, &key).ok().flatten().is_some() {
                 continue;
             }
-            missing.insert(id, table.to_owned());
-        }
-        if missing.is_empty() {
-            continue;
-        }
-        let _ = writeln!(
-            std::io::stderr(),
-            "receipt pull: {name} fetching {} rows",
-            missing.len()
-        );
-        let ids: Vec<String> = missing.keys().cloned().collect();
-        for object in lease::fetch_objects(remote, &ids)? {
-            if let Some(table) = missing.get(&object.id)
-                && units.import(table, &object.body).is_ok()
+            missing += 1;
+            if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob)
+                && units.import(table, &body).is_ok()
             {
-                count += 1;
+                imported += 1;
             }
         }
+        if missing > 0 {
+            let _ = writeln!(
+                std::io::stderr(),
+                "receipt pull: {name} imported {imported} of {missing} missing rows"
+            );
+        }
+        count += imported;
     }
     Ok(count)
 }
@@ -1465,11 +1464,15 @@ fn row_of(path: &str) -> Option<(&str, Vec<u8>)> {
     Some((table, key))
 }
 
-/// Every blob path under slot `name` with its object id, from a fetch of its
-/// commits and trees alone. The fetched objects are kept, so the next exchange
-/// is a delta.
-fn slot_listing(remote: &str, repo: &Path, name: &str) -> Result<BTreeMap<String, String>> {
-    let fetched = lease::fetch_filtered(remote, repo, name, false)?;
+/// A slot's blob paths with their object ids, and the objects its fetch
+/// answered with, keyed by id.
+type SlotListing = (BTreeMap<String, String>, BTreeMap<String, Object>);
+
+/// Every blob path under slot `name` with its object id, and the objects the
+/// fetch answered with, blobs included. The fetched objects are kept, so the
+/// next exchange is a delta.
+fn slot_listing(remote: &str, repo: &Path, name: &str) -> Result<SlotListing> {
+    let fetched = lease::fetch_filtered(remote, repo, name, true)?;
     if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
     {
         let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
@@ -1500,7 +1503,7 @@ fn slot_listing(remote: &str, repo: &Path, name: &str) -> Result<BTreeMap<String
             }
         }
     }
-    Ok(listing)
+    Ok((listing, objects))
 }
 
 /// The most passes [`retain_shared`] makes: each removes one group or reads a
