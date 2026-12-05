@@ -27,7 +27,7 @@ pub(crate) fn step_passes(dir: &std::path::Path) -> usize {
             row.key
                 .split(|byte| *byte == 0)
                 .nth(1)
-                .is_some_and(|rest| rest.starts_with(b"step-passes@"))
+                .is_some_and(|rest| rest.starts_with(b"step-passes#"))
         })
         .count()
 }

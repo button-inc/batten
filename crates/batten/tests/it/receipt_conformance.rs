@@ -688,38 +688,7 @@ fn scenario(case: &Case) -> Outcome {
         }
         // A2: a green lap at H in one container, published; a second
         // container, its own clone and state, pulls and laps at H: nothing runs.
-        "A2" => {
-            use crate::common::state_host::https_host;
-            use crate::receipt_publish::{
-                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
-            };
-            let origin = state_repo(&own(case, "-origin"));
-            let state_git = state_repo(&own(case, ""));
-            let host = https_host(
-                &own(case, ""),
-                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
-            );
-            let one = wired_clone(&own(case, ""), &host);
-            let ledger = one.with_file_name("ledger-a2");
-            units_into(&one, &ledger);
-            let states = (
-                common::scratch(&own(case, "-state-1")).join("state"),
-                common::scratch(&own(case, "-state-2")).join("state"),
-            );
-            let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
-            assert!(published.status.code().is_some(), "{}", stderr(&published));
-            let two = wired_second(&own(case, ""), &one, &host);
-            let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&ledger, 0).len();
-            measure(
-                &lap_wired(&two, "A2", (&host, &states.1), &["land", "verify"]),
-                &ledger,
-                from,
-            )
-        }
+        "A2" => scenario_a2(case),
         // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
         // must run, and `f-b`, whose input is clean, may still be answered.
         "A12" => {
@@ -741,9 +710,10 @@ fn scenario(case: &Case) -> Outcome {
         // commit, then on a new branch off it. Both answer from the landed
         // receipts, and retention removes nothing (CLOUD-2979).
         "E6" => landed_then_branched(case, true),
-        "E7" => landed_then_branched(case, false),
+        "E7" => aged_a_year(case),
         "E8" => over_budget(case),
         "E9" => cut_from_pruned(case),
+        "E10" => three_idle_laps(case),
         "V1" => minted_names_its_minter(case),
         "V2" => revoked_build(case),
         // V3: the mint-path census flags an added off-path mint, and the tree
@@ -759,6 +729,8 @@ fn scenario(case: &Case) -> Outcome {
         }
         #[cfg(target_os = "linux")]
         "A6" => killed_after_one(case),
+        #[cfg(target_os = "linux")]
+        "A6b" => killed_then_fresh(case),
         _ => scenario_p(case),
     }
 }
@@ -1117,42 +1089,7 @@ fn scenario_d(case: &Case) -> Outcome {
         // wait, so the lap record's last line is that `wait` line; killed
         // there, `f-b` minted nothing and the same command runs it alone.
         #[cfg(target_os = "linux")]
-        "T1" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let root = dir.parent().expect("the fixture's root").to_path_buf();
-            let (report, go, record) = (root.join("report"), root.join("go"), root.join("record"));
-            common::fifo(&report);
-            common::fifo(&go);
-            let mark = format!("scenario-t1-{}", std::process::id());
-            let mut child = lap_held(
-                &dir,
-                &mark,
-                ("f-b", false),
-                (&report, &go),
-                Some(&record),
-                None,
-            );
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-            let named = std::fs::read_to_string(&record)
-                .unwrap_or_default()
-                .lines()
-                .last()
-                .is_some_and(|line| line.ends_with("wait step f-b"));
-            let pidfd = rustix::process::pidfd_open(
-                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-                rustix::process::PidfdFlags::empty(),
-            )
-            .expect("a pidfd on the held unit");
-            child.kill().expect("SIGKILL the lap");
-            child.wait().expect("reap the lap");
-            common::await_gone_fd(&pidfd);
-            let from = ran(&ledger, 0).len();
-            let mut outcome = measure(&lap(&dir, &mark), &ledger, from);
-            if !named || ran(&ledger, from) != ["f-b"] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
+        "T1" => scenario_t1(case),
         // X11: a running unit is killed (`f-b`, held at its start, gets
         // SIGKILL; the lap itself lives). No receipt for it, the step fails,
         // and the next lap runs that unit only.
@@ -1488,6 +1425,80 @@ fn revoked_build(case: &Case) -> Outcome {
     outcome
 }
 
+/// A6b: as A6, the lap killed at `f-b`'s start in one container, published
+/// through the state repository as it minted; a fresh container, its own clone
+/// and state, pulls and laps. `f-b` runs, and `f-a` runs again only if its
+/// receipt's push was still in flight at the kill.
+#[cfg(target_os = "linux")]
+fn killed_then_fresh(case: &Case) -> Outcome {
+    use crate::common::StateHome as _;
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let name = own(case, "");
+    let origin = state_repo(&own(case, "-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name(format!("ledger-{name}"));
+    units_into(&one, &ledger);
+    let states = (
+        common::scratch(&own(case, "-state-1")).join("state"),
+        common::scratch(&own(case, "-state-2")).join("state"),
+    );
+    let root = common::scratch(&own(case, "-fifo"));
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let mut command = common::batten();
+    command
+        .args(["land", "verify"])
+        .env(MARK, &mark)
+        .env(
+            "LAND_VERIFY",
+            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+        )
+        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
+        .env("SSL_CERT_FILE", &host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env("CONFORMANCE_HOLD", "f-b")
+        .env("CONFORMANCE_REPORT", &report)
+        .env("CONFORMANCE_GO", &go)
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(&one)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = command.state_dir(&states.0).spawn().expect("start the lap");
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    common::await_gone_fd(&pidfd);
+    let two = wired_second(&name, &one, &host);
+    let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(
+        &lap_wired(&two, &mark, (&host, &states.1), &["land", "verify"]),
+        &ledger,
+        from,
+    );
+    let ran_now = ran(&ledger, from);
+    if !ran_now.iter().any(|step| step == "f-b") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// V1: every receipt a lap minted names the engine build and the judging tool
 /// that minted it, read straight from the lap's store.
 fn minted_names_its_minter(case: &Case) -> Outcome {
@@ -1596,6 +1607,246 @@ fn cut_from_pruned(case: &Case) -> Outcome {
     outcome
 }
 
+/// E7: after E6's landing, every file time in the store and every commit date
+/// the store's records name is a year back, the store under a budget; a new
+/// branch off the target. Retention goes by recency stamp, never by age, so
+/// nothing is pruned and nothing runs. A remove-by-age engine prunes here.
+fn aged_a_year(case: &Case) -> Outcome {
+    const YEAR_AGO: &str = "2025-12-05T00:00:00Z";
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = 1099511627776\n"),
+    );
+    let dated = |args: &[&str]| {
+        let out = common::git_command(&dir, args)
+            .env("GIT_AUTHOR_DATE", YEAR_AGO)
+            .env("GIT_COMMITTER_DATE", YEAR_AGO)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    dated(&["add", "-A"]);
+    dated(&["commit", "-qm", "a budget, a year back"]);
+    common::git_in(&dir, &["checkout", "-qb", "feature"]);
+    common::write(&dir, "a.txt", "a, changed on the branch\n");
+    dated(&["add", "-A"]);
+    dated(&["commit", "-qm", "a branch commit, a year back"]);
+    let first = lap(&dir, case.id.as_str());
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    common::git_in(&dir, &["merge", "-q", "--ff-only", "feature"]);
+    let second = lap(&dir, case.id.as_str());
+    assert!(second.status.success(), "{}", stderr(&second));
+    backdate(&dir.join(".git").join("batten-records"));
+    common::git_in(&dir, &["checkout", "-qb", "next"]);
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, case.id.as_str()), &ledger, from)
+}
+
+/// Every file under `root` given modification and access times a year back.
+fn backdate(root: &Path) {
+    // 2025-12-05T00:00:00Z, a fixed instant: the harness reads no clock.
+    let year_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_764_892_800);
+    let times = std::fs::FileTimes::new()
+        .set_accessed(year_ago)
+        .set_modified(year_ago);
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(
+                std::fs::read_dir(&path)
+                    .expect("read the store directory")
+                    .map(|entry| entry.expect("an entry").path()),
+            );
+        } else {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_times(times))
+                .expect("backdate a store file");
+        }
+    }
+}
+
+/// Every row of every table but the recency stamps, by table: what a lap
+/// wrote, beyond the groups it used.
+fn rows_but_stamps(store: &Path) -> BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>> {
+    use batten_facts::unit_store::{GROUP, TABLES, open};
+    let units = open(store).expect("open the lap's store");
+    TABLES
+        .iter()
+        .filter(|table| **table != GROUP)
+        .map(|table| {
+            let rows = units
+                .scan(table)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| (row.key, row.value))
+                .collect();
+            ((*table).to_owned(), rows)
+        })
+        .collect()
+}
+
+/// E10: three rounds, each a lap on `b` that writes records and then a
+/// zero-change lap on `a`. Each of `a`'s laps writes no row but a recency stamp,
+/// and stamps only groups of `a`; asserted per lap, never as a total. Then a
+/// lap over budget on a third branch removes `b`'s older groups before any of
+/// `a`'s.
+fn three_idle_laps(case: &Case) -> Outcome {
+    use batten_facts::unit_store::open;
+    let id = case.id.as_str();
+    let (dir, ledger) = fixture(&own(case, ""));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    common::git_in(&dir, &["checkout", "-qb", "a"]);
+    commit_file(&dir, "a.txt", "on a\n");
+    assert!(lap(&dir, id).status.success());
+    common::git_in(&dir, &["checkout", "-qb", "b", "main"]);
+    let mut broken: Vec<String> = Vec::new();
+    let mut last = Outcome::default();
+    for round in 0..3 {
+        common::git_in(&dir, &["checkout", "-q", "b"]);
+        commit_file(&dir, "a.txt", &format!("b, round {round}\n"));
+        assert!(lap(&dir, id).status.success());
+        common::git_in(&dir, &["checkout", "-q", "a"]);
+        let rows_before = rows_but_stamps(&store);
+        let stamps_before = open(&store).expect("open").groups().expect("groups");
+        let from = ran(&ledger, 0).len();
+        last = measure(&lap(&dir, id), &ledger, from);
+        let stamps_after = open(&store).expect("open").groups().expect("groups");
+        let restamped: Vec<&(String, String)> = stamps_after
+            .iter()
+            .filter(|(group, stamp)| stamps_before.get(*group) != Some(*stamp))
+            .map(|(group, _)| group)
+            .collect();
+        let rows_after = rows_but_stamps(&store);
+        let written: Vec<&String> = rows_after
+            .iter()
+            .filter(|(table, rows)| rows_before.get(*table) != Some(*rows))
+            .map(|(table, _)| table)
+            .collect();
+        if !written.is_empty() {
+            broken.push(format!("lap {round} wrote rows of {written:?}"));
+        }
+        if restamped.is_empty() {
+            broken.push(format!("lap {round} stamped nothing"));
+        }
+        if restamped.iter().any(|(_, branch)| branch != "a") {
+            broken.push(format!("lap {round} stamped {restamped:?}"));
+        }
+    }
+    let size = open(&store).expect("open").stored_bytes().expect("size");
+    let before = open(&store).expect("open").groups().expect("groups");
+    common::git_in(&dir, &["checkout", "-qb", "c", "main"]);
+    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = {}\n", size - 1),
+    );
+    commit_file(&dir, "a.txt", "on c\n");
+    assert!(lap(&dir, id).status.success());
+    let after = open(&store).expect("open").groups().expect("groups");
+    let gone_of = |branch: &str| {
+        before
+            .keys()
+            .filter(|g| g.1 == branch && !after.contains_key(*g))
+            .count()
+    };
+    let left_of = |branch: &str| {
+        before
+            .keys()
+            .filter(|g| g.1 == branch && after.contains_key(*g))
+            .count()
+    };
+    if gone_of("a") + gone_of("b") == 0 || (gone_of("a") > 0 && left_of("b") > 0) {
+        broken.push(format!("over budget: before {before:?}, after {after:?}"));
+    }
+    if !broken.is_empty() {
+        last.broken
+            .insert(format!("behaviour: {}", broken.join("; ")));
+    }
+    last
+}
+
+/// The `A2` arm of [`scenario`], out of line for the length limit.
+fn scenario_a2(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let origin = state_repo(&own(case, "-origin"));
+    let state_git = state_repo(&own(case, ""));
+    let host = https_host(
+        &own(case, ""),
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone(&own(case, ""), &host);
+    let ledger = one.with_file_name("ledger-a2");
+    units_into(&one, &ledger);
+    let states = (
+        common::scratch(&own(case, "-state-1")).join("state"),
+        common::scratch(&own(case, "-state-2")).join("state"),
+    );
+    let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
+    assert!(published.status.code().is_some(), "{}", stderr(&published));
+    let two = wired_second(&own(case, ""), &one, &host);
+    let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    measure(
+        &lap_wired(&two, "A2", (&host, &states.1), &["land", "verify"]),
+        &ledger,
+        from,
+    )
+}
+
+/// The `T1` arm of [`scenario`], out of line for the length limit.
+#[cfg(target_os = "linux")]
+fn scenario_t1(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go, record) = (root.join("report"), root.join("go"), root.join("record"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let mark = format!("scenario-t1-{}", std::process::id());
+    let mut child = lap_held(
+        &dir,
+        &mark,
+        ("f-b", false),
+        (&report, &go),
+        Some(&record),
+        None,
+    );
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let named = std::fs::read_to_string(&record)
+        .unwrap_or_default()
+        .lines()
+        .last()
+        .is_some_and(|line| line.ends_with("wait step f-b"));
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    common::await_gone_fd(&pidfd);
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, &mark), &ledger, from);
+    if !named || ran(&ledger, from) != ["f-b"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// E6 and E7: a branch commit is lapped, main fast-forwards onto it, and a new
 /// branch is cut from the target. E6 measures the lap on the target and the
 /// one off it; E7 only the one off it. E7's "the clock advances a year" is no
@@ -1690,7 +1941,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 37;
+const BUILT: usize = 38;
 
 // --- the harness's own cases ---------------------------------------------
 
