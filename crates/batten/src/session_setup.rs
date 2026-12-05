@@ -203,7 +203,7 @@ pub fn started(git_dir: &Path) -> bool {
 /// after the task says `ok`.
 #[must_use]
 pub fn owes_task(git_dir: &Path) -> bool {
-    started(git_dir) && !matches!(state(git_dir), State::Ok(_))
+    started(git_dir) && !matches!(state(git_dir), State::Ok(_) | State::Running(_))
 }
 
 /// The spooled payload the task's handlers read.
