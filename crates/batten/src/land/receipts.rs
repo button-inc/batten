@@ -2614,6 +2614,7 @@ mod tests {
                 exported: false,
                 step: "lint".to_owned(),
                 branch: "feature/x".to_owned(),
+                minter: batten_facts::unit_store::NO_ORIGIN.to_owned(),
             })
         };
         // A record that claims more bytes than it carries: `decode_chunk`
