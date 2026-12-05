@@ -14426,7 +14426,7 @@ fn reached(
     // unchanged tip takes none of them again, where the carry used to
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
-    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::SCHEME));
+    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme()));
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
          read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
