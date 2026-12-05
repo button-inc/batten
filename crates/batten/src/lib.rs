@@ -1013,7 +1013,7 @@ pub fn run(
             }
         },
         Some(Command::Artifacts { command }) => run_artifacts(&command, out),
-        Some(Command::Engine { command }) => run_engine(command, out),
+        Some(Command::Engine { command }) => run_engine(command, &overrides, out),
         // The WORKTREE's tree, `census`' reasoning: the tests a branch changed
         // are the ones its checkout carries (CLOUD-2090).
         Some(Command::Test { command }) => match command {
@@ -2425,10 +2425,14 @@ fn named_env(name: &str) -> Option<String> {
 ///
 /// Off `PATH` is a refusal, as it always was: every hook registration names
 /// `batten` bare, so a binary the shell cannot resolve is not installed.
-fn engine_install(out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_install(config_from: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
     let repository = releases_repository();
     let root = git::worktree_root(Path::new(".")).ok();
+    // `--config-from <ref>` NAMES THE REF WHOSE PIN IS INSTALLED (5 Dec): it was
+    // parsed and ignored, so the verb exited 0 having installed the worktree's
+    // pin, or nothing, in place of the one asked for.
     let by_ref = named_env("BATTEN_VERSION_FROM_REF")
+        .or_else(|| config_from.map(str::to_owned))
         .map(|reference| engine::ref_release(&repository, &reference))
         .transpose()?;
     let pin = worktree_pin(root.as_deref());
@@ -2694,11 +2698,17 @@ fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
 ///
 /// The tree is the WORKTREE's, `census`' reasoning: what a branch's engine is
 /// built from is what that checkout carries.
-fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_engine(
+    command: cli::EngineCommand,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     // BEFORE THE ROOT: the bootstrap runs it on a host with no repository, and
     // `update` names its own refusal for one.
     match command {
-        cli::EngineCommand::Install => return engine_install(out),
+        cli::EngineCommand::Install => {
+            return engine_install(overrides.config_from.as_deref(), out);
+        }
         cli::EngineCommand::Update => return engine_update(out),
         cli::EngineCommand::Outdated {
             notice,
@@ -2738,7 +2748,9 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
         cli::EngineCommand::Gate { lanes, landing } => {
             return engine_gate(&root, &lanes, landing, out);
         }
-        cli::EngineCommand::Install => return engine_install(out),
+        cli::EngineCommand::Install => {
+            return engine_install(overrides.config_from.as_deref(), out);
+        }
         cli::EngineCommand::Outdated {
             notice,
             record,
