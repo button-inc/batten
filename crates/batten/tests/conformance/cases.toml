@@ -273,8 +273,6 @@ id = "A11"
 section = "A. Same head"
 given = "setup: a unit reads a file git ignores, or one outside the tree — action: lap"
 expect = "the build fails unless the file's content is in the unit's recorded reads; with differing content in a second container, `ran=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A12"
@@ -314,16 +312,12 @@ id = "B4"
 section = "B. A branch moving forward"
 given = "change: a new file in a directory `k` units listed"
 expect = "`ran=k`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B5"
 section = "B. A branch moving forward"
 given = "change: a path a unit probed and found absent now exists"
 expect = "that unit runs"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B6"
@@ -392,8 +386,6 @@ id = "B14"
 section = "B. A branch moving forward"
 given = "change: code a unit reads changes so that it reads a new path"
 expect = "it runs; its new receipt records the new reads; the next lap is A1"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B15"
@@ -469,8 +461,6 @@ id = "C3"
 section = "C. Parts of the key that are not files"
 given = "change: a configuration part the step reads"
 expect = "every unit of that step"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C4"
@@ -538,8 +528,6 @@ id = "C11"
 section = "C. Parts of the key that are not files"
 given = "change: the checkout's path, the clock, the hostname, the user, modification times, the git directory, the job count"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "C12"
@@ -605,8 +593,6 @@ section = "D. The merge target and rewritten history"
 kinds = ["G"]
 given = "action: the target moves at a path the step does not read; HEAD unchanged"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D2"
@@ -629,8 +615,6 @@ id = "D3b"
 section = "D. The merge target and rewritten history"
 given = "action: as D3, the target's new tip never lapped"
 expect = "`ran` = units reading a target-moved path with no receipt"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D4"
@@ -643,8 +627,6 @@ id = "D5"
 section = "D. The merge target and rewritten history"
 given = "action: the branch is squashed to one commit, tree unchanged"
 expect = "`ran=0`; `C` runs 1"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D6"
@@ -659,16 +641,12 @@ id = "D7"
 section = "D. The merge target and rewritten history"
 given = "action: a commit is cherry-picked to another branch"
 expect = "units whose inputs are unchanged: 0"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "D8"
 section = "D. The merge target and rewritten history"
 given = "action: the branch is renamed"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D9"
@@ -683,8 +661,6 @@ id = "D10"
 section = "D. The merge target and rewritten history"
 given = "action: the target is merged into the branch"
 expect = "`ran` = units reading a target-moved path with no receipt; `C` runs 1"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D11"
@@ -758,8 +734,6 @@ id = "E5"
 section = "E. Branches off the target"
 given = "setup and action: two branches make the identical change"
 expect = "the second: `ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "E6"
@@ -899,8 +873,6 @@ section = "G. By unit kind"
 kinds = ["W"]
 given = "change: a path outside the step's read set"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "G7"
@@ -908,8 +880,6 @@ section = "G. By unit kind"
 kinds = ["W"]
 given = "change: a path inside it"
 expect = "`ran=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "G8"
@@ -942,8 +912,6 @@ id = "R2"
 section = "R. Red"
 given = "setup: as R1 — action: a change to what `r` reads"
 expect = "`ran=1` (`r`)"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "R3"

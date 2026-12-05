@@ -1346,7 +1346,8 @@ fn scenario_c_1(case: &Case) -> Outcome {
             let out = lap(&dir, "B18");
             let ran_now = ran(&ledger, from);
             let mut outcome = measure(&out, &ledger, from);
-            if ran_now != [LATE_UNIT.step] {
+            // `ran` judges the count; behaviour, a lone unit that is not f-c.
+            if ran_now.len() == 1 && ran_now != [LATE_UNIT.step] {
                 outcome.broken.insert(String::from("behaviour"));
             }
             outcome
@@ -1382,7 +1383,6 @@ fn scenario_c_1(case: &Case) -> Outcome {
             }
             outcome
         }
-        "A7" => opposite_verdicts(case),
         // E5: two branches in two containers make the identical change; the
         // second, after pulling the first's receipts, runs nothing.
         "E5" => {
@@ -1419,12 +1419,14 @@ fn scenario_c_1(case: &Case) -> Outcome {
             case,
             |dir| commit_file(dir, UNITS[0].file, "changed\n"),
             &[UNITS[0].step],
+            true,
         ),
         // R2: f-b red at H; a change to what f-b reads runs f-b alone.
         "R2" => after_red(
             case,
             |dir| commit_file(dir, UNITS[1].file, "back\n"),
             &[UNITS[1].step],
+            false,
         ),
         _ => scenario_c_2(case),
     }
@@ -1595,8 +1597,10 @@ fn scenario_c_4(case: &Case) -> Outcome {
 /// [`scenario_c`], continued: split to stay under the line limit.
 fn scenario_c_5(case: &Case) -> Outcome {
     match case.id.as_str() {
-        // C11: the checkout moves, every unit file's mtime moves, and the lap
-        // runs under another hostname, user and zone; nothing runs.
+        // C11: the checkout and its git directory move, every unit file's
+        // mtime moves, and the lap runs under another hostname, user, zone and
+        // job count; nothing runs. THE CLOCK ITSELF IS THE RESIDUE: no process
+        // here can move the kernel's clock, so the zone stands in for it.
         "C11" => {
             let (dir, ledger) = fixture(&own(case, ""));
             let first = lap(&dir, "C11");
@@ -1621,6 +1625,7 @@ fn scenario_c_5(case: &Case) -> Outcome {
                     ("HOSTNAME", "elsewhere"),
                     ("USER", "someone-else"),
                     ("TZ", "Pacific/Kiritimati"),
+                    ("CARGO_BUILD_JOBS", "1"),
                 ],
             );
             measure(&out, &ledger, from)
@@ -3488,7 +3493,7 @@ fn target_is_main(dir: &Path) {
 /// A red lap at H, `f-b` red because its file is gone, then `change`, then
 /// the lap whose counters are measured; `behaviour` is broken unless exactly
 /// `expect` ran.
-fn after_red(case: &Case, change: impl FnOnce(&Path), expect: &[&str]) -> Outcome {
+fn after_red(case: &Case, change: impl FnOnce(&Path), expect: &[&str], stays_red: bool) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     common::git_in(&dir, &["rm", "-q", UNITS[1].file]);
     common::git_in(&dir, &["commit", "-qm", "f-b reads nothing"]);
@@ -3499,7 +3504,9 @@ fn after_red(case: &Case, change: impl FnOnce(&Path), expect: &[&str]) -> Outcom
     let out = lap(&dir, &case.id);
     let ran_now = ran(&ledger, from);
     let mut outcome = measure(&out, &ledger, from);
-    if ran_now != expect {
+    // `ran` judges how many ran; behaviour judges only what it cannot see:
+    // the right count of the wrong units, and a step that should stay red.
+    if (ran_now.len() == expect.len() && ran_now != expect) || (stays_red && out.status.success()) {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -3580,7 +3587,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 49;
+const BUILT: usize = 74;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -3737,9 +3744,9 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
     );
 }
 
-/// A7 and P5: two containers at one head publish opposite verdicts for the
-/// flaky unit's one key; a third pulls both and laps. The unit runs once and
-/// the lap is not green.
+/// P5: two containers at one head publish opposite verdicts for the flaky
+/// unit's one key; a third pulls both and laps, and A7 must hold: the unit
+/// runs once and the lap is not green.
 fn opposite_verdicts(case: &Case) -> Outcome {
     let pool = Pool::new(&case.id.to_lowercase());
     common::write(&pool.one, "x.txt", "x\n");
@@ -3762,11 +3769,16 @@ fn opposite_verdicts(case: &Case) -> Outcome {
     assert!(passed.status.success(), "{}", stderr(&passed));
     std::fs::write(&sentinel, "").expect("raise the sentinel");
     let (red, red_state) = pool.container();
+    let from = ran(&pool.ledger, 0).len();
     let failed = lap_wired(&red, &tag, (&pool.host, &red_state), &["land", "verify"]);
-    assert!(
-        !failed.status.success(),
-        "the flaky unit is red in the second container"
-    );
+    if failed.status.success() {
+        // THE SECOND WRITER NEVER WROTE: its lap answered the flaky unit from
+        // the first container's pass and ran nothing, so the opposite verdict
+        // P5 is about was never published. That lap is the measurement.
+        let mut outcome = measure(&failed, &pool.ledger, from);
+        outcome.broken.insert(String::from("behaviour"));
+        return outcome;
+    }
     let (third, third_state) = pool.container();
     let pulled = lap_wired(
         &third,
