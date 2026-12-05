@@ -908,8 +908,11 @@ pub fn run(
                 }
                 // NO WHOLE-SET PUBLISH AT STEP END (CLOUD-1544): each row the
                 // step writes is published by the drainer as it is written,
-                // and the binary joins it before exiting.
-                run_step_watched(&step, (&args, shards), &command, err)
+                // and a step that wrote waits for its rows before it exits,
+                // so its receipt and its record leave together (A6b).
+                let ran = run_step_watched(&step, (&args, shards), &command, err);
+                land::receipts::join_if_written();
+                ran
             }
             cli::StepCommand::Graph {
                 mut groups,
