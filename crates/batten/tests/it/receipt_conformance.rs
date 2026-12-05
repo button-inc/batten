@@ -1744,6 +1744,7 @@ impl Pool {
     /// Lap `share` of `of` in a fresh container, held at `unit`'s start, and
     /// kill it there: a share that never returns. A pidfd on the held unit, to
     /// await once a later lap has run.
+    #[cfg(target_os = "linux")]
     fn killed_share(&self, (share, of): (usize, usize), unit: &str) -> std::os::fd::OwnedFd {
         let (dir, state) = self.container();
         let case = format!("{}-killed-{}", self.name, std::process::id());
