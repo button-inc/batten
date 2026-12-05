@@ -1307,6 +1307,13 @@ fn scenario_c(case: &Case) -> Outcome {
             let from = ran(&ledger, 0).len();
             measure(&lap(&dir, "B16"), &ledger, from)
         }
+        _ => scenario_c2(case),
+    }
+}
+
+/// [`scenario`], continued.
+fn scenario_c2(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // B4: a new file in the directory one unit lists; that unit alone runs.
         "B4" => with_unit(case, &LISTER, &[("k/one.txt", "one\n")], |dir| {
             commit_file(dir, "k/two.txt", "two\n");
@@ -3293,6 +3300,8 @@ fn compiled(root: &Path, name: &str, source: &str) -> PathBuf {
 /// A judging tool whose `--version` prints `version`'s contents, so a case
 /// moves the tool's version by rewriting one file.
 fn version_tool(root: &Path, version: &Path) -> PathBuf {
+    // A Rust string literal of the path: `String`'s `Debug` quotes and escapes.
+    let version = version.display().to_string();
     compiled(
         root,
         "judge",
@@ -3537,14 +3546,14 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
 fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
     // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs and the
     // held unit is awaited through a pidfd, so the case asserts nothing there.
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     use crate::common::StateHome as _;
     use crate::common::state_host::{Fault, https_host};
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
     };
+    if !cfg!(target_os = "linux") {
+        return;
+    }
 
     let case = format!("k9-{}", std::process::id());
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
