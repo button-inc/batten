@@ -140,7 +140,7 @@ fn a_read_only_query_carries_no_verdict_and_composes_freely() {
     assert_allowed("git log --oneline -5 | head -2");
     assert_allowed("git status --short | wc -l");
     assert_allowed("mise exec -- gh pr view 42 | tail -3");
-    assert_allowed_backgrounded("mise exec -- cargo metadata | jq .packages");
+    assert_allowed_backgrounded("mise exec -- cargo metadata | mise exec -- jq .packages");
     // `jq` is composition rather than a verdict substitute, so it is not a filter
     // even downstream of a real verdict.
     assert_allowed("gh pr view 42 --json title | jq -r .title");
@@ -639,8 +639,8 @@ fn a_verdict_behind_a_global_option_is_still_refused() {
     for command in [
         "git -C /tmp push origin x 2>&1 | tail",
         "git -c core.pager=cat push | tail",
-        "gh -R o/r pr comment 1 -b x | tail",
-        "gh pr -R o/r comment 1 -b x | tail",
+        "mise exec -- gh -R o/r pr comment 1 -b x | tail",
+        "mise exec -- gh pr -R o/r comment 1 -b x | tail",
     ] {
         let cause = cause_backgrounded(command);
         assert!(cause.contains("verdict read dropped"), "{command}: {cause}");
