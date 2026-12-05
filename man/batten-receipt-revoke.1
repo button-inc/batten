@@ -1,0 +1,16 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-receipt-revoke 1  batten 
+.SH NAME
+batten\-receipt\-revoke \- Remove every receipt the named engine build minted from this checkout\*(Aqs unit store
+.SH SYNOPSIS
+\fBbatten receipt revoke\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIbuild\fR> 
+.SH DESCRIPTION
+Remove every receipt the named engine build minted from this checkout\*(Aqs unit store
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIbuild\fR>
+The engine build whose receipts are revoked, as each receipt\*(Aqs minter names it

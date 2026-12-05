@@ -2290,6 +2290,11 @@ pub enum ReceiptCommand {
     /// Publish this checkout's receipts to the private state repository
     /// (CLOUD-1544).
     Publish,
+    /// Remove every receipt one engine build minted (CLOUD-1544 V2).
+    Revoke {
+        /// The engine build, as each receipt's minter names it.
+        build: String,
+    },
     /// Pull this branch's published receipts into this checkout (CLOUD-1544).
     Pull {
         /// Advisory (`--advisory`): say one line and exit `0` whatever the
@@ -3398,6 +3403,9 @@ fn receipt_of(matches: &ArgMatches) -> Option<ReceiptCommand> {
         }),
         "verified" => Some(ReceiptCommand::Verified),
         "publish" => Some(ReceiptCommand::Publish),
+        "revoke" => Some(ReceiptCommand::Revoke {
+            build: matches.get_one::<String>("build")?.clone(),
+        }),
         "pull" => Some(ReceiptCommand::Pull {
             advisory: flag(matches, "advisory"),
         }),
