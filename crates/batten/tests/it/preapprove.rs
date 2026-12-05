@@ -1955,4 +1955,48 @@ fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
         .contains("cargo run refused"),
         "{outcome:?}"
     );
+    // THE MODULE'S OWN POST-TOOL CASE, run over the module alone: the hook
+    // path above renders no post-tool deny either way, so it cannot tell a
+    // module that checks the event from one that does not.
+    // `test_a_post_tool_echo_is_not_repeated` can.
+    let repo = common::scratch("preapprove-one-build-cache-module");
+    common::write(
+        &repo,
+        "one-build-cache.rego",
+        &common::policy_module("one-build-cache.rego"),
+    );
+    common::write(&repo, "batten.toml", ONE_BUILD_CACHE_ALONE);
+    common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    common::git_in(&repo, &["add", "-A"]);
+    let mut command = common::batten();
+    command.current_dir(&repo).args(["policy", "test"]);
+    let tested = command.streamed_output().expect("run batten policy test");
+    assert!(
+        tested.status.success(),
+        "the module's own cases pass: {}{}",
+        stdout(&tested),
+        String::from_utf8_lossy(&tested.stderr)
+    );
 }
+
+/// `one-build-cache.rego` registered alone, with its class, for a fixture that
+/// runs the module's own cases and nothing else's.
+const ONE_BUILD_CACHE_ALONE: &str = r#"version = 1
+
+[[rule]]
+id = "cargo run refused"
+kind = "policy"
+scope = "mediated_call"
+module = "one-build-cache.rego"
+severity = "deny"
+
+[[verdict]]
+id = "cargo run refused"
+gloss = "a fixture copy of the shipped class"
+class = "A fixture copy; the registry's own row is in batten.toml."
+
+[[verdict.route]]
+id = "task run first"
+kind = "document"
+target = "one-build-cache.rego"
+"#;
