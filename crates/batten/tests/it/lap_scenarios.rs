@@ -599,6 +599,7 @@ fn a_pulled_receipt_answers_a_second_container() {
 /// a row that depends on `$LAP_K_AFTER` hangs at its start (its dependency has
 /// recorded, and the row has done nothing). Each hang first writes its pid to
 /// `$LAP_K_FIFO`, so the kill is an event.
+#[cfg(target_os = "linux")]
 fn hold_rows() -> String {
     let hang = "echo $$ > \\\"$LAP_K_FIFO\\\"; exec sleep 600";
     [
@@ -622,6 +623,7 @@ fn hold_rows() -> String {
 }
 
 /// Each stage's verdict in a lap's output: `ran` or `hit`, by stage id.
+#[cfg(target_os = "linux")]
 fn stage_verdicts(out: &Output) -> std::collections::BTreeMap<String, String> {
     format!("{}{}", stdout(out), stderr(out))
         .lines()
@@ -635,6 +637,7 @@ fn stage_verdicts(out: &Output) -> std::collections::BTreeMap<String, String> {
 }
 
 /// The stages `stage` depends on, transitively, in the Q3 graph.
+#[cfg(target_os = "linux")]
 fn ancestors(stage: &str) -> &'static [&'static str] {
     match stage {
         "test" => &["fmt"],
@@ -799,10 +802,4 @@ fn read_hold(fifo: &Path, child: &std::process::Child) -> Option<String> {
             return None;
         }
     }
-}
-
-/// Off Linux the case returns before this is reached.
-#[cfg(not(target_os = "linux"))]
-fn read_hold(_: &Path, _: &std::process::Child) -> Option<String> {
-    unreachable!("a Linux-only case calls this")
 }
