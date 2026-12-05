@@ -1262,6 +1262,13 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_c_1(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c_1(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // B18: a step with no units gains its first, its row and file in one
         // commit after a green lap; that unit alone runs.
         "B18" => {
@@ -1326,6 +1333,13 @@ fn scenario_c(case: &Case) -> Outcome {
             |dir| commit_file(dir, UNITS[1].file, "back\n"),
             &[UNITS[1].step],
         ),
+        _ => scenario_c_2(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c_2(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // R3: f-b red at H in one container; a fresh container that pulls
         // laps again: nothing runs, and the step is still red.
         "R3" => {
@@ -1374,6 +1388,13 @@ fn scenario_c(case: &Case) -> Outcome {
             let from = ran(&ledger, 0).len();
             ran_exactly(measure(&lap(&dir, "D10"), &ledger, from), 1)
         }
+        _ => scenario_c_3(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c_3(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // D3b: as D3, but the target's new tip was never lapped: the unit
         // reading the target-moved path has no receipt and runs; nothing else.
         "D3b" => {
@@ -1420,6 +1441,13 @@ fn scenario_c(case: &Case) -> Outcome {
         "D8" => after_change(case, |dir| {
             common::git_in(dir, &["branch", "-m", "renamed"]);
         }),
+        _ => scenario_c_4(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c_4(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // C3: a configuration part one step reads changes; that step alone
         // runs. `update_notice` is a part no verb's verdict reads.
         "C3" => {
@@ -1466,6 +1494,13 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        _ => scenario_c_5(case),
+    }
+}
+
+/// [`scenario_c`], continued: split to stay under the line limit.
+fn scenario_c_5(case: &Case) -> Outcome {
+    match case.id.as_str() {
         // C11: the checkout moves, every unit file's mtime moves, and the lap
         // runs under another hostname, user and zone; nothing runs.
         "C11" => {
@@ -1562,24 +1597,21 @@ fn scenario_c2(case: &Case) -> Outcome {
         }),
         // B14: the unit's pointer moves, so it reads a new path: it runs, and
         // the lap after runs nothing.
-        "B14" => {
-            let outcome = with_unit_then(
-                case,
-                &POINTER,
-                &[
-                    ("ptr.txt", "d1.txt\n"),
-                    ("d1.txt", "one\n"),
-                    ("d2.txt", "two\n"),
-                ],
-                |dir| commit_file(dir, "ptr.txt", "d2.txt\n"),
-                |dir, ledger| {
-                    let from = ran(ledger, 0).len();
-                    let after = lap(dir, "B14");
-                    after.status.success() && ran(ledger, from).is_empty()
-                },
-            );
-            outcome
-        }
+        "B14" => with_unit_then(
+            case,
+            &POINTER,
+            &[
+                ("ptr.txt", "d1.txt\n"),
+                ("d1.txt", "one\n"),
+                ("d2.txt", "two\n"),
+            ],
+            |dir| commit_file(dir, "ptr.txt", "d2.txt\n"),
+            |dir, ledger| {
+                let from = ran(ledger, 0).len();
+                let after = lap(dir, "B14");
+                after.status.success() && ran(ledger, from).is_empty()
+            },
+        ),
         // B9b: the unit read x at A and y at B; back at A a change to y runs
         // nothing (measured), then a change to x runs it.
         "B9b" => {
@@ -3771,10 +3803,6 @@ fn version_tool(root: &Path, version: &Path) -> PathBuf {
 
 /// The shim's source: append to `ledger`, drop its own directory from `PATH`,
 /// and hand every argument to the next `rustc`, exiting with its code.
-#[expect(
-    clippy::unnecessary_debug_formatting,
-    reason = "the shim is Rust source: a path's Debug form is the quoted literal it needs"
-)]
 fn shim_source(ledger: &Path) -> String {
     // A Rust string literal of the path: `String`'s `Debug` quotes and escapes.
     let ledger = ledger.display().to_string();
