@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use batten::capture::Streamed as _;
+
 use crate::common::{self, stderr, stdout};
 
 /// The cases file, read from the tree the suite was built from.
@@ -504,8 +506,9 @@ fn stage_verdicts(out: &Output) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// `procs_left`: live processes whose environment carries `MARK=case`.
-#[cfg(target_os = "linux")]
+/// `procs_left`: live processes whose environment carries `MARK=case`. Off
+/// Linux there is no `/proc` to read and the count is 0, which is why each
+/// case that counts states its off-Linux contract with `cfg!` and returns.
 fn procs_left(case: &str) -> usize {
     let needle = format!("{MARK}={case}");
     std::fs::read_dir("/proc")
@@ -529,12 +532,53 @@ fn procs_left(case: &str) -> usize {
         .count()
 }
 
+/// A watch on a held unit's pid that a reused pid cannot fool: a pidfd on
+/// Linux. Off Linux there is no pidfd; the cases that watch return first.
+#[cfg(target_os = "linux")]
+type Watch = std::os::fd::OwnedFd;
+#[cfg(not(target_os = "linux"))]
+type Watch = ();
+
+#[cfg(target_os = "linux")]
+fn watch(pid: &str) -> Watch {
+    rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watch(_pid: &str) -> Watch {}
+
+/// Blocks until the watched process is gone, a zombie included.
+#[cfg(target_os = "linux")]
+fn await_gone(watched: &Watch) {
+    common::await_gone_fd(watched);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn await_gone(_watched: &Watch) {}
+
+/// `command`, started in a process group of its own, so the child leaves the
+/// test's group. Off Linux the command is returned as it is.
+#[cfg(target_os = "linux")]
+fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
+    command
+}
+
 /// I1, sound: every unit the lap did not run is re-executed straight from the
 /// fixture, with no receipt, and must give the verdict the lap reported for it.
 /// The harness asks the engine nothing. `Err` names each disagreement.
 #[expect(
     clippy::disallowed_types,
-    reason = "test-only: re-executing a fixture unit outside the engine is the point, so the harness asks the engine nothing"
+    reason = "stays, and test-only: re-executing a fixture unit outside the engine is the point, so the harness asks the engine nothing"
 )]
 fn sound(dir: &Path, lap_green: bool, not_run: &[&Unit]) -> Result<(), Vec<String>> {
     let disagree: Vec<String> = not_run
@@ -2102,7 +2146,7 @@ fn revoked_build(case: &Case) -> Outcome {
     let revoked = common::batten()
         .args(["receipt", "revoke", &build])
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run receipt revoke");
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
@@ -2266,7 +2310,6 @@ fn pruned_to_cur_at(
 
 /// Commit `path` holding `text` with author and committer date `date`.
 fn commit_dated(dir: &Path, path: &str, text: &str, date: &str) {
-    use batten::capture::Streamed as _;
     common::write(dir, path, text);
     common::git_in(dir, &["add", "-A"]);
     let out = common::git_command(dir, &["commit", "-qm", path])
@@ -2385,7 +2428,6 @@ fn aged_a_year(case: &Case) -> Outcome {
         &format!("{config}\n[records]\nbudget = 1099511627776\n"),
     );
     let dated = |args: &[&str]| {
-        use batten::capture::Streamed as _;
         let out = common::git_command(&dir, args)
             .env("GIT_AUTHOR_DATE", YEAR_AGO)
             .env("GIT_COMMITTER_DATE", YEAR_AGO)
@@ -2809,32 +2851,26 @@ fn ran_is_read_from_the_units_ledger() {
 ///
 /// Fails by: counting by process group, which a detached child leaves.
 #[test]
-#[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,
-    reason = "test-only: the case needs a raw child it can move out of its process group, which no common helper spawns"
+    reason = "stays, and test-only: the case needs a raw child it can move out of its process group, which no common helper spawns"
 )]
 fn a_process_that_left_the_group_is_counted() {
-    use std::os::unix::process::CommandExt as _;
+    // OFF LINUX THERE IS NOTHING TO COUNT IN: `procs_left` reads procfs, so
+    // the case observes nothing there and asserts nothing.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let root = common::scratch("receipt-conformance-procs");
     let fifo = root.join("hold");
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .expect("make the hold's FIFO");
+    common::fifo(&fifo);
     let case = format!("procs-{}", std::process::id());
     assert_eq!(procs_left(&case), 0);
-    let mut child = std::process::Command::new("cat")
-        .arg(&fifo)
+    let mut cat = std::process::Command::new("cat");
+    cat.arg(&fifo)
         .stdout(std::process::Stdio::null())
-        .env(MARK, &case)
-        .process_group(0)
-        .spawn()
-        .expect("start a detached child");
+        .env(MARK, &case);
+    let mut child = detached(&mut cat).spawn().expect("start a detached child");
     assert_eq!(procs_left(&case), 1, "the detached child is counted");
     std::fs::write(&fifo, "go\n").expect("release the child");
     child.wait().expect("reap the child");
@@ -2877,8 +2913,7 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
 /// `git` against the loopback host, trusting its CA, never prompting.
 #[expect(
     clippy::disallowed_types,
-    clippy::disallowed_methods,
-    reason = "test-only: a git client that must reach the loopback store with the proxy and CA variables cleared, which `common::git_in` keeps"
+    reason = "stays, and test-only: a git client that must reach the loopback store with the proxy and CA variables cleared, which `common::git_in` keeps"
 )]
 fn git_over(
     host: &crate::common::state_host::Host,
@@ -2899,7 +2934,7 @@ fn git_over(
         .env_remove("HTTP_PROXY")
         .env_remove("http_proxy")
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run git against the host")
 }
 
@@ -2989,28 +3024,54 @@ fn the_loopback_store_counts_and_faults_every_request() {
 /// A directory holding a `rustc` shim that appends one line to `ledger` per
 /// invocation, then runs the next `rustc` on `PATH` after its own directory:
 /// put first on a fixture's `PATH`, it is the conformance suite's `compiles`.
+/// The shim is Rust, compiled here by the toolchain's own `rustc`: no shell.
 fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
     let dir = root.join("shim");
     std::fs::create_dir_all(&dir).expect("make the shim's directory");
-    let shim = dir.join("rustc");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\necho rustc >> '{}'\n\
-             self=$(cd \"$(dirname \"$0\")\" && pwd)\n\
-             PATH=$(printf %s \"$PATH\" | tr ':' '\\n' | grep -vxF \"$self\" | paste -sd: -)\n\
-             exec rustc \"$@\"\n",
-            ledger.display()
-        ),
-    )
-    .expect("write the shim");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
-            .expect("make it run");
-    }
+    let source = root.join("shim.rs");
+    std::fs::write(&source, shim_source(ledger)).expect("write the shim");
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays, and test-only: compiling the shim fixture is a raw rustc call, which no common helper makes"
+    )]
+    let built = std::process::Command::new("rustc")
+        .args(["--edition", "2024", "-o"])
+        .arg(dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)))
+        .arg(&source)
+        .streamed_output()
+        .expect("compile the shim");
+    assert!(built.status.success(), "{}", stderr(&built));
     dir
+}
+
+/// The shim's source: append to `ledger`, drop its own directory from `PATH`,
+/// and hand every argument to the next `rustc`, exiting with its code.
+fn shim_source(ledger: &Path) -> String {
+    format!(
+        r#"use std::io::Write as _;
+fn main() {{
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open({ledger:?})
+        .and_then(|mut file| file.write_all(b"rustc\n"))
+        .expect("append to the ledger");
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(|dir| dir.canonicalize().ok()));
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let rest: Vec<_> = std::env::split_paths(&inherited)
+        .filter(|dir| dir.canonicalize().ok() != own)
+        .collect();
+    let status = std::process::Command::new("rustc")
+        .args(std::env::args_os().skip(1))
+        .env("PATH", std::env::join_paths(rest).expect("join PATH"))
+        .status()
+        .expect("run the next rustc");
+    std::process::exit(status.code().unwrap_or(1));
+}}
+"#
+    )
 }
 
 /// `compiles` is the shim's ledger: each `rustc` invocation through it adds
@@ -3020,8 +3081,7 @@ fn rustc_shim(root: &Path, ledger: &Path) -> PathBuf {
 #[test]
 #[expect(
     clippy::disallowed_types,
-    clippy::disallowed_methods,
-    reason = "test-only: the case runs the rustc shim directly, as cargo would, to read the ledger it writes"
+    reason = "stays, and test-only: the case runs the rustc shim directly, as cargo would, to read the ledger it writes"
 )]
 fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
@@ -3034,7 +3094,7 @@ fn compiles_is_read_from_the_shim_ledger() {
         let out = std::process::Command::new("rustc")
             .arg("--version")
             .env("PATH", &path)
-            .output()
+            .streamed_output()
             .expect("run rustc through the shim");
         assert!(
             out.status.success(),
@@ -3048,7 +3108,6 @@ fn compiles_is_read_from_the_shim_ledger() {
 
 /// A lap of `dir` started, not awaited, holding `unit` at its start: the unit
 /// writes its pid to `report` and blocks reading `go`.
-#[cfg(target_os = "linux")]
 fn lap_held(
     dir: &Path,
     case: &str,
@@ -3120,8 +3179,12 @@ fn lap_held(
 /// Fails by: a hold that never blocks (the unit is in the ledger before the
 /// kill), or a re-run that repeats a unit the killed lap finished.
 #[test]
-#[cfg(target_os = "linux")]
 fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
+    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs and the
+    // held unit is awaited through a pidfd, so the case asserts nothing there.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let (dir, ledger) = fixture("held-unit");
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let (report, go) = (root.join("report"), root.join("go"));
@@ -3132,11 +3195,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before: Vec<String> = ran(&ledger, 0);
     assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
+    let pidfd = watch(&pid);
     child.kill().expect("SIGKILL the lap");
     child.wait().expect("reap the lap");
     let again = lap(&dir, &case);
@@ -3147,7 +3206,7 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
         stdout(&again),
         stderr(&again)
     );
-    common::await_gone_fd(&pidfd);
+    await_gone(&pidfd);
     assert_eq!(procs_left(&case), 0, "no process of either lap survives");
     let rerun = ran(&ledger, before.len());
     assert!(
@@ -3171,8 +3230,12 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
 /// Fails by: an after-hold that never blocks (the lap exits before the kill),
 /// or a re-run that repeats the unit finished before the held one.
 #[test]
-#[cfg(target_os = "linux")]
 fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
+    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs and the
+    // held unit is awaited through a pidfd, so the case asserts nothing there.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let (dir, ledger) = fixture("held-after");
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let (report, go) = (root.join("report"), root.join("go"));
@@ -3183,11 +3246,7 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
     let before = ran(&ledger, 0);
     assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
+    let pidfd = watch(&pid);
     child.kill().expect("SIGKILL the lap");
     child.wait().expect("reap the lap");
     let again = lap(&dir, &case);
@@ -3198,7 +3257,7 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
         stdout(&again),
         stderr(&again)
     );
-    common::await_gone_fd(&pidfd);
+    await_gone(&pidfd);
     assert_eq!(procs_left(&case), 0, "no process of either lap survives");
     assert_eq!(
         ran(&ledger, before.len()),
@@ -3215,8 +3274,12 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
 /// Fails by: a fault that answers (the first publish exits on its own), or a
 /// re-run that needs anything but the same command.
 #[test]
-#[cfg(target_os = "linux")]
 fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
+    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs and the
+    // held unit is awaited through a pidfd, so the case asserts nothing there.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     use crate::common::StateHome as _;
     use crate::common::state_host::{Fault, https_host};
     use crate::receipt_publish::{
