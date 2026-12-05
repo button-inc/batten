@@ -139,7 +139,7 @@ fn a_read_only_query_carries_no_verdict_and_composes_freely() {
     // ordinary work, and its output IS its answer.
     assert_allowed("git log --oneline -5 | head -2");
     assert_allowed("git status --short | wc -l");
-    assert_allowed("gh pr view 42 | tail -3");
+    assert_allowed("mise exec -- gh pr view 42 | tail -3");
     assert_allowed_backgrounded("mise exec -- cargo metadata | jq .packages");
     // `jq` is composition rather than a verdict substitute, so it is not a filter
     // even downstream of a real verdict.
