@@ -1125,7 +1125,7 @@ static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// the crate's main cycle and cost `modules.lock` eight basis points of
 /// propagation. The binary installs them (`install_shared_store`); with none
 /// installed a miss asks no store again and waits on no write.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct SharedStore {
     /// Pull rows the store gained since the lap pulled; the count imported.
     pub refresh: fn() -> usize,
@@ -2447,10 +2447,10 @@ fn run_step_once(
     // (conformance X6): the start record reaches the store before the command
     // runs. A store that never answers holds here at the named
     // `push receipts` wait, and the same command again proceeds.
-    if START_UNPUBLISHED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        if let Some(store) = SHARED_STORE.get() {
-            (store.join)();
-        }
+    if START_UNPUBLISHED.swap(false, std::sync::atomic::Ordering::SeqCst)
+        && let Some(store) = SHARED_STORE.get()
+    {
+        (store.join)();
     }
     let (ran, trace_files) = run_miss(
         (step, &running),
