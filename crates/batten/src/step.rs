@@ -720,7 +720,9 @@ fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String])
 
 /// Write `record` for `step`'s run at `at`. Best-effort: a failed write only
 /// costs a later run its base.
-fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) {
+/// Whether a record was written: `false` for one that says what the store
+/// already holds, or where no store opens.
+fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &StepRecord) -> bool {
     if let Some(units) = crate::record::open_units(root) {
         // A RECORD THAT SAYS THE SAME IS NOT WRITTEN AGAIN (CLOUD-3044): a
         // re-run at the same head writes 0 records, and so publishes nothing.
@@ -740,7 +742,7 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
                     }
             });
         if same {
-            return;
+            return false;
         }
         // ONE RECORD COUNTS ONCE (CLOUD-1544 A6b): a run writes its record
         // owed at its start and closed at its end under one key, and that is
@@ -763,13 +765,16 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
             seq: highest + 1,
             ..record.clone()
         };
-        let _ = units.put(
-            batten_facts::unit_store::STEP_AT_COMMIT,
-            &record_key(step, &at.head, run),
-            record.encode().as_bytes(),
-            &at.head,
-        );
+        return units
+            .put(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                &record_key(step, &at.head, run),
+                record.encode().as_bytes(),
+                &at.head,
+            )
+            .is_ok();
     }
+    false
 }
 
 /// Step records this process wrote (CLOUD-3043's `records` counter).
@@ -856,7 +861,13 @@ fn record_at_start(
         inproc: String::from("-"),
         seq: 0,
     };
-    record_write(root, step, &run, at, &record);
+    // PUSHED BEFORE ANY UNIT RUNS (conformance X6): a container killed at
+    // its first unit leaves the owed record in the shared store, not only in
+    // a local store the container takes with it. Only a record written now
+    // waits; a re-run at the same head writes none and starts at once.
+    if record_write(root, step, &run, at, &record) {
+        crate::land::receipts::join();
+    }
 }
 
 /// THE OWED LIST CLOSES ONCE (CLOUD-3044): the run that found its unit
@@ -915,7 +926,7 @@ fn record_close(
         owed: false,
         seq: 0,
     };
-    record_write(root, step, &run, start, &record);
+    let _ = record_write(root, step, &run, start, &record);
 }
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
