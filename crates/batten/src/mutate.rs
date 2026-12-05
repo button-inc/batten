@@ -204,8 +204,7 @@ pub fn changed_since() -> Option<String> {
     if whole_tree() {
         return None;
     }
-    std::env::var(crate::step::LAP_BASE)
-        .ok()
+    crate::step::env_var(crate::step::LAP_BASE)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }

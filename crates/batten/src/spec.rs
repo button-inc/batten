@@ -746,8 +746,6 @@ mod tests {
         "step exists",
         // The lap's one base (CLOUD-2973): a merge base, printed, never written.
         "step lap-base",
-        // The one build cache: a path, printed, never written.
-        "step lap-target",
         // The verb, never the `worktree` noun: the noun stays
         // `Unclassified`, so it is off this list (CLOUD-51, CLOUD-780).
         // The two `task` leaves that read: the registry's report, which
@@ -1433,8 +1431,6 @@ mod tests {
             "step graph run".to_owned(),
             // The lap's one base, which `[env]`'s template execs (CLOUD-2973).
             "step lap-base".to_owned(),
-            // The one build cache, which `[env]`'s template execs.
-            "step lap-target".to_owned(),
             "step record".to_owned(),
             "step run".to_owned(),
             // The build-tree noun (CLOUD-1030), ported off

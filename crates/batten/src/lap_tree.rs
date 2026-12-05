@@ -258,6 +258,10 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
             String::from("CARGO_TARGET_DIR"),
             lap_target(&marker.owner).display().to_string(),
         ),
+        (
+            String::from("BATTEN_TEST_TMPDIR"),
+            lap_scratch(&marker.owner).display().to_string(),
+        ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
         (String::from(TREE_VAR), root.display().to_string()),
         (String::from(MISE_TRUSTED), trusted_paths(root)),
@@ -273,21 +277,25 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
 /// no repository. Only an owner with no state directory falls back to
 /// `target/lap`.
 ///
-/// AN INHERITED ABSOLUTE `CARGO_TARGET_DIR` OUTSIDE THE OWNER WINS (CLOUD-2904):
-/// `mise.toml`'s `[env]` names the checkout's one build cache, and `mise run
-/// land` hands it here, so the lap builds where every ad-hoc run of the
-/// checkout already has.
+/// SUPERSEDED (CLOUD-2904): the lap builds in the owner's own `target/`, cargo's
+/// one directory per workspace, so every ad-hoc build of the checkout and the
+/// lap share one cache and the disk holds one copy (measured 4 Dec: 9.2 GB in
+/// the checkout beside 24 GB here). The fixture defect that moved it is fixed
+/// where it lives: [`stage_env`] points the suites' scratch
+/// (`BATTEN_TEST_TMPDIR`) at [`lap_scratch`], outside every checkout, so no
+/// fixture discovers the owner's `.git`.
 #[must_use]
 pub fn lap_target(owner: &Path) -> PathBuf {
-    if let Some(inherited) = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute() && !dir.starts_with(owner))
-    {
-        return inherited;
-    }
+    owner.join("target")
+}
+
+/// Where a lap's test fixtures are made: the owner's state directory, which
+/// is no repository, so a fixture discovers no checkout above it.
+#[must_use]
+pub fn lap_scratch(owner: &Path) -> PathBuf {
     crate::state::repo_state_dir(owner).map_or_else(
-        |_| owner.join("target").join("lap"),
-        |state| state.join("lap-target"),
+        |_| std::env::temp_dir().join("batten-lap-scratch"),
+        |state| state.join("lap-scratch"),
     )
 }
 

@@ -7720,18 +7720,6 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Read,
         flags: &[],
     },
-    // `step lap-target`: reads the checkout's git directory and prints a path,
-    // writing nothing: `read`.
-    // unreached: "step lap-target" CLOUD-2904 mise.toml's [env] template execs it to set CARGO_TARGET_DIR.
-    CommandDecl {
-        path: "step lap-target",
-        id: "step.lap_target",
-        about: "Print the one cargo target directory every build of this checkout uses: the lap's",
-        data_channel: false,
-        exits: EXITS_STANDARD,
-        effect: Effect::Read,
-        flags: &[],
-    },
     // `step env` (CLOUD-2786): reads this process's environment and writes
     // nothing: `read`. A malformed declaration is usage, never a verdict, so
     // its exits are the standard set.
