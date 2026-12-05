@@ -304,6 +304,8 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
 fn input_of(file: &str) -> String {
     if let Some(listed) = file.strip_suffix('/') {
         format!("{listed}/**")
+    } else if file.starts_with('$') {
+        UNITS[0].file.to_owned()
     } else {
         file.trim_start_matches(['?', '@']).to_owned()
     }
@@ -350,6 +352,11 @@ fn unit_program(unit: &Unit) {
         let _ = std::fs::read_dir(listed)
             .expect("the unit lists its directory")
             .count();
+    } else if let Some(variable) = unit.file.strip_prefix('$') {
+        // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
+        // then the file every unit reads.
+        let _ = std::env::var_os(variable);
+        std::fs::read(UNITS[0].file).expect("the unit reads its file");
     } else if let Some(pointer) = unit.file.strip_prefix('@') {
         // A POINTING UNIT: what it reads next is named by what it reads first,
         // so a change to the pointer changes the paths it reads.
@@ -406,6 +413,21 @@ const POINTER: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_r() {
     unit_program(&POINTER);
+}
+
+/// A unit that reads `CONFORMANCE_UNDECLARED`, which its row never declares:
+/// C6b adds it.
+const ENV_READER: Unit = Unit {
+    step: "f-e",
+    file: "$CONFORMANCE_UNDECLARED",
+    after: &[],
+};
+
+/// [`ENV_READER`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_e() {
+    unit_program(&ENV_READER);
 }
 
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
@@ -1325,6 +1347,56 @@ fn scenario_c(case: &Case) -> Outcome {
             }
             outcome
         }
+        // D1: the target moves at a path no step reads; HEAD unchanged.
+        "D1" => after_target_moves(case, |dir| {
+            commit_file(dir, "unread.txt", "unread\n");
+        }),
+        // D2: the target moves at a path one step reads; HEAD unchanged.
+        "D2" => {
+            let outcome = after_target_moves(case, |dir| {
+                commit_file(dir, UNITS[0].file, "moved on main\n");
+            });
+            ran_exactly(outcome, 1)
+        }
+        // D10: the target, moved at a path f-a reads, is merged into the
+        // branch: f-a, which has no receipt for the merged content, runs.
+        "D10" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            target_is_main(&dir);
+            common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+            let first = lap(&dir, "D10");
+            assert!(first.status.success(), "{}", stderr(&first));
+            common::git_in(&dir, &["checkout", "-q", "main"]);
+            commit_file(&dir, UNITS[0].file, "moved on main\n");
+            common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+            common::git_in(&dir, &["checkout", "-q", "feature"]);
+            common::git_in(&dir, &["merge", "-q", "--no-edit", "main"]);
+            let from = ran(&ledger, 0).len();
+            ran_exactly(measure(&lap(&dir, "D10"), &ledger, from), 1)
+        }
+        // D3b: as D3, but the target's new tip was never lapped: the unit
+        // reading the target-moved path has no receipt and runs; nothing else.
+        "D3b" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            target_is_main(&dir);
+            common::git_in(&dir, &["checkout", "-qb", "topic"]);
+            commit_file(&dir, UNITS[1].file, "topic\n");
+            let first = lap(&dir, "D3b");
+            assert!(first.status.success(), "{}", stderr(&first));
+            common::git_in(&dir, &["checkout", "-q", "main"]);
+            commit_file(&dir, UNITS[0].file, "moved\n");
+            common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+            common::git_in(&dir, &["checkout", "-q", "topic"]);
+            common::git_in(&dir, &["rebase", "-q", "main"]);
+            let from = ran(&ledger, 0).len();
+            let out = lap(&dir, "D3b");
+            let ran_now = ran(&ledger, from);
+            let mut outcome = measure(&out, &ledger, from);
+            if !out.status.success() || ran_now != [UNITS[0].step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
         // D5: the branch is squashed to one commit with its tree unchanged.
         "D5" => after_change(case, |dir| {
             let tree = common::git_in(dir, &["rev-parse", "HEAD^{tree}"]);
@@ -1376,6 +1448,53 @@ fn scenario_c(case: &Case) -> Outcome {
                 outcome.broken.insert(String::from("behaviour"));
             }
             outcome
+        }
+        // C6b: a unit reads a variable its row does not declare; the lap
+        // fails rather than recording a receipt blind to it.
+        "C6b" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            commit_file(
+                &dir,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&ENV_READER, &ledger)),
+            );
+            let out = lap_env(&dir, "C6b", None, &[("CONFORMANCE_UNDECLARED", "set")]);
+            let mut outcome = measure(&out, &ledger, 0);
+            if out.status.success() {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+            outcome
+        }
+        // C11: the checkout moves, every unit file's mtime moves, and the lap
+        // runs under another hostname, user and zone; nothing runs.
+        "C11" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            let first = lap(&dir, "C11");
+            assert!(first.status.success(), "{}", stderr(&first));
+            let later =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
+            for unit in &UNITS {
+                std::fs::File::options()
+                    .write(true)
+                    .open(dir.join(unit.file))
+                    .and_then(|file| file.set_modified(later))
+                    .expect("move a unit file's mtime");
+            }
+            let moved = dir.with_file_name("repo-moved");
+            std::fs::rename(&dir, &moved).expect("move the checkout");
+            let from = ran(&ledger, 0).len();
+            let out = lap_env(
+                &moved,
+                "C11",
+                None,
+                &[
+                    ("HOSTNAME", "elsewhere"),
+                    ("USER", "someone-else"),
+                    ("TZ", "Pacific/Kiritimati"),
+                ],
+            );
+            measure(&out, &ledger, from)
         }
         // C5: a variable one step declares changes value; that step alone runs.
         "C5" => {
@@ -1459,6 +1578,39 @@ fn scenario_c2(case: &Case) -> Outcome {
                     after.status.success() && ran(ledger, from).is_empty()
                 },
             );
+            outcome
+        }
+        // B9b: the unit read x at A and y at B; back at A a change to y runs
+        // nothing (measured), then a change to x runs it.
+        "B9b" => {
+            let (dir, ledger) = fixture(&own(case, ""));
+            for (path, text) in [("ptr.txt", "x.txt\n"), ("x.txt", "x\n"), ("y.txt", "y\n")] {
+                common::write(&dir, path, text);
+            }
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            commit_file(
+                &dir,
+                "batten.toml",
+                &format!("{config}{}", unit_row(&POINTER, &ledger)),
+            );
+            let laps_green = |dir: &Path| {
+                let out = lap(dir, "B9b");
+                assert!(out.status.success(), "{}", stderr(&out));
+            };
+            laps_green(&dir);
+            commit_file(&dir, "ptr.txt", "y.txt\n");
+            laps_green(&dir);
+            commit_file(&dir, "ptr.txt", "x.txt\n");
+            laps_green(&dir);
+            commit_file(&dir, "y.txt", "y moved\n");
+            let from = ran(&ledger, 0).len();
+            let mut outcome = measure(&lap(&dir, "B9b"), &ledger, from);
+            commit_file(&dir, "x.txt", "x moved\n");
+            let then = ran(&ledger, 0).len();
+            laps_green(&dir);
+            if ran(&ledger, then) != [POINTER.step] {
+                outcome.broken.insert(String::from("behaviour"));
+            }
             outcome
         }
         // B11: a commit with an empty tree diff; nothing runs.
@@ -3174,6 +3326,37 @@ fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
     change(&dir);
     let from = ran(&ledger, 0).len();
     measure(&lap(&dir, &case.id), &ledger, from)
+}
+
+/// A green lap on branch `feature` cut from `main`, then `main` moved by
+/// `advance` with HEAD unchanged, then the lap on `feature` whose counters
+/// are measured.
+fn after_target_moves(case: &Case, advance: impl FnOnce(&Path)) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    target_is_main(&dir);
+    common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    advance(&dir);
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(&dir, &["checkout", "-q", "feature"]);
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, &case.id), &ledger, from)
+}
+
+/// `origin/main`, the lap's target, published at `main` and named by
+/// `origin/HEAD`, as [`rebased_onto_lapped_target`] sets it.
+fn target_is_main(dir: &Path) {
+    common::git_in(dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(
+        dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
 }
 
 /// A red lap at H, `f-b` red because its file is gone, then `change`, then
