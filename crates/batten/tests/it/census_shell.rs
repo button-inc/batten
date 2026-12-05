@@ -653,7 +653,7 @@ fn this_repositorys_own_census_answers() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["path"] == ".claude/hooks/git-hook.sh"),
+            .any(|entry| entry["path"] == "completions/batten.bash"),
         "{document}"
     );
 }

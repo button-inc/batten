@@ -3507,7 +3507,7 @@ description = "Session start: install the repo-owned git hooks, the per-clone st
 # commit-gate-installed` reports `batten doctor gate`'s verdict and the failed
 # repair. The retired body had no such dependency; the gap closes when a release
 # carrying `wiring gate` is what `~/.local/bin` holds.
-run = "batten wiring gate .claude/hooks/git-hook.sh"
+run = "batten wiring gate"
 
 [tasks."session:identity"]
 description = "Session start: set this clone's repo-local git identity, quietly — the `step`-wrapped call from the retired hook"
