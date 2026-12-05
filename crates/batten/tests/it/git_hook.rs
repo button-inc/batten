@@ -209,6 +209,40 @@ fn a_failing_hook_commands_output_reaches_the_caller() {
     assert!(said.contains("hook-command-failed"), "{said}");
 }
 
+/// Fails by: the in-process run parsing the PROCESS's argv (`pre-push origin
+/// x`, git's) instead of the declared one, which refused `origin` as a verb.
+#[test]
+fn a_declared_batten_argv_runs_in_process_and_parses_its_own_words() {
+    let fixture = Dispatch::new("in-process", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-push = [\"batten\", \"--version\"]\n",
+    );
+    let output = fixture.run("pre-push", &["origin", "x"], "", None);
+    assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
+    assert!(
+        common::stdout(&output).starts_with("batten "),
+        "{}",
+        common::stdout(&output)
+    );
+}
+
+/// Fails by: an in-process run's refusal reaching git as the verb's own code
+/// rather than the hook contract's `2` and its `hook-command-failed` line.
+#[test]
+fn an_in_process_batten_argv_that_refuses_is_hook_command_failed() {
+    let fixture = Dispatch::new("in-process-refused", &[]);
+    common::write(
+        &fixture.dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-commit = [\"batten\", \"no-such-verb\"]\n",
+    );
+    let output = fixture.run("pre-commit", &[], "", None);
+    assert_eq!(output.status.code(), Some(2), "{}", common::stderr(&output));
+    assert!(common::stderr(&output).contains("hook-command-failed"));
+}
+
 #[test]
 fn an_undeclared_hook_name_exits_zero_and_runs_nothing() {
     let fixture = Dispatch::new("undeclared", &[("pre-commit", "pc")]);
