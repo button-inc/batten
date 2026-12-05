@@ -263,7 +263,14 @@ fn guard_verdicts(root: &Path) -> Vec<String> {
 }
 
 fn scan_rows(root: &Path, rows: &[Rule]) -> rules::Scan {
-    let verdicts = common::verdicts_in(root);
+    // THE CLASSES OF THE MODULES THIS SCAN RUNS: the guard runs the unrefined
+    // arm alone, and declaring `filed-here.rego`'s classes beside it would be
+    // a registry nothing in the scan exhausts.
+    let modules: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.module.as_deref())
+        .collect();
+    let verdicts = common::verdicts_raised_by(root, &modules);
     let patterns = vec![batten::pattern::NamedPattern {
         id: "positive-count".to_owned(),
         regex: "^[1-9][0-9]*$".to_owned(),

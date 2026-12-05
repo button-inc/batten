@@ -385,12 +385,17 @@ fn every_remedy_the_hook_check_prints_names_something_that_resolves() {
         manifest.contains("[tasks.\"session:git-hooks\"]"),
         "the remedy names a task the manifest must declare"
     );
+    // THE TASK INSTALLS THROUGH THE ENGINE (9a767922c): the authored hook
+    // launcher is retired and batten dispatches every git hook, so the remedy
+    // names an engine verb rather than a hook body in the tree.
+    let task = manifest
+        .split("[tasks.\"session:git-hooks\"]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap_or_default();
     assert!(
-        root.join(".claude")
-            .join("hooks")
-            .join("git-hook.sh")
-            .is_file(),
-        "the hook body the row's repair links must be present in the tree"
+        task.contains("run = \"batten wiring gate\""),
+        "the remedy's task installs the hooks through the engine: {task}"
     );
 }
 

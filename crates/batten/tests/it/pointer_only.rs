@@ -824,11 +824,14 @@ fn pr_body() -> String {
 /// the verb answers with a VERDICT rather than a could-not-look. A refusal is
 /// where a gate is most tempted to quote its input, and it is the only path here
 /// worth pointing this census at.
+/// The head `land head-is` is asked about, and its comment body names.
+const HEAD_IS_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
 fn paired_records() -> String {
     let canary = canary("mean");
     format!(
-        "arm=base path=noop p50=3.0 p95=3.0 mean={canary} runs=100\n\
-         arm=head path=noop p50=9.0 p95=9.0 mean={canary} runs=100\n"
+        "arm=base path=noop p50=3.0 p95=3.0 mean={canary} runs=100 ir=1000\n\
+         arm=head path=noop p50=9.0 p95=9.0 mean={canary} runs=100 ir=1000\n"
     )
 }
 
@@ -3314,6 +3317,16 @@ fn run_in(corpus: &Corpus, args: &[&str], stdin: Stdin) -> Run {
         // verb reads either variable.
         .env("BATTEN_INSTALL_DIR", corpus.home.join("bin"))
         .env("BATTEN_ALLOW_OFF_PATH", "1")
+        // AND `land head-is` READS ITS ASK FROM THE WORKFLOW (CLOUD-2970): the
+        // head, the pull request and the comment body. The body names the same
+        // head with a canary after it, so the ask names nothing (a verdict) and the canary
+        // tests that no byte of the body is echoed. Only that verb reads them.
+        .env("HEAD_SHA", HEAD_IS_SHA)
+        .env("PR_NUMBER", "1")
+        .env(
+            "COMMENT_BODY",
+            format!("/fast-forward {HEAD_IS_SHA} {}", canary("comment")),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
