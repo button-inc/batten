@@ -1196,8 +1196,6 @@ id = "P2"
 section = "Concurrency cases"
 given = "setup: one shard is killed midway and never returns"
 expect = "a later lap runs exactly that shard's unfinished units; `keys` equals that count"
-owed_by = "CLOUD-1544"
-owed_for = "keys"
 
 [[case]]
 id = "P3"
