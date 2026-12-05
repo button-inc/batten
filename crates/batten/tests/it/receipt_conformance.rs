@@ -2303,10 +2303,29 @@ const SEED_BRANCHES: usize = 10_000;
 /// F4's store: [`SEED_ROWS`] receipts and as many step records in the
 /// fixture's own unit store, tagged across [`SEED_BRANCHES`] branches, one
 /// transaction per branch and table. Keys are 16 bytes no lap computes.
+///
+/// The seeding is built once per judge process into a template file and
+/// copied into each fixture: the case measures the lap's counters over the
+/// seeded store, never the seeding, and every caller gets the same bytes.
 fn seed_store(dir: &Path) {
+    static TEMPLATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let template = TEMPLATE.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("seed-store-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("the template's directory");
+        let path = root.join("units.redb");
+        seed_into(&path);
+        path
+    });
+    let target = batten::record::units_path(dir).expect("the fixture's store path");
+    std::fs::create_dir_all(target.parent().expect("the store's directory"))
+        .expect("create the store's directory");
+    std::fs::copy(template, &target).expect("copy the seeded store");
+}
+
+/// Writes [`seed_store`]'s rows into a fresh store at `path`.
+fn seed_into(path: &Path) {
     use batten_facts::unit_store::{STEP, STEP_AT_COMMIT, open};
-    let units = open(&batten::record::units_path(dir).expect("the fixture's store path"))
-        .expect("open the fixture's store");
+    let units = open(path).expect("open the template store");
     let per = SEED_ROWS / SEED_BRANCHES;
     for branch in 0..SEED_BRANCHES {
         units.set_origin("seed", &format!("seed/{branch}"));
