@@ -725,6 +725,24 @@ fn scenario(case: &Case) -> Outcome {
         }
         // A5: unit `f-b` red at H (its file is gone), then a lap again: it
         // answers red from its receipt, runs nothing, and the lap stays red.
+        // E6: a branch lands by fast-forward; a lap on the target at that
+        // commit, then on a new branch off it. Both answer from the landed
+        // receipts, and retention removes nothing (CLOUD-2979).
+        "E6" => {
+            let (dir, ledger) = fixture("scenario-e6");
+            common::git_in(&dir, &["checkout", "-qb", "feature"]);
+            commit_file(&dir, "a.txt", "a, changed on the branch\n");
+            let first = lap(&dir, "E6");
+            assert!(first.status.success(), "{}", stderr(&first));
+            common::git_in(&dir, &["checkout", "-q", "main"]);
+            common::git_in(&dir, &["merge", "-q", "--ff-only", "feature"]);
+            let from = ran(&ledger, 0).len();
+            let on_target = measure(&lap(&dir, "E6"), &ledger, from);
+            common::git_in(&dir, &["checkout", "-qb", "next"]);
+            let from = ran(&ledger, 0).len();
+            let off_target = measure(&lap(&dir, "E6"), &ledger, from);
+            both(&on_target, &off_target)
+        }
         "A5" => {
             let (dir, ledger) = fixture("scenario-a5");
             // RED WITH ITS INPUT STILL IN THE INDEX: `b.txt` becomes a
@@ -901,6 +919,33 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     }
 }
 
+/// Two laps a case asserts together ("both `ran=0`"): a counter both
+/// report with one value keeps it; one they disagree on, or only one reports,
+/// is reported as the pair, so it can never compare equal to a stated value.
+fn both(first: &Outcome, second: &Outcome) -> Outcome {
+    let names: BTreeSet<&String> = first
+        .counters
+        .keys()
+        .chain(second.counters.keys())
+        .collect();
+    let counters = names
+        .into_iter()
+        .map(|name| {
+            let (a, b) = (first.counters.get(name), second.counters.get(name));
+            let value = if a == b {
+                a.cloned().unwrap_or_default()
+            } else {
+                format!("{a:?}/{b:?}")
+            };
+            (name.clone(), value)
+        })
+        .collect();
+    Outcome {
+        counters,
+        broken: first.broken.union(&second.broken).cloned().collect(),
+    }
+}
+
 /// A green lap at H, then `change` applied to the fixture, then the lap whose
 /// counters are measured.
 fn after_change(case: &Case, change: impl FnOnce(&Path)) -> Outcome {
@@ -943,7 +988,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 20;
+const BUILT: usize = 21;
 
 // --- the harness's own cases ---------------------------------------------
 
