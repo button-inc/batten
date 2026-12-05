@@ -974,8 +974,17 @@ strip = true
 # `debug = 1` is untouched, so this changes WHERE debuginfo is stored and never
 # whether it exists: every `batten` frame still reports its file and line, and
 # the middle arm above stays rejected.
+#
+# `debug = "line-tables-only"` SINCE 2026-12-05 (CLOUD-2904), and the property
+# above is kept: file and line in every `batten` frame. What goes is what
+# `debug = 1` ("limited") adds on top of line tables, function-level info that
+# no backtrace prints. Measured on #1276, cargo 1.100: `target/debug` was 22G,
+# and 16G of it was 162,511 `.dwo` files, every one the workspace crates' own
+# (dependencies are `debug = 0` below), all of it in the live build graph, so
+# no collection could take it. A land lap then refused to start for room twice
+# (3949 MB, then 1985 MiB free). After-sizes are on CLOUD-2904.
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
 # The dependency closure carries no debuginfo and IS optimised. Workspace code
