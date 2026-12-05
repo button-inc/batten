@@ -1705,6 +1705,16 @@ fn scenario_c_5(case: &Case) -> Outcome {
             }
             outcome
         }
+        // C9, G9: the engine is rebuilt, the scheme unchanged; nothing runs.
+        #[cfg(target_os = "linux")]
+        "C9" | "G9" => engine_rebuilt(case),
+        // A3: A2, the fresh container on a rebuilt engine of the same scheme.
+        #[cfg(target_os = "linux")]
+        "A3" => {
+            let root = common::scratch(&own(case, "-engine"));
+            let verify = rebuilt_verify(&root);
+            scenario_a2_with(case, &[("LAND_VERIFY", &verify)])
+        }
         // C11: the checkout and its git directory move, every unit file's
         // mtime moves, and the lap runs under another hostname, user, zone and
         // job count; nothing runs. THE CLOCK ITSELF IS THE RESIDUE: no process
@@ -2999,13 +3009,57 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// A rebuilt engine: the built `batten` copied under `root` with bytes
+/// appended, so it runs as the same scheme and is another file on disk.
+#[cfg(target_os = "linux")]
+fn rebuilt_engine(root: &Path) -> PathBuf {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = root.join("rebuilt");
+    std::fs::create_dir_all(&dir).expect("make the rebuilt engine's directory");
+    let to = dir.join("batten");
+    std::fs::copy(env!("CARGO_BIN_EXE_batten"), &to).expect("copy the engine");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&to)
+        .and_then(|mut file| file.write_all(b"\nanother build\n"))
+        .expect("make it another build");
+    std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
+        .expect("keep it executable");
+    to
+}
+
+/// The `LAND_VERIFY` that runs a lap's graph on [`rebuilt_engine`].
+#[cfg(target_os = "linux")]
+fn rebuilt_verify(root: &Path) -> String {
+    format!("{} step graph run lap", rebuilt_engine(root).display())
+}
+
+/// C9, G9: a green lap, then the same container laps on a rebuilt engine of
+/// the same scheme: no key names the engine, so nothing runs.
+#[cfg(target_os = "linux")]
+fn engine_rebuilt(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let engine = rebuilt_engine(&common::scratch(&own(case, "-engine")));
+    let verify = format!("{} step graph run lap", engine.display());
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(&dir, &case.id, engine.parent(), &[("LAND_VERIFY", &verify)]);
+    measure(&out, &ledger, from)
+}
+
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     let mut counters = engine_counters(out);
     counters.insert(String::from("ran"), ran(ledger, from).len().to_string());
-    Outcome {
+    let mut outcome = Outcome {
         counters,
         broken: BTreeSet::new(),
-    }
+    };
+    // A RUN NODE'S COUNTERS ARE THE LAP'S TOO: they sit in its capture under
+    // the state root every unwired lap shares.
+    add_ran_captures(&mut outcome, out, &common::scratch_state_root());
+    outcome
 }
 
 /// The scratch name `case` owns, with `suffix`: built from the case's id, so
@@ -3502,6 +3556,11 @@ fn three_idle_laps(case: &Case) -> Outcome {
 
 /// The `A2` arm of [`scenario`], out of line for the length limit.
 fn scenario_a2(case: &Case) -> Outcome {
+    scenario_a2_with(case, &[])
+}
+
+/// [`scenario_a2`], the fresh container's lap run with `envs` set.
+fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let origin = state_repo(&own(case, "-origin"));
@@ -3526,7 +3585,7 @@ fn scenario_a2(case: &Case) -> Outcome {
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     let from = ran(&ledger, 0).len();
     measure(
-        &lap_wired(&two, "A2", (&host, &states.1), &["land", "verify"]),
+        &lap_wired_env(&two, "A2", (&host, &states.1), &["land", "verify"], envs),
         &ledger,
         from,
     )
