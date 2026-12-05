@@ -1,25 +1,20 @@
-//! `gate run twice`, over the compiled binary and the committed table: every
-//! spelling of rerunning a land or verify stage out of band is refused, and the
-//! development forms beside it are not.
+//! `gate run twice`, over the committed table: every spelling of rerunning a
+//! land or verify stage out of band is refused, and the development forms
+//! beside it are not.
 //!
-//! # Why every spelling, and why through `adjudicate`
+//! # In process, one module, one harness
 //!
-//! The module reads `input.call.programs` and `input.call["task-programs"]` and
-//! parses nothing, so whether a spelling is refused is a property of the
-//! ENGINE's reading, which only the compiled binary exercises. The plan's step 14
-//! lists the spellings; each is a row here, and a row that the engine stops
-//! seeing through turns this suite red on the row that names it.
+//! The module reads `input.call.programs`, `task-programs` and `step-programs`
+//! and parses nothing, so a spelling's verdict is a property of the engine's
+//! reading, which is library code: [`batten::hook::module_input`] builds the
+//! document `adjudicate` builds. Each spelling is judged in process against the
+//! module compiled once, with the committed manifests' task bodies read once
+//! and never recorded ([`batten::taskset::bodies`]), so the live checkout's
+//! receipt never moves (CLOUD-2253). No binary per spelling and no tree copy.
 //!
-//! Judged against the committed `batten.toml` for `forced_push.rs`'s reason: the
-//! question is whether the table this repository ships refuses the command, not
-//! whether the engine could be configured to.
-//!
-//! # The task receipt
-//!
-//! A `mise run` is classified by what its task reaches, followed through the
-//! task receipt a session mints at start. Each case mints it first through the
-//! library's own writer, so the suite asserts the reading a real session gets
-//! rather than the fail-closed path a missing receipt takes.
+//! One case stays end to end: `a_spelling_another_row_owns_is_still_refused`
+//! asserts that ANOTHER row refuses a spelling, which only the whole table
+//! answers.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -80,7 +75,81 @@ fn root() -> std::path::PathBuf {
     root
 }
 
-fn decision(root: &std::path::Path, command: &str, background: bool) -> String {
+/// The module, compiled once, and the committed manifests' task bodies.
+struct Judge {
+    root: std::path::PathBuf,
+    bodies: batten::taskset::TaskBodies,
+    bundle: batten::policy::Bundle,
+}
+
+/// The module this suite judges, relative to the root.
+const MODULE: [&str; 2] = ["policy", "land-stage-direct.rego"];
+
+fn judge() -> &'static Judge {
+    static JUDGE: std::sync::OnceLock<Judge> = std::sync::OnceLock::new();
+    JUDGE.get_or_init(|| {
+        let root = common::at_root(".");
+        let bodies = batten::taskset::bodies(
+            &root,
+            &[batten::facts::TaskQuery {
+                manifest: String::from("mise.toml"),
+                node: String::from("tasks"),
+            }],
+        );
+        assert!(
+            matches!(bodies, batten::facts::Look::Is(_)),
+            "the committed manifests must yield task bodies"
+        );
+        let module = MODULE.join("/");
+        let source = std::fs::read_to_string(root.join(&module)).expect("read the module");
+        let bundle = batten::policy::compile(
+            "land-stage-direct",
+            &[(module, source)],
+            &serde_json::json!({}),
+        )
+        .expect("the module compiles");
+        Judge {
+            root,
+            bodies,
+            bundle,
+        }
+    })
+}
+
+/// Whether THIS module refuses `command`, and the document it judged.
+fn refused(command: &str, background: bool) -> (bool, String) {
+    let judge = judge();
+    let envelope = batten::hook::decode(
+        batten::config_model::Harness::ClaudeCode,
+        &bash_payload(command, background),
+    )
+    .expect("the payload decodes");
+    let stop = batten::stop::StopFacts::default();
+    let at = judge.root.to_string_lossy().into_owned();
+    let reach = batten::hook::Reach {
+        cwd: Some(at.clone()),
+        roots: Some(vec![at]),
+        home: None,
+        grade: None,
+    };
+    let facts = batten::hook::Facts {
+        task_bodies: &judge.bodies,
+        reach: &reach,
+        ..batten::hook::Facts::none(&stop)
+    };
+    let input = batten::hook::module_input(&envelope, &facts).expect("the document");
+    let raised = match batten::policy::deny(&judge.bundle, &input) {
+        batten::facts::Look::Is(violations) => violations
+            .iter()
+            .any(|violation| violation.verdict == VERDICT),
+        _ => panic!("the module could not judge:\n{input}"),
+    };
+    (raised, input)
+}
+
+/// The whole table's answer, through the binary: for the one case that asks
+/// what ANOTHER row decides.
+fn adjudicated(root: &std::path::Path, command: &str, background: bool) -> String {
     common::stdout(&common::run_with_stdin(
         root,
         &["adjudicate", "--harness", "claude-code"],
@@ -90,13 +159,11 @@ fn decision(root: &std::path::Path, command: &str, background: bool) -> String {
 
 /// Every command in `table` is refused by THIS row.
 fn all_refused(table: &[(&str, bool)]) {
-    let root = root();
     let escaped: Vec<String> = table
         .iter()
         .filter_map(|(command, background)| {
-            let out = decision(&root, command, *background);
-            (!(out.contains("\"deny\"") && out.contains(VERDICT)))
-                .then(|| format!("{command} (background: {background})\n{out}"))
+            let (raised, input) = refused(command, *background);
+            (!raised).then(|| format!("{command} (background: {background})\n{input}"))
         })
         .collect();
     assert!(
@@ -110,19 +177,17 @@ fn all_refused(table: &[(&str, bool)]) {
 /// that is that row's business, and asserting a bare allow would couple this
 /// suite to every other gate on the table.
 fn none_refused(table: &[(&str, bool)]) {
-    let root = root();
-    let refused: Vec<String> = table
+    let raised: Vec<String> = table
         .iter()
         .filter_map(|(command, background)| {
-            let out = decision(&root, command, *background);
-            out.contains(VERDICT)
-                .then(|| format!("{command} (background: {background})\n{out}"))
+            let (raised, input) = refused(command, *background);
+            raised.then(|| format!("{command} (background: {background})\n{input}"))
         })
         .collect();
     assert!(
-        refused.is_empty(),
+        raised.is_empty(),
         "these are not a stage rerun and must not raise `{VERDICT}`:\n{}",
-        refused.join("\n")
+        raised.join("\n")
     );
 }
 
@@ -295,7 +360,7 @@ fn a_spelling_another_row_owns_is_still_refused() {
     ]
     .iter()
     .filter_map(|(command, background)| {
-        let out = decision(&root, command, *background);
+        let out = adjudicated(&root, command, *background);
         (!out.contains("\"deny\"")).then(|| format!("{command}\n{out}"))
     })
     .collect();

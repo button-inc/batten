@@ -10288,6 +10288,17 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
     serde_json::to_string(&document)
 }
 
+/// The input document a module reads for `envelope` under `facts`: the one
+/// [`adjudicate`] builds, for a caller that evaluates one module in process
+/// (a test of a rule's spelling table, without a binary per spelling).
+///
+/// # Errors
+///
+/// The document did not serialize.
+pub fn module_input(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
+    call_document(envelope, facts)
+}
+
 /// The subcommands `mise` itself answers, which therefore never name a task.
 /// mise resolves its own commands first and only then reads an unknown word as
 /// a task (`mise build` runs `[tasks.build]`), so a word on this list is a
