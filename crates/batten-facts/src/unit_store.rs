@@ -226,6 +226,29 @@ fn fail(why: impl std::fmt::Display) -> StoreError {
     StoreError(why.to_string())
 }
 
+/// The line a step receipt names its recorded reads on (CLOUD-3044, B15).
+pub const READS_LINE: &str = "reads ";
+
+/// A STEP RECEIPT IS WRITTEN WITH ITS READS OR NOT AT ALL (CLOUD-3044, B15):
+/// reads and verdict are one write, so a row of [`STEP`] whose value carries
+/// no [`READS_LINE`] is refused before any transaction opens. Only a receipt's
+/// address, `(step, key, verdict)` ending `\0pass` or `\0fail`, is judged: the
+/// table's other families (a pending key, a slot) are not receipts. Rows pulled
+/// from another store ([`Units::import`]) are not judged here: what an older
+/// engine published still answers.
+fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+    let receipt = key.ends_with(b"\0pass") || key.ends_with(b"\0fail");
+    if table == STEP
+        && receipt
+        && !value
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(READS_LINE.as_bytes()))
+    {
+        return Err(fail("a step receipt with no recorded reads is refused"));
+    }
+    Ok(())
+}
+
 /// An open unit store.
 pub struct Units {
     db: Database,
@@ -597,6 +620,7 @@ impl Units {
         value: &[u8],
         commit: &str,
     ) -> Result<(), StoreError> {
+        refuse_unread(table, key, value)?;
         let origin = self.origin.lock().map_err(fail)?.clone();
         let stored = encode(
             value,
@@ -653,6 +677,9 @@ impl Units {
     ) -> Result<(), StoreError> {
         if rows.is_empty() {
             return Ok(());
+        }
+        for (key, value) in rows {
+            refuse_unread(table, key, value)?;
         }
         let origin = self.origin.lock().map_err(fail)?.clone();
         let tag = origin
@@ -1414,7 +1441,7 @@ mod tests {
         // `-`, so only the key's `<step> 0x00` prefix names it.
         for (key, body) in [
             (&b"lint\0red"[..], &b"t 1ms k exit 2\n"[..]),
-            (b"lint\0pass", b"t 1ms k\n"),
+            (b"lint\0pass", b"t 1ms k\nreads declared\n"),
             (b"lint-x\0red", b"t 1ms k exit 2\n"),
             (b"test\0red", b"t 1ms k exit 1\n"),
         ] {

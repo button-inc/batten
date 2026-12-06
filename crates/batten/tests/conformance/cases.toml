@@ -368,8 +368,6 @@ id = "B15"
 section = "B. A branch moving forward"
 given = "change: a receipt with no recorded reads"
 expect = "cannot be written: reads and verdict are one write, and the store rejects a receipt without reads"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B16"

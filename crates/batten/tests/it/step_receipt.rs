@@ -703,11 +703,22 @@ fn the_receipt_is_pointer_only() {
     assert!(!body.contains("one"), "{body}");
     assert!(!body.contains("input.txt"), "{body}");
     assert!(!body.contains("tool-1.0"), "{body}");
-    // The stamp and key, then the engine that wrote it (CLOUD-3033): a pointer
-    // and a provenance, never content.
+    // The stamp and key, then the engine that wrote it (CLOUD-3033), then what
+    // the verdict read (CLOUD-3044, B15): pointers and a provenance, never
+    // content. A key cost line may stand between them (A9b).
     let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(lines.len(), 2, "{body}");
     assert!(lines[1].starts_with("engine "), "{body}");
+    assert_eq!(
+        lines.last().copied(),
+        Some("reads declared"),
+        "the reads line, a pointer: {body}"
+    );
+    assert!(
+        lines[2..lines.len() - 1]
+            .iter()
+            .all(|line| line.starts_with("keyed ") && line.ends_with("ms")),
+        "{body}"
+    );
 }
 
 #[test]
