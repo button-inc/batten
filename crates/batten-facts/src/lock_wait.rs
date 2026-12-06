@@ -551,6 +551,9 @@ pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::Exit
         Some("shared") => Mode::Shared,
         _ => return Some(std::process::ExitCode::from(2)),
     };
+    // W1 (CLOUD-2334): a reaper can unlink the lock path between the waiter's
+    // spawn and this open; a case holds the helper here to make it do so.
+    crate::stop::at("W1");
     let Some(Ok(file)) = args.get(2).map(File::open) else {
         return Some(std::process::ExitCode::from(2));
     };
