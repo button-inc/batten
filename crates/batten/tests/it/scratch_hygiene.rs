@@ -385,3 +385,25 @@ fn nextest_declares_no_setup_script() {
         "a setup script is declared"
     );
 }
+
+/// A CHILD'S `TMPDIR` IS THIS RUN'S ROOT (CLOUD-2334): the setup script used to
+/// publish it to every case process; now `common::batten_as` sets it on each
+/// child's own environment, so the engine a case spawns writes its temp files
+/// under the run's held root and nowhere the reap does not reach.
+///
+/// Fails by: `batten_as` no longer setting `TMPDIR`, or setting it to a path
+/// other than `common::outside_tmp()`.
+#[test]
+fn a_childs_tmpdir_is_this_runs_root() {
+    let out = crate::common::batten()
+        .args(["step", "env", "--", "TMPDIR"])
+        .current_dir(crate::common::outside_tmp())
+        .output()
+        .expect("run the child");
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        printed.contains(&*crate::common::outside_tmp().to_string_lossy()),
+        "the child's TMPDIR is the run's root: {printed:?}, stderr {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
