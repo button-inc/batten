@@ -494,3 +494,29 @@ fn a_reaped_wait_holds() {
         .expect("a waiting hold answers once it holds");
     drop(held);
 }
+
+/// THIS PROCESS NEVER RESOLVES THE USER'S REAL DATA HOME (CLOUD-3043): a
+/// library call in a test process resolved the default
+/// `<home>/.local/share/batten` and left a `<fixture>-<pid>-<hash>` state dir
+/// there per run, 962 of them, and any walk of that directory paid for all of
+/// them. Under nextest, with no data home named in the environment, the data
+/// directory is the run's `<temp>/batten-suite/run-<id>/data-home`.
+///
+/// Fails by: `contained_data_dir` answering nothing under nextest, so the
+/// process falls back to the user's home.
+#[test]
+fn this_process_never_resolves_the_real_data_home() {
+    if std::env::var_os("NEXTEST_RUN_ID").is_none()
+        || std::env::var_os("XDG_DATA_HOME").is_some()
+        || std::env::var_os("APPDATA").is_some()
+    {
+        return;
+    }
+    let resolved = batten::state::data_dir().expect("a data directory");
+    let suite = std::env::temp_dir().join(crate::common::SUITE_TMP);
+    assert!(
+        resolved.starts_with(&suite),
+        "the data home is the run's, never the user's: {}",
+        resolved.display()
+    );
+}
