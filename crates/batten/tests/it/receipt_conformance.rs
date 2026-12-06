@@ -2228,6 +2228,9 @@ fn scenario_k(case: &Case) -> Outcome {
         // shares a name, not a tree, with the one lapped before: `ran` is the
         // units whose inputs differ from every receipted state, `f-b` alone.
         "D9" => branch_name_reused(case),
+        // D13: 100 successive rebases onto a moving, lapped target, one lap
+        // each. Every branch lap compares as D3 and mints nothing.
+        "D13" => rebased_a_hundred_times(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2254,6 +2257,63 @@ fn branch_name_reused(case: &Case) -> Outcome {
     let mut outcome = measure(&out, &ledger, from);
     if !out.status.success() || ran(&ledger, from) != ["f-b"] {
         outcome.broken.insert(String::from("ran"));
+    }
+    outcome
+}
+
+/// D13: `topic` is lapped, then 100 times the target moves (`a.txt`), is
+/// lapped, and `topic` is rebased onto it and lapped. Each branch lap is D3:
+/// `diff_base=record`, nothing run, and the store's receipt rows after it are
+/// the rows before it, so the store grows only by what the target laps mint.
+fn rebased_a_hundred_times(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(
+        &dir,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    commit_file(&dir, "b.txt", "topic\n");
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    let receipts = || {
+        batten_facts::unit_store::open(&store)
+            .expect("open the lap's store")
+            .scan_prefix(batten_facts::unit_store::STEP, b"")
+            .expect("the receipt rows")
+            .into_iter()
+            .map(|row| row.key)
+            .collect::<BTreeSet<_>>()
+    };
+    let mut outcome = Outcome {
+        counters: BTreeMap::new(),
+        broken: BTreeSet::new(),
+    };
+    for round in 0..100 {
+        common::git_in(&dir, &["checkout", "-q", "main"]);
+        commit_file(&dir, "a.txt", &format!("moved {round}\n"));
+        common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+        let target = lap(&dir, &case.id);
+        assert!(target.status.success(), "{}", stderr(&target));
+        common::git_in(&dir, &["checkout", "-q", "topic"]);
+        common::git_in(&dir, &["rebase", "-q", "main"]);
+        let before = receipts();
+        let from = ran(&ledger, 0).len();
+        let out = lap(&dir, &case.id);
+        outcome = measure(&out, &ledger, from);
+        if !out.status.success()
+            || outcome.counters.get("diff_base").map(String::as_str) != Some("record")
+            || !ran(&ledger, from).is_empty()
+            || receipts() != before
+        {
+            outcome.broken.insert(String::from("behaviour"));
+            break;
+        }
     }
     outcome
 }
@@ -4537,7 +4597,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 83;
+const BUILT: usize = 84;
 
 // --- the harness's own cases ---------------------------------------------
 
