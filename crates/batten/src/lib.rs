@@ -467,7 +467,10 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // the pin follow below resolves the same repository `run_hook` then opens,
     // and outside a scope each was a fresh walk and open. `run_hook`'s own scope
     // nests in this one and shares it.
-    let opens = hook_path.then(git::open_scope);
+    // AND `check`'s (perf-gate, `check` 1.41x Ir): a read-only verb whose
+    // entry, authority, recorder and claim reads each opened the same
+    // repository afresh, seven discoveries at ~260k Ir apiece.
+    let opens = (hook_path || raw.verb.as_deref() == Some("check")).then(git::open_scope);
     let overrides = Overrides {
         config_from: raw.config_from,
         config_in: raw.config_in,

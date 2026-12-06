@@ -11511,8 +11511,14 @@ fn lap_owner(dir: &Path) -> Option<PathBuf> {
 ///
 /// As [`crate::git::git_dir`].
 pub fn store_git_dir(dir: &Path) -> Result<PathBuf> {
-    match lap_owner(dir) {
-        Some(owner) => crate::git::git_dir(&owner),
+    // ONE DISCOVERY OFF A LAP (perf-gate, `check` 1.54x Ir): the own git
+    // directory found to read the marker IS the answer when no marker is
+    // there, so it is returned rather than discovered a second time.
+    match crate::git::found_git_dir(dir) {
+        Some(own) => match marker_in(&own) {
+            Some(marker) => crate::git::git_dir(&marker.owner),
+            None => Ok(own),
+        },
         None => crate::git::git_dir(dir),
     }
 }
@@ -11521,7 +11527,11 @@ pub fn store_git_dir(dir: &Path) -> Result<PathBuf> {
 /// error ([`crate::git::found_git_dir`]): for a caller that would discard one.
 #[must_use]
 pub fn found_store_git_dir(dir: &Path) -> Option<PathBuf> {
-    crate::git::found_git_dir(&lap_owner(dir).unwrap_or_else(|| dir.to_path_buf()))
+    let own = crate::git::found_git_dir(dir)?;
+    match marker_in(&own) {
+        Some(marker) => crate::git::found_git_dir(&marker.owner),
+        None => Some(own),
+    }
 }
 
 /// The checkout a state directory under `dir` is named by: the owner in a lap

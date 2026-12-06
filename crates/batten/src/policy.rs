@@ -4528,17 +4528,19 @@ pub fn registry_for(
         .filter(|row| !ids.contains(row.id.as_str()))
         .cloned()
         .collect();
-    let last: BTreeMap<&str, usize> = shipped
+    let last: BTreeMap<String, usize> = shipped
         .iter()
         .enumerate()
-        .map(|(at, entry)| (entry.id.as_str(), at))
+        .map(|(at, entry)| (entry.id.clone(), at))
         .collect();
+    // MOVED, NOT CLONED (perf-gate, `check`): `vendored` builds a fresh vector
+    // on every call, so its rows are taken by value rather than copied again.
     registry.extend(
         shipped
-            .iter()
+            .into_iter()
             .enumerate()
             .filter(|(at, entry)| last.get(entry.id.as_str()) == Some(at))
-            .map(|(_, entry)| entry.clone()),
+            .map(|(_, entry)| entry),
     );
     Ok(registry)
 }
