@@ -6270,8 +6270,9 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 /// step's record and runs every unit (`ran` = 2), and a run after that, at the
 /// same head, writes none (`records=0`) and runs nothing.
 ///
-/// K4 (written locally, not pushed) and K5 (killed during the push) need the
-/// wired host's push faults; until they are measured here X6b stays owed.
+/// K4 (written locally, never pushed) and K5 (killed during the push) are
+/// measured on the wired host: the next run leaves the record in the shared
+/// store ([`record_published_after_a_stopped_push`]).
 ///
 /// Fails by: a stop that leaves a half-written record the next run trusts, so
 /// a unit is skipped (`ran` short), or a record written twice at one head.
@@ -6343,10 +6344,90 @@ fn record_after_a_stop(case: &Case) -> Outcome {
         }
         outcome.counters.extend(next.counters);
     }
-    // K4 AND K5 ARE NOT MEASURED YET (the wired host's push faults): X6b stays
-    // owed on `ran` until they are.
-    outcome.broken.insert(String::from("ran"));
+    for point in ["K4", "K5"] {
+        if !record_published_after_a_stopped_push(case, point) {
+            outcome.broken.insert(String::from("ran"));
+        }
+    }
     outcome
+}
+
+/// X6b at K4 (the record written locally, never pushed: the first lap runs
+/// unwired) and K5 (killed during the push: one receive-pack that never
+/// answers). The next run, wired and answered, runs every unit and leaves the
+/// step's record at HEAD in the shared store.
+#[cfg(target_os = "linux")]
+fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, &format!("-{}", point.to_lowercase()));
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(
+        &name,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    );
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name(format!("ledger-{}", point.to_lowercase()));
+    units_into(&one, &ledger);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let mark = format!("{name}-{}", std::process::id());
+    if point == "K4" {
+        let first = lap(&one, &mark);
+        assert!(first.status.success(), "{}", stderr(&first));
+    } else {
+        host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+        let root = one.parent().expect("the fixture's root").to_path_buf();
+        let (report, go) = (root.join("report"), root.join("go"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let mut child = lap_held(
+            &one,
+            &mark,
+            ("", false),
+            (&report, &go),
+            None,
+            Some((&host, &state)),
+            &[],
+        );
+        host.await_request("/git-receive-pack");
+        child.kill().expect("SIGKILL the lap during its push");
+        child.wait().expect("reap the lap");
+    }
+    let from = ran(&ledger, 0).len();
+    let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
+    let ran_now = ran(&ledger, from).len();
+    let head = common::git_in(&one, &["rev-parse", "HEAD"]);
+    let slots = common::git_in(
+        &state_git,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/batten/store/",
+        ],
+    );
+    let published = slots.lines().any(|slot| {
+        common::git_in(&state_git, &["ls-tree", "-r", "--name-only", slot])
+            .lines()
+            .filter_map(|path| path.strip_prefix("step_at_commit/"))
+            .filter_map(|rest| rest.rsplit('/').next())
+            .filter_map(|hex| {
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+                    .collect::<Option<Vec<u8>>>()
+            })
+            .any(|key| String::from_utf8_lossy(&key).contains(head.trim()))
+    });
+    // K4's first lap ran every unit, so its next run owes none; K5's was
+    // killed before its units, so its next run owes both.
+    let owed = if point == "K4" { 0 } else { UNITS.len() };
+    next.status.success() && ran_now == owed && published && procs_left(&mark) == 0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn record_published_after_a_stopped_push(_case: &Case, _point: &str) -> bool {
+    false
 }
 
 /// X6: a wired container's lap held at the first unit's start (K6), before any
