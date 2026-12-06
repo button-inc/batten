@@ -909,7 +909,7 @@ owed_for = "behaviour"
 id = "X6"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K6"
-expect = "the step's record at (step, HEAD) is already in the shared store, written before the first unit started"
+expect = "the step's record at (step, HEAD) is handed to the shared store's drain before the first unit starts, and published by the drain without blocking the unit; once the drain settles the store holds it"
 
 [[case]]
 id = "X6b"

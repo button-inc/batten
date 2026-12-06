@@ -6258,12 +6258,12 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
     }
 }
 
-/// X6: a wired container's lap held at the first unit's start (K6). The shared
-/// store already holds a `step_at_commit` row whose key names HEAD; then the
-/// lap is killed and no process of it survives.
+/// X6: a wired container's lap held at the first unit's start (K6), before any
+/// unit ran; released, it ends by itself, and once its drain has settled the
+/// shared store holds a `step_at_commit` row whose key names HEAD.
 ///
-/// Fails by: the start record left to the background drainer, so the hold is
-/// reached with the record written only locally.
+/// Fails by: a start record never handed to the drain (written only locally),
+/// or a lap that waits on the store in front of a unit and never ends.
 #[cfg(target_os = "linux")]
 fn record_before_first_unit(case: &Case) -> Outcome {
     use crate::common::state_host::https_host;
@@ -6295,6 +6295,15 @@ fn record_before_first_unit(case: &Case) -> Outcome {
         &[],
     );
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let held_before = ran(&ledger, 0).is_empty();
+    // ONCE THE DRAIN SETTLES (X6, the case author's 5 Dec ruling): the record
+    // was handed to the drain before the held unit; the drain publishes it
+    // without blocking the unit, and has settled once the lap ends by itself.
+    // An event, never a clock: the release, then the lap's own exit.
+    let pidfd = watch(&pid);
+    std::fs::write(&go, "go\n").expect("release the held unit");
+    let finished = child.wait().expect("the lap ends on its own");
+    await_gone(&pidfd);
     let head = common::git_in(&one, &["rev-parse", "HEAD"]);
     let head = head.trim();
     let slots = common::git_in(
@@ -6318,17 +6327,8 @@ fn record_before_first_unit(case: &Case) -> Outcome {
             })
             .any(|key| String::from_utf8_lossy(&key).contains(head))
     });
-    let held_before = ran(&ledger, 0).is_empty();
-    let pidfd = watch(&pid);
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
-    let _ = rustix::process::kill_process(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::Signal::KILL,
-    );
-    await_gone(&pidfd);
     let mut outcome = measured(&[]);
-    if !recorded || !held_before || procs_left(&mark) != 0 {
+    if !recorded || !held_before || !finished.success() || procs_left(&mark) != 0 {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -7045,7 +7045,7 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "D14", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5",
-    "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
+    "X1", "X2", "X3", "X4", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
