@@ -245,8 +245,6 @@ id = "A9b"
 section = "A. Same head"
 given = "setup: a receipted step whose measured run cost is below its measured key cost — action: build"
 expect = "the build fails"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "A10"
