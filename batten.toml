@@ -10632,6 +10632,14 @@ delete_branch_on_merge = true
 [prune]
 root = "target"
 keep = 2
+# RAISED 6 Dec (CLOUD-3018): one `test:cargo` build now consumes more than the
+# 4096 / 8192 band below was sized for. Lap 3 on e657bcf started with ~8.5 GB
+# free and stopped at its 2048 MiB floor inside `test:cargo`, with the
+# collector reporting `disk-collected 0` and `disk-skipped graph 2137`; lap 1
+# stopped the same way. Twice the old band: one build of room before the
+# floor, and a collection that clears old generations to a full build's worth.
+min_free_mb = 8192
+max_free_mb = 16384
 # THE COLLECTOR'S BAND (CLOUD-2197). Below `min_free_mb` the hook collects, least
 # recently used first, until `max_free_mb` is free; land and `mutate sweep` do
 # the same before building. Measured on #1132 (2026-10-12): each targeted build
