@@ -1253,6 +1253,34 @@ fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
     Ok(rows)
 }
 
+/// CLOSING RE-RECORDS THE LENGTH (conformance X7): redb gives trailing free
+/// space back when the last handle closes, so a file shorter than its last
+/// commit is the normal closed state and the sidecar follows it down.
+/// Declared after [`Units::db`], so it drops after the database has closed.
+struct Closed(std::path::PathBuf);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        record_len(&self.0);
+    }
+}
+
+/// Record the file's length after a durable commit or a close (conformance
+/// X7): written to a temporary file and renamed over the sidecar, so a reader
+/// sees the old length or the new one, never a torn one. Best-effort.
+fn record_len(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let sidecar = length_sidecar(path);
+    let mut temporary = sidecar.as_os_str().to_owned();
+    temporary.push(format!(".{}", std::process::id()));
+    let temporary = std::path::PathBuf::from(temporary);
+    if std::fs::write(&temporary, meta.len().to_string()).is_ok() {
+        let _ = std::fs::rename(&temporary, &sidecar);
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -1994,33 +2022,5 @@ mod tests {
                 .expect("a unit-store fixture step")
                 .is_empty()
         );
-    }
-}
-
-/// CLOSING RE-RECORDS THE LENGTH (conformance X7): redb gives trailing free
-/// space back when the last handle closes, so a file shorter than its last
-/// commit is the normal closed state and the sidecar follows it down.
-/// Declared after [`Units::db`], so it drops after the database has closed.
-struct Closed(std::path::PathBuf);
-
-impl Drop for Closed {
-    fn drop(&mut self) {
-        record_len(&self.0);
-    }
-}
-
-/// Record the file's length after a durable commit or a close (conformance
-/// X7): written to a temporary file and renamed over the sidecar, so a reader
-/// sees the old length or the new one, never a torn one. Best-effort.
-fn record_len(path: &Path) {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    let sidecar = length_sidecar(path);
-    let mut temporary = sidecar.as_os_str().to_owned();
-    temporary.push(format!(".{}", std::process::id()));
-    let temporary = std::path::PathBuf::from(temporary);
-    if std::fs::write(&temporary, meta.len().to_string()).is_ok() {
-        let _ = std::fs::rename(&temporary, &sidecar);
     }
 }
