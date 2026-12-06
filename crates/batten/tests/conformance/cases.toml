@@ -639,7 +639,7 @@ kinds = ["G"]
 given = "action: an old container's local target ref is stale"
 expect = "counters identical to a fresh container's; the target is fetched within the declared `rpc`"
 owed_by = "CLOUD-3044"
-owed_for = "rpc"
+owed_for = "behaviour"
 
 [[case]]
 id = "E1"
@@ -1050,8 +1050,6 @@ id = "T9"
 section = "Deadlines, partitions and resources"
 given = "fault: every other recorded external call never returns: a fetch, a worktree command, a lock, a child's exit, a retention pass, a fold, a write to a stalled output pipe"
 expect = "the lap record's last line is the `wait` line naming it; killed there, the same command again proceeds"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "P1"

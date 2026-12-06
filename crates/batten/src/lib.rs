@@ -14918,6 +14918,10 @@ fn provision_the_lap(
         None => git::head_commit(owner)?,
     };
     room_for_a_lap(owner, out)?;
+    // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
+    // that never returns leaves `wait worktree` as the record's last line.
+    crate::recorder::record_wait_entry(owner, "worktree");
+    batten_facts::stop::at("WT1");
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
         out,
