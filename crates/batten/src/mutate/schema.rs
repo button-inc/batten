@@ -14406,6 +14406,25 @@ fn take_selection_digest(
 /// # Errors
 ///
 /// The reach run fails, or its record cannot be read or sealed.
+/// A CASE'S OWN TEXT KEYS ITS MEMO ENTRY (CLOUD-3043 G2): the files that hold
+/// it, by content, as [`case_digests`] reads them.
+fn case_own_text(
+    root: &std::path::Path,
+    dirs: &std::collections::BTreeMap<String, String>,
+    case: &Case,
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for file in case_sources(dirs, &case.0, &case.1) {
+        hasher.update(file.as_bytes());
+        hasher.update(b"\x1f");
+        if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
+            hasher.update(&bytes);
+        }
+        hasher.update(b"\x1e");
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 fn reached(
     (work, target, state): (&std::path::Path, &std::path::Path, &std::path::Path),
     root: &std::path::Path,
@@ -14445,20 +14464,7 @@ fn reached(
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
     let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme()));
-    // A CASE'S OWN TEXT KEYS ITS MEMO ENTRY (CLOUD-3043 G2): the files that
-    // hold it, by content, as `case_digests` reads them.
-    let own = |case: &Case| -> String {
-        let mut hasher = blake3::Hasher::new();
-        for file in case_sources(&dirs, &case.0, &case.1) {
-            hasher.update(file.as_bytes());
-            hasher.update(b"\x1f");
-            if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
-                hasher.update(&bytes);
-            }
-            hasher.update(b"\x1e");
-        }
-        hasher.finalize().to_hex().to_string()
-    };
+    let own = |case: &Case| case_own_text(root, &dirs, case);
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
          read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
