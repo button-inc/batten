@@ -440,25 +440,30 @@ fn material(
     args: &[String],
     command: Option<&[String]>,
 ) -> Option<String> {
-    material_on(root, row, args, command, HOST)
-}
-
-/// [`material`], keyed as the host `triple` keys it.
-#[cfg(test)]
-fn material_on(
-    root: &Path,
-    row: &Step,
-    args: &[String],
-    command: Option<&[String]>,
-    triple: &str,
-) -> Option<String> {
-    material_with(root, row, args, command, None, triple)
+    material_with(root, row, args, command, None)
 }
 
 /// The target triple this engine was built for (`build.rs` exports cargo's
-/// `TARGET`). THE HOST IS KEY MATERIAL (CLOUD-2973): two containers of one
-/// triple share keys; two triples never do.
+/// `TARGET`). NO PART OF ANY KEY (CLOUD-3044, C10): it scopes a step record's
+/// run ([`run_digest`]) alone, because a record answers without re-reading the
+/// tool lines that declare a step's host.
 pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
+
+/// The variable a debug build reads in place of [`HOST`] ([`host`]), so a
+/// conformance case can stand for a container on another host (C10).
+pub const HOST_OVERRIDE_ENV: &str = "BATTEN_HOST_TRIPLE_OVERRIDE";
+
+/// The triple a record's run is scoped to: [`HOST`], or in a debug build the
+/// value of [`HOST_OVERRIDE_ENV`] where it is set. A release build reads
+/// nothing, as [`scheme`] reads nothing.
+fn host() -> String {
+    if cfg!(debug_assertions)
+        && let Ok(triple) = std::env::var(HOST_OVERRIDE_ENV)
+    {
+        return triple;
+    }
+    HOST.to_owned()
+}
 
 /// The receipt scheme version (CLOUD-3033): the one part of every key that
 /// stands for how the engine selects units, builds a record, reads a verdict
@@ -500,15 +505,13 @@ pub fn scheme() -> u32 {
 /// The variable a debug build adds to [`SCHEME`] ([`scheme`]).
 pub const SCHEME_RAISE_ENV: &str = "BATTEN_SCHEME_RAISE";
 
-/// [`material`], with a line for each test binary in `artifacts`, keyed on
-/// the host `triple`.
+/// [`material`], with a line for each test binary in `artifacts`.
 fn material_with(
     root: &Path,
     row: &Step,
     args: &[String],
     command: Option<&[String]>,
     artifacts: Option<&Artifacts>,
-    triple: &str,
 ) -> Option<String> {
     // A SCHEDULE-ONLY NODE KEYS NOTHING (CLOUD-2785): it declares neither list.
     let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
@@ -519,7 +522,6 @@ fn material_with(
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
     lines.push(row_line(row)?);
-    lines.push(format!("host {}", quoted(triple)));
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
         let var = |name: &str| env_var(name);
@@ -693,7 +695,11 @@ fn run_digest(args: &[String], command: &[String], shards: Option<u32>) -> Strin
     lines.extend(args.iter().cloned());
     lines.push(shards.map_or_else(|| String::from("-"), |shards| shards.to_string()));
     lines.push(serde_json::to_string(command).unwrap_or_default());
-    lines.push(HOST.to_owned());
+    // THE BUILD TRIPLE STAYS IN THE RECORD'S RUN, NEVER IN A KEY (C10): a
+    // record answers its commit without spawning the row's tool lines, so a
+    // host-dependent step's declared `rustc -vV` is never re-read there. A
+    // record from another host must not be found; a receipt from one may be.
+    lines.push(host());
     // THE SCHEME TOO (CLOUD-3033, conformance C8): a record at this commit
     // answers before any key is taken, so a record of another scheme must
     // never be found, or a rise misses nothing at a commit already lapped.
@@ -775,7 +781,7 @@ fn nonfile_of(material: &str) -> String {
 
 /// The current non-file digest for `row`'s run: the row's tools asked once.
 fn current_nonfile(root: &Path, row: &Step, args: &[String], command: &[String]) -> Option<String> {
-    material_with(root, row, args, Some(command), None, HOST).map(|material| nonfile_of(&material))
+    material_with(root, row, args, Some(command), None).map(|material| nonfile_of(&material))
 }
 
 /// Write `record` for `step`'s run at `at`. Best-effort: a failed write only
@@ -2223,7 +2229,7 @@ fn check(
     let keying = std::time::Instant::now();
     let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST));
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts));
     // WHAT THE KEY COST IS MEASURED (CLOUD-3044, A9b), so the receipt this run
     // writes can say it beside what the run cost.
     KEY_MILLIS.store(
@@ -2369,7 +2375,7 @@ fn record_as(
     let row = declared(step);
     let key = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST))
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts))
         .map(|material| key_of(&material));
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
@@ -4863,7 +4869,7 @@ fn observed_at(
     let row = declared(step)?;
     let root = crate::git::canonical(&crate::git::repo_root(Path::new(".")).ok()?);
     let git_dir = crate::git::store_git_dir(&root).ok()?;
-    let material = material_with(&root, &row, args, Some(command), artifacts, HOST)?;
+    let material = material_with(&root, &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
         root,
         git_dir,
@@ -6567,16 +6573,9 @@ mod tests {
                 .iter()
                 .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
                 .collect();
-            super::material_with(
-                &root,
-                &row,
-                &[],
-                Some(&command),
-                Some(&artifacts),
-                super::HOST,
-            )
-            .map(|material| super::key_of(&material))
-            .expect("the row keys")
+            super::material_with(&root, &row, &[], Some(&command), Some(&artifacts))
+                .map(|material| super::key_of(&material))
+                .expect("the row keys")
         };
         let held = key(&[("a-1", "aa"), ("b-2", "bb")]);
         assert_eq!(
@@ -7024,8 +7023,7 @@ mod tests {
     // existed. A row whose `tools` carry no `batten step env` entry keys
     // exactly as it did, so no receipt is lost to the declaration's arrival.
     // The literal was captured on unix, where the index mode it hashes is
-    // `100644`; elsewhere the absence of env lines is the whole assertion. It
-    // keys one fixed triple, since the host is key material (CLOUD-2973).
+    // `100644`; elsewhere the absence of env lines is the whole assertion.
     /// CLOUD-3033: every key carries the receipt scheme version, so raising it
     /// misses everything, with a command or without one.
     /// Fails by: the `scheme` line dropped from the material, or pushed only
@@ -7038,11 +7036,10 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let row = env_row("cloud-3033-scheme");
         let line = format!("\nscheme {SCHEME}\n");
-        let bare = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        let bare = material(&root, &row, &[], None).unwrap();
         assert!(bare.contains(&line), "{bare}");
         let run = vec![String::from("true")];
-        let commanded =
-            material_on(&root, &row, &[], Some(&run), "x86_64-unknown-linux-gnu").unwrap();
+        let commanded = material(&root, &row, &[], Some(&run)).unwrap();
         assert!(commanded.contains(&line), "{commanded}");
     }
 
@@ -7060,7 +7057,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &paths, "base").unwrap();
         let row = env_row("cloud-3033-crates");
         let run = vec![String::from("batten"), String::from("check")];
-        let key = || material_on(&root, &row, &[], Some(&run), HOST).unwrap();
+        let key = || material(&root, &row, &[], Some(&run)).unwrap();
         let before = key();
         std::fs::write(root.join("crates/lib.rs"), "fn b() {}\n").unwrap();
         crate::gitwrite::commit_paths(&root, &paths, "edit").unwrap();
@@ -7074,40 +7071,42 @@ mod tests {
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let row = env_row("cloud-2786-pin");
-        let material = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
+        let material = material(&root, &row, &[], None).unwrap();
         assert!(!material.contains("\nenv "), "{material}");
         if cfg!(unix) {
             assert_eq!(
                 key_of(&material),
-                // Moved by the `scheme` line alone (CLOUD-3033): first at
-                // `scheme 1`, then at each rise, now 3 (A7's address).
-                "5b3f824767dfce609724ae991663bfebfaac035726a742c67374bea8eccf8b5b",
+                // Moved by the `scheme` line (CLOUD-3033): first at
+                // `scheme 1`, then at each rise, now 3 (A7's address); then by
+                // the `host` line leaving the key (CLOUD-3044, C10).
+                "2eb96d533385617f4d79bdd6ba80e2ff1d538f25e49f9eea883381aba36bfe70",
                 "{material}"
             );
         }
     }
 
-    /// Fails by: a key that omits the host triple, so a receipt minted on one
-    /// host answers a step on another (CLOUD-2973 part E).
+    /// A KEY CARRIES ONLY WHAT CHANGES THE RESULT (CLOUD-3044, conformance
+    /// C10): the engine's build triple is no part of any key, so engines of
+    /// one scheme on two hosts share receipts. A step whose result depends on
+    /// the host declares a tool line that prints it, as `rustc -vV` does.
+    ///
+    /// Fails by: a `host` line, or any engine-build fact, back in the material.
     #[test]
-    fn two_host_triples_never_share_a_key() {
+    fn the_engine_host_is_no_part_of_a_key() {
         let root = crate::scratch::scratch("step-host-triple");
         crate::gitwrite::init_on_main(&root).unwrap();
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let row = env_row("cloud-2973-host");
-        let linux = material_on(&root, &row, &[], None, "x86_64-unknown-linux-gnu").unwrap();
-        let darwin = material_on(&root, &row, &[], None, "aarch64-apple-darwin").unwrap();
-        assert_ne!(key_of(&linux), key_of(&darwin));
-        assert!(
-            linux.contains("\nhost \"x86_64-unknown-linux-gnu\""),
-            "{linux}"
-        );
-        assert_eq!(
-            material(&root, &row, &[], None),
-            material_on(&root, &row, &[], None, HOST),
-            "the running engine keys its own triple"
-        );
+        let bare = material(&root, &row, &[], None).unwrap();
+        let run = vec![String::from("true")];
+        let commanded = material(&root, &row, &[], Some(&run)).unwrap();
+        for material in [&bare, &commanded] {
+            assert!(
+                !material.lines().any(|line| line.starts_with("host ")),
+                "{material}"
+            );
+        }
     }
 
     /// Fails by: a declared variable's value, a newly set declared variable,
