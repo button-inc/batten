@@ -2342,6 +2342,11 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
     let mut entries: BTreeMap<std::path::PathBuf, Vec<u8>> = BTreeMap::new();
     let mut pending = roots.to_vec();
     while let Some(next) = pending.pop() {
+        // A ROOT MAY BE ONE FILE, a format a partial archive carries.
+        if next.is_file() && next != store {
+            entries.insert(next.strip_prefix(dir)?.to_path_buf(), std::fs::read(&next)?);
+            continue;
+        }
         let Ok(listing) = std::fs::read_dir(&next) else {
             continue;
         };
@@ -2400,7 +2405,24 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
 ///
 /// A record that will not archive.
 fn partial_archive(reach: &Path, records: &[std::path::PathBuf]) -> Result<Vec<u8>> {
-    tarred(reach, records)
+    // THE FORMATS TRAVEL WITH THE RECORDS (CLOUD-2784): a record names the
+    // format its digest was taken in by key, and a puller with no such
+    // `format-<key>.json` drops it as unreadable. Measured on a pulling
+    // container: 16,769 sealed records, every one naming a format it lacked.
+    let mut roots = records.to_vec();
+    if let Ok(listing) = std::fs::read_dir(reach) {
+        roots.extend(
+            listing
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("format-") && name.ends_with(".json"))
+                }),
+        );
+    }
+    tarred(reach, &roots)
 }
 
 /// Write one archive's parts and `.at` stamp into `added`.
@@ -2822,6 +2844,27 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// Fails by: a partial reach archive carrying the records it names but not
+    /// the formats they were taken in, so every pulled record reads as an
+    /// unreadable format and the selection holds 0 (CLOUD-2784).
+    #[test]
+    fn a_partial_archive_carries_the_formats_its_records_name() {
+        let reach = crate::scratch::scratch("receipts-partial-formats").join("reach");
+        std::fs::create_dir_all(reach.join("case-a")).unwrap();
+        std::fs::write(reach.join("case-a").join("tested"), "k1\tdigest\n").unwrap();
+        std::fs::write(reach.join("format-k1.json"), "{}").unwrap();
+        std::fs::write(reach.join("sealed"), "tree\n").unwrap();
+        let archive = super::partial_archive(&reach, &[reach.join("case-a")]).unwrap();
+        let mut names: Vec<String> =
+            tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
+                .entries()
+                .unwrap()
+                .map(|entry| entry.unwrap().path().unwrap().display().to_string())
+                .collect();
+        names.sort();
+        assert_eq!(names, ["case-a/tested", "format-k1.json"]);
+    }
 
     /// A raw tree body: each `(mode, name, 20-byte id)` in git's encoding.
     fn tree(rows: &[(&str, &str, u8)]) -> Vec<u8> {
