@@ -7698,6 +7698,10 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
         let _ = writeln!(err, "step counters pruned=0");
         return;
     };
+    // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
+    // returns leaves `wait retention` as the lap record's last line.
+    crate::recorder::record_wait_entry(root, "retention");
+    batten_facts::stop::at("R1");
     let pruned = retain_local(root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
     retain_shared_at_entry(root, budget, branch, err);
