@@ -6280,6 +6280,7 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 fn record_after_a_stop(case: &Case) -> Outcome {
     use batten_facts::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
+    let mut per_step: Option<String> = None;
     for point in ["K2", "K3", "K6"] {
         let (dir, ledger) = fixture(&own(case, &format!("-{}", point.to_lowercase())));
         let root = dir.parent().expect("the fixture's root").to_path_buf();
@@ -6326,23 +6327,34 @@ fn record_after_a_stop(case: &Case) -> Outcome {
         let next = measure(&lap(&dir, &mark), &ledger, from);
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
-        // BEFORE K6 THE RECORD WAS NOT WRITTEN, so the next run writes it.
-        // FROM K6 ON IT WAS (the case author's 6 Dec ruling): the next run
-        // starts none and closes each record the killed lap left open, once,
-        // so `records` equals that count, never a duplicate close.
-        let next_records = next.counters.get("records").map(String::as_str);
-        let wrote_as_owed = if point == "K6" {
-            left_open > 0 && next_records == Some(left_open.to_string().as_str())
-        } else {
-            next_records.is_some_and(|n| n != "0")
-        };
+        // ONE RECORD PER STEP AT HEAD, NONE COUNTED TWICE (the case author's
+        // 6 Dec ruling, measured): before K6 nothing was written, so the next
+        // run writes every step's record; from K6 on the killed lap left some
+        // open (`left_open`, at least the held unit's step), which the next
+        // run closes once, and it writes the records of steps the killed lap
+        // never reached. Either way `records` is the fixture's step count.
+        // THE STEP COUNT IS K2's OWN: stopped before any record was written,
+        // its next run writes one per step; K3 and K6 must write that many.
+        let next_records = next.counters.get("records").cloned();
+        let steps = per_step.get_or_insert_with(|| next_records.clone().unwrap_or_default());
+        let wrote_as_owed = next_records
+            .as_deref()
+            .is_some_and(|n| n != "0" && n == steps)
+            && (point != "K6" || left_open > 0);
         let none = after.counters.get("records").map(String::as_str) == Some("0");
         let ran_all = next.counters.get("ran").map(String::as_str) == Some("2");
         let ran_none = after.counters.get("ran").map(String::as_str) == Some("0");
         if !ran_all || !ran_none || !none || !wrote_as_owed {
             outcome.broken.insert(String::from("ran"));
         }
+        // THE JUDGE READS `ran` FROM THE NEXT RUN (`ran = |need|`) AND
+        // `records` FROM THE ONE AFTER IT (`records=0`, the case author's 6 Dec
+        // ruling), so each clause is measured on the run it is about.
+        let after_records = after.counters.get("records").cloned();
         outcome.counters.extend(next.counters);
+        if let Some(records) = after_records {
+            outcome.counters.insert(String::from("records"), records);
+        }
     }
     for point in ["K4", "K5"] {
         if !record_published_after_a_stopped_push(case, point) {
@@ -7218,7 +7230,7 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5", "X1",
-    "X2", "X3", "X4", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
+    "X2", "X3", "X4", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
