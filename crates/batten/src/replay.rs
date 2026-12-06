@@ -376,9 +376,24 @@ fn compile_errors(output: &str) -> Vec<(String, usize)> {
             let mut parts = at.rsplitn(3, ':');
             let _column = parts.next()?;
             let line_no = parts.next()?.parse().ok()?;
-            Some((parts.next()?.to_owned(), line_no))
+            Some((plain(parts.next()?), line_no))
         })
         .collect()
+}
+
+/// `path` with its `.` and `..` segments resolved, as the splices name it.
+fn plain(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "." => {}
+            ".." if kept.last().is_some_and(|last| *last != "..") => {
+                kept.pop();
+            }
+            _ => kept.push(segment),
+        }
+    }
+    kept.join("/")
 }
 
 /// Every `Cargo.toml` blob at `rev`, by path: where the item index finds the
@@ -2469,6 +2484,23 @@ mod tests {
             blamed.into_iter().collect::<Vec<_>>(),
             [(String::from("src/x.rs"), String::from("tests::narrowed"))],
             "only the body holding the error is charged"
+        );
+    }
+
+    /// rustc prints a module reached through `#[path]` with its `./` kept
+    /// (`crates/batten/src/./config.rs`, measured on #1276). A location must
+    /// name the same file the splice does, or no body is charged and every
+    /// remaining test falls through to the unrun conservative answer.
+    #[test]
+    fn a_location_spelled_with_a_dot_segment_names_the_plain_path() {
+        let output = "error[E0425]: gone\n   --> crates/x/src/./config.rs:12:5\n\
+                      error[E0425]: gone\n   --> crates/x/src/a/../b.rs:3:1\n";
+        assert_eq!(
+            compile_errors(output),
+            [
+                (String::from("crates/x/src/config.rs"), 12),
+                (String::from("crates/x/src/b.rs"), 3),
+            ]
         );
     }
 
