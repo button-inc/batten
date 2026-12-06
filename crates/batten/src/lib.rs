@@ -32008,9 +32008,18 @@ fn exec_tracked_command(request: &cli::ExecRequest) -> Result<Option<Vec<String>
             "exec: --tracked appends root-relative paths, so it runs from the repository root",
         ));
     }
-    let paths: std::collections::BTreeSet<String> = git::index_facts(&root, &request.tracked)?
-        .into_values()
-        .flat_map(|fact| fact.entries.into_iter().map(|entry| entry.path))
+    // THE INDEX ALONE, NEVER A STATUS WALK (CLOUD-2784): the selection is index
+    // entries either way, and `index_facts` also stats the worktree for what
+    // diverged, so a traced row listing `*.rego` read every directory in the
+    // tree and was refused for 397 reads outside its inputs.
+    let paths: std::collections::BTreeSet<String> = git::tracked_paths(&root)?
+        .into_iter()
+        .filter(|path| {
+            request
+                .tracked
+                .iter()
+                .any(|spec| git::pathspec_matches(spec, path))
+        })
         .filter(|path| !except.is_match(path))
         .collect();
     if paths.is_empty() {
