@@ -7044,8 +7044,8 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "D14", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5",
-    "X1", "X2", "X3", "X4", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5", "X1",
+    "X2", "X3", "X4", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
