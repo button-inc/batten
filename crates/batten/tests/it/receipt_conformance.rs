@@ -6313,16 +6313,14 @@ fn record_after_a_stop(case: &Case) -> Outcome {
         // the next run closes each once, and `records` must be exactly that.
         let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
         let store = dir.join(".git").join("batten-records").join("units.redb");
-        let left_open = batten_facts::unit_store::open(&store)
-            .map(|units| {
-                units
-                    .scan(batten_facts::unit_store::STEP_AT_COMMIT)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|row| String::from_utf8_lossy(&row.key).contains(head.trim()))
-                    .count()
-            })
-            .unwrap_or(0);
+        let left_open = batten_facts::unit_store::open(&store).map_or(0, |units| {
+            units
+                .scan(batten_facts::unit_store::STEP_AT_COMMIT)
+                .unwrap_or_default()
+                .iter()
+                .filter(|row| String::from_utf8_lossy(&row.key).contains(head.trim()))
+                .count()
+        });
         let from = ran(&ledger, 0).len();
         let next = measure(&lap(&dir, &mark), &ledger, from);
         let from = ran(&ledger, 0).len();
