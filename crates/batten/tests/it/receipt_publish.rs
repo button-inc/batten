@@ -1293,6 +1293,35 @@ fn two_writers_on_one_branch_both_survive() {
     );
 }
 
+/// A reader in the clone a writer published from pulls the writer's row: the
+/// publish fetched the slot for its swap, which caches the slot's objects,
+/// and a cached tip is not an imported one (CLOUD-3044, D14).
+///
+/// Fails by: the pull skipping a slot whose cached tip equals the remote's,
+/// so a row the store holds never reaches a reader sharing the clone.
+#[test]
+fn a_reader_in_the_writers_clone_pulls_what_the_writer_published() {
+    let case = "store-reader-in-writer-clone";
+    let bare = state_repo(case);
+    stand_up(bare.clone(), |_| {});
+    let one = first_clone(case);
+    let writer = units_at(case, "writer");
+    writer
+        .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
+        .unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let reader = units_at(case, "reader");
+    let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &reader).expect("pull");
+    assert_eq!(pulled, 1, "the published row is pulled");
+    assert_eq!(
+        reader
+            .get(batten_facts::unit_store::STEP, b"key-w")
+            .unwrap()
+            .as_deref(),
+        Some(&b"value-w"[..])
+    );
+}
+
 /// Fails by: a lost swap retrying the same slot, or giving up, so the writer's
 /// row never reaches the store.
 #[test]
@@ -1356,8 +1385,12 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     );
 }
 
-/// Fails by: a pull fetching a slot whose tip this clone already holds, so a
+/// Fails by: a pull fetching a slot whose tip this clone already pulled, so a
 /// session with nothing new still pays a fetch per slot.
+///
+/// THE FIRST PULL AFTER A PUBLISH FETCHES (CLOUD-3044): the slot is the union
+/// of every writer's rows, and the publish imported none of them, so only a
+/// pull marks the slot as pulled. The second pull is the one with nothing new.
 #[test]
 fn a_pull_of_slots_already_held_is_one_listing() {
     let case = "store-held-pull";
@@ -1371,6 +1404,7 @@ fn a_pull_of_slots_already_held_is_one_listing() {
         .put(batten_facts::unit_store::STEP, b"key-h", b"value-h", "c1")
         .unwrap();
     receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("the first pull");
     calls.set(0);
     let pulled = receipts::pull_rows(REMOTE, &one.join(".git"), &writer).expect("pull");
     assert_eq!(pulled, 0, "nothing new");

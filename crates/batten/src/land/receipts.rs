@@ -708,6 +708,21 @@ fn cache_ref(name: &str) -> String {
     )
 }
 
+/// The local ref a pull sets once every row slot `name` needs is in the unit
+/// store, and the only one its skip trusts (CLOUD-3044, D14).
+///
+/// NOT [`cache_ref`]: a publish, a retention pass and a swap all set that one
+/// when they fetch a slot, and none of them imports a row. A pull that skipped
+/// on it left a reader sharing the writer's clone without the writer's rows,
+/// and an import that failed under contention stranded its rows the same way,
+/// until the slot next moved.
+fn pulled_ref(name: &str) -> String {
+    format!(
+        "refs/batten/pulled/{}",
+        name.strip_prefix("refs/heads/").unwrap_or(name)
+    )
+}
+
 /// An object's body, from the fetched pack or, where the odb already had it,
 /// from the odb.
 fn body_of(
@@ -1563,7 +1578,7 @@ pub fn pull_rows(
         if tip == ZERO {
             continue;
         }
-        if crate::git::resolve_ref(repo, &cache_ref(&name))
+        if crate::git::resolve_ref(repo, &pulled_ref(&name))
             .ok()
             .flatten()
             .is_some_and(|held| held == tip)
@@ -1586,6 +1601,7 @@ pub fn pull_rows(
             (listing, blobs) = slot_listing(remote, repo, &name, true)?;
         }
         let mut missing = 0_usize;
+        let mut unread = 0_usize;
         // ONE IMPORT PER TABLE, NOT PER ROW (CLOUD-3050): each `import` is a
         // durable commit, so an fsync. A chunk is concatenated records, so a
         // table's row blobs joined are one valid chunk.
@@ -1616,6 +1632,8 @@ pub fn pull_rows(
             missing += 1;
             if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob) {
                 by_table.entry(table.to_owned()).or_default().push(body);
+            } else {
+                unread += 1;
             }
         }
         let imported = import_by_table(units, &by_table);
@@ -1637,6 +1655,12 @@ pub fn pull_rows(
                     })
             })
             .count();
+        // THE SLOT COUNTS AS PULLED ONLY WHOLE (CLOUD-3044): a row that would
+        // not read or import leaves the ref where it was, so the next pull
+        // lists the slot again rather than skipping a row it never took.
+        if unread == 0 && imported == missing {
+            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(&name), tip);
+        }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
                 std::io::stderr(),
