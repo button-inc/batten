@@ -1504,6 +1504,15 @@ fn changed(path: &str, test: &Modified) -> Finding {
     }
 }
 
+/// `test`'s `test-body-uncompiled` finding in `path`: its base body would not
+/// compile against HEAD, so it never ran.
+fn uncompiled(path: &str, test: &Modified) -> Finding {
+    Finding {
+        id: SmellId::TestBodyUncompiled,
+        ..changed(path, test)
+    }
+}
+
 /// One union run over the splices still standing: its exit code and output.
 type UnionRun<'a> = &'a dyn Fn(&BTreeMap<String, (String, Vec<Modified>)>) -> Option<(i32, String)>;
 
@@ -1548,7 +1557,7 @@ fn judge(
                     {
                         let test = modified.remove(at);
                         journal.record(&path, &test, Verdict::Charged);
-                        findings.push(changed(&path, &test));
+                        findings.push(uncompiled(&path, &test));
                     }
                 }
                 continue;
@@ -1556,7 +1565,7 @@ fn judge(
         }
         // A REFUSAL NO BODY HOLDS IS THE UNION'S, NEVER ONE TEST'S: it fails
         // every test still standing, and journaled it would outlive the body
-        // that caused it. So it is reported as before and journaled not at all.
+        // that caused it. So it is journaled not at all, and no test is judged.
         let unattributed = outcome
             .as_ref()
             .is_some_and(|(code, output)| *code == BUILD_FAILED && output.contains(COMPILE_FAILED));
@@ -1586,16 +1595,32 @@ fn judge(
                     at.join(" ")
                 );
             }
+            // AND A HEAD THAT BUILDS LEAVES THE STEP'S OWN FAILURE (CLOUD-3055).
+            // No test ran, so none is an expectation change: measured on #1276,
+            // a `./` path no body matched turned 607 unrun tests into findings
+            // an owner was to admit unread.
+            let at: Vec<String> = outcome
+                .as_ref()
+                .map(|(_, output)| compile_errors(output))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(path, line)| format!("{path}:{line}"))
+                .collect();
+            bail!(
+                "test replay: the union build fails at {}, which no base body holds, so no test \
+                 ran and none could be judged",
+                if at.is_empty() {
+                    String::from("no location rustc named")
+                } else {
+                    at.join(" ")
+                }
+            );
         }
         let mut failed: BTreeMap<String, (String, Vec<Modified>)> = BTreeMap::new();
         for (path, (head_text, modified)) in &splices {
             for test in modified {
                 if passes(outcome.as_ref(), &test.inner)? {
-                    if !unattributed {
-                        journal.record(path, test, Verdict::Passed);
-                    }
-                } else if unattributed {
-                    findings.push(changed(path, test));
+                    journal.record(path, test, Verdict::Passed);
                 } else {
                     failed
                         .entry(path.clone())
@@ -2706,6 +2731,12 @@ mod tests {
         assert_eq!(
             findings.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
             ["src/x.rs::tests::narrowed"]
+        );
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.id == SmellId::TestBodyUncompiled),
+            "a charged body never ran, so it is no expectation change"
         );
         assert_eq!(runs.get(), 2);
     }

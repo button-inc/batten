@@ -211,9 +211,12 @@ pub enum SmellId {
     /// A deferral whose reversal condition the tree can now show holds
     /// (CLOUD-759).
     DeferralReversed,
-    /// A base test that HEAD's code no longer satisfies, or that will not build
-    /// there (`batten test replay`).
+    /// A base test that ran against HEAD's code and no longer passes
+    /// (`batten test replay`).
     TestExpectationChanged,
+    /// A base test whose body will not compile against HEAD's code, so it never
+    /// ran (`batten test replay`): an API it calls changed, not an expectation.
+    TestBodyUncompiled,
     /// A base test that HEAD deleted (`batten test replay`).
     TestRemoved,
     /// An `engine` pin some top-level key other than `version` precedes
@@ -246,6 +249,7 @@ const UNITS: &[SmellId] = &[
     SmellId::ReasonUnclassed,
     SmellId::DeferralReversed,
     SmellId::TestExpectationChanged,
+    SmellId::TestBodyUncompiled,
     SmellId::TestRemoved,
     SmellId::PinOutOfOrder,
 ];
@@ -270,6 +274,7 @@ impl SmellId {
             SmellId::ReasonUnclassed => "fix-reason-unclassed",
             SmellId::DeferralReversed => "deferral-reversible",
             SmellId::TestExpectationChanged => "test-expectation-changed",
+            SmellId::TestBodyUncompiled => "test-body-uncompiled",
             SmellId::TestRemoved => "test-removed",
             SmellId::PinOutOfOrder => "engine-pin-out-of-order",
             SmellId::Weakening(kind) => kind.as_str(),
@@ -319,7 +324,10 @@ impl SmellId {
                  decision it recorded is due to be revisited."
             }
             SmellId::TestExpectationChanged => {
-                "A base test that HEAD's code no longer satisfies, or that will not build there."
+                "A base test that ran against HEAD's code and no longer passes."
+            }
+            SmellId::TestBodyUncompiled => {
+                "A base test whose body will not compile against HEAD's code, so it never ran."
             }
             SmellId::TestRemoved => "A base test that HEAD deleted.",
             SmellId::PinOutOfOrder => {
