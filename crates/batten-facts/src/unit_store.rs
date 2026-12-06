@@ -697,6 +697,7 @@ impl Units {
         // K3, THE ROW WRITTEN AND NOT COMMITTED (conformance X1–X4, X15): a
         // case holds or fails here; a release build passes straight through.
         crate::stop::at("K3");
+        crate::stop::nth("N1");
         crate::stop::fail("K3").map_err(fail)?;
         txn.commit().map_err(fail)?;
         self.committed();
@@ -753,6 +754,7 @@ impl Units {
         }
         // K13, THE ROWS WRITTEN AND NOT COMMITTED (conformance X1–X4, X15).
         crate::stop::at("K13");
+        crate::stop::nth("N1");
         crate::stop::fail("K13").map_err(fail)?;
         txn.commit().map_err(fail)?;
         self.committed();
