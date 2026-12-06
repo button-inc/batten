@@ -2568,10 +2568,21 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
 fn stale_target_ref(case: &Case) -> Outcome {
     let pool = Pool::new(&case.id.to_lowercase());
     let tag = format!("{}-{}", case.id, std::process::id());
+    // THE TARGET'S REQUESTS, NOT THE STORE'S: the host serves the origin and
+    // the state store both, and a pull or publish moves a varying number of
+    // store rows, so all its traffic is no attempt count. The origin's
+    // requests are the target fetch the row bounds.
+    let origin = |host: &crate::common::state_host::Host| {
+        let path = crate::receipt_publish::ORIGIN_PATH;
+        host.requests()
+            .iter()
+            .filter(|target| target.contains(path))
+            .count() as u64
+    };
     let lap_in = |(dir, state): (&Path, &Path)| {
-        let rpc = pool.host.traffic().rpc;
+        let rpc = origin(&pool.host);
         let out = lap_wired(dir, &tag, (&pool.host, state), &["land", "verify"]);
-        (out, pool.host.traffic().rpc - rpc)
+        (out, origin(&pool.host) - rpc)
     };
     let head = common::git_in(&pool.one, &["rev-parse", "HEAD"]);
     let (stale, stale_state) = pool.container();
@@ -2586,10 +2597,15 @@ fn stale_target_ref(case: &Case) -> Outcome {
     commit_file(&seed, UNITS[0].file, "topic\n");
     let (seeded, _) = lap_in((&seed, &seed_state));
     assert!(seeded.status.success(), "{}", stderr(&seeded));
+    // ONE `topic` COMMIT FOR ALL THREE: each container committing the change
+    // itself minted a commit id that matched the seed's only within the same
+    // second, so a same-commit hit came and went with the clock. The fetch
+    // names `topic` alone, so the stale container's `origin/main` stays stale.
+    push_to_origin(&pool, &seed, "HEAD:topic");
     let mut measured = Vec::new();
     for (dir, state) in [(&stale, &stale_state), (&fresh, &fresh_state)] {
-        common::git_in(dir, &["checkout", "-q", "-b", "topic", &head]);
-        commit_file(dir, UNITS[0].file, "topic\n");
+        with_origin(&pool, dir, &["fetch", "-q", "origin", "topic"]);
+        common::git_in(dir, &["checkout", "-q", "-b", "topic", "FETCH_HEAD"]);
         let from = ran(&pool.ledger, 0).len();
         let (out, rpc) = lap_in((dir, state));
         measured.push((measure(&out, &pool.ledger, from), rpc, out.status.success()));
@@ -2644,16 +2660,22 @@ fn commit_policy(dir: &Path) {
 /// certificate only its own CA vouches for: the push carries it, as every
 /// wired lap does.
 fn push_to_origin(pool: &Pool, dir: &Path, refspec: &str) {
-    let pushed = common::git_command(dir, &["push", "-q", "origin", refspec])
+    with_origin(pool, dir, &["push", "-q", "origin", refspec]);
+}
+
+/// `git <args>` in `dir` against `pool`'s loopback origin, carrying the CA
+/// its certificate needs; panics, naming `args`, where git fails.
+fn with_origin(pool: &Pool, dir: &Path, args: &[&str]) {
+    let ran = common::git_command(dir, args)
         .env("GIT_SSL_CAINFO", &pool.host.ca)
         .env("NO_PROXY", "127.0.0.1")
         .env("no_proxy", "127.0.0.1")
         .streamed_output()
-        .expect("run git push");
+        .expect("run git against the origin");
     assert!(
-        pushed.status.success(),
-        "push {refspec} to the origin: {}",
-        String::from_utf8_lossy(&pushed.stderr)
+        ran.status.success(),
+        "git {args:?} against the origin: {}",
+        String::from_utf8_lossy(&ran.stderr)
     );
 }
 
