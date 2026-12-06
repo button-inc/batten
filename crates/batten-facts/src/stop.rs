@@ -31,6 +31,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "the lap entry's retention pass, after its `wait retention` entry is recorded",
     ),
     (
+        "K2",
+        "a step's start record, its base found and the record not yet written",
+    ),
+    (
         "K3",
         "a unit store `put`, its row written and its transaction not yet committed",
     ),
