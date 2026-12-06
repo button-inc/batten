@@ -629,8 +629,6 @@ id = "D13"
 section = "D. The merge target and rewritten history"
 given = "action: 100 successive rebases, one lap each"
 expect = "each lap as D3; the store grows by receipts actually minted and nothing else"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "D14"
