@@ -56,6 +56,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "a lap's worktree provisioning, after its `wait worktree` entry is recorded",
     ),
     (
+        "K17",
+        "a worktree removal, its checkout removed and its admin entry not yet",
+    ),
+    (
         "P1",
         "a tee write whose stream would not take bytes, after its `wait output` entry is recorded",
     ),

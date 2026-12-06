@@ -920,8 +920,6 @@ id = "X7"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K13"
 expect = "the local store is discarded and refetched, never partly read. The local log is separate: its torn tail is dropped, its complete entries are pushed"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X7b"
