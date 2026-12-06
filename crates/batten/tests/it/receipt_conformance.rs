@@ -1822,6 +1822,13 @@ fn case_e4(_case: &Case) -> Outcome {
 // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
 // step's record at (step, HEAD) was handed to the drain, which publishes it
 // without blocking the unit; once the lap ends the shared store holds it.
+// X6b at K2 and K3 (the engine's stop seam), K5 (a push that never answers)
+// and K6 (the first unit held): stopped there, the next run writes the record
+// and runs every unit it needs; after K6, a run after that writes none.
+fn case_x6b(case: &Case) -> Outcome {
+    record_after_a_stop(case)
+}
+
 fn case_x6(case: &Case) -> Outcome {
     record_before_first_unit(case)
 }
@@ -6258,6 +6265,74 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
     }
 }
 
+/// X6b: a lap stopped at K2 or K3 by the engine's stop seam, or at K6 by the
+/// first unit's hold, is killed there; the same command again writes the
+/// step's record and runs every unit (`ran` = 2), and a run after that, at the
+/// same head, writes none (`records=0`) and runs nothing.
+///
+/// K4 (written locally, not pushed) and K5 (killed during the push) need the
+/// wired host's push faults; until they are measured here X6b stays owed.
+///
+/// Fails by: a stop that leaves a half-written record the next run trusts, so
+/// a unit is skipped (`ran` short), or a record written twice at one head.
+#[cfg(target_os = "linux")]
+fn record_after_a_stop(case: &Case) -> Outcome {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let mut outcome = measured(&[]);
+    for point in ["K2", "K3", "K6"] {
+        let (dir, ledger) = fixture(&own(case, &format!("-{}", point.to_lowercase())));
+        let root = dir.parent().expect("the fixture's root").to_path_buf();
+        let (report, go) = (root.join("report"), root.join("go"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let mark = format!("x6b-{}-{}", point.to_lowercase(), std::process::id());
+        let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+        let engine = [
+            (STOP, point),
+            (REPORT, report_path.as_ref()),
+            (GO, go_path.as_ref()),
+        ];
+        let (unit, envs): (&str, &[(&str, &str)]) = if point == "K6" {
+            (UNITS[0].step, &[])
+        } else {
+            ("", &engine)
+        };
+        let mut child = lap_held(&dir, &mark, (unit, false), (&report, &go), None, None, envs);
+        let pid = std::fs::read_to_string(&report).expect("the stop reports");
+        let pidfd = watch(&pid);
+        child.kill().expect("SIGKILL the lap at its stop");
+        child.wait().expect("reap the lap");
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+            rustix::process::Signal::KILL,
+        );
+        await_gone(&pidfd);
+        let from = ran(&ledger, 0).len();
+        let next = measure(&lap(&dir, &mark), &ledger, from);
+        let from = ran(&ledger, 0).len();
+        let after = measure(&lap(&dir, &mark), &ledger, from);
+        // BEFORE K6 THE RECORD WAS NOT WRITTEN, so the next run writes it;
+        // FROM K6 ON IT WAS, so the next run writes none (X6b's two halves).
+        let next_records = next.counters.get("records").map(String::as_str);
+        let wrote_as_owed = if point == "K6" {
+            next_records == Some("0")
+        } else {
+            next_records.is_some_and(|n| n != "0")
+        };
+        let none = after.counters.get("records").map(String::as_str) == Some("0");
+        let ran_all = next.counters.get("ran").map(String::as_str) == Some("2");
+        let ran_none = after.counters.get("ran").map(String::as_str) == Some("0");
+        if !ran_all || !ran_none || !none || !wrote_as_owed {
+            outcome.broken.insert(String::from("ran"));
+        }
+        outcome.counters.extend(next.counters);
+    }
+    // K4 AND K5 ARE NOT MEASURED YET (the wired host's push faults): X6b stays
+    // owed on `ran` until they are.
+    outcome.broken.insert(String::from("ran"));
+    outcome
+}
+
 /// X6: a wired container's lap held at the first unit's start (K6), before any
 /// unit ran; released, it ends by itself, and once its drain has settled the
 /// shared store holds a `step_at_commit` row whose key names HEAD.
@@ -6973,6 +7048,7 @@ cases! {
     e3 => "E3", case_e3;
     e4 => "E4", case_e4;
     x6 => "X6", case_x6;
+    x6b => "X6b", case_x6b;
     x7b => "X7b", case_x7b;
     x13 => "X13", case_x13;
     x15 => "X15", case_x15;
