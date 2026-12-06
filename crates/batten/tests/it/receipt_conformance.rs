@@ -2335,6 +2335,30 @@ fn case_a8(case: &Case) -> Outcome {
     laps_at_once(case)
 }
 
+// C10: the host triple changes. The engine's own triple is no part of any
+// key (the unit test `the_engine_host_is_no_part_of_a_key`), so only a step
+// that declares the host, as `f-a` does through its tool line, runs.
+fn case_c10(case: &Case) -> Outcome {
+    let (dir, ledger, value) = tooled(case);
+    // ANOTHER HOST: the engine's triple, which scopes its records, and the
+    // triple `f-a` declares through its tool line, both move.
+    let triple = "aarch64-unknown-linux-gnu";
+    std::fs::write(&value, format!("host: {triple}\n")).expect("move the host");
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(
+        &dir,
+        "C10",
+        None,
+        &[(batten::step::HOST_OVERRIDE_ENV, triple)],
+    );
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 // A9b: a receipted step recorded a run cheaper than its key; the build's
 // cost gate fails, and passes once the row says why it takes no receipt.
 fn case_a9b(case: &Case) -> Outcome {
@@ -6740,6 +6764,7 @@ cases! {
     a8 => "A8", case_a8;
     a0b => "A0b", case_a0b;
     a9b => "A9b", case_a9b;
+    c10 => "C10", case_c10;
     d14 => "D14", case_d14;
     b6 => "B6", case_b6;
     b7 => "B7", case_b7;
@@ -6754,7 +6779,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "C10", "F3", "F4",
-    "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8",
-    "X9", "X10", "X14", "T1", "T4",
+    "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
+    "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10",
+    "X14", "T1", "T4",
 ];

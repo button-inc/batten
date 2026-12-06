@@ -19436,7 +19436,7 @@ inputs = [
   ".cargo",
   "fuzz/properties.rs",
 ]
-tools = [["batten", "step", "at-commit"], ["cargo", "clippy", "--version"], ["rustc", "--version"]]
+tools = [["batten", "step", "at-commit"], ["cargo", "clippy", "--version"], ["rustc", "-vV"]]
 
 # THE FIRST PER-PACKAGE ROW (CLOUD-2789). `batten-facts` reaches nothing in
 # `batten`, so its lint verdict depends on its own sources and `batten-fsio`'s,
@@ -19478,7 +19478,7 @@ inputs = [
 tools = [
   ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   # WORKSPACE LOADING PROBES (CLOUD-2835): cargo reads every member's manifest
   # (above) and probes each one's readme and target autodiscovery paths, whichever
   # package `-p` names, without reading them. Keyed on PRESENCE, so an edit to a
@@ -19601,7 +19601,7 @@ inputs = [
 tools = [
   ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
   # `lint:clippy:facts`.
   [
@@ -19701,7 +19701,7 @@ run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   # THE ENVIRONMENT IT IS KEYED ON (CLOUD-2786), answered in-process: the step
   # key and the nextest journal read every variable these patterns match, and
@@ -19794,7 +19794,7 @@ inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
   ["batten", "step", "untraced"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["cargo", "nextest", "--version"],
   ["strace", "-V"],
@@ -19859,7 +19859,7 @@ inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
   ["batten", "step", "config", "--", "forge"],
   ["batten", "step", "untraced"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["cargo", "nextest", "--version"],
   ["strace", "-V"],
@@ -19938,7 +19938,7 @@ run = [
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo"]
 tools = [
   ["batten", "step", "untraced"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["batten", "step", "env", "--", "RUST*", "CARGO_*"],
 ]
@@ -20015,7 +20015,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["dist", "--version"],
   [
@@ -20123,7 +20123,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["dist", "--version"],
   [
@@ -20222,7 +20222,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   ["dist", "--version"],
   [
@@ -20282,7 +20282,7 @@ run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   # The lap's base by CONTENT (CLOUD-2973): a commit id moved the key between
   # laps over one unchanged tree.
@@ -20540,7 +20540,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
 ]
 
@@ -20578,7 +20578,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
   # `lint:clippy:facts`.
@@ -20699,7 +20699,7 @@ inputs = [
 tools = [
   ["batten", "step", "at-commit"],
   ["cargo", "clippy", "--version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
   # `lint:clippy:facts`.
   [
@@ -20812,7 +20812,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
   # `lint:clippy:facts`.
@@ -20929,7 +20929,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
   # `lint:clippy:facts`.
@@ -21045,7 +21045,7 @@ tools = [
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
 ]
 
 [[step]]
@@ -21074,7 +21074,7 @@ tools = [
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
 ]
 
 [[step]]
@@ -21268,7 +21268,7 @@ tools = [
   ["batten", "step", "config", "--", "forge", "must_land_on"],
   ["batten", "step", "exists", "--", "."],
   ["cargo", "semver-checks", "--version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["batten", "step", "base", "--", "crates", "Cargo.toml", "Cargo.lock"],
   ["batten", "step", "base", "--log"],
 ]
@@ -21333,7 +21333,7 @@ run = ["batten", "test", "replay", "--structural", "--base", "${BATTEN_LAP_BASE}
 inputs = ["crates", "fuzz", ".batten/asked.jsonl", "batten.toml"]
 tools = [
   ["batten", "step", "config", "--", "forge"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   [
     "batten",
     "step",
@@ -21415,7 +21415,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--", "forge", "rule"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
 ]
 
@@ -21459,7 +21459,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--", "forge", "rule"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
 ]
 
@@ -21501,7 +21501,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "config", "--raw"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
   ["cargo", "--version"],
 ]
 
@@ -21522,7 +21522,7 @@ tools = [
   ["batten", "step", "at-commit"],
   ["batten", "step", "config", "--", "forge"],
   ["hk", "--version"],
-  ["rustc", "--version"],
+  ["rustc", "-vV"],
 ]
 
 # THE SUITE TIER (CLOUD-2788): `verify:gated` runs `mise run ci` through this
