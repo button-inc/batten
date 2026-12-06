@@ -927,18 +927,12 @@ fn record_at_start(
         inproc: String::from("-"),
         seq: 0,
     };
-    // PUSHED BEFORE ANY UNIT RUNS (conformance X6), and only then: the record
-    // is flagged here and joined to the shared store just before the command
-    // starts (`run_step_once`), so a step a later receipt answers never waits
-    // on the store. A re-run at the same head writes none and never waits.
-    if record_write(root, step, &run, at, &record) {
-        START_UNPUBLISHED.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
+    // HANDED TO THE DRAIN, NEVER AWAITED (conformance X6, the case author's
+    // ruling of 5 Dec): the store's put wakes the drainer, which publishes
+    // the record while the unit runs. The record is a hint to other
+    // containers; a lap never blocks its own work on the network for it.
+    let _ = record_write(root, step, &run, at, &record);
 }
-
-/// A start record this process wrote that has not yet been joined to the
-/// shared store (conformance X6).
-static START_UNPUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What forming this process's last key cost, in milliseconds; `u64::MAX`
 /// until a key is formed.
@@ -2696,15 +2690,6 @@ fn run_step_once(
     // tracer answers the step runs untraced and records as before, and so does
     // a row that declares itself [`UNTRACED`] (CLOUD-2789).
     let traced = traced_for(step, &answer);
-    // A CONTAINER KILLED AT ITS FIRST UNIT LEAVES THE OWED RECORD SHARED
-    // (conformance X6): the start record reaches the store before the command
-    // runs. A store that never answers holds here at the named
-    // `push receipts` wait, and the same command again proceeds.
-    if START_UNPUBLISHED.swap(false, std::sync::atomic::Ordering::SeqCst)
-        && let Some(store) = SHARED_STORE.get()
-    {
-        (store.join)();
-    }
     let (ran, trace_files) = run_miss(
         (step, &running),
         (journaled.as_ref(), archive, shards),
