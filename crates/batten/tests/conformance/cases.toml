@@ -914,8 +914,6 @@ id = "X6b"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K2, K3, K4, K5"
 expect = "the next run writes the record; `ran = |need|`. After K6 or later, the next run writes none: `records=0`"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "X7"
