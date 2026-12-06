@@ -2412,9 +2412,9 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
 /// laps the same `topic` head, so the stale one's `origin/main` alone
 /// differs. The counters the lap compares are equal.
 ///
-/// THE `rpc` HALF IS UNDECIDED, NOT PASSED: the row says "within the declared
-/// `rpc`", and no bound is declared anywhere, so the stale container's `rpc`
-/// is recorded and the case stays owed for `rpc` until one is.
+/// The declared `rpc` is [`TARGET_FETCH_ATTEMPTS`]: the stale container makes
+/// at most that many requests beyond the fresh one's, its fetch of the
+/// target, and never more.
 fn stale_target_ref(case: &Case) -> Outcome {
     let pool = Pool::new(&case.id.to_lowercase());
     let tag = format!("{}-{}", case.id, std::process::id());
@@ -2436,7 +2436,7 @@ fn stale_target_ref(case: &Case) -> Outcome {
         let (out, rpc) = lap_in((dir, state));
         measured.push((measure(&out, &pool.ledger, from), rpc, out.status.success()));
     }
-    let (fresh_outcome, _, fresh_ok) = measured.pop().expect("the fresh lap");
+    let (fresh_outcome, fresh_rpc, fresh_ok) = measured.pop().expect("the fresh lap");
     let (mut outcome, stale_rpc, stale_ok) = measured.pop().expect("the stale lap");
     let compared = ["ran", "keys", "diffs", "diff_base"];
     let differs = compared
@@ -2448,9 +2448,16 @@ fn stale_target_ref(case: &Case) -> Outcome {
     outcome
         .counters
         .insert(String::from("rpc"), stale_rpc.to_string());
-    outcome.broken.insert(String::from("rpc"));
+    if stale_rpc > fresh_rpc + TARGET_FETCH_ATTEMPTS {
+        outcome.broken.insert(String::from("rpc"));
+    }
     outcome
 }
+
+/// D14's declared `rpc`: the requests a stale container may make beyond a
+/// fresh one's on the same head, its one fetch of the moved target. A count
+/// of attempts, never a clock (the case author's ruling, 6 Dec).
+const TARGET_FETCH_ATTEMPTS: u64 = 1;
 
 /// A `[commit]` subject convention committed on `dir`'s current branch:
 /// `commit check` refuses to judge without one (no subject to judge by).
@@ -3483,12 +3490,40 @@ fn lock_held(case: &Case) -> Outcome {
     if !named || !held.success() || !out.status.success() {
         outcome.broken.insert(String::from("behaviour"));
     }
-    // A CHILD'S EXIT AND A FETCH ARE T1'S AND T3'S HOLDS; A LOCK IS THIS
-    // ONE. A worktree command, a retention pass, a fold and a write to
-    // a stalled output pipe are not yet held by any scenario, so T9
-    // stays owed for `behaviour` until each is.
+    if !retention_held(&dir, &mark, (&report, &go)) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    // A CHILD'S EXIT AND A FETCH ARE T1'S AND T3'S HOLDS; A LOCK AND A
+    // RETENTION PASS ARE THIS ONE'S. A worktree command, a fold and a write
+    // to a stalled output pipe are not yet held by any scenario, so T9 stays
+    // owed for `behaviour` until each is.
     outcome.broken.insert(String::from("behaviour"));
     outcome
+}
+
+/// T9, a retention pass: with a `[records] budget` committed, a lap is held
+/// at the engine's `R1` stop, inside its entry's retention pass. The lap
+/// record's last line is `wait retention`; killed there, the same command
+/// again proceeds.
+fn retention_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = 1099511627776\n"),
+    );
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "R1"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    let mut held = lap_held(dir, mark, ("", false), (report, go), None, None, &envs);
+    let named = await_record_last(dir, "wait retention", &mut held);
+    held.kill().expect("SIGKILL the held lap");
+    held.wait().expect("reap the held lap");
+    named && lap(dir, mark).status.success()
 }
 
 /// D3 and D4: `topic` (off `main`) changes `b.txt` and laps; `main` moves
