@@ -66,7 +66,14 @@ fn parent() -> PathBuf {
 /// this run never used and the case was red in the control run alone.
 #[test]
 fn this_runs_scratch_is_its_own_and_held_while_it_runs() {
-    let root = crate::common::target_tmp();
+    let own = crate::common::target_tmp();
+    assert_eq!(
+        own.file_name().and_then(|name| name.to_str()),
+        Some(format!("{}{}", crate::common::PROCESS_PREFIX, std::process::id()).as_str()),
+        "{} is not this process's directory",
+        own.display()
+    );
+    let root = own.parent().expect("the run's directory").to_path_buf();
     let parent = crate::common::scratch_parent();
     let name = root
         .file_name()
@@ -518,5 +525,27 @@ fn this_process_never_resolves_the_real_data_home() {
         resolved.starts_with(&suite),
         "the data home is the run's, never the user's: {}",
         resolved.display()
+    );
+}
+
+/// Fails by: a test process's fixtures kept until the NEXT run starts, which
+/// held 9.1 G in one lap (CLOUD-3018); or a live process's directory reaped.
+#[test]
+fn an_exited_processs_scratch_is_reaped_and_a_live_ones_is_not() {
+    let run = crate::common::target_tmp().join("reap-exited");
+    let prefix = crate::common::PROCESS_PREFIX;
+    // A pid no process holds: above the kernel's pid ceiling.
+    let gone = run.join(format!("{prefix}4194305"));
+    let live = run.join(format!("{prefix}{}", std::process::id()));
+    let other = run.join("not-a-process");
+    for dir in [&gone, &live, &other] {
+        std::fs::create_dir_all(dir).expect("a scratch entry");
+    }
+    crate::common::reap_exited(&run);
+    assert!(!gone.exists(), "an exited process's scratch is reaped");
+    assert!(live.exists(), "a live process's scratch is kept");
+    assert!(
+        other.exists(),
+        "an entry that names no process is left alone"
     );
 }
