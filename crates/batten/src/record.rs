@@ -1160,6 +1160,8 @@ pub fn retain_recent(
         };
         units.remove_group(step, branch, &keep)?;
         removed += 1;
+        // K14, BETWEEN TWO GROUPS OF A RETENTION PASS (conformance X8).
+        batten_facts::stop::at("K14");
     }
     Ok(removed)
 }
