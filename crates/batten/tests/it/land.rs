@@ -1235,6 +1235,54 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     );
 }
 
+/// The one-lap-at-a-time property, read where it broke (#1276): a second
+/// `land` re-provisioned the shared lap tree at its own head before the lock
+/// refused it, so the live lap's later stages ran under the new commit's pin.
+///
+/// Fails by: the entry push (`lap_tree::provision`) put back in front of
+/// `run_land_singleton`.
+#[test]
+fn a_refused_second_land_does_not_move_the_live_laps_tree() {
+    let repo = repo("land-lap-held-tree");
+    let url = repo.display().to_string();
+    common::git_in(&repo, &["remote", "add", "origin", &url]);
+    let first = common::git_in(&repo, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let (tree, _) =
+        batten::lap_tree::provision(&repo, &first).expect("provision the live lap's tree");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    // A LIVE HOLDER: this test process, standing for the lap that tree belongs to.
+    let lock = repo.join(".git").join("batten-singleton").join("land");
+    std::fs::create_dir_all(&lock).unwrap();
+    std::fs::write(lock.join("pid"), format!("{}\n", std::process::id())).unwrap();
+    // THE CHECKOUT MOVES ON, as it did when the second lap's head carried a new pin.
+    std::fs::write(repo.join("moved.txt"), "moved\n").unwrap();
+    common::git_in(&repo, &["add", "moved.txt"]);
+    common::git_in(&repo, &["commit", "-qm", "move on"]);
+
+    let output = batten()
+        .args(["land", "lap", "refs/heads/main"])
+        .env("LAND_MAX_LAPS", "1")
+        .env("LAND_VERIFY", "true")
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .current_dir(&repo)
+        .streamed_output()
+        .expect("run batten land lap");
+    let held = common::git_in(&abandon.tree().dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    assert!(
+        stderr(&output).contains("a landing already runs here"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        held, first,
+        "the live lap's tree stays at the commit it froze"
+    );
+}
+
 /// **A lap meeting a held landing lock is refused before it spends anything**
 /// (CLOUD-3050). The lock used to be taken after the receipt carry and the entry
 /// gates, so a second lap pulled the whole store — minutes warm, most of an hour
