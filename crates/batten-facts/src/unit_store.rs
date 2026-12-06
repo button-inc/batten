@@ -881,8 +881,12 @@ impl Units {
         step: &str,
         commit: &str,
     ) -> Result<usize, StoreError> {
+        // THE STEP IS THE KEY'S PREFIX (`<step id> 0x00 <content key>`,
+        // CLOUD-2979), never the origin tag, which names the step only where
+        // the process exported it and reads `-` everywhere else.
+        let prefix = [step.as_bytes(), &[0]].concat();
         self.bury_where(table, commit, &|row| {
-            row.step == step
+            row.key.starts_with(&prefix)
                 && std::str::from_utf8(&row.value).is_ok_and(|body| {
                     body.lines()
                         .next()
@@ -1399,17 +1403,16 @@ mod tests {
     fn revoking_a_steps_failures_buries_exactly_them() {
         let units = open(&crate::scratch::scratch("unit-store-revoke-failures").join("units.redb"))
             .expect("open the store");
-        units.set_origin("lint", "main");
-        units
-            .put(STEP, b"lint-red", b"t 1ms k exit 2\n", "c")
-            .expect("put");
-        units
-            .put(STEP, b"lint-pass", b"t 1ms k\n", "c")
-            .expect("put");
-        units.set_origin("test", "main");
-        units
-            .put(STEP, b"test-red", b"t 1ms k exit 1\n", "c")
-            .expect("put");
+        // THE ORIGIN TAG IS NOT THE STEP: a process that exported no step tags
+        // `-`, so only the key's `<step> 0x00` prefix names it.
+        for (key, body) in [
+            (&b"lint\0red"[..], &b"t 1ms k exit 2\n"[..]),
+            (b"lint\0pass", b"t 1ms k\n"),
+            (b"lint-x\0red", b"t 1ms k exit 2\n"),
+            (b"test\0red", b"t 1ms k exit 1\n"),
+        ] {
+            units.put(STEP, key, body, "c").expect("put");
+        }
         assert_eq!(units.revoke_failures(STEP, "lint", "c").expect("revoke"), 1);
         let live = |key: &[u8]| {
             units
@@ -1418,8 +1421,13 @@ mod tests {
                 .is_some_and(|value| !is_tombstone(&value))
         };
         assert_eq!(
-            (live(b"lint-red"), live(b"lint-pass"), live(b"test-red")),
-            (false, true, true)
+            (
+                live(b"lint\0red"),
+                live(b"lint\0pass"),
+                live(b"lint-x\0red"),
+                live(b"test\0red")
+            ),
+            (false, true, true, true)
         );
     }
 
