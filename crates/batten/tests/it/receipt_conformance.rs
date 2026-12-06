@@ -2735,6 +2735,15 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
             .expect("the receipt rows")
             .into_iter()
             .map(|row| row.key)
+            // RECEIPTS, NOT SLOTS: a `step-passes#<commit>@<git dir>` row is a
+            // per-commit pass slot, the engine's `unexported_receipts` reads a
+            // key whose tail carries `@` as one, and a lap at a new head writes
+            // one per step without minting anything.
+            .filter(|key| {
+                key.split(|byte| *byte == 0)
+                    .nth(1)
+                    .is_none_or(|tail| !tail.contains(&b'@'))
+            })
             .collect::<BTreeSet<_>>()
     };
     let mut outcome = Outcome {
