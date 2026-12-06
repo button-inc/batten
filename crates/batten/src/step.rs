@@ -931,6 +931,9 @@ fn record_at_start(
     // ruling of 5 Dec): the store's put wakes the drainer, which publishes
     // the record while the unit runs. The record is a hint to other
     // containers; a lap never blocks its own work on the network for it.
+    // K2 (conformance X6b): a lap stopped here has found its base and written
+    // no record, so the next run writes it.
+    batten_facts::stop::at("K2");
     let _ = record_write(root, step, &run, at, &record);
 }
 
