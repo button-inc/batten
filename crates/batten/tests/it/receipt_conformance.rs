@@ -1768,28 +1768,7 @@ fn scenario_c_6(case: &Case) -> Outcome {
         "E2" => off_target(case, true),
         // E3: the target moves past its lapped tip by a commit reaching
         // `f-b` (r = 1); a branch cut there changes `f-a`: both run.
-        "E3" => {
-            let pool = Pool::new("e3");
-            let tag = format!("e3-{}", std::process::id());
-            let (seed, seed_state) = pool.container();
-            let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let (two, two_state) = pool.container();
-            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            commit_file(&two, UNITS[1].file, "the target, unlapped\n");
-            common::git_in(&two, &["checkout", "-q", "-b", "e3"]);
-            commit_file(&two, UNITS[0].file, "changed on the branch\n");
-            let from = ran(&pool.ledger, 0).len();
-            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
-            let mut outcome = measure(&out, &pool.ledger, from);
-            let mut ran_now = ran(&pool.ledger, from);
-            ran_now.sort();
-            if ran_now != [UNITS[0].step, UNITS[1].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
+        "E3" => unlapped_target(("", &[])),
         // E4: ten branches, each one unit different, in ten containers at
         // once: each runs one unit, ten in all.
         "E4" => ten_branches(),
@@ -3651,10 +3630,20 @@ impl Pool {
     /// A fresh container: a clone of the origin clone at its head, and a state
     /// directory of its own.
     fn container(&self) -> (PathBuf, PathBuf) {
+        self.container_as(&[])
+    }
+
+    /// [`Pool::container`], cloned with `how` (conformance E11): empty for a
+    /// full clone, else as `wired_second_as` takes it.
+    fn container_as(&self, how: &[&str]) -> (PathBuf, PathBuf) {
         let n = self.containers.get();
         self.containers.set(n + 1);
         let case = format!("scenario-{}-c{n}", self.name);
-        let dir = crate::receipt_publish::wired_second(&case, &self.one, &self.host);
+        let dir = if how.is_empty() {
+            crate::receipt_publish::wired_second(&case, &self.one, &self.host)
+        } else {
+            crate::receipt_publish::wired_second_as(&case, &self.one, &self.host, how)
+        };
         (dir, common::scratch(&format!("{case}-state")).join("state"))
     }
 
@@ -6040,7 +6029,7 @@ fn same_head_again() -> Outcome {
     outcome
 }
 
-/// E11's E1, E2 and A2: each run as a full, a depth-1 and a blobless second
+/// E11's E1, E2, A2 and E3: each run as a full, a depth-1 and a blobless second
 /// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
 /// must agree across the three.
 fn partial_clones(case: &Case) -> Outcome {
@@ -6081,6 +6070,47 @@ fn partial_clones(case: &Case) -> Outcome {
             outcome.broken.insert(String::from("behaviour"));
         }
     }
+    // E3 the same way: a branch off an unlapped target commit runs both.
+    let full = unlapped_target(("-full", &[]));
+    for (label, how) in [
+        ("-depth", &["--depth", "1"][..]),
+        ("-blobless", &["--filter=blob:none"][..]),
+    ] {
+        let other = unlapped_target((label, how));
+        if compared
+            .iter()
+            .any(|name| full.counters.get(*name) != other.counters.get(*name))
+            || !other.broken.is_empty()
+        {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
     outcome.broken.insert(String::from("scenario"));
+    outcome
+}
+
+/// E3: the target moves past its lapped tip by a commit reaching `f-b`
+/// (r = 1); a branch cut there changes `f-a`, and both run. The second
+/// container is cloned with `how` (E11), under the pool name `e3{label}`.
+fn unlapped_target((label, how): (&str, &[&str])) -> Outcome {
+    let pool = Pool::new(&format!("e3{label}"));
+    let tag = format!("e3{label}-{}", std::process::id());
+    let (seed, seed_state) = pool.container();
+    let first = lap_wired(&seed, &tag, (&pool.host, &seed_state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let (two, two_state) = pool.container_as(how);
+    let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    commit_file(&two, UNITS[1].file, "the target, unlapped\n");
+    common::git_in(&two, &["checkout", "-q", "-b", "e3"]);
+    commit_file(&two, UNITS[0].file, "changed on the branch\n");
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    let mut ran_now = ran(&pool.ledger, from);
+    ran_now.sort();
+    if ran_now != [UNITS[0].step, UNITS[1].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
     outcome
 }
