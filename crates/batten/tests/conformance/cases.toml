@@ -934,8 +934,6 @@ id = "X8"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K14, K15"
 expect = "I8; at worst units run again; a second pass completes. Two swaps of one slot at once: one wins, the loser takes the next slot, and the union is preserved"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X9"
