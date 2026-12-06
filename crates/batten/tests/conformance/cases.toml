@@ -948,8 +948,6 @@ id = "X10"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K20, K20b"
 expect = "both proceed and I1, I2 hold, or exactly one proceeds; the local log is never torn; never a refusal that needs an operator"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X11"
