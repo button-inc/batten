@@ -7736,6 +7736,18 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Read,
         flags: &[],
     },
+    // `step costs` (CLOUD-3044, A9b): reads the step table and the unit store's
+    // receipts, and writes nothing: `read`. Its refusal is a statement about
+    // the declared table, so its exits are a verdict's.
+    CommandDecl {
+        path: "step costs",
+        id: "step.costs",
+        about: "Say whether any receipted step's recorded run cost is below its recorded key cost, naming each",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Read,
+        flags: &[],
+    },
     // `step base` (CLOUD-2787, CLOUD-2973): reads object ids, or the commit log,
     // at the lap's one base (`BATTEN_LAP_BASE`), and writes nothing: `read`.
     // An unset base is usage, never a verdict, so its exits are the standard set.

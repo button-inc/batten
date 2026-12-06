@@ -733,6 +733,9 @@ pub enum StepCommand {
     /// Say whether every required CI check passed locally at `HEAD` or is
     /// exempt (CLOUD-2788).
     Cover,
+    /// Say whether any receipted step's recorded run cost is below its recorded
+    /// key cost (CLOUD-3044, A9b).
+    Costs,
     /// Print one `base <path> <id>` line per pathspec, or the commit log, at
     /// the lap's base (CLOUD-2787, CLOUD-2973): a two-tree step's base half.
     Base {
@@ -3822,6 +3825,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
                 .map_or_default(|values| values.cloned().collect()),
         }),
         ("cover", _) => Some(StepCommand::Cover),
+        ("costs", _) => Some(StepCommand::Costs),
         ("env", matches) => Some(StepCommand::Env {
             exclude: matches
                 .get_many::<String>("exclude")
