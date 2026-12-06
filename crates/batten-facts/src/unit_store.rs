@@ -255,7 +255,7 @@ fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError
 
 /// An open unit store.
 pub struct Units {
-    db: Database,
+    db: Option<Database>,
     /// The store's file, whose committed length [`Units::committed`] records.
     path: std::path::PathBuf,
     /// The (step, branch) every `put` of this process stamps its rows with.
@@ -393,7 +393,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     builder.set_concurrency_mode(mode);
     match builder.create(path) {
         Ok(db) => Ok(Units {
-            db,
+            db: Some(db),
             path: path.to_path_buf(),
             origin: std::sync::Mutex::new(None),
             minter: std::sync::Mutex::new(None),
@@ -589,6 +589,11 @@ impl Units {
     /// sees the old length or the new one, never a torn one. Best-effort: a
     /// sidecar that cannot be written leaves the older, shorter length, which
     /// never makes an intact file read as torn.
+    /// The open database; `None` only inside [`Drop`].
+    fn db(&self) -> &Database {
+        self.db.as_ref().expect("the store is open until it drops")
+    }
+
     fn committed(&self) {
         let Ok(meta) = std::fs::metadata(&self.path) else {
             return;
@@ -607,7 +612,7 @@ impl Units {
         table: &str,
         body: impl FnOnce(&mut redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.db().begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         let out = {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -619,7 +624,7 @@ impl Units {
     }
 
     fn rows(&self, table: &str) -> Result<Vec<Row>, StoreError> {
-        let txn = self.db.begin_read().map_err(fail)?;
+        let txn = self.db().begin_read().map_err(fail)?;
         let handle = match txn.open_table(definition(table)) {
             Ok(handle) => handle,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -648,7 +653,7 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn row(&self, table: &str, key: &[u8]) -> Result<Option<Row>, StoreError> {
-        let txn = self.db.begin_read().map_err(fail)?;
+        let txn = self.db().begin_read().map_err(fail)?;
         let handle = match txn.open_table(definition(table)) {
             Ok(handle) => handle,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -685,7 +690,7 @@ impl Units {
         );
         // THE ROW AND ITS GROUP'S RECENCY IN ONE TRANSACTION (CLOUD-2979): a
         // kill between them can never leave a row its group does not cover.
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.db().begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -740,7 +745,7 @@ impl Units {
             .as_ref()
             .map(|(step, branch)| (step.as_str(), branch.as_str()));
         let minter = self.minter.lock().map_err(fail)?.clone();
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.db().begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -796,7 +801,7 @@ impl Units {
         if !self.used.lock().map_err(fail)?.insert(group) {
             return Ok(());
         }
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.db().begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         stamp_group(&txn, step, branch)?;
         txn.commit().map_err(fail)?;
@@ -811,7 +816,7 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn stored_bytes(&self) -> Result<u64, StoreError> {
-        let txn = self.db.begin_write().map_err(fail)?;
+        let txn = self.db().begin_write().map_err(fail)?;
         let bytes = txn.stats().map_err(fail)?.stored_bytes();
         txn.abort().map_err(fail)?;
         Ok(bytes)
@@ -838,7 +843,7 @@ impl Units {
                 }
             }
         }
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.db().begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         for (table, key) in &doomed {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -885,7 +890,7 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn scan_prefix(&self, table: &str, prefix: &[u8]) -> Result<Vec<Row>, StoreError> {
-        let txn = self.db.begin_read().map_err(fail)?;
+        let txn = self.db().begin_read().map_err(fail)?;
         let handle = match txn.open_table(definition(table)) {
             Ok(handle) => handle,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -2000,5 +2005,15 @@ mod tests {
                 .expect("a unit-store fixture step")
                 .is_empty()
         );
+    }
+}
+
+/// CLOSING RE-RECORDS THE LENGTH (conformance X7): redb gives trailing free
+/// space back when the last handle closes, so a file shorter than its last
+/// commit is the normal closed state and the sidecar follows it down.
+impl Drop for Units {
+    fn drop(&mut self) {
+        drop(self.db.take());
+        self.committed();
     }
 }
