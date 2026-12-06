@@ -6972,17 +6972,40 @@ fn torn_store_refetched(case: &Case) -> Outcome {
     outcome
 }
 
-/// Kill a held lap and the process holding at the stop it reported.
-fn kill_at_stop(mut child: std::process::Child, report: &Path) {
+/// Kill a held lap and the process holding at the stop it reported. A lap
+/// that exits before it reaches the stop wakes the reader itself, and its
+/// stderr comes back as the error instead of a hang.
+fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String> {
+    let lap =
+        rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
+    let waiter = {
+        let report = report.to_path_buf();
+        std::thread::spawn(move || {
+            let out = child.wait_with_output();
+            // NON-BLOCKING: with no reader left (the stop was reached and
+            // read), the open fails at once rather than waiting for one.
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+                .open(&report);
+            out
+        })
+    };
     let pid = std::fs::read_to_string(report).expect("the stop reports");
+    if pid.trim().is_empty() {
+        let out = waiter.join().expect("the lap's waiter");
+        return Err(out.map_or_else(|e| e.to_string(), |out| stderr(&out)));
+    }
     let pidfd = watch(&pid);
-    child.kill().expect("SIGKILL the lap at its stop");
-    child.wait().expect("reap the lap");
+    let _ = rustix::process::kill_process(lap, rustix::process::Signal::KILL);
+    let _ = waiter.join();
     let _ = rustix::process::kill_process(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
         rustix::process::Signal::KILL,
     );
     await_gone(&pidfd);
+    Ok(())
 }
 
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
@@ -7021,7 +7044,8 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
     kill_at_stop(
         lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
         &report,
-    );
+    )
+    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
     for _ in 0..2 {
         let from = ran(&ledger, 0).len();
         let out = lap(&dir, &mark);
@@ -7061,7 +7085,8 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
             &envs,
         ),
         &report,
-    );
+    )
+    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
     for _ in 0..2 {
         let out = lap_wired(&one, "X8", (&host, &state), &["land", "verify"]);
         let next = measure(&out, &ledger, 0);
@@ -7183,7 +7208,8 @@ fn leftovers_cleared(case: &Case) -> Outcome {
                 kill_at_stop(
                     lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
                     &report,
-                );
+                )
+                .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
                 if kind == "k17" {
                     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
                     let green = config
@@ -7252,7 +7278,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
     use std::io::Write as _;
     let mut outcome = measured(&[]);
     for kind in ["k20", "k20b"] {
-        let (dir, _ledger) = fixture(&own(case, &format!("-{kind}")));
+        let (dir, ledger) = fixture(&own(case, &format!("-{kind}")));
         let mark = format!("x10-{kind}-{}", std::process::id());
         let root = dir.parent().expect("the fixture's root").to_path_buf();
         let (report, go) = (root.join("report"), root.join("go"));
@@ -7285,7 +7311,12 @@ fn two_laps_at_once(case: &Case) -> Outcome {
         let proceeded = codes.iter().filter(|code| **code == Some(0)).count();
         let store = dir.join(".git").join("batten-records").join("units.redb");
         let opens = batten_facts::unit_store::open(&store).is_ok();
-        if codes.contains(&Some(2)) || proceeded == 0 || !opens {
+        // I1, I2: every unit of the head the laps ended at holds a receipt,
+        // so a third lap there runs nothing and exits green.
+        let from = ran(&ledger, 0).len();
+        let third = lap(&dir, &mark);
+        let settled = third.status.success() && ran(&ledger, from).is_empty();
+        if codes.contains(&Some(2)) || proceeded == 0 || !opens || !settled {
             outcome.broken.insert(String::from("behaviour"));
         }
         outcome
@@ -7329,7 +7360,8 @@ fn killed_mid_put(case: &Case) -> bool {
             &envs,
         ),
         &report,
-    );
+    )
+    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
     let store = one.join(".git").join("batten-records").join("units.redb");
     let before = rows_but_stamps(&store);
     let out = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
@@ -7984,7 +8016,7 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G3", "G5", "X1", "X2",
-    "X3", "X4", "X9", "X10", "T1", "T4",
+    "X3", "X4", "X9", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
