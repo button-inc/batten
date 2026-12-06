@@ -387,10 +387,14 @@ jobs:
         if: matrix.build-tool != 'cross'
         id: sbom
         shell: bash
+        # THE ROW'S OWN ENV (CLOUD-2974): `sbom-binary` runs the `dist:lap:sbom`
+        # row, which reads the binary at
+        # `${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY}`,
+        # where `dist` built it (`dist.rs`'s `built_dir`).
         env:
-          BINARY: ${{ steps.dist.outputs.binary }}
-          TARGET: ${{ matrix.target }}
-        run: mise run batten -- ci step --outputs --arg-env BINARY --arg-env TARGET -- mise run sbom-binary --
+          DIST_HOST: ${{ matrix.target }}
+          DIST_BINARY: ${{ contains(matrix.target, 'windows') && 'batten.exe' || 'batten' }}
+        run: mise run batten -- ci step --outputs -- mise run sbom-binary
       # The decision, as its own step so its finding reaches THIS log rather than
       # the `$GITHUB_OUTPUT` the step above appends to.
       - name: Refuse an inventory that catalogs nothing

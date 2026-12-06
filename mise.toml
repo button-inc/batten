@@ -2006,11 +2006,9 @@ run = "{{vars.batten}} sbom"
 # job before the asset can be published.
 [tasks.sbom-binary]
 description = "Effect: inventory a built binary from its own bytes, printing the asset's `sbom=`/`packages=` pointers"
-usage = """
-arg "<binary>" help="the built binary"
-arg "<target>" help="the target triple the binary was built for"
-"""
-run = "{{vars.batten}} sbom --binary {{usage.binary}} --target {{usage.target}}"
+# ONE DEFINITION, THE ROW (CLOUD-2974): this task runs `dist:lap:sbom`, the row
+# verify runs, reading DIST_HOST, DIST_BINARY and CARGO_TARGET_DIR as the lap does.
+run = "{{vars.batten}} step run dist:lap:sbom"
 
 [tasks.sbom-binary-check]
 description = "Gate: refuse a binary inventory that catalogs nothing, or crates the lockfile does not hold — over `sbom-binary`'s record"
@@ -2019,7 +2017,8 @@ description = "Gate: refuse a binary inventory that catalogs nothing, or crates 
 # leg-wide setting, which puts every task's tools through MSYS's PATH rewrite
 # (rust.yml's `windows` job measured that). The class fix is CLOUD-2557.
 shell = "bash -c"
-run = "{{vars.batten}} check --rule 'commit grade unsafe'"
+# ONE DEFINITION, THE ROW (CLOUD-2974): the check is the `dist:lap` row verify runs.
+run = "{{vars.batten}} step run dist:lap"
 
 # CLOUD-266's measurement half: three declared forge reads, in order, because
 # each fans out over the family the one before it recorded (CLOUD-843). The

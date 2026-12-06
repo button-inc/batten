@@ -170,9 +170,6 @@ verify_named := concat("\n", [
 	# `verify:tiers` holds the `step graph run` line tiers 1 and 2 are; without
 	# this hop no group was found and every task those tiers run read CI-only.
 	task_run("verify:tiers"),
-	# The fan's second member, the dist leg (`dist:lap`, `sbom-binary`,
-	# `sbom-binary-check`), which `dist.yml` runs as jobs.
-	task_run("verify:dist"),
 ])
 
 # A STEP GRAPH IS WHAT THOSE BLOCKS RUN, TOO (CLOUD-2785). Tiers 1 and 2 moved
@@ -313,6 +310,27 @@ violation contains {
 	not contains(verify_text, task)
 	not approximated_by_a_lane_verify_runs(task)
 	not run_by_a_hook_step_verify_runs(task)
+	not runs_a_row_verify_runs(task)
+}
+
+# A TASK THAT IS EXACTLY THE RUN OF A ROW VERIFY RUNS IS RUN BY VERIFY
+# (CLOUD-2974): one definition, the row, and the task hands off to it. Only the
+# exact form `{{vars.batten}} step run <id>` counts, with `<id>` one word naming
+# a `[[step]]` row in a group verify's step graph runs; any other body, however
+# close, is a second definition and stays refused.
+runs_a_row_verify_runs(task) if {
+	body := object.get(input.tree.documents["mise.toml"].tasks, [task, "run"], "")
+	is_string(body)
+	prefix := "{{vars.batten}} step run "
+	startswith(body, prefix)
+	id := substring(body, count(prefix), -1)
+	id != ""
+	not contains(id, " ")
+	not contains(id, "\t")
+	not contains(id, "\n")
+	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
+	row.id == id
+	row.group in graph_groups
 }
 
 # --- by group, in both directions (CLOUD-2974) --------------------------------
@@ -2412,6 +2430,47 @@ test_a_ci_task_a_graph_group_verify_runs_starts_is_not_missing if {
 	every f in found {
 		f.verdict != "task run missing"
 	}
+}
+
+# A CI job running `inventory`, whose body is `body`, beside a row `inv` in group
+# `g`, which verify's `step graph run g` runs.
+row_handed(body) := out if {
+	base := graph_reached("g")
+	wf := {
+		"on": {"pull_request": {"types": ["opened"]}},
+		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run inventory"}]}},
+	}
+	docs0 := object.union(base.tree.documents, {".github/workflows/ci.yml": wf})
+	manifest := docs0["mise.toml"]
+	tasks := object.union(manifest.tasks, {"inventory": {"run": body}})
+	config := object.union(docs0["batten.toml"], {"step": [{"id": "inv", "group": "g", "run": ["batten", "sbom"]}]})
+	docs := object.union(docs0, {"mise.toml": object.union(manifest, {"tasks": tasks}), "batten.toml": config})
+	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
+}
+
+# CLOUD-2974: a task that is exactly `step run` of a row verify runs is run by
+# verify. Fails by: the hand-off arm dropped, so the task reads CI-only.
+test_a_task_that_runs_a_row_verify_runs_is_not_missing if {
+	found := violation with input as row_handed("{{vars.batten}} step run inv")
+	every f in found {
+		not artifact_named(f, "inventory")
+	}
+}
+
+# Any other body is a second definition and stays refused, even one naming the
+# row. Fails by: a prefix or contains match standing in for the exact form.
+test_a_task_whose_body_only_resembles_a_row_run_is_refused if {
+	every body in ["{{vars.batten}} step run inv --", "{{vars.batten}} sbom", "batten step run inv"] {
+		found := violation with input as row_handed(body)
+		some f in found
+		f.verdict == "task run missing"
+		artifact_named(f, "inventory")
+	}
+}
+
+artifact_named(f, name) if {
+	some s in f.subjects
+	s.artifact == name
 }
 
 # The same row in a group no `step graph run` line names starts nothing verify

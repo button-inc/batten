@@ -20080,7 +20080,7 @@ run = [
   "batten",
   "sbom",
   "--binary",
-  "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/batten",
+  "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY:-batten}",
   "--target",
   "${DIST_HOST}",
 ]
