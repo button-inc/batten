@@ -20715,6 +20715,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     let store = mutate_store(root)?;
     let head = crate::git::head_commit(root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree();
+    let baseline = base.clone();
     let base = mutate_incremental(root, (&store, &head), base, whole_range, out)?;
     let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?
     else {
@@ -20739,6 +20740,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     // JUDGING (CLOUD-2789): sliced here, each shard built a different schema
     // and paid its own build and reach run, which one job now pays for all.
     let listed = mutate::list_mutants(root, &runner, listing)?;
+    mutate_counters(err, (baseline.as_deref(), base.as_deref()), listed.len());
     let scope = mutate::schema::Scope { shard, phase };
     let Some(judges) = judges_on(machine, listed.len(), &sources, (out, err))? else {
         return Ok(ExitCode::Internal);
@@ -20894,6 +20896,25 @@ fn mutate_scope<'d>(
     } else {
         (format!("{sources} changed source(s)"), Some(diff))
     }))
+}
+
+/// `mutate cargo`'s counters line (CLOUD-3043 G3): which base the change was
+/// read against, the last passing run's record or the lap's target, and how
+/// many mutants it keyed. A run with no base reads the whole workspace and
+/// names no base.
+fn mutate_counters(
+    err: &mut dyn Write,
+    (baseline, chosen): (Option<&str>, Option<&str>),
+    keys: usize,
+) {
+    let line = match chosen {
+        Some(chosen) if Some(chosen) != baseline => {
+            format!("step counters diff_base=record keys={keys}")
+        }
+        Some(_) => format!("step counters diff_base=target keys={keys}"),
+        None => format!("step counters keys={keys}"),
+    };
+    step::counters(err, &line);
 }
 
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).
@@ -21954,6 +21975,10 @@ struct ReceiptLedger {
     keys: Vec<(String, Option<String>)>,
     /// The full ids holding a passing receipt.
     held: std::collections::BTreeSet<String>,
+    /// The commits a receipted prefix spared the walk (CLOUD-3043 G4).
+    skipped: usize,
+    /// Where the receipted prefix is kept and the head it reaches.
+    tip: Option<(Vec<u8>, String)>,
 }
 
 impl ReceiptLedger {
@@ -21970,7 +21995,32 @@ impl ReceiptLedger {
         let units = record::open_units(root);
         let mut keys = Vec::new();
         let mut held = std::collections::BTreeSet::new();
-        for facts in git::receipt_facts_in_range(root, range.0, range.1, with_diff)? {
+        // THE WALK STARTS AT THE LAST RECEIPTED HEAD (CLOUD-3043 G4): a range
+        // every commit of which held a receipt under this policy and base is
+        // kept as its head, and a later check over a descendant walks only
+        // the commits after it. A rewritten head is no descendant: walked whole.
+        let mut ids = git::rev_ids(root, &[range.0, range.1])?.into_iter();
+        let (base_id, head_id) = (ids.next().flatten(), ids.next().flatten());
+        let tip_key = policy
+            .as_ref()
+            .zip(base_id)
+            .map(|(policy, base)| commit_check_key(family, &format!("tip\x1f{base}\x1f{policy}")));
+        let after = units
+            .as_ref()
+            .zip(tip_key.as_ref())
+            .and_then(|(units, key)| {
+                units
+                    .get(batten_facts::unit_store::COMMIT_CHECK, key)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|tip| tip.trim().to_owned())
+            .filter(|tip| git::is_ancestor(root, tip, range.1).ok().flatten() == Some(true));
+        let (walked, skipped) =
+            git::receipt_facts_in_range(root, range.0, range.1, with_diff, after.as_deref())?;
+        let tip = tip_key.zip(head_id);
+        for facts in walked {
             let key = policy
                 .as_ref()
                 .map(|policy| commit_receipt_key(&material(&facts), policy, step::scheme()));
@@ -21989,7 +22039,13 @@ impl ReceiptLedger {
             }
             keys.push((facts.commit, key));
         }
-        Ok(Self { family, keys, held })
+        Ok(Self {
+            family,
+            keys,
+            held,
+            skipped,
+            tip,
+        })
     }
 
     /// Write a receipt for every judged commit no finding names. Best effort:
@@ -22015,13 +22071,29 @@ impl ReceiptLedger {
                 commit,
             );
         }
+        // EVERY COMMIT HELD OR RECEIPTED: the head is kept as where the next
+        // walk starts. One refusal or unkeyed commit keeps the old tip.
+        let whole = refused.is_empty() && self.keys.iter().all(|(_, key)| key.is_some());
+        if let (true, Some((key, head))) = (whole, &self.tip) {
+            let _ = units.put(
+                batten_facts::unit_store::COMMIT_CHECK,
+                key,
+                head.as_bytes(),
+                head,
+            );
+        }
     }
 
     /// `judged <J> of <N>, <H> held`.
     fn line(&self) -> String {
-        let total = self.keys.len();
-        let held = self.held.len();
+        let total = self.keys.len() + self.skipped;
+        let held = self.held.len() + self.skipped;
         format!("judged {} of {total}, {held} held", total - held)
+    }
+
+    /// The commits whose facts the walk read (CLOUD-3043 G4).
+    fn visited(&self) -> usize {
+        self.keys.len()
     }
 }
 
@@ -22175,6 +22247,7 @@ fn run_commit_check(
             .collect();
         ledger.settle(&refused);
         writeln!(err, "commit check: {}", ledger.line())?;
+        writeln!(err, "step counters commits_visited={}", ledger.visited())?;
     }
 
     if json {

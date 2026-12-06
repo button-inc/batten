@@ -785,8 +785,6 @@ section = "G. By unit kind"
 kinds = ["C"]
 given = "change: `n` new commits"
 expect = "`ran=n`; `commits_visited=n`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "G5"

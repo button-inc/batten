@@ -4177,12 +4177,16 @@ pub struct ReceiptFacts {
 ///
 /// A [`UsageError`] (exit `1`) when the range does not resolve or a commit or
 /// tree cannot be read.
+///
+/// With `after`, the commits in `base..after` are not read: they are hidden
+/// from the walk and returned only as a count beside the facts.
 pub fn receipt_facts_in_range(
     dir: &Path,
     base: &str,
     head: &str,
     with_diff: bool,
-) -> Result<Vec<ReceiptFacts>> {
+    after: Option<&str>,
+) -> Result<(Vec<ReceiptFacts>, usize)> {
     use gix_diff::tree::recorder::Change as Recorded;
     let repo = open(dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
@@ -4190,9 +4194,27 @@ pub fn receipt_facts_in_range(
         repo.rev_parse_single(base).map_err(|_| refused())?,
         repo.rev_parse_single(head).map_err(|_| refused())?,
     );
+    // A RECEIPTED PREFIX IS NOT WALKED (CLOUD-3043 G4): every non-merge
+    // commit in `base..after` is counted by id alone and hidden from the walk
+    // that reads facts, so a lap reads only what came after it.
+    let mut hidden = vec![base_id.detach()];
+    let mut skipped = 0;
+    if let Some(after) = after.and_then(|after| repo.rev_parse_single(after).ok()) {
+        for step in repo
+            .rev_walk([after.detach()])
+            .with_hidden([base_id.detach()])
+            .all()
+            .map_err(|_| refused())?
+        {
+            if step.map_err(|_| refused())?.parent_ids().count() <= 1 {
+                skipped += 1;
+            }
+        }
+        hidden.push(after.detach());
+    }
     let walk = repo
         .rev_walk([head_id.detach()])
-        .with_hidden([base_id.detach()])
+        .with_hidden(hidden)
         .all()
         .map_err(|_| refused())?;
     let hash = repo.object_hash();
@@ -4267,7 +4289,7 @@ pub fn receipt_facts_in_range(
             raw,
         });
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// How a declared glob's paths differ between a base rev and the working tree
