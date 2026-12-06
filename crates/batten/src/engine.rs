@@ -658,10 +658,23 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
     // copies the tree's own build into its store's LAP_ENGINE_DIR, which lives
     // in the owner checkout's git dir, outside the lap worktree's path. Only
     // that directory is admitted, and only for the store `root` resolves to.
-    crate::git::store_git_dir(&root)
+    let lap_engine = crate::git::store_git_dir(&root)
         .ok()
         .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
-        .is_some_and(|engines| exe.starts_with(engines))
+        .is_some_and(|engines| exe.starts_with(engines));
+    // A LAP TREE'S BUILD LIVES IN ITS OWNER'S `target/` (CLOUD-2904), so the
+    // test binaries a lap builds there are that tree's own build too. Before
+    // this arm every test that loads the lap tree's authority was refused the
+    // dev pin it carries, the lap tree's HEAD being detached: `test:cargo`
+    // failed ten such cases in lap 4 on 5994007d9.
+    lap_engine
+        || crate::git::git_dir(&root)
+            .ok()
+            .and_then(|own| crate::git::marker_in(&own))
+            .and_then(|marker| {
+                std::fs::canonicalize(crate::lap_tree::lap_target(&marker.owner)).ok()
+            })
+            .is_some_and(|target| exe.starts_with(target))
 }
 
 /// Where a lap places its copy of the tree's own build, under the store's git
