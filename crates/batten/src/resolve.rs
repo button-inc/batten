@@ -2354,7 +2354,7 @@ mod tests {
     fn a_set_receipt_key_carries_a_source() {
         let dir = repo(
             "emitted-receipt-keys",
-            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"mise.toml\"]\n",
+            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"runner.toml\"]\n",
             None,
         );
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();

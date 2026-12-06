@@ -333,7 +333,7 @@ pub fn lap_scratch(owner: &Path) -> PathBuf {
 
 /// The one directory every cargo build of `repo` keeps its intermediate units
 /// in (CLOUD-2904): the inherited `CARGO_TARGET_DIR` when it is absolute (the
-/// lap's stage environment, `mise.toml`'s `[env]`), else [`lap_target`] of the
+/// lap's stage environment, the runner config's `[env]`), else [`lap_target`] of the
 /// checkout that owns `repo`.
 ///
 /// A build that must not share uplifted artifacts (the mutation sweep, the

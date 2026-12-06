@@ -829,7 +829,7 @@ const MISE_TRUST: &str = "MISE_TRUSTED_CONFIG_PATHS";
 /// union's own `target`, the one `build` root (CLOUD-2904), and mise's trust
 /// of the tree (CLOUD-3055).
 ///
-/// THE TREE IS OUTSIDE THE CHECKOUT, so mise never trusted its `mise.toml`, and
+/// THE TREE IS OUTSIDE THE CHECKOUT, so mise never trusted its runner config, and
 /// a base body that asks mise anything failed on the refusal and read as a
 /// changed expectation. mise trusts by directory prefix and splits the list
 /// on `:`, so the canonical tree goes first and `inherited`, the operator's
@@ -1978,7 +1978,7 @@ mod tests {
             .and_then(|(_, value)| value.clone())
     }
 
-    /// Fails by: the replay tree's `mise.toml` left untrusted (CLOUD-3055), so
+    /// Fails by: the replay tree's runner config left untrusted (CLOUD-3055), so
     /// a base body that asks mise fails on the refusal and reads as a changed
     /// expectation.
     #[test]
