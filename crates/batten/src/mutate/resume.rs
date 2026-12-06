@@ -375,7 +375,7 @@ fn counts(state: &Path) -> (usize, usize) {
 pub fn settle(step: &str, root: &Path, err: &mut dyn std::io::Write) -> Option<crate::ExitCode> {
     // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
     // returns leaves `wait fold <step>` as the lap record's last line.
-    crate::exec::note_wait(Path::new("."), &format!("fold {step}"));
+    crate::exec::note_wait(root, &format!("fold {step}"));
     batten_facts::stop::at("F1");
     let _ = seed(root);
     let (held, ran) = closing(root);

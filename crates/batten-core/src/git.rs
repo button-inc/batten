@@ -10641,7 +10641,7 @@ mod tests {
     /// one missing from it and on one listed that no longer does.
     const CWD_DISCOVERY_RATCHET: &[&str] = &[
         "crates/batten/src/step.rs::lint_trace",
-        "crates/batten/src/step.rs::run_step",
+        "crates/batten/src/step.rs::run_step_once",
         "crates/batten/src/unsubscribe.rs::drop_subscription",
     ];
 
