@@ -5337,9 +5337,20 @@ fn a_process_that_left_the_group_is_counted() {
         .stdout(std::process::Stdio::null())
         .env(MARK, &case);
     let mut child = detached(&mut cat).spawn().expect("start a detached child");
-    assert_eq!(procs_left(&case), 1, "the detached child is counted");
-    std::fs::write(&fifo, "go\n").expect("release the child");
+    // COUNTED ONLY ONCE IT HAS EXEC'D: between fork and exec the child's
+    // `environ` is still this process's, without the marker, and a count
+    // taken there read 0 under a loaded parallel run. Opening the fifo to
+    // write blocks until `cat` opens it to read, which it does only after
+    // exec, so the count below sees the exec'd environment, with no clock.
+    let mut release = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fifo)
+        .expect("the child opened the fifo");
+    let counted = procs_left(&case);
+    std::io::Write::write_all(&mut release, b"go\n").expect("release the child");
+    drop(release);
     child.wait().expect("reap the child");
+    assert_eq!(counted, 1, "the detached child is counted");
     assert_eq!(procs_left(&case), 0, "an exited child is not");
 }
 
