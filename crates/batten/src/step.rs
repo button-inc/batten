@@ -2925,7 +2925,7 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
         let emptied = std::fs::write(&path, ""); // stream: the recorded key commits it
         if emptied.is_ok() {
             published.push((
-                crate::config_reads::VAR.to_owned(),
+                batten_base::config_reads::VAR.to_owned(),
                 path.to_string_lossy().into_owned(),
             ));
         }
@@ -2965,7 +2965,7 @@ fn keep_config_reads(step: &str, command: &[String]) {
     ) else {
         return;
     };
-    let Some(parts) = crate::config_reads::read(&path) else {
+    let Some(parts) = batten_base::config_reads::read(&path) else {
         return;
     };
     let body: Vec<String> = parts.into_iter().collect();

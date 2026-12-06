@@ -7931,7 +7931,7 @@ pub(crate) const fn unsupported(reason: &'static str) -> HookDisposition {
 }
 
 /// THE READ ACCESSORS (CLOUD-2784): every consumer reads a part through one,
-/// so the part is recorded as read ([`crate::config_reads::mark`]) and a step
+/// so the part is recorded as read ([`batten_base::config_reads::mark`]) and a step
 /// keys on the parts its run consulted. The fields are private, so a read that
 /// skips the record does not compile.
 #[allow(
@@ -7942,518 +7942,518 @@ impl Config {
     /// The `unresolvable` part, recorded as read.
     #[must_use]
     pub fn unresolvable(&self) -> &Vec<Unresolvable> {
-        crate::config_reads::mark("unresolvable");
+        batten_base::config_reads::mark("unresolvable");
         &self.unresolvable
     }
 
     /// The `version` part, recorded as read.
     #[must_use]
     pub fn version(&self) -> &u32 {
-        crate::config_reads::mark("version");
+        batten_base::config_reads::mark("version");
         &self.version
     }
 
     /// The `min_batten_version` part, recorded as read.
     #[must_use]
     pub fn min_batten_version(&self) -> &Option<String> {
-        crate::config_reads::mark("min_batten_version");
+        batten_base::config_reads::mark("min_batten_version");
         &self.min_batten_version
     }
 
     /// The `engine` part, recorded as read.
     #[must_use]
     pub fn engine(&self) -> &Option<Pin> {
-        crate::config_reads::mark("engine");
+        batten_base::config_reads::mark("engine");
         &self.engine
     }
 
     /// The `strictness` part, recorded as read.
     #[must_use]
     pub fn strictness(&self) -> &Option<Strictness> {
-        crate::config_reads::mark("strictness");
+        batten_base::config_reads::mark("strictness");
         &self.strictness
     }
 
     /// The `fail_on_warning` part, recorded as read.
     #[must_use]
     pub fn fail_on_warning(&self) -> &Option<bool> {
-        crate::config_reads::mark("fail_on_warning");
+        batten_base::config_reads::mark("fail_on_warning");
         &self.fail_on_warning
     }
 
     /// The `update_notice` part, recorded as read.
     #[must_use]
     pub fn update_notice(&self) -> &Option<bool> {
-        crate::config_reads::mark("update_notice");
+        batten_base::config_reads::mark("update_notice");
         &self.update_notice
     }
 
     /// The `rule` part, recorded as read.
     #[must_use]
     pub fn rules(&self) -> &Shared<Rule> {
-        crate::config_reads::mark("rule");
+        batten_base::config_reads::mark("rule");
         &self.rules
     }
 
     /// The `scope` part, recorded as read.
     #[must_use]
     pub fn scope(&self) -> &Vec<String> {
-        crate::config_reads::mark("scope");
+        batten_base::config_reads::mark("scope");
         &self.scope
     }
 
     /// The `protected` part, recorded as read.
     #[must_use]
     pub fn protected(&self) -> &Vec<String> {
-        crate::config_reads::mark("protected");
+        batten_base::config_reads::mark("protected");
         &self.protected
     }
 
     /// The `ready` part, recorded as read.
     #[must_use]
     pub fn ready(&self) -> &Option<Ready> {
-        crate::config_reads::mark("ready");
+        batten_base::config_reads::mark("ready");
         &self.ready
     }
 
     /// The `lease` part, recorded as read.
     #[must_use]
     pub fn lease(&self) -> &Option<Lease> {
-        crate::config_reads::mark("lease");
+        batten_base::config_reads::mark("lease");
         &self.lease
     }
 
     /// The `receipt` part, recorded as read.
     #[must_use]
     pub fn receipt(&self) -> &Option<Receipt> {
-        crate::config_reads::mark("receipt");
+        batten_base::config_reads::mark("receipt");
         &self.receipt
     }
 
     /// The `board` part, recorded as read.
     #[must_use]
     pub fn board(&self) -> &Option<crate::board::Board> {
-        crate::config_reads::mark("board");
+        batten_base::config_reads::mark("board");
         &self.board
     }
 
     /// The `perf` part, recorded as read.
     #[must_use]
     pub fn perf(&self) -> &Option<Perf> {
-        crate::config_reads::mark("perf");
+        batten_base::config_reads::mark("perf");
         &self.perf
     }
 
     /// The `mutate` part, recorded as read.
     #[must_use]
     pub fn mutate(&self) -> &Option<Mutate> {
-        crate::config_reads::mark("mutate");
+        batten_base::config_reads::mark("mutate");
         &self.mutate
     }
 
     /// The `land` part, recorded as read.
     #[must_use]
     pub fn land(&self) -> &Option<Land> {
-        crate::config_reads::mark("land");
+        batten_base::config_reads::mark("land");
         &self.land
     }
 
     /// The `protected_readers` part, recorded as read.
     #[must_use]
     pub fn protected_readers(&self) -> &Vec<String> {
-        crate::config_reads::mark("protected_readers");
+        batten_base::config_reads::mark("protected_readers");
         &self.protected_readers
     }
 
     /// The `unlanded` part, recorded as read.
     #[must_use]
     pub fn unlanded(&self) -> &Vec<String> {
-        crate::config_reads::mark("unlanded");
+        batten_base::config_reads::mark("unlanded");
         &self.unlanded
     }
 
     /// The `epoch` part, recorded as read.
     #[must_use]
     pub fn epoch(&self) -> &Option<Epoch> {
-        crate::config_reads::mark("epoch");
+        batten_base::config_reads::mark("epoch");
         &self.epoch
     }
 
     /// The `contract` part, recorded as read.
     #[must_use]
     pub fn contract(&self) -> &Option<Contract> {
-        crate::config_reads::mark("contract");
+        batten_base::config_reads::mark("contract");
         &self.contract
     }
 
     /// The `verb` part, recorded as read.
     #[must_use]
     pub fn verbs(&self) -> &Vec<crate::verbs::MutatingVerb> {
-        crate::config_reads::mark("verb");
+        batten_base::config_reads::mark("verb");
         &self.verbs
     }
 
     /// The `pattern` part, recorded as read.
     #[must_use]
     pub fn patterns(&self) -> &Vec<crate::pattern::NamedPattern> {
-        crate::config_reads::mark("pattern");
+        batten_base::config_reads::mark("pattern");
         &self.patterns
     }
 
     /// The `traversal` part, recorded as read.
     #[must_use]
     pub fn traversals(&self) -> &Vec<crate::traversal::DeclaredTraversal> {
-        crate::config_reads::mark("traversal");
+        batten_base::config_reads::mark("traversal");
         &self.traversals
     }
 
     /// The `register` part, recorded as read.
     #[must_use]
     pub fn registers(&self) -> &Vec<crate::register::DeclaredRegister> {
-        crate::config_reads::mark("register");
+        batten_base::config_reads::mark("register");
         &self.registers
     }
 
     /// The `verdict` part, recorded as read.
     #[must_use]
     pub fn verdicts(&self) -> &Shared<DeclaredVerdict> {
-        crate::config_reads::mark("verdict");
+        batten_base::config_reads::mark("verdict");
         &self.verdicts
     }
 
     /// The `vocabulary` part, recorded as read.
     #[must_use]
     pub fn vocabulary(&self) -> &Vocabulary {
-        crate::config_reads::mark("vocabulary");
+        batten_base::config_reads::mark("vocabulary");
         &self.vocabulary
     }
 
     /// The `redirect` part, recorded as read.
     #[must_use]
     pub fn redirects(&self) -> &Vec<Redirect> {
-        crate::config_reads::mark("redirect");
+        batten_base::config_reads::mark("redirect");
         &self.redirects
     }
 
     /// The `fact` part, recorded as read.
     #[must_use]
     pub fn facts(&self) -> &Vec<crate::facts::Declared> {
-        crate::config_reads::mark("fact");
+        batten_base::config_reads::mark("fact");
         &self.facts
     }
 
     /// The `mint` part, recorded as read.
     #[must_use]
     pub fn mints(&self) -> &Vec<MintDeclared> {
-        crate::config_reads::mark("mint");
+        batten_base::config_reads::mark("mint");
         &self.mints
     }
 
     /// The `recorder` part, recorded as read.
     #[must_use]
     pub fn recorders(&self) -> &Vec<RecorderDeclared> {
-        crate::config_reads::mark("recorder");
+        batten_base::config_reads::mark("recorder");
         &self.recorders
     }
 
     /// The `record` part, recorded as read.
     #[must_use]
     pub fn records(&self) -> &Vec<RecordDeclared> {
-        crate::config_reads::mark("record");
+        batten_base::config_reads::mark("record");
         &self.records
     }
 
     /// The `records` part, recorded as read.
     #[must_use]
     pub fn retention(&self) -> &Option<Retention> {
-        crate::config_reads::mark("records");
+        batten_base::config_reads::mark("records");
         &self.retention
     }
 
     /// The `programs` part, recorded as read.
     #[must_use]
     pub fn programs(&self) -> &BTreeMap<String, Program> {
-        crate::config_reads::mark("programs");
+        batten_base::config_reads::mark("programs");
         &self.programs
     }
 
     /// The `exec_patterns` part, recorded as read.
     #[must_use]
     pub fn exec_patterns(&self) -> &Vec<OutputPattern> {
-        crate::config_reads::mark("exec_patterns");
+        batten_base::config_reads::mark("exec_patterns");
         &self.exec_patterns
     }
 
     /// The `verify_environment_patterns` part, recorded as read.
     #[must_use]
     pub fn verify_environment_patterns(&self) -> &Vec<OutputPattern> {
-        crate::config_reads::mark("verify_environment_patterns");
+        batten_base::config_reads::mark("verify_environment_patterns");
         &self.verify_environment_patterns
     }
 
     /// The `exec` part, recorded as read.
     #[must_use]
     pub fn exec(&self) -> &Option<ExecConfig> {
-        crate::config_reads::mark("exec");
+        batten_base::config_reads::mark("exec");
         &self.exec
     }
 
     /// The `mcp` part, recorded as read.
     #[must_use]
     pub fn mcp(&self) -> &Option<McpConfig> {
-        crate::config_reads::mark("mcp");
+        batten_base::config_reads::mark("mcp");
         &self.mcp
     }
 
     /// The `capture` part, recorded as read.
     #[must_use]
     pub fn capture(&self) -> &Option<CaptureConfig> {
-        crate::config_reads::mark("capture");
+        batten_base::config_reads::mark("capture");
         &self.capture
     }
 
     /// The `marker` part, recorded as read.
     #[must_use]
     pub fn markers(&self) -> &Vec<Marker> {
-        crate::config_reads::mark("marker");
+        batten_base::config_reads::mark("marker");
         &self.markers
     }
 
     /// The `waiver` part, recorded as read.
     #[must_use]
     pub fn waivers(&self) -> &Option<serde_json::Value> {
-        crate::config_reads::mark("waiver");
+        batten_base::config_reads::mark("waiver");
         &self.waivers
     }
 
     /// The `deferral` part, recorded as read.
     #[must_use]
     pub fn deferrals(&self) -> &Vec<crate::deferral::Deferral> {
-        crate::config_reads::mark("deferral");
+        batten_base::config_reads::mark("deferral");
         &self.deferrals
     }
 
     /// The `budget` part, recorded as read.
     #[must_use]
     pub fn budget(&self) -> &Option<Budget> {
-        crate::config_reads::mark("budget");
+        batten_base::config_reads::mark("budget");
         &self.budget
     }
 
     /// The `refusal` part, recorded as read.
     #[must_use]
     pub fn refusal(&self) -> &Option<Ceiling> {
-        crate::config_reads::mark("refusal");
+        batten_base::config_reads::mark("refusal");
         &self.refusal
     }
 
     /// The `advisory` part, recorded as read.
     #[must_use]
     pub fn advisory(&self) -> &Option<Channel> {
-        crate::config_reads::mark("advisory");
+        batten_base::config_reads::mark("advisory");
         &self.advisory
     }
 
     /// The `lap_ceiling` part, recorded as read.
     #[must_use]
     pub fn lap_ceiling(&self) -> &BTreeMap<String, LapCeiling> {
-        crate::config_reads::mark("lap_ceiling");
+        batten_base::config_reads::mark("lap_ceiling");
         &self.lap_ceiling
     }
 
     /// The `outcome` part, recorded as read.
     #[must_use]
     pub fn outcome(&self) -> &Vec<crate::outcome::Signature> {
-        crate::config_reads::mark("outcome");
+        batten_base::config_reads::mark("outcome");
         &self.outcome
     }
 
     /// The `hook_output` part, recorded as read.
     #[must_use]
     pub fn hook_output(&self) -> &Option<HookCeiling> {
-        crate::config_reads::mark("hook_output");
+        batten_base::config_reads::mark("hook_output");
         &self.hook_output
     }
 
     /// The `must_land_on` part, recorded as read.
     #[must_use]
     pub fn must_land_on(&self) -> &Option<String> {
-        crate::config_reads::mark("must_land_on");
+        batten_base::config_reads::mark("must_land_on");
         &self.must_land_on
     }
 
     /// The `landed_by` part, recorded as read.
     #[must_use]
     pub fn landed_by(&self) -> &Option<LandedBy> {
-        crate::config_reads::mark("landed_by");
+        batten_base::config_reads::mark("landed_by");
         &self.landed_by
     }
 
     /// The `hook` part, recorded as read.
     #[must_use]
     pub fn hook(&self) -> &Option<HookConfig> {
-        crate::config_reads::mark("hook");
+        batten_base::config_reads::mark("hook");
         &self.hook
     }
 
     /// The `startup` part, recorded as read.
     #[must_use]
     pub fn startup(&self) -> &Vec<Startup> {
-        crate::config_reads::mark("startup");
+        batten_base::config_reads::mark("startup");
         &self.startup
     }
 
     /// The `judge` part, recorded as read.
     #[must_use]
     pub fn judge(&self) -> &Option<Judge> {
-        crate::config_reads::mark("judge");
+        batten_base::config_reads::mark("judge");
         &self.judge
     }
 
     /// The `design` part, recorded as read.
     #[must_use]
     pub fn design(&self) -> &Option<Design> {
-        crate::config_reads::mark("design");
+        batten_base::config_reads::mark("design");
         &self.design
     }
 
     /// The `ci` part, recorded as read.
     #[must_use]
     pub fn ci(&self) -> &Option<crate::ci::Ci> {
-        crate::config_reads::mark("ci");
+        batten_base::config_reads::mark("ci");
         &self.ci
     }
 
     /// The `host` part, recorded as read.
     #[must_use]
     pub fn host(&self) -> &Option<crate::ci::Host> {
-        crate::config_reads::mark("host");
+        batten_base::config_reads::mark("host");
         &self.host
     }
 
     /// The `prune` part, recorded as read.
     #[must_use]
     pub fn prune(&self) -> &Option<Prune> {
-        crate::config_reads::mark("prune");
+        batten_base::config_reads::mark("prune");
         &self.prune
     }
 
     /// The `task` part, recorded as read.
     #[must_use]
     pub fn task(&self) -> &Option<crate::task::TaskTable> {
-        crate::config_reads::mark("task");
+        batten_base::config_reads::mark("task");
         &self.task
     }
 
     /// The `defects` part, recorded as read.
     #[must_use]
     pub fn defects(&self) -> &Option<Defects> {
-        crate::config_reads::mark("defects");
+        batten_base::config_reads::mark("defects");
         &self.defects
     }
 
     /// The `provision` part, recorded as read.
     #[must_use]
     pub fn provisions(&self) -> &Vec<Provision> {
-        crate::config_reads::mark("provision");
+        batten_base::config_reads::mark("provision");
         &self.provisions
     }
 
     /// The `transcript` part, recorded as read.
     #[must_use]
     pub fn transcript(&self) -> &Option<TranscriptConfig> {
-        crate::config_reads::mark("transcript");
+        batten_base::config_reads::mark("transcript");
         &self.transcript
     }
 
     /// The `filed_rows` part, recorded as read.
     #[must_use]
     pub fn filed_rows(&self) -> &Option<FiledRowsConfig> {
-        crate::config_reads::mark("filed_rows");
+        batten_base::config_reads::mark("filed_rows");
         &self.filed_rows
     }
 
     /// The `drain` part, recorded as read.
     #[must_use]
     pub fn drain(&self) -> &Option<DrainConfig> {
-        crate::config_reads::mark("drain");
+        batten_base::config_reads::mark("drain");
         &self.drain
     }
 
     /// The `attribution` part, recorded as read.
     #[must_use]
     pub fn attribution(&self) -> &Option<Attribution> {
-        crate::config_reads::mark("attribution");
+        batten_base::config_reads::mark("attribution");
         &self.attribution
     }
 
     /// The `credential` part, recorded as read.
     #[must_use]
     pub fn credential(&self) -> &Option<CredentialProbe> {
-        crate::config_reads::mark("credential");
+        batten_base::config_reads::mark("credential");
         &self.credential
     }
 
     /// The `forge` part, recorded as read.
     #[must_use]
     pub fn forge(&self) -> &Option<crate::rest::Forge> {
-        crate::config_reads::mark("forge");
+        batten_base::config_reads::mark("forge");
         &self.forge
     }
 
     /// The `commit` part, recorded as read.
     #[must_use]
     pub fn commit(&self) -> &Option<Commit> {
-        crate::config_reads::mark("commit");
+        batten_base::config_reads::mark("commit");
         &self.commit
     }
 
     /// The `bot_lane` part, recorded as read.
     #[must_use]
     pub fn bot_lane(&self) -> &Option<BotLane> {
-        crate::config_reads::mark("bot_lane");
+        batten_base::config_reads::mark("bot_lane");
         &self.bot_lane
     }
 
     /// The `trust` part, recorded as read.
     #[must_use]
     pub fn trust(&self) -> &Option<Trust> {
-        crate::config_reads::mark("trust");
+        batten_base::config_reads::mark("trust");
         &self.trust
     }
 
     /// The `wiring` part, recorded as read.
     #[must_use]
     pub fn wiring(&self) -> &Option<Wiring> {
-        crate::config_reads::mark("wiring");
+        batten_base::config_reads::mark("wiring");
         &self.wiring
     }
 
     /// The `census` part, recorded as read.
     #[must_use]
     pub fn census(&self) -> &Option<Census> {
-        crate::config_reads::mark("census");
+        batten_base::config_reads::mark("census");
         &self.census
     }
 
     /// The `sbom` part, recorded as read.
     #[must_use]
     pub fn sbom(&self) -> &Option<SbomDeclared> {
-        crate::config_reads::mark("sbom");
+        batten_base::config_reads::mark("sbom");
         &self.sbom
     }
 
     /// The `step` part, recorded as read.
     #[must_use]
     pub fn steps(&self) -> &Vec<crate::step_table::Step> {
-        crate::config_reads::mark("step");
+        batten_base::config_reads::mark("step");
         &self.steps
     }
 
     /// The `stage` part, recorded as read.
     #[must_use]
     pub fn stages(&self) -> &Vec<crate::pipeline::StepRow> {
-        crate::config_reads::mark("stage");
+        batten_base::config_reads::mark("stage");
         &self.stages
     }
 }
