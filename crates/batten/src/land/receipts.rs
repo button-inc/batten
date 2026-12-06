@@ -3079,7 +3079,11 @@ mod tests {
             !step_into(&units, &path, b"c0ffee\n1700000000 other\n"),
             "a body naming another key is not filed"
         );
-        assert!(step_into(&units, &path, b"c0ffee\n1700000000 abc\n"));
+        assert!(step_into(
+            &units,
+            &path,
+            b"c0ffee\n1700000000 abc\nreads declared\n"
+        ));
     }
 
     /// **A PULLED ARCHIVE WITHOUT PROVENANCE IS RE-RUN AND COUNTED**
