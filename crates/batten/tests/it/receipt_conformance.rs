@@ -55,7 +55,7 @@ const HARNESS_COUNTERS: [&str; 7] = [
 
 /// The environment variable a lap and every process it starts carries, naming
 /// the case: what `procs_left` counts by.
-const MARK: &str = "BATTEN_CONFORMANCE_LAP";
+pub(crate) const MARK: &str = "BATTEN_CONFORMANCE_LAP";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -622,20 +622,6 @@ fn case_c7(case: &Case) -> Outcome {
     outcome
 }
 
-/// One step of `dir` run on its own, as a row's task does (`batten step run
-/// <id>`): it keys, runs and records that step alone.
-fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
-    use batten::capture::Streamed as _;
-    let mut command = common::batten();
-    command
-        .args(["step", "run", step])
-        .env(MARK, case)
-        .env_remove("BATTEN_TASK_PID")
-        .env_remove("CI")
-        .current_dir(dir);
-    command.streamed_output().expect("run the step")
-}
-
 /// B10: `f-b` last recorded three commits back while `f-a` recorded at every
 /// commit since. `b.txt` changed in the first of those commits, `a.txt` in the
 /// two after. Keyed from ITS OWN record, `f-b` reaches its change and runs;
@@ -649,7 +635,7 @@ fn case_b10(case: &Case) -> Outcome {
         if n > 0 {
             commit_file(&dir, "a.txt", &format!("a, change {n}\n"));
         }
-        let alone = step_alone(&dir, &case.id, "f-a");
+        let alone = crate::receipt_conformance_traced::step_alone(&dir, &case.id, "f-a");
         assert!(alone.status.success(), "f-a alone: {}", stderr(&alone));
     }
     let from = ran(&ledger, 0).len();
@@ -4288,6 +4274,9 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     let once = passes(&units, b"\0pass").len() == 1 && passes(&units, b"\0fail").len() == 1;
     if out.status.success() || !said_flaky || !once || ran(&ledger, from) != ["f-a"] {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("lap_stderr"), stderr(&out));
     }
     outcome
 }
@@ -8515,7 +8504,6 @@ cases! {
     x2 => "X2", case_x2;
     x3 => "X3", case_x3;
     c7 => "C7", case_c7;
-    b10 => "B10", case_b10;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
@@ -8579,6 +8567,7 @@ cases! {
     g4 => "G4", case_g4;
     @traced
     "T9", case_t9;
+    "B10", case_b10;
     "G1", case_g1;
     "G2", case_g2;
     "G3", case_g3;
