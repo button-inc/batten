@@ -1063,7 +1063,15 @@ fn base_answer(
             .map(|record| (record, DiffBase::Record))
     };
     let on_target = || {
-        let merge = crate::git::merge_base(root, target.as_deref()?).ok()??;
+        let target = target.as_deref()?;
+        // A SHALLOW CLONE HAS NO MERGE BASE TO WALK TO (CLOUD-3044, conformance
+        // E11): `--depth 1` cuts the history below `HEAD`, so the merge base
+        // does not resolve while the target's own tip, fetched with it, does.
+        // A branch cut at the lapped tip compares against that tip's record.
+        let merge = crate::git::merge_base(root, target)
+            .ok()
+            .flatten()
+            .or_else(|| crate::git::resolve_ref(root, target).ok().flatten())?;
         crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
             .ok()?
             .into_iter()
