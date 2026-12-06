@@ -109,12 +109,14 @@ impl Counts {
     }
 
     /// The lap's engine counters (CLOUD-3043), one line, numbers only: what
-    /// its steps compared, keyed, recorded and published, summed.
+    /// its steps compared, keyed and recorded, summed. NO `pushed`: the
+    /// harness reads it from the store's refs (`ca58dc960`), and an engine
+    /// `pushed=0` here would be a claim about the store nothing measured.
     #[must_use]
     pub fn counters_line(&self) -> String {
         format!(
-            "step counters diffs={} keys={} records={} pushed={}",
-            self.diffs, self.keys, self.records, self.pushed
+            "step counters diffs={} keys={} records={}",
+            self.diffs, self.keys, self.records
         )
     }
 
