@@ -966,6 +966,13 @@ pub(crate) fn case_scrubbed() -> Vec<&'static str> {
         "MUTANT_GATES",
         "MUTANT_TASKS",
         "BATTEN_LAP_BASE",
+        // NOR THE LAP'S BRANCH (6 Dec, CLOUD-2971): a lap exports it because
+        // its worktree is detached, and a case's `batten` that inherited it
+        // stamped every fixture record with the LAP's branch, so a record on the
+        // fixture's `main` read as the fixture branch's own and
+        // `a_miss_compares_to_the_merge_target` took `diff_base=record` in
+        // every lap while it passed bare.
+        "BATTEN_LAP_BRANCH",
         batten::mutate::WHOLE_TREE,
         batten::mutate::RUNNERS,
         batten::mutate::RUNNER,
