@@ -12959,6 +12959,18 @@ fn run_lease(
     }
 }
 
+/// What a killed lap's git child left in `root` (conformance X9, K24), cleared
+/// at a lap's start, once [`exec::enter_lap_cgroup`] has killed the dead lap's
+/// cgroup and so its writer: each name said on `err`.
+fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
+    if let Ok(git_dir) = git::git_dir(root) {
+        for name in git::clear_dead_leftovers(&git_dir) {
+            writeln!(err, "land: cleared {name}")?;
+        }
+    }
+    Ok(())
+}
+
 /// `batten land` (CLOUD-1335).
 ///
 /// # The exit codes, which are the one table and not a lap's own dialect
@@ -13037,6 +13049,7 @@ fn run_land(
             let resolved =
                 anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
             let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+            clear_leftovers(&resolved, err)?;
             let verdict = run_land_verify(root, &standing, &branch, None, &boundary, out, err);
             // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
             // no node process joins its drainer at exit, so a container whose
@@ -14040,6 +14053,7 @@ fn run_land_lap(
     let resolved =
         anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
     let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+    clear_leftovers(&resolved, err)?;
     if let Ok(mut cell) = LAP_ENGINE.lock() {
         *cell = lap_engine_at_start(root);
     }
