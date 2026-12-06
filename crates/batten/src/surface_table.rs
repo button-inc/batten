@@ -7739,6 +7739,7 @@ pub const SURFACE: &[CommandDecl] = &[
     // `step costs` (CLOUD-3044, A9b): reads the step table and the unit store's
     // receipts, and writes nothing: `read`. Its refusal is a statement about
     // the declared table, so its exits are a verdict's.
+    // unreached: "step costs" CLOUD-3044 its `step-costs` verify row waits for a release pin that carries the verb.
     CommandDecl {
         path: "step costs",
         id: "step.costs",
