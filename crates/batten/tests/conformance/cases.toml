@@ -870,8 +870,6 @@ id = "R1"
 section = "R. Red"
 given = "setup: unit `r` red at the base — action: a change that reaches only unit `v`"
 expect = "`ran=1` (`v`); step red"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "R2"
@@ -884,8 +882,6 @@ id = "R3"
 section = "R. Red"
 given = "setup: unit `r` red — action: lap in a fresh container"
 expect = "`ran=0`; step red"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "R4"
