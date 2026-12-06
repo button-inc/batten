@@ -2418,7 +2418,12 @@ fn partial_archive(reach: &Path, records: &[std::path::PathBuf]) -> Result<Vec<u
                 .filter(|path| {
                     path.file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("format-") && name.ends_with(".json"))
+                        .is_some_and(|name| {
+                            name.starts_with("format-")
+                                && std::path::Path::new(name)
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                        })
                 }),
         );
     }
