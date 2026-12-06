@@ -3208,6 +3208,14 @@ fn seed_store(dir: &Path) {
             std::fs::remove_file(&building).unwrap_or_default();
             seed_into(&building);
             std::fs::rename(&building, &path).expect("publish the template");
+            // ONE TEMPLATE KEPT: a store edit names a new one, and the old
+            // file, 130 MB, would otherwise stay on disk for good.
+            for stale in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                let finished = stale.file_name().to_string_lossy().starts_with("units-");
+                if finished && stale.path() != path {
+                    std::fs::remove_file(stale.path()).unwrap_or_default();
+                }
+            }
         }
         path
     });
