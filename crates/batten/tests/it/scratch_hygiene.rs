@@ -538,10 +538,16 @@ fn an_exited_processs_scratch_is_reaped_and_a_live_ones_is_not() {
     let gone = run.join(format!("{prefix}4194305"));
     let live = run.join(format!("{prefix}{}", std::process::id()));
     let other = run.join("not-a-process");
-    for dir in [&gone, &live, &other] {
+    let failed = run.join(format!("{prefix}4194306"));
+    for dir in [&gone, &live, &other, &failed] {
         std::fs::create_dir_all(dir).expect("a scratch entry");
     }
+    std::fs::write(failed.join(crate::common::FAILED_MARK), "").expect("the failure mark");
     crate::common::reap_exited(&run);
+    assert!(
+        failed.exists(),
+        "an exited process whose case failed keeps its scratch"
+    );
     assert!(!gone.exists(), "an exited process's scratch is reaped");
     assert!(live.exists(), "a live process's scratch is kept");
     assert!(

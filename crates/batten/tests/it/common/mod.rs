@@ -134,12 +134,26 @@ fn run_scratch() -> &'static Path {
         reap_exited(run);
         let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
         fs::create_dir_all(&own).expect("create this process's scratch");
+        // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
+        // them (a step's capture, a fixture's store), and the reap below a
+        // sibling's start would take them before anyone reads it. The mark is
+        // written on the panic, before the previous hook prints it.
+        let marked = own.join(FAILED_MARK);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = fs::write(&marked, "");
+            previous(info);
+        }));
         own
     })
 }
 
 /// The prefix of a test process's directory inside its run's scratch.
 pub(crate) const PROCESS_PREFIX: &str = "p";
+
+/// The file a process's scratch carries once a case in it panicked: the
+/// directory then outlives the process, until its whole run is reaped.
+pub(crate) const FAILED_MARK: &str = ".failed";
 
 /// Remove every `p<pid>` entry of `run` whose process has exited. Off Linux no
 /// process table is read, so nothing is removed and the run reaper collects it.
@@ -156,7 +170,10 @@ pub(crate) fn reap_exited(run: &Path) {
         else {
             continue;
         };
-        if cfg!(target_os = "linux") && !Path::new("/proc").join(pid).exists() {
+        if cfg!(target_os = "linux")
+            && !Path::new("/proc").join(pid).exists()
+            && !entry.path().join(FAILED_MARK).exists()
+        {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
