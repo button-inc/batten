@@ -3354,6 +3354,10 @@ fn included_sources(root: &std::path::Path, files: &BTreeSet<String>) -> BTreeSe
 // The driver: one persistent tree, one build, every mutant judged by switch.
 // ---------------------------------------------------------------------------
 
+/// What cargo-mutants logs, in place of a listing, when a diff holds nothing
+/// it can mutate.
+const NO_MUTANTS: &str = "No mutants to filter";
+
 /// Every mutant `cargo mutants --list --json` printed, from its output.
 ///
 /// # Errors
@@ -3361,6 +3365,12 @@ fn included_sources(root: &std::path::Path, files: &BTreeSet<String>) -> BTreeSe
 /// The output holds no listing.
 pub fn listing(text: &str) -> anyhow::Result<Vec<Listed>> {
     use serde::Deserialize as _;
+    // NOTHING TO MUTATE IS A LISTING OF NONE (CLOUD-3043 G2): cargo-mutants says
+    // so in a log line and prints no array when the diff holds no mutable code,
+    // a change to a test alone above all, and the sweep exited 3 over it.
+    if !text.contains('[') && text.contains(NO_MUTANTS) {
+        return Ok(Vec::new());
+    }
     let at = text
         .find('[')
         .ok_or_else(|| anyhow::anyhow!("no mutant listing"))?;
@@ -20211,6 +20221,9 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].name.as_str(), got[0].span.end.column), ("m", 4));
         assert!(listing("nothing listed").is_err());
+        // NOTHING TO MUTATE IS NONE, NEVER A BROKEN LISTING (CLOUD-3043 G2).
+        let none = listing(" INFO No mutants to filter\n").unwrap();
+        assert!(none.is_empty());
     }
 
     /// The tree mirrors the checkout: files, nested directories and links,
