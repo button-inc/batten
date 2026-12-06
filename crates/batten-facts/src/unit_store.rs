@@ -195,6 +195,9 @@ pub struct Chunk {
 pub enum OpenError {
     /// Another process holds the file in `ExclusiveWriter` mode. Never retried.
     AlreadyOpen,
+    /// The file is shorter than the length its last durable commit recorded
+    /// (conformance X7): truncated, so whatever it still holds is never read.
+    Torn,
     /// Any other open failure.
     Other(String),
 }
@@ -203,6 +206,7 @@ impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AlreadyOpen => f.write_str("the unit store is held open by another process"),
+            Self::Torn => f.write_str("the unit store is shorter than its last commit left it"),
             Self::Other(why) => write!(f, "the unit store could not be opened: {why}"),
         }
     }
@@ -252,6 +256,8 @@ fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError
 /// An open unit store.
 pub struct Units {
     db: Database,
+    /// The store's file, whose committed length [`Units::committed`] records.
+    path: std::path::PathBuf,
     /// The (step, branch) every `put` of this process stamps its rows with.
     origin: std::sync::Mutex<Option<(String, String)>>,
     /// The engine build and judging tool every `put` of this process stamps.
@@ -374,11 +380,21 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| OpenError::Other(e.to_string()))?;
     }
+    // A TORN FILE IS NEVER OPENED (conformance X7): redb opens a truncated
+    // file without complaint and answers from what survived, so the length the
+    // last durable commit left is compared first. A kill between a commit and
+    // its sidecar leaves the sidecar short, never long, so it never false-tears.
+    if let (Some(recorded), Ok(meta)) = (recorded_len(path), std::fs::metadata(path))
+        && meta.len() < recorded
+    {
+        return Err(OpenError::Torn);
+    }
     let mut builder = Builder::new();
     builder.set_concurrency_mode(mode);
     match builder.create(path) {
         Ok(db) => Ok(Units {
             db,
+            path: path.to_path_buf(),
             origin: std::sync::Mutex::new(None),
             minter: std::sync::Mutex::new(None),
             used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
@@ -387,6 +403,23 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
     }
+}
+
+/// The sidecar holding the store's length after its last durable commit.
+#[must_use]
+pub fn length_sidecar(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".len");
+    std::path::PathBuf::from(name)
+}
+
+/// The length the store's last durable commit recorded, if a sidecar holds one.
+fn recorded_len(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(length_sidecar(path))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn definition(table: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> {
@@ -551,6 +584,24 @@ impl Units {
         }
     }
 
+    /// Record the file's length after a durable commit (conformance X7):
+    /// written to a temporary file and renamed over the sidecar, so a reader
+    /// sees the old length or the new one, never a torn one. Best-effort: a
+    /// sidecar that cannot be written leaves the older, shorter length, which
+    /// never makes an intact file read as torn.
+    fn committed(&self) {
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            return;
+        };
+        let sidecar = length_sidecar(&self.path);
+        let mut temporary = sidecar.as_os_str().to_owned();
+        temporary.push(format!(".{}", std::process::id()));
+        let temporary = std::path::PathBuf::from(temporary);
+        if std::fs::write(&temporary, meta.len().to_string()).is_ok() {
+            let _ = std::fs::rename(&temporary, &sidecar);
+        }
+    }
+
     fn write<T>(
         &self,
         table: &str,
@@ -563,6 +614,7 @@ impl Units {
             body(&mut handle)?
         };
         txn.commit().map_err(fail)?;
+        self.committed();
         Ok(out)
     }
 
@@ -647,6 +699,7 @@ impl Units {
         crate::stop::at("K3");
         crate::stop::fail("K3").map_err(fail)?;
         txn.commit().map_err(fail)?;
+        self.committed();
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
         // no caller can forget and none publishes the whole set at its end.
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {
@@ -702,6 +755,7 @@ impl Units {
         crate::stop::at("K13");
         crate::stop::fail("K13").map_err(fail)?;
         txn.commit().map_err(fail)?;
+        self.committed();
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {
             notify();
         }
@@ -744,6 +798,7 @@ impl Units {
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         stamp_group(&txn, step, branch)?;
         txn.commit().map_err(fail)?;
+        self.committed();
         Ok(())
     }
 
@@ -794,6 +849,7 @@ impl Units {
                 .map_err(fail)?;
         }
         txn.commit().map_err(fail)?;
+        self.committed();
         Ok(())
     }
 
@@ -1579,6 +1635,33 @@ mod tests {
                 "record {n} reported committed did not read back whole",
             );
         }
+    }
+
+    /// A TRUNCATED STORE IS TORN, NEVER OPENED (conformance X7): redb opens a
+    /// file cut short and answers from what survived, so the length the last
+    /// durable commit recorded refuses it. A store at or past that length opens.
+    ///
+    /// Fails by: an open that reads a truncated file, as one did before the
+    /// length sidecar (measured on #1276: a unit answered from half a store).
+    #[test]
+    fn a_truncated_store_is_torn_and_an_intact_one_opens() {
+        let dir = crate::scratch::scratch("unit-store-a_truncated_store_is_torn");
+        let path = dir.join("units.redb");
+        {
+            let units = open(&path).expect("a fresh store");
+            for n in 0..64_u32 {
+                units
+                    .put(STEP, &n.to_le_bytes(), &[7_u8; 1024], "c0ffee")
+                    .expect("a row");
+            }
+        }
+        assert!(open(&path).is_ok(), "an intact store opens");
+        let bytes = std::fs::read(&path).expect("the store's bytes");
+        std::fs::write(&path, &bytes[..bytes.len() / 2]).expect("tear the store");
+        assert!(
+            matches!(open(&path), Err(OpenError::Torn)),
+            "a store cut to half its committed length is torn"
+        );
     }
 
     #[test]
