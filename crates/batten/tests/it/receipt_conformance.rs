@@ -866,955 +866,990 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
     }
 }
 
-/// Every case holds, or fails on exactly what it is owed for.
+/// Run `id`'s case alone and judge it: it holds, or fails on exactly what
+/// it is owed for.
 ///
-/// A case with no scenario built measured nothing, and that is a failure of
-/// its own (`scenario`), never one an owed mark covers: an owed case whose
-/// only asserted counter is its owed one would otherwise pass unmeasured.
-#[test]
-fn every_case_holds_or_fails_on_exactly_what_it_is_owed_for() {
+/// A SCENARIO THAT PANICS IS A FAILURE OF THAT CASE, recorded as broken on
+/// `panicked`, so the judge still names what it is owed for rather than the
+/// panic standing in for a verdict. A case with no scenario built measured
+/// nothing, a failure of its own (`scenario`) that no owed mark covers.
+fn judge_one(id: &str) {
     let cases = cases();
-    // THE SCENARIOS RUN ON A BOUNDED POOL: each builds its own fixture,
-    // scratch, host and children, so none reads another's state, and run one
-    // after another they cost minutes where the suite owes seconds.
-    let width = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let outcomes: std::sync::Mutex<Vec<Option<Outcome>>> =
-        std::sync::Mutex::new(cases.case.iter().map(|_| None).collect());
-    std::thread::scope(|pool| {
-        for _ in 0..width {
-            pool.spawn(|| {
-                loop {
-                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(case) = cases.case.get(at) else {
-                        break;
-                    };
-                    // A SCENARIO THAT PANICS IS A FAILURE OF THAT CASE, NOT OF
-                    // THE TABLE: it is recorded as broken on `panicked`, so the
-                    // judge still names every other case's verdict.
-                    let outcome =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(case)))
-                            .unwrap_or_else(|_| Outcome {
-                                counters: BTreeMap::new(),
-                                broken: [String::from("panicked")].into(),
-                            });
-                    outcomes
-                        .lock()
-                        .expect("no scenario thread poisons the table")[at] = Some(outcome);
-                }
-            });
-        }
-    });
-    let outcomes = outcomes.into_inner().expect("every scenario thread joined");
-    // A RED CASE SAYS WHAT IT MEASURED, so the counter it fails on reads as a
-    // value beside its name rather than as a name alone.
-    let unbuilt: Vec<String> = cases
+    let case = cases
         .case
         .iter()
-        .zip(outcomes)
-        .filter_map(|(case, outcome)| {
-            let outcome = outcome.expect("every scenario ran");
-            judge(case, &outcome)
-                .err()
-                .map(|why| format!("{why} — measured {:?}", outcome.counters))
-        })
-        .collect();
-    let built = cases.case.len() - unbuilt.len();
-    // THE COUNT OF CASES WHOSE SCENARIO MEASURES ALL BUT ITS OWED COUNTER. It
-    // only rises: each scenario the harness builds moves a case out of
-    // `unbuilt`, and a case that regresses into it fails here.
-    assert!(
-        std::cmp::max(built, BUILT) == built,
-        "{built} cases judged, {BUILT} expected:\n{}",
-        unbuilt.join("\n")
+        .find(|case| case.id == id)
+        .unwrap_or_else(|| panic!("{id} is a case in cases.toml"));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(case)))
+        .unwrap_or_else(|_| Outcome {
+            counters: BTreeMap::new(),
+            broken: [String::from("panicked")].into(),
+        });
+    let verdict = judge(case, &outcome);
+    if UNBUILT.contains(&id) {
+        assert!(
+            verdict.is_err(),
+            "{id} holds now: earn it by removing it from `UNBUILT` — measured {:?}",
+            outcome.counters
+        );
+    } else if let Err(why) = verdict {
+        panic!("{why} — measured {:?}", outcome.counters);
+    }
+}
+
+/// Every case in `cases.toml` is a `cases!` row or listed in `UNBUILT`, and
+/// no row or listing names a case the document does not hold. A case may be
+/// both: built, and not holding yet.
+///
+/// Fails by: a case added to the document with no test, or a test whose case
+/// was deleted.
+#[test]
+fn every_case_is_built_or_listed_unbuilt() {
+    let cases = cases();
+    let ids: BTreeSet<&str> = cases.case.iter().map(|case| case.id.as_str()).collect();
+    let built: BTreeSet<&str> = RUNS.iter().map(|(id, _)| *id).collect();
+    let unbuilt: BTreeSet<&str> = UNBUILT.iter().copied().collect();
+    assert_eq!(built.len(), RUNS.len(), "a `cases!` row is declared twice");
+    assert_eq!(unbuilt.len(), UNBUILT.len(), "`UNBUILT` lists a case twice");
+    let listed: BTreeSet<&str> = built.union(&unbuilt).copied().collect();
+    let missing: Vec<_> = ids.difference(&listed).collect();
+    let stray: Vec<_> = listed.difference(&ids).collect();
+    assert!(missing.is_empty(), "cases with no test: {missing:?}");
+    assert!(stray.is_empty(), "tests with no case: {stray:?}");
+}
+
+/// A listed case with no `cases!` row runs to a verdict naming `scenario`,
+/// never green, and without running anything.
+#[test]
+fn an_unbuilt_case_is_broken_on_scenario() {
+    let cases = cases();
+    for id in UNBUILT
+        .iter()
+        .filter(|id| !RUNS.iter().any(|(row, _)| row == *id))
+    {
+        let case = cases
+            .case
+            .iter()
+            .find(|case| case.id == *id)
+            .unwrap_or_else(|| panic!("{id} is a case in cases.toml"));
+        assert!(
+            scenario(case).broken.contains("scenario"),
+            "{id} has a function; give it a `cases!` row"
+        );
+    }
+}
+
+// A0: no store, no receipt anywhere; one lap runs every unit.
+fn case_a0(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    measure(&lap(&dir, "A0"), &ledger, 0)
+}
+
+// A1: a green lap at H, then the same container laps again, wired
+// to a store: `pushed=0` is read from the store's refs, so a
+// zero-change lap is shown to add nothing to it.
+fn case_a1(_case: &Case) -> Outcome {
+    same_head_again()
+}
+
+// A2: a green lap at H in one container, published; a second
+// container, its own clone and state, pulls and laps at H: nothing runs.
+fn case_a2(case: &Case) -> Outcome {
+    scenario_a2(case)
+}
+
+// A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
+// must run, and `f-b`, whose input is clean, may still be answered.
+fn case_a12(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "A12");
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::write(&dir, "a.txt", "an uncommitted edit\n");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "A12");
+    let mut outcome = measure(&out, &ledger, from);
+    if stage_verdicts(&out).get("f-a").map(String::as_str) != Some("ran") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// A5: unit `f-b` red at H (its file is gone), then a lap again: it
+// answers red from its receipt, runs nothing, and the lap stays red.
+// E6: a branch lands by fast-forward; a lap on the target at that
+// commit, then on a new branch off it. Both answer from the landed
+// receipts, and retention removes nothing (CLOUD-2979).
+fn case_e6(case: &Case) -> Outcome {
+    landed_then_branched(case, true)
+}
+
+fn case_e7(case: &Case) -> Outcome {
+    aged_a_year(case)
+}
+
+fn case_e8(case: &Case) -> Outcome {
+    over_budget(case)
+}
+
+fn case_e9(case: &Case) -> Outcome {
+    cut_from_pruned(case)
+}
+
+fn case_e10(case: &Case) -> Outcome {
+    three_idle_laps(case)
+}
+
+fn case_v1(case: &Case) -> Outcome {
+    minted_names_its_minter(case)
+}
+
+fn case_v2(case: &Case) -> Outcome {
+    revoked_build(case)
+}
+
+// V3: the mint-path census flags an added off-path mint, and the tree
+// holds none, so such an engine change fails the suite.
+fn case_v3(_case: &Case) -> Outcome {
+    let mut outcome = Outcome::default();
+    let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
+    let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
+    if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+fn case_a6(case: &Case) -> Outcome {
+    killed_after_one(case)
+}
+
+fn case_a6b(case: &Case) -> Outcome {
+    killed_then_fresh(case)
+}
+
+// P8b: container one publishes into slot 5, a second writer swaps
+// that slot, and one resumes into it with its stale view. A third
+// clone at a commit carrying both writers' inputs answers every unit
+// from the store (none lost), with no command but the plain ones.
+fn case_p8b(_case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let slot = [(batten::land::receipts::SLOT_ENV, "5")];
+    let origin = state_repo("scenario-p8b-origin");
+    let state_git = state_repo("scenario-p8b");
+    let host = https_host(
+        "scenario-p8b",
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
-}
-
-/// The outcome of `case`'s scenario, run over the compiled binary and the
-/// fixture; a case whose scenario is not built comes back unbuilt.
-fn scenario(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // A0: no store, no receipt anywhere; one lap runs every unit.
-        "A0" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            measure(&lap(&dir, "A0"), &ledger, 0)
-        }
-        // A1: a green lap at H, then the same container laps again, wired
-        // to a store: `pushed=0` is read from the store's refs, so a
-        // zero-change lap is shown to add nothing to it.
-        "A1" => same_head_again(),
-        // A2: a green lap at H in one container, published; a second
-        // container, its own clone and state, pulls and laps at H: nothing runs.
-        "A2" => scenario_a2(case),
-        // A12: `a.txt`, `f-a`'s input, is edited and left uncommitted; `f-a`
-        // must run, and `f-b`, whose input is clean, may still be answered.
-        "A12" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "A12");
-            assert!(first.status.success(), "{}", stderr(&first));
-            common::write(&dir, "a.txt", "an uncommitted edit\n");
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "A12");
-            let mut outcome = measure(&out, &ledger, from);
-            if stage_verdicts(&out).get("f-a").map(String::as_str) != Some("ran") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // A5: unit `f-b` red at H (its file is gone), then a lap again: it
-        // answers red from its receipt, runs nothing, and the lap stays red.
-        // E6: a branch lands by fast-forward; a lap on the target at that
-        // commit, then on a new branch off it. Both answer from the landed
-        // receipts, and retention removes nothing (CLOUD-2979).
-        "E6" => landed_then_branched(case, true),
-        "E7" => aged_a_year(case),
-        "E8" => over_budget(case),
-        "E9" => cut_from_pruned(case),
-        "E10" => three_idle_laps(case),
-        "V1" => minted_names_its_minter(case),
-        "V2" => revoked_build(case),
-        // V3: the mint-path census flags an added off-path mint, and the tree
-        // holds none, so such an engine change fails the suite.
-        "V3" => {
-            let mut outcome = Outcome::default();
-            let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
-            let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
-            if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        #[cfg(target_os = "linux")]
-        "A6" => killed_after_one(case),
-        #[cfg(target_os = "linux")]
-        "A6b" => killed_then_fresh(case),
-        _ => scenario_p(case),
+    let one = wired_clone("scenario-p8b", &host);
+    let ledger = one.with_file_name("ledger-p8b");
+    units_into(&one, &ledger);
+    let states: Vec<PathBuf> = (1..=3)
+        .map(|n| common::scratch(&format!("scenario-p8b-state-{n}")).join("state"))
+        .collect();
+    let verify = ["land", "verify"];
+    let first = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let two = wired_second("scenario-p8b", &one, &host);
+    commit_file(&two, "b.txt", "b, from the second writer\n");
+    let swap = lap_wired_env(&two, "P8b", (&host, &states[1]), &verify, &slot);
+    assert!(swap.status.success(), "{}", stderr(&swap));
+    commit_file(&one, "a.txt", "a, after the resume\n");
+    let resumed = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
+    let three = wired_second("scenario-p8b-reader", &one, &host);
+    // A TREE NO WRITER COMMITTED, so the reader's head is never a
+    // writer's commit by coincidence of second and content: it
+    // answers by diff and key, never by a writer's commit record.
+    common::write(&three, "unread.txt", "the reader's own\n");
+    commit_file(&three, "b.txt", "b, from the second writer\n");
+    let pulled = lap_wired(&three, "P8b", (&host, &states[2]), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(
+        &lap_wired(&three, "P8b", (&host, &states[2]), &verify),
+        &ledger,
+        from,
+    );
+    // MANUAL COUNTS THE COMMANDS BEYOND THE PLAIN ONES: the resumed
+    // writer needed none if its own lap exited green.
+    let manual = usize::from(!resumed.status.success());
+    outcome
+        .counters
+        .insert(String::from("manual"), manual.to_string());
+    if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario`], continued: the cases that publish.
-fn scenario_p(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // P8b: container one publishes into slot 5, a second writer swaps
-        // that slot, and one resumes into it with its stale view. A third
-        // clone at a commit carrying both writers' inputs answers every unit
-        // from the store (none lost), with no command but the plain ones.
-        "P8b" => {
-            use crate::common::state_host::https_host;
-            use crate::receipt_publish::{
-                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
-            };
-            let slot = [(batten::land::receipts::SLOT_ENV, "5")];
-            let origin = state_repo("scenario-p8b-origin");
-            let state_git = state_repo("scenario-p8b");
-            let host = https_host(
-                "scenario-p8b",
-                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
-            );
-            let one = wired_clone("scenario-p8b", &host);
-            let ledger = one.with_file_name("ledger-p8b");
-            units_into(&one, &ledger);
-            let states: Vec<PathBuf> = (1..=3)
-                .map(|n| common::scratch(&format!("scenario-p8b-state-{n}")).join("state"))
-                .collect();
-            let verify = ["land", "verify"];
-            let first = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let two = wired_second("scenario-p8b", &one, &host);
-            commit_file(&two, "b.txt", "b, from the second writer\n");
-            let swap = lap_wired_env(&two, "P8b", (&host, &states[1]), &verify, &slot);
-            assert!(swap.status.success(), "{}", stderr(&swap));
-            commit_file(&one, "a.txt", "a, after the resume\n");
-            let resumed = lap_wired_env(&one, "P8b", (&host, &states[0]), &verify, &slot);
-            let three = wired_second("scenario-p8b-reader", &one, &host);
-            // A TREE NO WRITER COMMITTED, so the reader's head is never a
-            // writer's commit by coincidence of second and content: it
-            // answers by diff and key, never by a writer's commit record.
-            common::write(&three, "unread.txt", "the reader's own\n");
-            commit_file(&three, "b.txt", "b, from the second writer\n");
-            let pulled = lap_wired(&three, "P8b", (&host, &states[2]), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&ledger, 0).len();
-            let mut outcome = measure(
-                &lap_wired(&three, "P8b", (&host, &states[2]), &verify),
-                &ledger,
-                from,
-            );
-            // MANUAL COUNTS THE COMMANDS BEYOND THE PLAIN ONES: the resumed
-            // writer needed none if its own lap exited green.
-            let manual = usize::from(!resumed.status.success());
-            outcome
-                .counters
-                .insert(String::from("manual"), manual.to_string());
-            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_p6(case),
+// P11: each unit's receipt is pushed before the next unit ends; a
+// wired lap is killed with `f-b` held at its start, after `f-a` (j = 1
+// of n = 2) finished; a fresh container pulls and laps: `ran = n − j`.
+// P6: one publishes, then one's next push is held mid-swap (the host
+// reads it and never applies or answers) and killed; a reader that
+// pulls during it answers every unit receipted before (`ran=0`).
+fn case_p6(case: &Case) -> Outcome {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let mark = format!("p6-{}", std::process::id());
+    let origin = state_repo("scenario-p6-origin");
+    let state_git = state_repo("scenario-p6");
+    let host = https_host(
+        "scenario-p6",
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone("scenario-p6", &host);
+    let ledger = one.with_file_name("ledger-p6");
+    units_into(&one, &ledger);
+    let states = (
+        common::scratch(&own(case, "-state-1")).join("state"),
+        common::scratch(&own(case, "-state-2")).join("state"),
+    );
+    let verify = ["land", "verify"];
+    let first = lap_wired(&one, &mark, (&host, &states.0), &verify);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let two = wired_second("scenario-p6", &one, &host);
+    commit_file(&one, "a.txt", "a, swapped in\n");
+    let before = host
+        .requests()
+        .iter()
+        .filter(|target| target.ends_with("/git-receive-pack"))
+        .count();
+    // THE SWAP'S RECEIPTS ARE MINTED FIRST, UNWIRED, so no writer runs
+    // a unit while the reader is measured: only the push is held.
+    let minted = lap(&one, &mark);
+    assert!(minted.status.success(), "{}", stderr(&minted));
+    host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+    let mut swapping = publish_spawned(&one, &mark, (&host, &states.0));
+    host.await_request_count("/git-receive-pack", before + 1);
+    let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    let read = lap_wired(&two, &mark, (&host, &states.1), &verify);
+    let outcome = measure(&read, &ledger, from);
+    swapping.kill().expect("SIGKILL the held writer");
+    swapping.wait().expect("reap the held writer");
+    let mut outcome = outcome;
+    if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario`], continued: a push killed mid-swap.
-fn scenario_p6(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // P11: each unit's receipt is pushed before the next unit ends; a
-        // wired lap is killed with `f-b` held at its start, after `f-a` (j = 1
-        // of n = 2) finished; a fresh container pulls and laps: `ran = n − j`.
-        // P6: one publishes, then one's next push is held mid-swap (the host
-        // reads it and never applies or answers) and killed; a reader that
-        // pulls during it answers every unit receipted before (`ran=0`).
-        #[cfg(target_os = "linux")]
-        "P6" => {
-            use crate::common::state_host::{Fault, https_host};
-            use crate::receipt_publish::{
-                ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second,
-            };
-            let mark = format!("p6-{}", std::process::id());
-            let origin = state_repo("scenario-p6-origin");
-            let state_git = state_repo("scenario-p6");
-            let host = https_host(
-                "scenario-p6",
-                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
-            );
-            let one = wired_clone("scenario-p6", &host);
-            let ledger = one.with_file_name("ledger-p6");
-            units_into(&one, &ledger);
-            let states = (
-                common::scratch(&own(case, "-state-1")).join("state"),
-                common::scratch(&own(case, "-state-2")).join("state"),
-            );
-            let verify = ["land", "verify"];
-            let first = lap_wired(&one, &mark, (&host, &states.0), &verify);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let two = wired_second("scenario-p6", &one, &host);
-            commit_file(&one, "a.txt", "a, swapped in\n");
-            let before = host
-                .requests()
-                .iter()
-                .filter(|target| target.ends_with("/git-receive-pack"))
-                .count();
-            // THE SWAP'S RECEIPTS ARE MINTED FIRST, UNWIRED, so no writer runs
-            // a unit while the reader is measured: only the push is held.
-            let minted = lap(&one, &mark);
-            assert!(minted.status.success(), "{}", stderr(&minted));
-            host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-            let mut swapping = publish_spawned(&one, &mark, (&host, &states.0));
-            host.await_request_count("/git-receive-pack", before + 1);
-            let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&ledger, 0).len();
-            let read = lap_wired(&two, &mark, (&host, &states.1), &verify);
-            let outcome = measure(&read, &ledger, from);
-            swapping.kill().expect("SIGKILL the held writer");
-            swapping.wait().expect("reap the held writer");
-            let mut outcome = outcome;
-            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_p1(case),
+// P1: two shares of a pool each lap in their own container; their
+// total `ran` is |U|, and a lap in a further container runs nothing.
+fn case_p1(_case: &Case) -> Outcome {
+    let pool = Pool::new("p1");
+    let total = pool.run_shares(2);
+    let mut outcome = pool.read();
+    if total != 2 {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario`], continued: a pool's shares, and the cases after them.
-fn scenario_p1(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // P1: two shares of a pool each lap in their own container; their
-        // total `ran` is |U|, and a lap in a further container runs nothing.
-        "P1" => {
-            let pool = Pool::new("p1");
-            let total = pool.run_shares(2);
-            let mut outcome = pool.read();
-            if total != 2 {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // P1b: P1, then a unit is added and the pool runs again: no earlier
-        // unit moves share, and the second pass runs only the new unit.
-        "P1b" => {
-            let pool = Pool::new("p1b");
-            let _ = pool.run_shares(2);
-            let before = pool.shares_of(2);
-            pool.add_late_unit();
-            let total = pool.run_shares(2);
-            let after = pool.shares_of(2);
-            let before: BTreeMap<String, usize> = before
-                .into_iter()
-                .filter(|(unit, _)| unit != LATE_UNIT.step)
-                .collect();
-            let mut outcome = measured(&[("ran", &total.to_string())]);
-            if before
-                .iter()
-                .any(|(unit, share)| after.get(unit) != Some(share))
-            {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_p2(case),
+// P1b: P1, then a unit is added and the pool runs again: no earlier
+// unit moves share, and the second pass runs only the new unit.
+fn case_p1b(_case: &Case) -> Outcome {
+    let pool = Pool::new("p1b");
+    let _ = pool.run_shares(2);
+    let before = pool.shares_of(2);
+    pool.add_late_unit();
+    let total = pool.run_shares(2);
+    let after = pool.shares_of(2);
+    let before: BTreeMap<String, usize> = before
+        .into_iter()
+        .filter(|(unit, _)| unit != LATE_UNIT.step)
+        .collect();
+    let mut outcome = measured(&[("ran", &total.to_string())]);
+    if before
+        .iter()
+        .any(|(unit, share)| after.get(unit) != Some(share))
+    {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario`], continued.
-fn scenario_p2(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
-        // its start and never returns. A later lap in a fresh container runs
-        // exactly that share's unfinished unit, and keys only it.
-        #[cfg(target_os = "linux")]
-        "P2" => {
-            let pool = Pool::new("p2");
-            let _ = pool.share((1, 2), true);
-            let held = pool.killed_share((0, 2), "f-a");
-            let mut outcome = pool.read();
-            common::await_gone_fd(&held);
-            let ran_now = outcome.counters.get("ran").cloned();
-            if ran_now.as_deref() != Some("1") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            if outcome.counters.get("keys") != ran_now.as_ref() {
-                outcome.broken.insert(String::from("keys"));
-            }
-            outcome
-        }
-        // P3: two shards overlap: share 0 of 2, then the whole pool (share 0
-        // of 1), each pulling first. A unit both run is a duplicate, and the
-        // duplicates never exceed the overlap (share 0's units).
-        "P3" => {
-            let pool = Pool::new("p3");
-            let narrow = pool.share((0, 2), true);
-            let whole = pool.share((0, 1), true);
-            let duplicated = whole.iter().filter(|unit| narrow.contains(unit)).count();
-            let mut outcome = pool.read();
-            if duplicated > narrow.len() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // P10: the pool laps at H; a lap in a fresh container at H+1, where
-        // only `a.txt` changed, runs the units H..H+1 reaches less those the
-        // pool receipted: `f-a` alone.
-        "P10" => {
-            let pool = Pool::new("p10");
-            let _ = pool.run_shares(2);
-            commit_file(&pool.one, "a.txt", "a, at H+1\n");
-            let mut outcome = pool.read();
-            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
-                outcome.broken.insert(String::from("ran"));
-            }
-            outcome
-        }
-        #[cfg(target_os = "linux")]
-        "P9" => scenario_p9(case),
-        #[cfg(target_os = "linux")]
-        "P7" => scenario_p7(case),
-        #[cfg(target_os = "linux")]
-        "P4" => scenario_p4(),
-        #[cfg(target_os = "linux")]
-        "P11" => killed_after_one_push("p11"),
-        // P8: a container dies between two pushes: its pushed receipt answers
-        // the fresh reader (only `f-b` runs), and the reader's lap ends.
-        #[cfg(target_os = "linux")]
-        "P8" => {
-            let mut outcome = killed_after_one_push("p8");
-            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_b(case),
+// P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
+// its start and never returns. A later lap in a fresh container runs
+// exactly that share's unfinished unit, and keys only it.
+fn case_p2(_case: &Case) -> Outcome {
+    let pool = Pool::new("p2");
+    let _ = pool.share((1, 2), true);
+    let held = pool.killed_share((0, 2), "f-a");
+    let mut outcome = pool.read();
+    common::await_gone_fd(&held);
+    let ran_now = outcome.counters.get("ran").cloned();
+    if ran_now.as_deref() != Some("1") {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    if outcome.counters.get("keys") != ran_now.as_ref() {
+        outcome.broken.insert(String::from("keys"));
+    }
+    outcome
 }
 
-/// [`scenario`], continued: split in three to stay under the line limit.
-fn scenario_b(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        "A5" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            // RED WITH ITS INPUT STILL IN THE INDEX: `b.txt` becomes a
-            // directory, so `cat` fails and the pathspec still selects an
-            // entry to key on. A deleted input keys nothing and is no red
-            // receipt at all, which is not what A5 asks.
-            common::git_in(&dir, &["rm", "-q", "b.txt"]);
-            common::write(&dir, "b.txt/x", "x\n");
-            common::git_in(&dir, &["add", "-A"]);
-            common::git_in(&dir, &["commit", "-qm", "f-b reads a directory"]);
-            let first = lap(&dir, "A5");
-            assert!(
-                !first.status.success(),
-                "the first lap is red: {}",
-                stderr(&first)
-            );
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "A5");
-            let mut outcome = measure(&out, &ledger, from);
-            if out.status.success() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
+// P3: two shards overlap: share 0 of 2, then the whole pool (share 0
+// of 1), each pulling first. A unit both run is a duplicate, and the
+// duplicates never exceed the overlap (share 0's units).
+fn case_p3(_case: &Case) -> Outcome {
+    let pool = Pool::new("p3");
+    let narrow = pool.share((0, 2), true);
+    let whole = pool.share((0, 1), true);
+    let duplicated = whole.iter().filter(|unit| narrow.contains(unit)).count();
+    let mut outcome = pool.read();
+    if duplicated > narrow.len() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// P10: the pool laps at H; a lap in a fresh container at H+1, where
+// only `a.txt` changed, runs the units H..H+1 reaches less those the
+// pool receipted: `f-a` alone.
+fn case_p10(_case: &Case) -> Outcome {
+    let pool = Pool::new("p10");
+    let _ = pool.run_shares(2);
+    commit_file(&pool.one, "a.txt", "a, at H+1\n");
+    let mut outcome = pool.read();
+    if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+        outcome.broken.insert(String::from("ran"));
+    }
+    outcome
+}
+
+fn case_p9(case: &Case) -> Outcome {
+    scenario_p9(case)
+}
+
+fn case_p7(case: &Case) -> Outcome {
+    scenario_p7(case)
+}
+
+fn case_p4(_case: &Case) -> Outcome {
+    scenario_p4()
+}
+
+fn case_p11(_case: &Case) -> Outcome {
+    killed_after_one_push("p11")
+}
+
+// P8: a container dies between two pushes: its pushed receipt answers
+// the fresh reader (only `f-b` runs), and the reader's lap ends.
+fn case_p8(_case: &Case) -> Outcome {
+    let mut outcome = killed_after_one_push("p8");
+    if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+fn case_a5(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    // RED WITH ITS INPUT STILL IN THE INDEX: `b.txt` becomes a
+    // directory, so `cat` fails and the pathspec still selects an
+    // entry to key on. A deleted input keys nothing and is no red
+    // receipt at all, which is not what A5 asks.
+    common::git_in(&dir, &["rm", "-q", "b.txt"]);
+    common::write(&dir, "b.txt/x", "x\n");
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "-qm", "f-b reads a directory"]);
+    let first = lap(&dir, "A5");
+    assert!(
+        !first.status.success(),
+        "the first lap is red: {}",
+        stderr(&first)
+    );
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "A5");
+    let mut outcome = measure(&out, &ledger, from);
+    if out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// B1/B13: a green lap at H, then a commit that changes a path no
+// unit reads; the lap at the new head runs and keys nothing.
+fn case_b1(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        commit_file(dir, "unread.txt", "no unit reads this\n");
+    })
+}
+
+// B2: a path one unit reads changes; only that unit runs.
+fn case_b2(case: &Case) -> Outcome {
+    after_change(case, |dir| commit_file(dir, "a.txt", "an edit\n"))
+}
+
+// B3: a path both units read changes: `k = 2`.
+fn case_b3(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        common::write(dir, "a.txt", "an edit\n");
+        commit_file(dir, "b.txt", "an edit\n");
+    })
+}
+
+// B8: 50 commits whose net change is `a.txt`: as B2, one unit runs.
+fn case_b8(case: &Case) -> Outcome {
+    let mut outcome = after_change(case, |dir| {
+        for n in 0..49 {
+            commit_file(dir, "churn.txt", &format!("{n}\n"));
         }
-        // B1/B13: a green lap at H, then a commit that changes a path no
-        // unit reads; the lap at the new head runs and keys nothing.
-        "B1" | "B13" => after_change(case, |dir| {
-            commit_file(dir, "unread.txt", "no unit reads this\n");
+        common::git_in(dir, &["rm", "-q", "churn.txt"]);
+        commit_file(dir, "a.txt", "an edit\n");
+    });
+    if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// B16: a new file that is itself a unit: its file and its row arrive
+// in one commit, and only it runs.
+// C2: `f-a`'s arguments change; every unit of `f-a` runs, 0 elsewhere.
+fn case_c2(case: &Case) -> Outcome {
+    ran_exactly(
+        after_config(case, |config| {
+            config.replacen("\"--quiet\"", "\"--quiet\", \"--color=never\"", 1)
         }),
-        // B2: a path one unit reads changes; only that unit runs.
-        "B2" => after_change(case, |dir| commit_file(dir, "a.txt", "an edit\n")),
-        // B3: a path both units read changes: `k = 2`.
-        "B3" => after_change(case, |dir| {
-            common::write(dir, "a.txt", "an edit\n");
-            commit_file(dir, "b.txt", "an edit\n");
-        }),
-        // B8: 50 commits whose net change is `a.txt`: as B2, one unit runs.
-        "B8" => {
-            let mut outcome = after_change(case, |dir| {
-                for n in 0..49 {
-                    commit_file(dir, "churn.txt", &format!("{n}\n"));
-                }
-                common::git_in(dir, &["rm", "-q", "churn.txt"]);
-                commit_file(dir, "a.txt", "an edit\n");
-            });
-            if outcome.counters.get("ran").map(String::as_str) != Some("1") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // B16: a new file that is itself a unit: its file and its row arrive
-        // in one commit, and only it runs.
-        // C2: `f-a`'s arguments change; every unit of `f-a` runs, 0 elsewhere.
-        "C2" => ran_exactly(
-            after_config(case, |config| {
-                config.replacen("\"--quiet\"", "\"--quiet\", \"--color=never\"", 1)
-            }),
-            1,
-        ),
-        // C4: a configuration part no step reads; nothing runs.
-        "C4" => after_config(case, |config| format!("{config}# a part no step reads\n")),
-        // C14: the step table is reordered; nothing runs.
-        "C14" => after_config(case, |config| {
-            let rows: Vec<&str> = config.split("[[step]]").collect();
-            let (head, steps) = rows.split_first().expect("a header and rows");
-            let mut steps = steps.to_vec();
-            steps.reverse();
-            format!("{head}[[step]]{}", steps.join("[[step]]"))
-        }),
-        _ => scenario_c(case),
-    }
+        1,
+    )
 }
 
-/// [`scenario`], continued.
-fn scenario_c(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // C15: a step is added: `ran = |U|` for it (one unit), 0 elsewhere.
-        "C15" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "C15");
-            assert!(first.status.success(), "{}", stderr(&first));
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            common::write(&dir, LATE_UNIT.file, "c.txt\n");
-            commit_file(
-                &dir,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
-            );
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "C15");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if ran_now != [LATE_UNIT.step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // C6: a variable no step declares changes; nothing runs.
-        // C1: the version of a tool one step declares changes; that step alone
-        // runs.
-        "C1" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let root = ledger.with_file_name("judge-root");
-            let version = ledger.with_file_name("judge-version");
-            std::fs::write(&version, "judge 1.0\n").expect("write the version");
-            let judge = version_tool(&root, &version);
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
-            let declaring = format!(
-                r#"tools = [["batten", "step", "config", "--", "step"], [{:?}, "--version"]]"#,
-                judge.display().to_string()
-            );
-            assert!(config.contains(probe), "the fixture's rows carry the probe");
-            commit_file(&dir, "batten.toml", &config.replacen(probe, &declaring, 1));
-            let first = lap(&dir, "C1");
-            assert!(first.status.success(), "{}", stderr(&first));
-            std::fs::write(&version, "judge 2.0\n").expect("move the version");
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "C1");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if ran_now != [UNITS[0].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_c_1(case),
-    }
+// C4: a configuration part no step reads; nothing runs.
+fn case_c4(case: &Case) -> Outcome {
+    after_config(case, |config| format!("{config}# a part no step reads\n"))
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c_1(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // B18: a step with no units gains its first, its row and file in one
-        // commit after a green lap; that unit alone runs.
-        "B18" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "B18");
-            assert!(first.status.success(), "{}", stderr(&first));
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            common::write(&dir, LATE_UNIT.file, "c.txt\n");
-            commit_file(
-                &dir,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
-            );
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "B18");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            // `ran` judges the count; behaviour, a lone unit that is not f-c.
-            if ran_now.len() == 1 && ran_now != [LATE_UNIT.step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // A11: a unit reads a file git ignores; a second container holding
-        // different content there, after pulling the first's receipts, runs
-        // that unit.
-        "A11" => {
-            let pool = Pool::new("a11");
-            common::write(&pool.one, ".gitignore", "ignored.txt\n");
-            let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
-            commit_file(
-                &pool.one,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&IGNORED, &pool.ledger)),
-            );
-            pushed(&pool, &pool.one, "HEAD:refs/heads/work");
-            let tag = format!("a11-{}", std::process::id());
-            let (one, one_state) = pool.container();
-            common::write(&one, IGNORED.file, "one\n");
-            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
-            assert!(first.status.code().is_some(), "{}", stderr(&first));
-            let (two, two_state) = pool.container();
-            common::write(&two, IGNORED.file, "two\n");
-            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&pool.ledger, 0).len();
-            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
-            let ran_now = ran(&pool.ledger, from);
-            let mut outcome = measure(&out, &pool.ledger, from);
-            if ran_now != [IGNORED.step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // E5: two branches in two containers make the identical change; the
-        // second, after pulling the first's receipts, runs nothing.
-        "E5" => {
-            let pool = Pool::new("e5");
-            let tag = format!("e5-{}", std::process::id());
-            let change = |dir: &Path, branch: &str| {
-                common::git_in(dir, &["checkout", "-q", "-b", branch]);
-                commit_file(dir, UNITS[0].file, "the same change\n");
-            };
-            let (one, one_state) = pool.container();
-            change(&one, "one");
-            pushed(&pool, &one, "HEAD:refs/heads/one");
-            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let (two, two_state) = pool.container();
-            change(&two, "two");
-            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&pool.ledger, 0).len();
-            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
-            measure(&out, &pool.ledger, from)
-        }
-        // G6: a path outside every step's read set changes; nothing runs.
-        "G6" => after_change(case, |dir| {
-            commit_file(dir, "unread.txt", "unread\n");
-        }),
-        // G7: a path inside one step's read set changes; that step runs.
-        "G7" => after_change(case, |dir| {
-            commit_file(dir, UNITS[0].file, "changed\n");
-        }),
-        // R1: f-b red at H; a change reaching only f-a runs f-a alone, and the
-        // step stays red.
-        "R1" => after_red(
-            case,
-            |dir| commit_file(dir, UNITS[0].file, "changed\n"),
-            &[UNITS[0].step],
-            true,
-        ),
-        // R2: f-b red at H; a change to what f-b reads runs f-b alone.
-        "R2" => after_red(
-            case,
-            |dir| {
-                std::fs::remove_dir_all(dir.join(UNITS[1].file)).expect("drop f-b's directory");
-                commit_file(dir, UNITS[1].file, "back\n");
-            },
-            &[UNITS[1].step],
-            false,
-        ),
-        _ => scenario_c_2(case),
-    }
+// C14: the step table is reordered; nothing runs.
+fn case_c14(case: &Case) -> Outcome {
+    after_config(case, |config| {
+        let rows: Vec<&str> = config.split("[[step]]").collect();
+        let (head, steps) = rows.split_first().expect("a header and rows");
+        let mut steps = steps.to_vec();
+        steps.reverse();
+        format!("{head}[[step]]{}", steps.join("[[step]]"))
+    })
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c_2(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // R3: f-b red at H in one container; a fresh container that pulls
-        // laps again: nothing runs, and the step is still red.
-        "R3" => {
-            let pool = Pool::new("r3");
-            red_but_keyed(&pool.one);
-            pushed(&pool, &pool.one, "HEAD:refs/heads/work");
-            let tag = format!("r3-{}", std::process::id());
-            let (one, one_state) = pool.container();
-            let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
-            assert!(!first.status.success(), "f-b is red at H");
-            let (two, two_state) = pool.container();
-            let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
-            assert!(pulled.status.success(), "{}", stderr(&pulled));
-            let from = ran(&pool.ledger, 0).len();
-            let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
-            let mut outcome = measure(&out, &pool.ledger, from);
-            if out.status.success() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // D1: the target moves at a path no step reads; HEAD unchanged.
-        "D1" => after_target_moves(case, |dir| {
-            commit_file(dir, "unread.txt", "unread\n");
-        }),
-        // D2: the target moves at a path one step reads; HEAD unchanged.
-        "D2" => {
-            let outcome = after_target_moves(case, |dir| {
-                commit_file(dir, UNITS[0].file, "moved on main\n");
-            });
-            ran_exactly(outcome, 1)
-        }
-        // D10: the target, moved at a path f-a reads, is merged into the
-        // branch: f-a, which has no receipt for the merged content, runs.
-        "D10" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            target_is_main(&dir);
-            common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
-            let first = lap(&dir, "D10");
-            assert!(first.status.success(), "{}", stderr(&first));
-            common::git_in(&dir, &["checkout", "-q", "main"]);
-            commit_file(&dir, UNITS[0].file, "moved on main\n");
-            common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
-            common::git_in(&dir, &["checkout", "-q", "feature"]);
-            common::git_in(&dir, &["merge", "-q", "--no-edit", "main"]);
-            let from = ran(&ledger, 0).len();
-            ran_exactly(measure(&lap(&dir, "D10"), &ledger, from), 1)
-        }
-        _ => scenario_c_3(case),
+// C15: a step is added: `ran = |U|` for it (one unit), 0 elsewhere.
+fn case_c15(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "C15");
+    assert!(first.status.success(), "{}", stderr(&first));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    common::write(&dir, LATE_UNIT.file, "c.txt\n");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+    );
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C15");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [LATE_UNIT.step] {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c_3(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // D3b: as D3, but the target's new tip was never lapped: the unit
-        // reading the target-moved path has no receipt and runs; nothing else.
-        "D3b" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            target_is_main(&dir);
-            common::git_in(&dir, &["checkout", "-qb", "topic"]);
-            commit_file(&dir, UNITS[1].file, "topic\n");
-            let first = lap(&dir, "D3b");
-            assert!(first.status.success(), "{}", stderr(&first));
-            common::git_in(&dir, &["checkout", "-q", "main"]);
-            commit_file(&dir, UNITS[0].file, "moved\n");
-            common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
-            common::git_in(&dir, &["checkout", "-q", "topic"]);
-            common::git_in(&dir, &["rebase", "-q", "main"]);
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "D3b");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if !out.status.success() || ran_now != [UNITS[0].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // D5: the branch is squashed to one commit with its tree unchanged.
-        "D5" => after_change(case, |dir| {
-            let tree = common::git_in(dir, &["rev-parse", "HEAD^{tree}"]);
-            let squashed = common::git_in(dir, &["commit-tree", tree.trim(), "-m", "squashed"]);
-            common::git_in(dir, &["reset", "-q", "--hard", squashed.trim()]);
-        }),
-        // D7: the tip's change is cherry-picked onto another branch from its
-        // parent, so the new branch's tree is the lapped one: nothing runs.
-        "D7" => {
-            let outcome = after_change(case, |dir| {
-                commit_file(dir, UNITS[0].file, "picked\n");
-                let lapped = lap(dir, &case.id);
-                assert!(lapped.status.success(), "{}", stderr(&lapped));
-                let tip = common::git_in(dir, &["rev-parse", "HEAD"]);
-                common::git_in(dir, &["checkout", "-q", "-b", "other", "HEAD~1"]);
-                common::git_in(dir, &["cherry-pick", tip.trim()]);
-            });
-            ran_exactly(outcome, 0)
-        }
-        // D8: the branch is renamed; nothing runs.
-        "D8" => after_change(case, |dir| {
-            common::git_in(dir, &["branch", "-m", "renamed"]);
-        }),
-        _ => scenario_c_4(case),
+// C6: a variable no step declares changes; nothing runs.
+// C1: the version of a tool one step declares changes; that step alone
+// runs.
+fn case_c1(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = ledger.with_file_name("judge-root");
+    let version = ledger.with_file_name("judge-version");
+    std::fs::write(&version, "judge 1.0\n").expect("write the version");
+    let judge = version_tool(&root, &version);
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
+    let declaring = format!(
+        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]]"#,
+        judge.display().to_string()
+    );
+    assert!(config.contains(probe), "the fixture's rows carry the probe");
+    commit_file(&dir, "batten.toml", &config.replacen(probe, &declaring, 1));
+    let first = lap(&dir, "C1");
+    assert!(first.status.success(), "{}", stderr(&first));
+    std::fs::write(&version, "judge 2.0\n").expect("move the version");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C1");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c_4(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // C3: a configuration part one step reads changes; that step alone
-        // runs. `update_notice` is a part no verb's verdict reads.
-        "C3" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
-            let reading =
-                r#"tools = [["batten", "step", "config", "--", "step", "update_notice"]]"#;
-            assert!(config.contains(probe), "the fixture's rows carry the probe");
-            let config = config
-                .replacen("version = 1\n", "version = 1\nupdate_notice = true\n", 1)
-                .replacen(probe, reading, 1);
-            commit_file(&dir, "batten.toml", &config);
-            let first = lap(&dir, "C3");
-            assert!(first.status.success(), "{}", stderr(&first));
-            commit_file(
-                &dir,
-                "batten.toml",
-                &config.replacen("update_notice = true", "update_notice = false", 1),
-            );
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "C3");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if ran_now != [UNITS[0].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // C6b: a unit reads a variable its row does not declare; the lap
-        // fails rather than recording a receipt blind to it.
-        "C6b" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            commit_file(
-                &dir,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&ENV_READER, &ledger)),
-            );
-            let out = lap_env(&dir, "C6b", None, &[("CONFORMANCE_UNDECLARED", "set")]);
-            let mut outcome = measure(&out, &ledger, 0);
-            if out.status.success() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_c_5(case),
+// B18: a step with no units gains its first, its row and file in one
+// commit after a green lap; that unit alone runs.
+fn case_b18(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "B18");
+    assert!(first.status.success(), "{}", stderr(&first));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    common::write(&dir, LATE_UNIT.file, "c.txt\n");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+    );
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "B18");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    // `ran` judges the count; behaviour, a lone unit that is not f-c.
+    if ran_now.len() == 1 && ran_now != [LATE_UNIT.step] {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c_5(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // C9, G9: the engine is rebuilt, the scheme unchanged; nothing runs.
-        #[cfg(target_os = "linux")]
-        "C9" | "G9" => engine_rebuilt(case),
-        // A3: A2, the fresh container on a rebuilt engine of the same scheme.
-        #[cfg(target_os = "linux")]
-        "A3" => {
-            let root = common::scratch(&own(case, "-engine"));
-            let verify = rebuilt_verify(&root);
-            scenario_a2_with(case, &[("LAND_VERIFY", &verify)])
-        }
-        // C11: the checkout and its git directory move, every unit file's
-        // mtime moves, and the lap runs under another hostname, user, zone and
-        // job count; nothing runs. THE CLOCK ITSELF IS THE RESIDUE: no process
-        // here can move the kernel's clock, so the zone stands in for it.
-        "C11" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "C11");
-            assert!(first.status.success(), "{}", stderr(&first));
-            let later =
-                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
-            for unit in &UNITS {
-                std::fs::File::options()
-                    .write(true)
-                    .open(dir.join(unit.file))
-                    .and_then(|file| file.set_modified(later))
-                    .expect("move a unit file's mtime");
-            }
-            let moved = dir.with_file_name("repo-moved");
-            std::fs::rename(&dir, &moved).expect("move the checkout");
-            let from = ran(&ledger, 0).len();
-            let out = lap_env(
-                &moved,
-                "C11",
-                None,
-                &[
-                    ("HOSTNAME", "elsewhere"),
-                    ("USER", "someone-else"),
-                    ("TZ", "Pacific/Kiritimati"),
-                    ("CARGO_BUILD_JOBS", "1"),
-                ],
-            );
-            measure(&out, &ledger, from)
-        }
-        // C12: the remote value one step reads, unchanged, runs nothing; then
-        // changed, runs that step (measured).
-        "C12" => {
-            let (dir, ledger, value) = tooled(case);
-            let from = ran(&ledger, 0).len();
-            let unchanged = lap(&dir, "C12");
-            let quiet = unchanged.status.success() && ran(&ledger, from).is_empty();
-            std::fs::write(&value, "value 2\n").expect("move the value");
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "C12");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if !quiet || (ran_now.len() == 1 && ran_now != [UNITS[0].step]) {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // C12b: the remote is unreachable (the tool fails): the step runs or
-        // fails, never a skip.
-        "C12b" => {
-            let (dir, ledger, value) = tooled(case);
-            std::fs::remove_file(&value).expect("make the remote unreachable");
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "C12b");
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if out.status.success() && !ran_now.iter().any(|unit| unit == UNITS[0].step) {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // C5: a variable one step declares changes value; that step alone runs.
-        "C5" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
-            let declaring = r#"tools = [["batten", "step", "config", "--", "step"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]]"#;
-            assert!(config.contains(probe), "the fixture's rows carry the probe");
-            commit_file(&dir, "batten.toml", &config.replacen(probe, declaring, 1));
-            let first = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "one")]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let from = ran(&ledger, 0).len();
-            let out = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "two")]);
-            let ran_now = ran(&ledger, from);
-            let mut outcome = measure(&out, &ledger, from);
-            if ran_now != [UNITS[0].step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_c_6(case),
+// A11: a unit reads a file git ignores; a second container holding
+// different content there, after pulling the first's receipts, runs
+// that unit.
+fn case_a11(_case: &Case) -> Outcome {
+    let pool = Pool::new("a11");
+    common::write(&pool.one, ".gitignore", "ignored.txt\n");
+    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    commit_file(
+        &pool.one,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&IGNORED, &pool.ledger)),
+    );
+    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+    let tag = format!("a11-{}", std::process::id());
+    let (one, one_state) = pool.container();
+    common::write(&one, IGNORED.file, "one\n");
+    let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+    assert!(first.status.code().is_some(), "{}", stderr(&first));
+    let (two, two_state) = pool.container();
+    common::write(&two, IGNORED.file, "two\n");
+    let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+    let ran_now = ran(&pool.ledger, from);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    if ran_now != [IGNORED.step] {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
 }
 
-/// [`scenario_c_5`], continued: branches off the target, recovery from a
-/// stopped push or a torn store, and a pool read in both orders.
-fn scenario_c_6(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // P1c: P1 twice, the shares lapping in opposite orders, so the record
-        // a reader finds last is the other share's; both readers' counters
-        // are the same.
-        "P1c" => {
-            let forward = Pool::new("p1c-forward");
-            let _ = forward.share((0, 2), true);
-            let _ = forward.share((1, 2), true);
-            let backward = Pool::new("p1c-backward");
-            let _ = backward.share((1, 2), true);
-            let _ = backward.share((0, 2), true);
-            let mut outcome = forward.read();
-            let other = backward.read();
-            let compared = ["ran", "keys", "diffs", "diff_base", "records", "pushed"];
-            if compared
-                .iter()
-                .any(|name| outcome.counters.get(*name) != other.counters.get(*name))
-            {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // E1: a new branch at a lapped target tip, no change, in a fresh
-        // container: as A2, nothing runs. E2: as E1 with one unit changed:
-        // that unit alone runs, keyed against the target.
-        // E11, E1 and E2 so far: each in a depth-1 clone and in a clone
-        // without blobs, its counters equal to the full clone's. A2, D4, E3
-        // and F5 are not yet run that way, so the scenario stays unbuilt.
-        "E11" => partial_clones(case),
-        "E1" => off_target(case, false),
-        "E2" => off_target(case, true),
-        // E3: the target moves past its lapped tip by a commit reaching
-        // `f-b` (r = 1); a branch cut there changes `f-a`: both run.
-        "E3" => unlapped_target(("", &[])),
-        // E4: ten branches, each one unit different, in ten containers at
-        // once: each runs one unit, ten in all.
-        "E4" => ten_branches(),
-        _ => scenario_c_7(case),
-    }
+// E5: two branches in two containers make the identical change; the
+// second, after pulling the first's receipts, runs nothing.
+fn case_e5(_case: &Case) -> Outcome {
+    let pool = Pool::new("e5");
+    let tag = format!("e5-{}", std::process::id());
+    let change = |dir: &Path, branch: &str| {
+        common::git_in(dir, &["checkout", "-q", "-b", branch]);
+        commit_file(dir, UNITS[0].file, "the same change\n");
+    };
+    let (one, one_state) = pool.container();
+    change(&one, "one");
+    pushed(&pool, &one, "HEAD:refs/heads/one");
+    let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let (two, two_state) = pool.container();
+    change(&two, "two");
+    let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+    measure(&out, &pool.ledger, from)
 }
 
-/// [`scenario_c_6`], continued: recovery from a torn store, a store's
-/// refusal, and a stopped push.
-fn scenario_c_7(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
-        // step's record at (step, HEAD) is already in the shared store, so a
-        // container killed here leaves the fact that the step was owed.
-        #[cfg(target_os = "linux")]
-        "X6" => record_before_first_unit(case),
-        // X7b at K13 with the store unreachable: a green lap, then its local
-        // store torn mid-file, then every store request failing. Every unit
-        // is a candidate and runs; nothing refuses (exit 2).
-        "X7b" => torn_store_unreachable(case),
-        // X13: the store refuses, every time, any push carrying a row of
-        // `f-b` (a pre-receive rule of its own). The rows it refuses are
-        // dropped and counted; the rest publish, the lap exits green, and no
-        // command beyond the plain one is needed (`manual=0`).
-        #[cfg(unix)]
-        "X13" => store_refuses_a_row(case),
-        // X15, the network kinds: each store operation fails once with a
-        // server error, a rate limit, an expired credential or a reset.
-        "X15" => operations_fail(case),
-        // X12 at K21, K22 and K23: a lap's push the store applies with its
-        // reply lost, or applies in part; the same command again. The store
-        // then holds exactly what an uninterrupted lap leaves: no duplicate,
-        // nothing lost (I4).
-        "X12" => {
-            use crate::common::state_host::Fault;
-            let control = stopped_push(case, "control", None);
-            let mut outcome = measured(&[]);
-            for (label, fault) in [("k21", Fault::ApplyDropReply), ("k22", Fault::ApplyInPart)] {
-                if stopped_push(case, label, Some(fault)) != control {
-                    outcome.broken.insert(String::from("behaviour"));
-                }
-            }
-            outcome
-        }
-        _ => scenario_c1b(case),
+// G6: a path outside every step's read set changes; nothing runs.
+fn case_g6(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        commit_file(dir, "unread.txt", "unread\n");
+    })
+}
+
+// G7: a path inside one step's read set changes; that step runs.
+fn case_g7(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        commit_file(dir, UNITS[0].file, "changed\n");
+    })
+}
+
+// R1: f-b red at H; a change reaching only f-a runs f-a alone, and the
+// step stays red.
+fn case_r1(case: &Case) -> Outcome {
+    after_red(
+        case,
+        |dir| commit_file(dir, UNITS[0].file, "changed\n"),
+        &[UNITS[0].step],
+        true,
+    )
+}
+
+// R2: f-b red at H; a change to what f-b reads runs f-b alone.
+fn case_r2(case: &Case) -> Outcome {
+    after_red(
+        case,
+        |dir| {
+            std::fs::remove_dir_all(dir.join(UNITS[1].file)).expect("drop f-b's directory");
+            commit_file(dir, UNITS[1].file, "back\n");
+        },
+        &[UNITS[1].step],
+        false,
+    )
+}
+
+// R3: f-b red at H in one container; a fresh container that pulls
+// laps again: nothing runs, and the step is still red.
+fn case_r3(_case: &Case) -> Outcome {
+    let pool = Pool::new("r3");
+    red_but_keyed(&pool.one);
+    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+    let tag = format!("r3-{}", std::process::id());
+    let (one, one_state) = pool.container();
+    let first = lap_wired(&one, &tag, (&pool.host, &one_state), &["land", "verify"]);
+    assert!(!first.status.success(), "f-b is red at H");
+    let (two, two_state) = pool.container();
+    let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
+    let mut outcome = measure(&out, &pool.ledger, from);
+    if out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
     }
+    outcome
+}
+
+// D1: the target moves at a path no step reads; HEAD unchanged.
+fn case_d1(case: &Case) -> Outcome {
+    after_target_moves(case, |dir| {
+        commit_file(dir, "unread.txt", "unread\n");
+    })
+}
+
+// D2: the target moves at a path one step reads; HEAD unchanged.
+fn case_d2(case: &Case) -> Outcome {
+    let outcome = after_target_moves(case, |dir| {
+        commit_file(dir, UNITS[0].file, "moved on main\n");
+    });
+    ran_exactly(outcome, 1)
+}
+
+// D10: the target, moved at a path f-a reads, is merged into the
+// branch: f-a, which has no receipt for the merged content, runs.
+fn case_d10(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    target_is_main(&dir);
+    common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    let first = lap(&dir, "D10");
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    commit_file(&dir, UNITS[0].file, "moved on main\n");
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(&dir, &["checkout", "-q", "feature"]);
+    common::git_in(&dir, &["merge", "-q", "--no-edit", "main"]);
+    let from = ran(&ledger, 0).len();
+    ran_exactly(measure(&lap(&dir, "D10"), &ledger, from), 1)
+}
+
+// D3b: as D3, but the target's new tip was never lapped: the unit
+// reading the target-moved path has no receipt and runs; nothing else.
+fn case_d3b(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    target_is_main(&dir);
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    commit_file(&dir, UNITS[1].file, "topic\n");
+    let first = lap(&dir, "D3b");
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    commit_file(&dir, UNITS[0].file, "moved\n");
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    common::git_in(&dir, &["checkout", "-q", "topic"]);
+    common::git_in(&dir, &["rebase", "-q", "main"]);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "D3b");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if !out.status.success() || ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// D5: the branch is squashed to one commit with its tree unchanged.
+fn case_d5(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        let tree = common::git_in(dir, &["rev-parse", "HEAD^{tree}"]);
+        let squashed = common::git_in(dir, &["commit-tree", tree.trim(), "-m", "squashed"]);
+        common::git_in(dir, &["reset", "-q", "--hard", squashed.trim()]);
+    })
+}
+
+// D7: the tip's change is cherry-picked onto another branch from its
+// parent, so the new branch's tree is the lapped one: nothing runs.
+fn case_d7(case: &Case) -> Outcome {
+    let outcome = after_change(case, |dir| {
+        commit_file(dir, UNITS[0].file, "picked\n");
+        let lapped = lap(dir, &case.id);
+        assert!(lapped.status.success(), "{}", stderr(&lapped));
+        let tip = common::git_in(dir, &["rev-parse", "HEAD"]);
+        common::git_in(dir, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+        common::git_in(dir, &["cherry-pick", tip.trim()]);
+    });
+    ran_exactly(outcome, 0)
+}
+
+// D8: the branch is renamed; nothing runs.
+fn case_d8(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        common::git_in(dir, &["branch", "-m", "renamed"]);
+    })
+}
+
+// C3: a configuration part one step reads changes; that step alone
+// runs. `update_notice` is a part no verb's verdict reads.
+fn case_c3(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
+    let reading = r#"tools = [["batten", "step", "config", "--", "version", "update_notice"]]"#;
+    assert!(config.contains(probe), "the fixture's rows carry the probe");
+    let config = config
+        .replacen("version = 1\n", "version = 1\nupdate_notice = true\n", 1)
+        .replacen(probe, reading, 1);
+    commit_file(&dir, "batten.toml", &config);
+    let first = lap(&dir, "C3");
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(
+        &dir,
+        "batten.toml",
+        &config.replacen("update_notice = true", "update_notice = false", 1),
+    );
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C3");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C6b: a unit reads a variable its row does not declare; the lap
+// fails rather than recording a receipt blind to it.
+fn case_c6b(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&ENV_READER, &ledger)),
+    );
+    let out = lap_env(&dir, "C6b", None, &[("CONFORMANCE_UNDECLARED", "set")]);
+    let mut outcome = measure(&out, &ledger, 0);
+    if out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C9, G9: the engine is rebuilt, the scheme unchanged; nothing runs.
+fn case_c9(case: &Case) -> Outcome {
+    engine_rebuilt(case)
+}
+
+// A3: A2, the fresh container on a rebuilt engine of the same scheme.
+fn case_a3(case: &Case) -> Outcome {
+    let root = common::scratch(&own(case, "-engine"));
+    let verify = rebuilt_verify(&root);
+    scenario_a2_with(case, &[("LAND_VERIFY", &verify)])
+}
+
+// C11: the checkout and its git directory move, every unit file's
+// mtime moves, and the lap runs under another hostname, user, zone and
+// job count; nothing runs. THE CLOCK ITSELF IS THE RESIDUE: no process
+// here can move the kernel's clock, so the zone stands in for it.
+fn case_c11(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "C11");
+    assert!(first.status.success(), "{}", stderr(&first));
+    let later = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000);
+    for unit in &UNITS {
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join(unit.file))
+            .and_then(|file| file.set_modified(later))
+            .expect("move a unit file's mtime");
+    }
+    let moved = dir.with_file_name("repo-moved");
+    std::fs::rename(&dir, &moved).expect("move the checkout");
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(
+        &moved,
+        "C11",
+        None,
+        &[
+            ("HOSTNAME", "elsewhere"),
+            ("USER", "someone-else"),
+            ("TZ", "Pacific/Kiritimati"),
+            ("CARGO_BUILD_JOBS", "1"),
+        ],
+    );
+    measure(&out, &ledger, from)
+}
+
+// C12: the remote value one step reads, unchanged, runs nothing; then
+// changed, runs that step (measured).
+fn case_c12(case: &Case) -> Outcome {
+    let (dir, ledger, value) = tooled(case);
+    let from = ran(&ledger, 0).len();
+    let unchanged = lap(&dir, "C12");
+    let quiet = unchanged.status.success() && ran(&ledger, from).is_empty();
+    std::fs::write(&value, "value 2\n").expect("move the value");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C12");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if !quiet || (ran_now.len() == 1 && ran_now != [UNITS[0].step]) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C12b: the remote is unreachable (the tool fails): the step runs or
+// fails, never a skip.
+fn case_c12b(case: &Case) -> Outcome {
+    let (dir, ledger, value) = tooled(case);
+    std::fs::remove_file(&value).expect("make the remote unreachable");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C12b");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if out.status.success() && !ran_now.iter().any(|unit| unit == UNITS[0].step) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C5: a variable one step declares changes value; that step alone runs.
+fn case_c5(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
+    let declaring = r#"tools = [["batten", "step", "config", "--", "version"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]]"#;
+    assert!(config.contains(probe), "the fixture's rows carry the probe");
+    commit_file(&dir, "batten.toml", &config.replacen(probe, declaring, 1));
+    let first = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "one")]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "two")]);
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// P1c: P1 twice, the shares lapping in opposite orders, so the record
+// a reader finds last is the other share's; both readers' counters
+// are the same.
+fn case_p1c(_case: &Case) -> Outcome {
+    let forward = Pool::new("p1c-forward");
+    let _ = forward.share((0, 2), true);
+    let _ = forward.share((1, 2), true);
+    let backward = Pool::new("p1c-backward");
+    let _ = backward.share((1, 2), true);
+    let _ = backward.share((0, 2), true);
+    let mut outcome = forward.read();
+    let other = backward.read();
+    let compared = ["ran", "keys", "diffs", "diff_base", "records", "pushed"];
+    if compared
+        .iter()
+        .any(|name| outcome.counters.get(*name) != other.counters.get(*name))
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// E1: a new branch at a lapped target tip, no change, in a fresh
+// container: as A2, nothing runs. E2: as E1 with one unit changed:
+// that unit alone runs, keyed against the target.
+// E11, E1 and E2 so far: each in a depth-1 clone and in a clone
+// without blobs, its counters equal to the full clone's. A2, D4, E3
+// and F5 are not yet run that way, so the scenario stays unbuilt.
+fn case_e11(case: &Case) -> Outcome {
+    partial_clones(case)
+}
+
+fn case_e1(case: &Case) -> Outcome {
+    off_target(case, false)
+}
+
+fn case_e2(case: &Case) -> Outcome {
+    off_target(case, true)
+}
+
+// E3: the target moves past its lapped tip by a commit reaching
+// `f-b` (r = 1); a branch cut there changes `f-a`: both run.
+fn case_e3(_case: &Case) -> Outcome {
+    unlapped_target(("", &[]))
+}
+
+// E4: ten branches, each one unit different, in ten containers at
+// once: each runs one unit, ten in all.
+fn case_e4(_case: &Case) -> Outcome {
+    ten_branches()
+}
+
+// X6 at K6: a wired lap held at its FIRST unit, before it ran. The
+// step's record at (step, HEAD) is already in the shared store, so a
+// container killed here leaves the fact that the step was owed.
+fn case_x6(case: &Case) -> Outcome {
+    record_before_first_unit(case)
+}
+
+// X7b at K13 with the store unreachable: a green lap, then its local
+// store torn mid-file, then every store request failing. Every unit
+// is a candidate and runs; nothing refuses (exit 2).
+fn case_x7b(case: &Case) -> Outcome {
+    torn_store_unreachable(case)
+}
+
+// X13: the store refuses, every time, any push carrying a row of
+// `f-b` (a pre-receive rule of its own). The rows it refuses are
+// dropped and counted; the rest publish, the lap exits green, and no
+// command beyond the plain one is needed (`manual=0`).
+fn case_x13(case: &Case) -> Outcome {
+    store_refuses_a_row(case)
+}
+
+// X15, the network kinds: each store operation fails once with a
+// server error, a rate limit, an expired credential or a reset.
+fn case_x15(case: &Case) -> Outcome {
+    operations_fail(case)
+}
+
+// X12 at K21, K22 and K23: a lap's push the store applies with its
+// reply lost, or applies in part; the same command again. The store
+// then holds exactly what an uninterrupted lap leaves: no duplicate,
+// nothing lost (I4).
+fn case_x12(case: &Case) -> Outcome {
+    use crate::common::state_host::Fault;
+    let control = stopped_push(case, "control", None);
+    let mut outcome = measured(&[]);
+    for (label, fault) in [("k21", Fault::ApplyDropReply), ("k22", Fault::ApplyInPart)] {
+        if stopped_push(case, label, Some(fault)) != control {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
+    outcome
 }
 
 /// E4: ten branches, each one unit different, in ten containers at once.
@@ -1860,406 +1895,450 @@ fn ten_branches() -> Outcome {
     outcome
 }
 
-/// [`scenario_c`], continued: split to stay under the line limit.
-fn scenario_c1b(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        "C6" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
-            assert!(first.status.success(), "{}", stderr(&first));
-            let from = ran(&ledger, 0).len();
-            let out = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "two")]);
-            measure(&out, &ledger, from)
-        }
-        "B16" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "B16");
-            assert!(first.status.success(), "{}", stderr(&first));
-            let config =
-                std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config");
-            common::write(&dir, LATE_UNIT.file, "c.txt\n");
-            commit_file(
-                &dir,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
-            );
-            let from = ran(&ledger, 0).len();
-            measure(&lap(&dir, "B16"), &ledger, from)
-        }
-        _ => scenario_c2(case),
-    }
+fn case_c6(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "one")]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let from = ran(&ledger, 0).len();
+    let out = lap_env(&dir, "C6", None, &[("CONFORMANCE_UNDECLARED", "two")]);
+    measure(&out, &ledger, from)
 }
 
-/// [`scenario`], continued.
-fn scenario_c2(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // B4: a new file in the directory one unit lists; that unit alone runs.
-        "B4" => with_unit(case, &LISTER, &[("k/one.txt", "one\n")], |dir| {
-            commit_file(dir, "k/two.txt", "two\n");
-        }),
-        // B5: the path one unit probed and found absent now exists; it runs.
-        "B5" => with_unit(case, &PROBE, &[], |dir| {
-            commit_file(dir, "maybe.txt", "here\n");
-        }),
-        // B14: the unit's pointer moves, so it reads a new path: it runs, and
-        // the lap after runs nothing.
-        "B14" => with_unit_then(
-            case,
-            &POINTER,
-            &[
-                ("ptr.txt", "d1.txt\n"),
-                ("d1.txt", "one\n"),
-                ("d2.txt", "two\n"),
-            ],
-            |dir| commit_file(dir, "ptr.txt", "d2.txt\n"),
-            |dir, ledger| {
-                let from = ran(ledger, 0).len();
-                let after = lap(dir, "B14");
-                after.status.success() && ran(ledger, from).is_empty()
-            },
-        ),
-        // B9b: the unit read x at A and y at B; back at A a change to y runs
-        // nothing (measured), then a change to x runs it.
-        "B9b" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            for (path, text) in [("ptr.txt", "x.txt\n"), ("x.txt", "x\n"), ("y.txt", "y\n")] {
-                common::write(&dir, path, text);
-            }
-            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-            commit_file(
-                &dir,
-                "batten.toml",
-                &format!("{config}{}", unit_row(&POINTER, &ledger)),
-            );
-            let laps_green = |dir: &Path| {
-                let out = lap(dir, "B9b");
-                assert!(out.status.success(), "{}", stderr(&out));
-            };
-            laps_green(&dir);
-            commit_file(&dir, "ptr.txt", "y.txt\n");
-            laps_green(&dir);
-            commit_file(&dir, "ptr.txt", "x.txt\n");
-            laps_green(&dir);
-            commit_file(&dir, "y.txt", "y moved\n");
-            let from = ran(&ledger, 0).len();
-            let mut outcome = measure(&lap(&dir, "B9b"), &ledger, from);
-            commit_file(&dir, "x.txt", "x moved\n");
-            let then = ran(&ledger, 0).len();
-            laps_green(&dir);
-            if ran(&ledger, then) != [POINTER.step] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // B11: a commit with an empty tree diff; nothing runs.
-        "B11" => after_change(case, |dir| {
-            common::git_in(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
-        }),
-        // B12: the tip's message is amended: as B11.
-        "B12" => {
-            let mut outcome = after_change(case, |dir| {
-                common::git_in(dir, &["commit", "-q", "--amend", "-m", "amended"]);
-            });
-            if outcome.counters.get("ran").map(String::as_str) != Some("0") {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // B9: A → B → A. Laps at A and at B, then the tree returns to A.
-        "B9" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "B9");
-            assert!(first.status.success(), "{}", stderr(&first));
-            commit_file(&dir, "a.txt", "an edit\n");
-            let second = lap(&dir, "B9");
-            assert!(second.status.success(), "{}", stderr(&second));
-            commit_file(&dir, "a.txt", "a.txt\n");
-            let from = ran(&ledger, 0).len();
-            measure(&lap(&dir, "B9"), &ledger, from)
-        }
-        // B21: laps at H and H+1, then a reset to H: as A1.
-        "B21" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let first = lap(&dir, "B21");
-            assert!(first.status.success(), "{}", stderr(&first));
-            commit_file(&dir, "a.txt", "an edit\n");
-            let second = lap(&dir, "B21");
-            assert!(second.status.success(), "{}", stderr(&second));
-            common::git_in(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-            let from = ran(&ledger, 0).len();
-            let out = lap(&dir, "B21");
-            let mut outcome = measure(&out, &ledger, from);
-            if !out.status.success() || outcome.counters.get("ran").map(String::as_str) != Some("0")
-            {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_d(case),
-    }
+fn case_b16(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "B16");
+    assert!(first.status.success(), "{}", stderr(&first));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config");
+    common::write(&dir, LATE_UNIT.file, "c.txt\n");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&LATE_UNIT, &ledger)),
+    );
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, "B16"), &ledger, from)
 }
 
-/// [`scenario`], continued: the cases that kill a running unit.
-fn scenario_d(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // T1: unit `f-b` never returns. Before it starts the lap names the
-        // wait, so the lap record's last line is that `wait` line; killed
-        // there, `f-b` minted nothing and the same command runs it alone.
-        #[cfg(target_os = "linux")]
-        "T1" => scenario_t1(case),
-        // X11: a running unit is killed (`f-b`, held at its start, gets
-        // SIGKILL; the lap itself lives). No receipt for it, the step fails,
-        // and the next lap runs that unit only. R4 is the same: a unit the
-        // kernel kills mints no receipt, and the next lap runs it alone.
-        #[cfg(target_os = "linux")]
-        "X11" | "R4" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let root = dir.parent().expect("the fixture's root").to_path_buf();
-            let (report, go) = (root.join("report"), root.join("go"));
-            common::fifo(&report);
-            common::fifo(&go);
-            let case = format!("x11-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-            let pid =
-                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
-            rustix::process::kill_process(pid, rustix::process::Signal::KILL)
-                .expect("SIGKILL the running unit");
-            let killed = child.wait().expect("the lap ends on its own");
-            let from = ran(&ledger, 0).len();
-            let again = lap(&dir, &case);
-            let mut outcome = measure(&again, &ledger, from);
-            if killed.success() || !again.status.success() || ran(&ledger, from) != ["f-b"] {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // X5 at K12: the lap is killed between two steps (`f-a` recorded,
-        // `f-b` held before it ran). The next run is the run an uninterrupted
-        // lap would have left: `f-b` alone, then a lap that runs nothing.
-        #[cfg(target_os = "linux")]
-        "X5" => {
-            let (dir, ledger) = fixture(&own(case, ""));
-            let root = dir.parent().expect("the fixture's root").to_path_buf();
-            let (report, go) = (root.join("report"), root.join("go"));
-            common::fifo(&report);
-            common::fifo(&go);
-            let case = format!("x5-{}", std::process::id());
-            let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
-            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-            let pidfd = rustix::process::pidfd_open(
-                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-                rustix::process::PidfdFlags::empty(),
-            )
-            .expect("a pidfd on the held unit");
-            child.kill().expect("SIGKILL the lap");
-            child.wait().expect("reap the lap");
-            let from = ran(&ledger, 0).len();
-            let resumed = lap(&dir, &case);
-            common::await_gone_fd(&pidfd);
-            let resumed_ran = ran(&ledger, from);
-            let from = ran(&ledger, 0).len();
-            let mut outcome = measure(&lap(&dir, &case), &ledger, from);
-            // K11 IS NOT YET EXERCISED: the fixture has no hold after a
-            // receipt records, so only K12 is measured here. X5 stays owed
-            // until a hold at K11 exists.
-            outcome.broken.insert(String::from("behaviour"));
-            if !resumed.status.success() || resumed_ran != ["f-b"] || procs_left(&case) != 0 {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        _ => scenario_t(case),
-    }
+// B4: a new file in the directory one unit lists; that unit alone runs.
+fn case_b4(case: &Case) -> Outcome {
+    with_unit(case, &LISTER, &[("k/one.txt", "one\n")], |dir| {
+        commit_file(dir, "k/two.txt", "two\n");
+    })
 }
 
-/// [`scenario`], continued: a store that fails or never answers.
-fn scenario_t(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // T2, T3: a store call the host never answers. Before it starts the
-        // verb names the wait, so the record's last line is that `wait` line;
-        // killed there, the same command again completes.
-        #[cfg(target_os = "linux")]
-        "T2" | "T3" => held_store_call(&case.id),
-        // T4: every store request fails for the whole lap. The lap still
-        // judges every unit against the local store, exits not green, and
-        // says how many receipts it could not push.
-        "T4" => {
-            use crate::common::state_host::{Fault, https_host};
-            use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-            let origin = state_repo("scenario-t4-origin");
-            let state_git = state_repo("scenario-t4");
-            let host = https_host(
-                "scenario-t4",
-                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
-            );
-            let one = wired_clone("scenario-t4", &host);
-            let ledger = one.with_file_name("ledger-t4");
-            units_into(&one, &ledger);
-            for _ in 0..256 {
-                host.fault_on("git-upload-pack", Fault::Fail);
-                host.fault_on("git-receive-pack", Fault::Fail);
-            }
-            let state = common::scratch(&own(case, "-state")).join("state");
-            let out = lap_wired(&one, "T4", (&host, &state), &["land", "verify"]);
-            let mut outcome = measure(&out, &ledger, 0);
-            if out.status.success()
-                || outcome.counters.get("unpushed") != outcome.counters.get("ran")
-            {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // T5: the store fails one push mid-lap and then answers again. The
-        // drainer's later pass carries what the failed one left, so the lap
-        // exits with `unpushed=0` and green.
-        "T5" => {
-            use crate::common::state_host::{Fault, https_host};
-            use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-            let origin = state_repo("scenario-t5-origin");
-            let state_git = state_repo("scenario-t5");
-            let host = https_host(
-                "scenario-t5",
-                vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
-            );
-            let one = wired_clone("scenario-t5", &host);
-            let ledger = one.with_file_name("ledger-t5");
-            units_into(&one, &ledger);
-            host.fault_on("git-receive-pack", Fault::Fail);
-            let state = common::scratch(&own(case, "-state")).join("state");
-            let out = lap_wired(&one, "T5", (&host, &state), &["land", "verify"]);
-            let mut outcome = measure(&out, &ledger, 0);
-            if !out.status.success() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        "T7" => skewed_times(case),
-        // T8: the engine pin moves on the branch while a lap holds `f-b`
-        // (`f-a` already receipted). Re-invoked after the move, the lap runs
-        // `f-b` and never `f-a`: a pin move is not a change to what it read.
-        #[cfg(target_os = "linux")]
-        "T8" => pin_moves(case),
-        // T6: the disk fills while a receipt is logged. A green lap at H,
-        // then `a.txt` changes, so only `f-a` is owed; the next lap holds `f-a`
-        // at its start while its `step run` gets a one-byte file-size limit,
-        // so the receipt's write fails as on a full disk. That lap fails, and
-        // the next, with space back, runs only the owed unit.
-        #[cfg(target_os = "linux")]
-        "T6" => disk_fills(case),
-        // T9, a lock: a second lap waits on the step lock the first holds
-        // at `f-b`. Its wait is the record's last line; killed there, and
-        // the first lap released, the same command again proceeds.
-        #[cfg(target_os = "linux")]
-        "T9" => lock_held(case),
-        "D3" | "D4" => rebased_onto_lapped_target(case),
-        "A7" => pass_and_failure_at_one_key(case),
-        _ => scenario_f(case),
-    }
+// B5: the path one unit probed and found absent now exists; it runs.
+fn case_b5(case: &Case) -> Outcome {
+    with_unit(case, &PROBE, &[], |dir| {
+        commit_file(dir, "maybe.txt", "here\n");
+    })
 }
 
-/// [`scenario`], continued: the scale cases.
-fn scenario_f(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // F1: 2,000 commits and 79 steps, no change: the second lap's
-        // counters are A1's, so neither history nor step count costs a lap.
-        "F1" => at_scale(case, "A1", |_| {}),
-        // F2: F1 plus a one-path change: the counters are B2's.
-        "F2" => at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n")),
-        // F4: a store holding 1,000,000 receipts and 1,000,000 step records
-        // over 10,000 branches, and 10,000 published entries not yet
-        // imported: A1's, A2's, B2's and E2's counters do not move with it.
-        // The remote entries are seeded on the store host's refs directly,
-        // after the pull, so the measured lap is the one that meets them.
-        "F4" => {
-            let mut outcome = seeded(case, "A1", |_| {});
-            let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
-            outcome.broken.extend(changed.broken);
-            let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
-            if !states_hold(&fresh, &["A1", "A2"]) {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            let branched = off_target_over(case, true, ("", &[]), seed_both);
-            if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        // F3: one journaled step of 300 units, one changed: B2's counters,
-        // and the store traffic of the same change over two units.
-        "F3" => journaled_at(case, JOURNALED_UNITS),
-        // F5: a fresh container on the 2,000-commit branch: as A2, whose own
-        // expectation is A1's counters plus one record listing.
-        "F5" => {
-            let mut outcome = scenario_a2_over(case, &[], ("", &[]), scale_into, |_, _| {});
-            if !states_hold(&outcome, &["A1", "A2"]) {
-                outcome.broken.insert(String::from("behaviour"));
-            }
-            outcome
-        }
-        "P5" => opposite_verdicts(case),
-        _ => scenario_k(case),
-    }
-}
-
-/// [`scenario`], continued: what a key holds of the engine and the scheme
-/// (CLOUD-3033, CLOUD-3042).
-fn scenario_k(case: &Case) -> Outcome {
-    match case.id.as_str() {
-        // A3b: one container laps on engine N, a rebuilt N+1, then N again.
-        #[cfg(target_os = "linux")]
-        "A3b" => engines_in_turn(case),
-        // B19: one engine source file changes; no fixture unit compiles or
-        // reads engine source, so nothing runs (no key holds the engine's
-        // sources or digest).
-        "B19" => after_change(case, |dir| {
-            commit_file(dir, "crates/batten/src/lib.rs", "// an engine edit\n");
-        }),
-        // C8: the scheme rises by one; every unit of every step runs.
-        "C8" => scheme_raised(case),
-        // C13: laps on schemes v, v + 1 and v at one head, one store.
-        "C13" => schemes_in_turn(case),
-        // A4: a green lap at H, then three laps: the same lap again stores
-        // nothing new (I7), so the receipt rows after the third are the first's.
-        "A4" => laps_again(case),
-        // D12: another container rebases the lapped branch onto the moved
-        // target and force-pushes it; this container fetches and resets. The
-        // old tip is still readable here, so the lap compares as D3: one
-        // record, `diff_base=record`, nothing run.
-        "D12" => rebased_onto_lapped_target(case),
-        // D9: a branch name is reused for unrelated history. The new `topic`
-        // shares a name, not a tree, with the one lapped before: `ran` is the
-        // units whose inputs differ from every receipted state, `f-b` alone.
-        "D9" => branch_name_reused(case),
-        // D13: 100 successive rebases onto a moving, lapped target, one lap
-        // each. Every branch lap compares as D3 and mints nothing.
-        "D13" => rebased_a_hundred_times(case),
-        // D6: a rebase leaves every patch and message unchanged. The commit
-        // units (`commit check`'s per-commit receipts) are keyed by patch
-        // identity, so the replayed commits are held: `C` runs 0.
-        "D6" => rebase_keeps_patches(case),
-        // D11: commits are dropped, reordered, then squashed. A commit whose
-        // patch and message a receipt already holds is not judged again;
-        // only the squash, a new patch under a new message, is.
-        "D11" => rewritten_history(case),
-        // A10: one unit reads `a` in one container and `b` in another.
-        #[cfg(target_os = "linux")]
-        "A10" => reads_turn(case),
-        // G8: a file no test reads changes; nothing runs and nothing compiles.
-        "G8" => unread_compiles_nothing(case),
-        // A9: every row declares itself unreceipted; a second lap runs all.
-        "A9" => unreceipted_laps(case),
-        // A8: two containers lap one head at once, overlapping at `f-b`.
-        #[cfg(target_os = "linux")]
-        "A8" => laps_at_once(case),
-        // D14: an old container's local target ref is stale. Its lap reads
-        // the same counters as a fresh container's on the same branch head.
-        "D14" => stale_target_ref(case),
-        _ => Outcome {
-            counters: BTreeMap::new(),
-            broken: [String::from("scenario")].into(),
+// B14: the unit's pointer moves, so it reads a new path: it runs, and
+// the lap after runs nothing.
+fn case_b14(case: &Case) -> Outcome {
+    with_unit_then(
+        case,
+        &POINTER,
+        &[
+            ("ptr.txt", "d1.txt\n"),
+            ("d1.txt", "one\n"),
+            ("d2.txt", "two\n"),
+        ],
+        |dir| commit_file(dir, "ptr.txt", "d2.txt\n"),
+        |dir, ledger| {
+            let from = ran(ledger, 0).len();
+            let after = lap(dir, "B14");
+            after.status.success() && ran(ledger, from).is_empty()
         },
+    )
+}
+
+// B9b: the unit read x at A and y at B; back at A a change to y runs
+// nothing (measured), then a change to x runs it.
+fn case_b9b(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    for (path, text) in [("ptr.txt", "x.txt\n"), ("x.txt", "x\n"), ("y.txt", "y\n")] {
+        common::write(&dir, path, text);
     }
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&POINTER, &ledger)),
+    );
+    let laps_green = |dir: &Path| {
+        let out = lap(dir, "B9b");
+        assert!(out.status.success(), "{}", stderr(&out));
+    };
+    laps_green(&dir);
+    commit_file(&dir, "ptr.txt", "y.txt\n");
+    laps_green(&dir);
+    commit_file(&dir, "ptr.txt", "x.txt\n");
+    laps_green(&dir);
+    commit_file(&dir, "y.txt", "y moved\n");
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, "B9b"), &ledger, from);
+    commit_file(&dir, "x.txt", "x moved\n");
+    let then = ran(&ledger, 0).len();
+    laps_green(&dir);
+    if ran(&ledger, then) != [POINTER.step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// B11: a commit with an empty tree diff; nothing runs.
+fn case_b11(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        common::git_in(dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    })
+}
+
+// B12: the tip's message is amended: as B11.
+fn case_b12(case: &Case) -> Outcome {
+    let mut outcome = after_change(case, |dir| {
+        common::git_in(dir, &["commit", "-q", "--amend", "-m", "amended"]);
+    });
+    if outcome.counters.get("ran").map(String::as_str) != Some("0") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// B9: A → B → A. Laps at A and at B, then the tree returns to A.
+fn case_b9(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "B9");
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "a.txt", "an edit\n");
+    let second = lap(&dir, "B9");
+    assert!(second.status.success(), "{}", stderr(&second));
+    commit_file(&dir, "a.txt", "a.txt\n");
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, "B9"), &ledger, from)
+}
+
+// B21: laps at H and H+1, then a reset to H: as A1.
+fn case_b21(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, "B21");
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "a.txt", "an edit\n");
+    let second = lap(&dir, "B21");
+    assert!(second.status.success(), "{}", stderr(&second));
+    common::git_in(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "B21");
+    let mut outcome = measure(&out, &ledger, from);
+    if !out.status.success() || outcome.counters.get("ran").map(String::as_str) != Some("0") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// T1: unit `f-b` never returns. Before it starts the lap names the
+// wait, so the lap record's last line is that `wait` line; killed
+// there, `f-b` minted nothing and the same command runs it alone.
+fn case_t1(case: &Case) -> Outcome {
+    scenario_t1(case)
+}
+
+// X11: a running unit is killed (`f-b`, held at its start, gets
+// SIGKILL; the lap itself lives). No receipt for it, the step fails,
+// and the next lap runs that unit only. R4 is the same: a unit the
+// kernel kills mints no receipt, and the next lap runs it alone.
+fn case_x11(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("x11-{}", std::process::id());
+    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+        .expect("SIGKILL the running unit");
+    let killed = child.wait().expect("the lap ends on its own");
+    let from = ran(&ledger, 0).len();
+    let again = lap(&dir, &case);
+    let mut outcome = measure(&again, &ledger, from);
+    if killed.success() || !again.status.success() || ran(&ledger, from) != ["f-b"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// X5 at K12: the lap is killed between two steps (`f-a` recorded,
+// `f-b` held before it ran). The next run is the run an uninterrupted
+// lap would have left: `f-b` alone, then a lap that runs nothing.
+fn case_x5(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("x5-{}", std::process::id());
+    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
+    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    let pidfd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on the held unit");
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let from = ran(&ledger, 0).len();
+    let resumed = lap(&dir, &case);
+    common::await_gone_fd(&pidfd);
+    let resumed_ran = ran(&ledger, from);
+    let from = ran(&ledger, 0).len();
+    let mut outcome = measure(&lap(&dir, &case), &ledger, from);
+    // K11 IS NOT YET EXERCISED: the fixture has no hold after a
+    // receipt records, so only K12 is measured here. X5 stays owed
+    // until a hold at K11 exists.
+    outcome.broken.insert(String::from("behaviour"));
+    if !resumed.status.success() || resumed_ran != ["f-b"] || procs_left(&case) != 0 {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// T2, T3: a store call the host never answers. Before it starts the
+// verb names the wait, so the record's last line is that `wait` line;
+// killed there, the same command again completes.
+fn case_t2(case: &Case) -> Outcome {
+    held_store_call(&case.id)
+}
+
+// T4: every store request fails for the whole lap. The lap still
+// judges every unit against the local store, exits not green, and
+// says how many receipts it could not push.
+fn case_t4(case: &Case) -> Outcome {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let origin = state_repo("scenario-t4-origin");
+    let state_git = state_repo("scenario-t4");
+    let host = https_host(
+        "scenario-t4",
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone("scenario-t4", &host);
+    let ledger = one.with_file_name("ledger-t4");
+    units_into(&one, &ledger);
+    for _ in 0..256 {
+        host.fault_on("git-upload-pack", Fault::Fail);
+        host.fault_on("git-receive-pack", Fault::Fail);
+    }
+    let state = common::scratch(&own(case, "-state")).join("state");
+    let out = lap_wired(&one, "T4", (&host, &state), &["land", "verify"]);
+    let mut outcome = measure(&out, &ledger, 0);
+    if out.status.success() || outcome.counters.get("unpushed") != outcome.counters.get("ran") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// T5: the store fails one push mid-lap and then answers again. The
+// drainer's later pass carries what the failed one left, so the lap
+// exits with `unpushed=0` and green.
+fn case_t5(case: &Case) -> Outcome {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let origin = state_repo("scenario-t5-origin");
+    let state_git = state_repo("scenario-t5");
+    let host = https_host(
+        "scenario-t5",
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
+    let one = wired_clone("scenario-t5", &host);
+    let ledger = one.with_file_name("ledger-t5");
+    units_into(&one, &ledger);
+    host.fault_on("git-receive-pack", Fault::Fail);
+    let state = common::scratch(&own(case, "-state")).join("state");
+    let out = lap_wired(&one, "T5", (&host, &state), &["land", "verify"]);
+    let mut outcome = measure(&out, &ledger, 0);
+    if !out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+fn case_t7(case: &Case) -> Outcome {
+    skewed_times(case)
+}
+
+// T8: the engine pin moves on the branch while a lap holds `f-b`
+// (`f-a` already receipted). Re-invoked after the move, the lap runs
+// `f-b` and never `f-a`: a pin move is not a change to what it read.
+fn case_t8(case: &Case) -> Outcome {
+    pin_moves(case)
+}
+
+// T6: the disk fills while a receipt is logged. A green lap at H,
+// then `a.txt` changes, so only `f-a` is owed; the next lap holds `f-a`
+// at its start while its `step run` gets a one-byte file-size limit,
+// so the receipt's write fails as on a full disk. That lap fails, and
+// the next, with space back, runs only the owed unit.
+fn case_t6(case: &Case) -> Outcome {
+    disk_fills(case)
+}
+
+// T9, a lock: a second lap waits on the step lock the first holds
+// at `f-b`. Its wait is the record's last line; killed there, and
+// the first lap released, the same command again proceeds.
+fn case_t9(case: &Case) -> Outcome {
+    lock_held(case)
+}
+
+fn case_d3(case: &Case) -> Outcome {
+    rebased_onto_lapped_target(case)
+}
+
+fn case_a7(case: &Case) -> Outcome {
+    pass_and_failure_at_one_key(case)
+}
+
+// F1: 2,000 commits and 79 steps, no change: the second lap's
+// counters are A1's, so neither history nor step count costs a lap.
+fn case_f1(case: &Case) -> Outcome {
+    at_scale(case, "A1", |_| {})
+}
+
+// F2: F1 plus a one-path change: the counters are B2's.
+fn case_f2(case: &Case) -> Outcome {
+    at_scale(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"))
+}
+
+// F4: a store holding 1,000,000 receipts and 1,000,000 step records
+// over 10,000 branches, and 10,000 published entries not yet
+// imported: A1's, A2's, B2's and E2's counters do not move with it.
+// The remote entries are seeded on the store host's refs directly,
+// after the pull, so the measured lap is the one that meets them.
+fn case_f4(case: &Case) -> Outcome {
+    let mut outcome = seeded(case, "A1", |_| {});
+    let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
+    outcome.broken.extend(changed.broken);
+    let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
+    if !states_hold(&fresh, &["A1", "A2"]) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    let branched = off_target_over(case, true, ("", &[]), seed_both);
+    if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// F3: one journaled step of 300 units, one changed: B2's counters,
+// and the store traffic of the same change over two units.
+fn case_f3(case: &Case) -> Outcome {
+    journaled_at(case, JOURNALED_UNITS)
+}
+
+// F5: a fresh container on the 2,000-commit branch: as A2, whose own
+// expectation is A1's counters plus one record listing.
+fn case_f5(case: &Case) -> Outcome {
+    let mut outcome = scenario_a2_over(case, &[], ("", &[]), scale_into, |_, _| {});
+    if !states_hold(&outcome, &["A1", "A2"]) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+fn case_p5(case: &Case) -> Outcome {
+    opposite_verdicts(case)
+}
+
+// A3b: one container laps on engine N, a rebuilt N+1, then N again.
+fn case_a3b(case: &Case) -> Outcome {
+    engines_in_turn(case)
+}
+
+// B19: one engine source file changes; no fixture unit compiles or
+// reads engine source, so nothing runs (no key holds the engine's
+// sources or digest).
+fn case_b19(case: &Case) -> Outcome {
+    after_change(case, |dir| {
+        commit_file(dir, "crates/batten/src/lib.rs", "// an engine edit\n");
+    })
+}
+
+// C8: the scheme rises by one; every unit of every step runs.
+fn case_c8(case: &Case) -> Outcome {
+    scheme_raised(case)
+}
+
+// C13: laps on schemes v, v + 1 and v at one head, one store.
+fn case_c13(case: &Case) -> Outcome {
+    schemes_in_turn(case)
+}
+
+// A4: a green lap at H, then three laps: the same lap again stores
+// nothing new (I7), so the receipt rows after the third are the first's.
+fn case_a4(case: &Case) -> Outcome {
+    laps_again(case)
+}
+
+// D12: another container rebases the lapped branch onto the moved
+// target and force-pushes it; this container fetches and resets. The
+// old tip is still readable here, so the lap compares as D3: one
+// record, `diff_base=record`, nothing run.
+fn case_d12(case: &Case) -> Outcome {
+    rebased_onto_lapped_target(case)
+}
+
+// D9: a branch name is reused for unrelated history. The new `topic`
+// shares a name, not a tree, with the one lapped before: `ran` is the
+// units whose inputs differ from every receipted state, `f-b` alone.
+fn case_d9(case: &Case) -> Outcome {
+    branch_name_reused(case)
+}
+
+// D13: 100 successive rebases onto a moving, lapped target, one lap
+// each. Every branch lap compares as D3 and mints nothing.
+fn case_d13(case: &Case) -> Outcome {
+    rebased_a_hundred_times(case)
+}
+
+// D6: a rebase leaves every patch and message unchanged. The commit
+// units (`commit check`'s per-commit receipts) are keyed by patch
+// identity, so the replayed commits are held: `C` runs 0.
+fn case_d6(case: &Case) -> Outcome {
+    rebase_keeps_patches(case)
+}
+
+// D11: commits are dropped, reordered, then squashed. A commit whose
+// patch and message a receipt already holds is not judged again;
+// only the squash, a new patch under a new message, is.
+fn case_d11(case: &Case) -> Outcome {
+    rewritten_history(case)
+}
+
+// A10: one unit reads `a` in one container and `b` in another.
+fn case_a10(case: &Case) -> Outcome {
+    reads_turn(case)
+}
+
+// G8: a file no test reads changes; nothing runs and nothing compiles.
+fn case_g8(case: &Case) -> Outcome {
+    unread_compiles_nothing(case)
+}
+
+// A9: every row declares itself unreceipted; a second lap runs all.
+fn case_a9(case: &Case) -> Outcome {
+    unreceipted_laps(case)
+}
+
+// A8: two containers lap one head at once, overlapping at `f-b`.
+fn case_a8(case: &Case) -> Outcome {
+    laps_at_once(case)
+}
+
+// D14: an old container's local target ref is stale. Its lap reads
+// the same counters as a fresh container's on the same branch head.
+fn case_d14(case: &Case) -> Outcome {
+    stale_target_ref(case)
 }
 
 /// D9: `topic` is lapped with `b.txt` changed, deleted, and cut again from
@@ -2882,17 +2961,35 @@ const SEED_BRANCHES: usize = 10_000;
 /// F4's store: [`SEED_ROWS`] receipts and as many step records in the
 /// fixture's own unit store, tagged across [`SEED_BRANCHES`] branches, one
 /// transaction per branch and table. Keys are 16 bytes no lap computes.
-///
-/// The seeding is built once per judge process into a template file and
-/// copied into each fixture: the case measures the lap's counters over the
-/// seeded store, never the seeding, and every caller gets the same bytes.
+/// THE SEEDING IS BUILT ONCE AND KEPT ACROSS RUNS (CLOUD-3043): one test per
+/// case means one process per case, so a per-process template paid the full
+/// million-row seed on every run. The template lives in `target/conformance-seed`,
+/// beside the scratch parent so no run's reap takes it, named by the seed's parameters and a digest of the store's
+/// own source, so a change to either builds a new one. It is written to a
+/// unique path and renamed into place, so two builders never leave a torn
+/// file and the loser's copy is discarded. The case measures the lap's
+/// counters over the seeded store, never the seeding.
 fn seed_store(dir: &Path) {
     static TEMPLATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     let template = TEMPLATE.get_or_init(|| {
-        let root = std::env::temp_dir().join(format!("seed-store-{}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("the template's directory");
-        let path = root.join("units.redb");
-        seed_into(&path);
+        use std::hash::{Hash as _, Hasher as _};
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        include_str!("../../../batten-facts/src/unit_store.rs").hash(&mut digest);
+        let root = common::scratch_parent()
+            .parent()
+            .expect("the target directory")
+            .join("conformance-seed");
+        std::fs::create_dir_all(&root).expect("the templates' directory");
+        let path = root.join(format!(
+            "units-{SEED_ROWS}-{SEED_BRANCHES}-{:016x}.redb",
+            digest.finish()
+        ));
+        if !path.is_file() {
+            let building = root.join(format!("building-{}.redb", std::process::id()));
+            std::fs::remove_file(&building).unwrap_or_default();
+            seed_into(&building);
+            std::fs::rename(&building, &path).expect("publish the template");
+        }
         path
     });
     let target = batten::record::units_path(dir).expect("the fixture's store path");
@@ -4852,9 +4949,9 @@ fn tooled(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::write(&value, "value 1\n").expect("write the value");
     let judge = version_tool(&ledger.with_file_name("judge-root"), &value);
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let probe = r#"tools = [["batten", "step", "config", "--", "step"]]"#;
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
     let declaring = format!(
-        r#"tools = [["batten", "step", "config", "--", "step"], [{:?}, "--version"]]"#,
+        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]]"#,
         judge.display().to_string()
     );
     assert!(config.contains(probe), "the fixture's rows carry the probe");
@@ -5000,10 +5097,6 @@ fn commit_file(dir: &Path, path: &str, text: &str) {
 fn shim_lines(ledger: &Path) -> usize {
     std::fs::read_to_string(ledger).map_or(0, |text| text.lines().count())
 }
-
-/// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
-/// judges without a failure beyond what they are owed for.
-const BUILT: usize = 89;
 
 // --- the harness's own cases ---------------------------------------------
 
@@ -6222,3 +6315,266 @@ fn unlapped_target((label, how): (&str, &[&str])) -> Outcome {
     }
     outcome
 }
+
+// B6: a file one unit lists is deleted: that unit runs, nothing else.
+fn case_b6(case: &Case) -> Outcome {
+    with_unit(
+        case,
+        &LISTER,
+        &[("k/one.txt", "one\n"), ("k/two.txt", "two\n")],
+        |dir| {
+            common::git_in(dir, &["rm", "-q", "k/one.txt"]);
+            common::git_in(dir, &["commit", "-qm", "delete"]);
+        },
+    )
+}
+
+// B7: a file one unit lists is renamed, content unchanged: the path is part
+// of the unit's identity, so that unit runs once.
+fn case_b7(case: &Case) -> Outcome {
+    with_unit(case, &LISTER, &[("k/one.txt", "one\n")], |dir| {
+        common::git_in(dir, &["mv", "k/one.txt", "k/uno.txt"]);
+        common::git_in(dir, &["commit", "-qm", "rename"]);
+    })
+}
+
+// B20: `a.txt`'s mode bit flips, content unchanged: the unit reading it
+// runs, as B3, and only it.
+fn case_b20(case: &Case) -> Outcome {
+    let mut outcome = after_change(case, |dir| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(dir.join("a.txt"), std::fs::Permissions::from_mode(0o755))
+                .expect("chmod a.txt");
+        }
+        common::git_in(dir, &["update-index", "--chmod=+x", "a.txt"]);
+        common::git_in(dir, &["commit", "-qm", "mode"]);
+    });
+    if outcome.counters.get("ran").map(String::as_str) != Some("1") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C16: `f-a`'s inputs pattern widens; `f-a` alone runs, 0 elsewhere.
+fn case_c16(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let narrow = r#"inputs = ["a.txt"]"#;
+    assert!(
+        config.contains(narrow),
+        "the fixture's `f-a` row declares a.txt"
+    );
+    let first = lap(&dir, "C16");
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(
+        &dir,
+        "batten.toml",
+        &config.replacen(narrow, r#"inputs = ["a.txt", "c.txt"]"#, 1),
+    );
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C16");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[0].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// C17: `f-b` loses its inputs, so it moves from receipted to unreceipted;
+// it runs once, 0 elsewhere.
+fn case_c17(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let keyed = "inputs = [\"b.txt\"]\n";
+    assert!(
+        config.contains(keyed),
+        "the fixture's `f-b` row declares b.txt"
+    );
+    let first = lap(&dir, "C17");
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "batten.toml", &config.replacen(keyed, "", 1));
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, "C17");
+    let ran_now = ran(&ledger, from);
+    let mut outcome = measure(&out, &ledger, from);
+    if ran_now != [UNITS[1].step] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// Run the case `case` names, from `RUNS`; a case with no row is broken on
+/// `scenario`, so a row deleted by mistake reads red, never green.
+fn scenario(case: &Case) -> Outcome {
+    RUNS.iter().find(|(id, _)| *id == case.id).map_or_else(
+        || Outcome {
+            counters: BTreeMap::new(),
+            broken: [String::from("scenario")].into(),
+        },
+        |(_, run)| run(case),
+    )
+}
+
+/// A case's own function.
+type Run = fn(&Case) -> Outcome;
+
+/// Declare every built case once: its test's name, its id, its function.
+/// Expands to `RUNS`, which [`scenario`] reads, and one `#[test]` per case in
+/// `case::`, so nextest runs each alone and in parallel and a changed case
+/// reruns by itself (CLOUD-3043).
+macro_rules! cases {
+    ($($test:ident => $id:literal, $run:path;)*) => {
+        /// One row per case: its id and its own function.
+        const RUNS: &[(&str, Run)] = &[$(($id, $run)),*];
+
+        /// One test per built case, each judged alone.
+        mod case {
+            $(
+                #[test]
+                fn $test() {
+                    super::judge_one($id);
+                }
+            )*
+        }
+    };
+}
+
+cases! {
+    a0 => "A0", case_a0;
+    a1 => "A1", case_a1;
+    a2 => "A2", case_a2;
+    a12 => "A12", case_a12;
+    e6 => "E6", case_e6;
+    e7 => "E7", case_e7;
+    e8 => "E8", case_e8;
+    e9 => "E9", case_e9;
+    e10 => "E10", case_e10;
+    v1 => "V1", case_v1;
+    v2 => "V2", case_v2;
+    v3 => "V3", case_v3;
+    a6 => "A6", case_a6;
+    a6b => "A6b", case_a6b;
+    p8b => "P8b", case_p8b;
+    p6 => "P6", case_p6;
+    p1 => "P1", case_p1;
+    p1b => "P1b", case_p1b;
+    p2 => "P2", case_p2;
+    p3 => "P3", case_p3;
+    p10 => "P10", case_p10;
+    p9 => "P9", case_p9;
+    p7 => "P7", case_p7;
+    p4 => "P4", case_p4;
+    p11 => "P11", case_p11;
+    p8 => "P8", case_p8;
+    a5 => "A5", case_a5;
+    b1 => "B1", case_b1;
+    b13 => "B13", case_b1;
+    b2 => "B2", case_b2;
+    b3 => "B3", case_b3;
+    b8 => "B8", case_b8;
+    c2 => "C2", case_c2;
+    c4 => "C4", case_c4;
+    c14 => "C14", case_c14;
+    c15 => "C15", case_c15;
+    c1 => "C1", case_c1;
+    b18 => "B18", case_b18;
+    a11 => "A11", case_a11;
+    e5 => "E5", case_e5;
+    g6 => "G6", case_g6;
+    g7 => "G7", case_g7;
+    r1 => "R1", case_r1;
+    r2 => "R2", case_r2;
+    r3 => "R3", case_r3;
+    d1 => "D1", case_d1;
+    d2 => "D2", case_d2;
+    d10 => "D10", case_d10;
+    d3b => "D3b", case_d3b;
+    d5 => "D5", case_d5;
+    d7 => "D7", case_d7;
+    d8 => "D8", case_d8;
+    c3 => "C3", case_c3;
+    c6b => "C6b", case_c6b;
+    c9 => "C9", case_c9;
+    g9 => "G9", case_c9;
+    a3 => "A3", case_a3;
+    c11 => "C11", case_c11;
+    c12 => "C12", case_c12;
+    c12b => "C12b", case_c12b;
+    c5 => "C5", case_c5;
+    p1c => "P1c", case_p1c;
+    e11 => "E11", case_e11;
+    e1 => "E1", case_e1;
+    e2 => "E2", case_e2;
+    e3 => "E3", case_e3;
+    e4 => "E4", case_e4;
+    x6 => "X6", case_x6;
+    x7b => "X7b", case_x7b;
+    x13 => "X13", case_x13;
+    x15 => "X15", case_x15;
+    x12 => "X12", case_x12;
+    c6 => "C6", case_c6;
+    b16 => "B16", case_b16;
+    b4 => "B4", case_b4;
+    b5 => "B5", case_b5;
+    b14 => "B14", case_b14;
+    b9b => "B9b", case_b9b;
+    b11 => "B11", case_b11;
+    b12 => "B12", case_b12;
+    b9 => "B9", case_b9;
+    b21 => "B21", case_b21;
+    t1 => "T1", case_t1;
+    x11 => "X11", case_x11;
+    r4 => "R4", case_x11;
+    x5 => "X5", case_x5;
+    t2 => "T2", case_t2;
+    t3 => "T3", case_t2;
+    t4 => "T4", case_t4;
+    t5 => "T5", case_t5;
+    t7 => "T7", case_t7;
+    t8 => "T8", case_t8;
+    t6 => "T6", case_t6;
+    t9 => "T9", case_t9;
+    d3 => "D3", case_d3;
+    d4 => "D4", case_d3;
+    a7 => "A7", case_a7;
+    f1 => "F1", case_f1;
+    f2 => "F2", case_f2;
+    f4 => "F4", case_f4;
+    f3 => "F3", case_f3;
+    f5 => "F5", case_f5;
+    p5 => "P5", case_p5;
+    a3b => "A3b", case_a3b;
+    b19 => "B19", case_b19;
+    c8 => "C8", case_c8;
+    c13 => "C13", case_c13;
+    a4 => "A4", case_a4;
+    d12 => "D12", case_d12;
+    d9 => "D9", case_d9;
+    d13 => "D13", case_d13;
+    d6 => "D6", case_d6;
+    d11 => "D11", case_d11;
+    a10 => "A10", case_a10;
+    g8 => "G8", case_g8;
+    a9 => "A9", case_a9;
+    a8 => "A8", case_a8;
+    d14 => "D14", case_d14;
+    b6 => "B6", case_b6;
+    b7 => "B7", case_b7;
+    b20 => "B20", case_b20;
+    c16 => "C16", case_c16;
+    c17 => "C17", case_c17;
+}
+
+/// The cases that do not hold yet: no function measures them, or one does and
+/// they fail beyond what they are owed for. A listed case's test asserts it is
+/// still red, so one that starts holding is earned by deleting it here, as an
+/// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
+/// the lists to `cases.toml`.
+const UNBUILT: &[&str] = &[
+    "A0b", "A6", "A6b", "A7", "A9b", "B2", "B10", "B15", "B16", "B17", "C7", "C10", "D4", "F3",
+    "F4", "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7",
+    "X8", "X9", "X10", "X14", "T1", "T4", "P2",
+];

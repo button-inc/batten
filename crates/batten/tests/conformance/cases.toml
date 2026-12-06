@@ -270,8 +270,6 @@ given = "setup: uncommitted changes in the tree — action: lap"
 # what makes one unsound is an uncommitted change to a path the unit reads,
 # not any change anywhere; a unit whose inputs are clean is still answered.
 expect = "`minted=0 records=0`; no unit whose inputs are uncommitted is answered from a receipt"
-owed_by = "CLOUD-3044"
-owed_for = "minted"
 
 [[case]]
 id = "B1"
@@ -310,16 +308,12 @@ id = "B6"
 section = "B. A branch moving forward"
 given = "change: a file that is itself a unit is deleted"
 expect = "the units that read or listed it run; the deleted unit does not; the record no longer names it"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B7"
 section = "B. A branch moving forward"
 given = "change: a file that is itself a unit is renamed, content unchanged"
 expect = "`ran=1`: the path is part of a unit's identity"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B8"
@@ -402,8 +396,6 @@ id = "B18"
 section = "B. A branch moving forward"
 given = "change: a step with no units gains its first"
 expect = "`ran=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B19"
@@ -457,8 +449,6 @@ id = "C5"
 section = "C. Parts of the key that are not files"
 given = "change: an environment variable the step declares"
 expect = "every unit of that step"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C6"
@@ -515,8 +505,6 @@ section = "C. Parts of the key that are not files"
 kinds = ["X"]
 given = "change: the remote value the step reads"
 expect = "that step runs; unchanged value: `ran=0`; the value keyed is the value the unit used"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "C12b"
@@ -538,8 +526,6 @@ id = "C14"
 section = "C. Parts of the key that are not files"
 given = "change: a step is renamed or the table reordered"
 expect = "`ran=0`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "C15"
@@ -552,8 +538,6 @@ id = "C16"
 section = "C. Parts of the key that are not files"
 given = "change: a step's inputs pattern changes"
 expect = "the units added to or removed from `U` only"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C17"
@@ -748,8 +732,6 @@ id = "F1"
 section = "F. Scale"
 given = "setup: 2,000 commits, 79 steps, no change"
 expect = "every counter equals A1's"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "F2"
@@ -1032,8 +1014,6 @@ id = "X15"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: every recorded operation replayed failing: I/O error, disk full, no file handles, connection reset, rate limit, server error, expired credential"
 expect = "I8; nothing minted from a failed operation; `manual=0`"
-owed_by = "CLOUD-1544"
-owed_for = "manual"
 
 [[case]]
 id = "T1"
@@ -1102,8 +1082,6 @@ id = "P1b"
 section = "Concurrency cases"
 given = "setup: P1, then one unit is added to `U` and the pool runs again"
 expect = "every earlier unit is in the shard it was in; total `ran=1`"
-owed_by = "CLOUD-1544"
-owed_for = "ran"
 
 [[case]]
 id = "P1c"
