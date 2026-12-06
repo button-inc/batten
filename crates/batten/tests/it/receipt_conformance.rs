@@ -6981,10 +6981,11 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
     let waiter = {
         let report = report.to_path_buf();
         std::thread::spawn(move || {
-            let out = child.wait_with_output();
+            use batten::capture::StreamedChild as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let out = child.streamed_wait();
             // NON-BLOCKING: with no reader left (the stop was reached and
             // read), the open fails at once rather than waiting for one.
-            use std::os::unix::fs::OpenOptionsExt as _;
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
@@ -7151,8 +7152,7 @@ fn stdout_or_err_unpushed_zero(out: &Output) -> bool {
     !text.contains("unpushed=")
         || text
             .lines()
-            .filter(|l| l.contains("unpushed="))
-            .last()
+            .rfind(|l| l.contains("unpushed="))
             .is_some_and(|l| l.contains("unpushed=0"))
 }
 
@@ -7306,7 +7306,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
                 .expect("release the first lap");
             second.join().expect("the second lap")
         });
-        let first = first.wait_with_output().expect("the first lap");
+        let first = batten::capture::StreamedChild::streamed_wait(first).expect("the first lap");
         let codes = [first.status.code(), second.status.code()];
         let proceeded = codes.iter().filter(|code| **code == Some(0)).count();
         let store = dir.join(".git").join("batten-records").join("units.redb");

@@ -160,7 +160,12 @@ const PLUMBING: &[&str] = &[
 /// `lib` is not judged by it: the crate root dispatches every verb, so its
 /// closure is the whole crate by construction and no cut can lower it. The
 /// deepest library module, `disk_watch`, is the number that can move.
-const DEEPEST_CLOSURE: usize = 89;
+///
+/// 93 since the lap rows: `land` now reaches `lap_tree` (CLOUD-2971), `since`
+/// (CLOUD-2973), `lap_counts` (CLOUD-2982) and `owner_marker` (CLOUD-2968), four
+/// modules added on purpose, and nothing else — 93 less those four is the 89
+/// recorded before them.
+const DEEPEST_CLOSURE: usize = 93;
 
 /// The crate root's own recorded worst (CLOUD-2789): `lib` dispatches every
 /// verb, so its closure is every module it can reach and [`DEEPEST_CLOSURE`]
@@ -171,8 +176,10 @@ const DEEPEST_CLOSURE: usize = 89;
 /// 118 since CLOUD-2840: `session_setup`, the session's setup as one detached
 /// task, is a new module added on purpose, reached only from `lib`. 119 since
 /// CLOUD-2826: `session_watch`, which follows dispatched children to done or
-/// dead, is another, reached from `lib`'s `session watch` verb.
-const ROOT_CLOSURE: usize = 119;
+/// dead, is another, reached from `lib`'s `session watch` verb. 124 since the
+/// lap rows: the four [`DEEPEST_CLOSURE`] names, plus `subagent_report`, each
+/// added on purpose; 124 less those five is the 119 recorded before them.
+const ROOT_CLOSURE: usize = 124;
 
 /// Every top-level module of the library, mapped to the modules it reaches.
 ///

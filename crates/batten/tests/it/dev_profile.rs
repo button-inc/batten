@@ -56,7 +56,7 @@
 use crate::common;
 
 /// What the adopted arm sets for WORKSPACE code, in cargo's named spelling.
-/// `line-tables-only` keeps file:line in a backtrace and drops variable info,
+/// `line-tables-only` keeps the file and line in a backtrace and drops variable info,
 /// which was 16G of a 22G `target/debug` (c9802be84). Integers and bools are
 /// normalised to their names, so a respelling is judged on the value.
 const ADOPTED_DEBUG: &str = "line-tables-only";
