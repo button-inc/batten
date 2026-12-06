@@ -2252,6 +2252,9 @@ fn scenario_k(case: &Case) -> Outcome {
         // A8: two containers lap one head at once, overlapping at `f-b`.
         #[cfg(target_os = "linux")]
         "A8" => laps_at_once(case),
+        // D14: an old container's local target ref is stale. Its lap reads
+        // the same counters as a fresh container's on the same branch head.
+        "D14" => stale_target_ref(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2322,6 +2325,51 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
         broken.insert(String::from("behaviour"));
     }
     Outcome { counters, broken }
+}
+
+/// D14: one container is cut while the target is at H. The target then moves
+/// on the origin at a path no unit reads, and a fresh container is cut. Each
+/// laps the same `topic` head, so the stale one's `origin/main` alone
+/// differs. The counters the lap compares are equal.
+///
+/// THE `rpc` HALF IS UNDECIDED, NOT PASSED: the row says "within the declared
+/// `rpc`", and no bound is declared anywhere, so the stale container's `rpc`
+/// is recorded and the case stays owed for `rpc` until one is.
+fn stale_target_ref(case: &Case) -> Outcome {
+    let pool = Pool::new(&case.id.to_lowercase());
+    let tag = format!("{}-{}", case.id, std::process::id());
+    let lap_in = |(dir, state): (&Path, &Path)| {
+        let rpc = pool.host.traffic().rpc;
+        let out = lap_wired(dir, &tag, (&pool.host, state), &["land", "verify"]);
+        (out, pool.host.traffic().rpc - rpc)
+    };
+    let head = common::git_in(&pool.one, &["rev-parse", "HEAD"]);
+    let (stale, stale_state) = pool.container();
+    commit_file(&pool.one, "unread.txt", "the target moved\n");
+    common::git_in(&pool.one, &["push", "-q", "origin", "HEAD:main"]);
+    let (fresh, fresh_state) = pool.container();
+    let mut measured = Vec::new();
+    for (dir, state) in [(&stale, &stale_state), (&fresh, &fresh_state)] {
+        common::git_in(dir, &["checkout", "-q", "-b", "topic", &head]);
+        commit_file(dir, UNITS[0].file, "topic\n");
+        let from = ran(&pool.ledger, 0).len();
+        let (out, rpc) = lap_in((dir, state));
+        measured.push((measure(&out, &pool.ledger, from), rpc, out.status.success()));
+    }
+    let (fresh_outcome, _, fresh_ok) = measured.pop().expect("the fresh lap");
+    let (mut outcome, stale_rpc, stale_ok) = measured.pop().expect("the stale lap");
+    let compared = ["ran", "keys", "diffs", "diff_base"];
+    let differs = compared
+        .iter()
+        .any(|name| outcome.counters.get(*name) != fresh_outcome.counters.get(*name));
+    if !stale_ok || !fresh_ok || differs {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+        .counters
+        .insert(String::from("rpc"), stale_rpc.to_string());
+    outcome.broken.insert(String::from("rpc"));
+    outcome
 }
 
 /// The count `commit check main..HEAD` judged in `dir`, from its own
@@ -4917,7 +4965,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 88;
+const BUILT: usize = 89;
 
 // --- the harness's own cases ---------------------------------------------
 
