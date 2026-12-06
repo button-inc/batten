@@ -405,6 +405,12 @@ fn unit_program(unit: &Unit) {
             .find_map(|arg| arg.strip_prefix(FILE_FILTER).map(str::to_owned))
             .unwrap_or_else(|| unit.file.to_owned());
         std::fs::read(file).expect("the unit reads its file");
+        // A COMPILING UNIT READS ITS BUILD CONFIGURATION, as cargo does: a
+        // row is keyed by what its run read (CLOUD-2784), so a unit that never
+        // opened `.cargo/config.toml` is rightly not reached by its change.
+        if unit.step == COMPILING.step {
+            std::fs::read(".cargo/config.toml").expect("the unit reads its build configuration");
+        }
     }
     hold("CONFORMANCE_HOLD_AFTER");
 }
@@ -543,6 +549,77 @@ fn unit_f_a() {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_b() {
     unit_program(&UNITS[1]);
+}
+
+/// C7's unit that COMPILES: it reads the lockfile and the build configuration
+/// and names the compiler as a tool, where [`UNITS`] read text and run none.
+const COMPILING: Unit = Unit {
+    step: "f-d",
+    file: "Cargo.lock",
+    after: &[],
+};
+
+/// [`COMPILING`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_d() {
+    unit_program(&COMPILING);
+}
+
+/// C7: a lockfile, a build configuration and a compiler version change, each
+/// in turn, reaches every unit that compiles ([`COMPILING`]) and no other.
+fn case_c7(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    common::write(&dir, "Cargo.lock", "version = 4\n");
+    common::write(&dir, ".cargo/config.toml", "[build]\n");
+    let row = unit_row(&COMPILING, &ledger)
+        .replace(
+            "inputs = [\"Cargo.lock\"]",
+            "inputs = [\"Cargo.lock\", \".cargo/config.toml\"]",
+        )
+        .replace(
+            "tools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]",
+            "tools = [[\"rustc\", \"-vV\"]]",
+        );
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(&dir, "batten.toml", &format!("{config}{row}"));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let changed = |label: &str, out: Output, from: usize| {
+        assert!(out.status.success(), "{label}: {}", stderr(&out));
+        (label.to_owned(), ran(&ledger, from))
+    };
+    let from = ran(&ledger, 0).len();
+    commit_file(&dir, "Cargo.lock", "version = 4\n# changed\n");
+    let lock = changed("lockfile", lap(&dir, &case.id), from);
+    let from = ran(&ledger, 0).len();
+    commit_file(&dir, ".cargo/config.toml", "[build]\nincremental = true\n");
+    let build = changed("build", lap(&dir, &case.id), from);
+    // ANOTHER COMPILER: a `rustc` first on PATH whose `-vV` names a version
+    // no toolchain has; the lap runs nothing that would invoke it otherwise.
+    // AT A NEW COMMIT, as a toolchain change arrives (its pin moves): at an
+    // unchanged head the step record answers its commit without re-reading
+    // a row's tool lines (00ba69fdc), so the commit is what the per-unit key,
+    // and its tool line, is asked at. No unit reads the committed file.
+    commit_file(&dir, "toolchain.pin", "0.0.0-c7\n");
+    let shim = compiled(
+        &root,
+        "rustc",
+        "fn main() { println!(\"rustc 0.0.0-c7\\nhost: c7-host\"); }",
+    );
+    let from = ran(&ledger, 0).len();
+    let compiler = changed("compiler", lap_with(&dir, &case.id, shim.parent()), from);
+    let mut outcome = measured(&[]);
+    for (label, units) in [lock, build, compiler] {
+        outcome
+            .counters
+            .insert(format!("ran_{label}"), units.join(","));
+        if units != ["f-d"] {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
+    outcome
 }
 
 /// A fixture repository with [`UNITS`], its ledger beside the repository.
@@ -8378,6 +8455,7 @@ cases! {
     x1 => "X1", case_x1;
     x2 => "X2", case_x2;
     x3 => "X3", case_x3;
+    c7 => "C7", case_c7;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
@@ -8452,7 +8530,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B17", "C7", "F3", "F4", "F6", "G5", "X4", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B17", "F3", "F4", "F6", "G5", "X4", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
