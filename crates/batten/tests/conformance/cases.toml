@@ -870,22 +870,18 @@ id = "X2"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: re-invoke in a fresh container, the old one destroyed"
 expect = "I1, I4, I5, I6, I8; units with a pushed receipt are not run"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X3"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: stop again at every point during the recovery, to depth 3"
 expect = "I1, I4, I5, I6, I8 at every depth"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X4"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: concurrency 1; stop every run after exactly one more receipt is pushed"
-expect = "the lap completes in `"
+expect = "the lap completes in `|need|` + 1 runs; no unit with a pushed receipt runs twice"
 owed_by = "CLOUD-1544"
 owed_for = "behaviour"
 

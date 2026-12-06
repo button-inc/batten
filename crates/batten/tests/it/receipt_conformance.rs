@@ -6536,6 +6536,199 @@ fn case_x1(_case: &Case) -> Outcome {
     outcome
 }
 
+/// One X2 cell at `point`: a wired lap killed there, its container DESTROYED
+/// (checkout and state removed), then a fresh container pulls and laps.
+/// `None` when the lap never reaches the point. Asserts the recovery is green
+/// and leaves no process, and that a second fresh container afterwards runs
+/// nothing: every receipt the recovery needed reached the store.
+fn x2_cell(point: &str) -> Option<usize> {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let pool = Pool::new(&format!("x2-{}", point.to_lowercase()));
+    let (dir, state) = pool.container();
+    let root = common::scratch(&format!("scenario-x2-{point}-fifos"));
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("x2-{point}-{}", std::process::id());
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, point),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    let held = lap_held(
+        &dir,
+        &case,
+        ("", false),
+        (&report, &go),
+        None,
+        Some((&pool.host, &state)),
+        &envs,
+    );
+    if kill_at_stop(held, &report).is_err() {
+        return None;
+    }
+    kill_marked(&case);
+    // THE OLD CONTAINER IS GONE: nothing it held locally survives.
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&state);
+    let lap_fresh = |label: &str| {
+        let (fresh, fresh_state) = pool.container();
+        let pulled = lap_wired(
+            &fresh,
+            &case,
+            (&pool.host, &fresh_state),
+            &["receipt", "pull"],
+        );
+        assert!(
+            pulled.status.success(),
+            "{point} {label} pull: {}",
+            stderr(&pulled)
+        );
+        let from = ran(&pool.ledger, 0).len();
+        let out = lap_wired(
+            &fresh,
+            &case,
+            (&pool.host, &fresh_state),
+            &["land", "verify"],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{point} {label}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        ran(&pool.ledger, from)
+    };
+    let recovered = lap_fresh("recovery");
+    assert_eq!(procs_left(&case), 0, "{point}: no process survives");
+    let after = lap_fresh("after");
+    assert!(
+        after.is_empty(),
+        "{point}: a fresh container after the recovery ran {after:?}"
+    );
+    Some(recovered.len())
+}
+
+/// X2: every engine stop point, killed in a wired container that is then
+/// destroyed, and recovered in a fresh one ([`x2_cell`]), all in parallel. The
+/// case fails unless the K3 cell fired.
+fn case_x2(_case: &Case) -> Outcome {
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    let cells: Vec<(&str, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = batten_facts::stop::POINTS
+            .iter()
+            .map(|&(point, _)| scope.spawn(move || (point, x2_cell(point).is_some())))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("an X2 cell held its invariants"))
+            .collect()
+    });
+    let reached: Vec<&str> = cells
+        .iter()
+        .filter(|(_, reached)| *reached)
+        .map(|(point, _)| *point)
+        .collect();
+    let mut outcome = measured(&[("reached", &reached.len().to_string())]);
+    if !reached.contains(&"K3") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// One X3 cell at `point`: a lap killed there, and each recovery killed there
+/// again, to depth 3; then a recovery left to finish. `None` when the first
+/// lap never reaches the point, else the depth the stops reached. Asserts the
+/// last recovery is green and leaves no process, and that a lap after it runs
+/// nothing (I1). A recovery that exits before reaching the point again ends the
+/// chain there: it is that depth's recovery.
+fn x3_cell(point: &str) -> Option<usize> {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let (dir, ledger) = fixture(&format!("x3-{point}"));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let case = format!("x3-{point}-{}", std::process::id());
+    let mut depth = 0;
+    for level in 0..3 {
+        let (report, go) = (
+            root.join(format!("report-{level}")),
+            root.join(format!("go-{level}")),
+        );
+        common::fifo(&report);
+        common::fifo(&go);
+        let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+        let envs = [
+            (STOP, point),
+            (REPORT, report_path.as_ref()),
+            (GO, go_path.as_ref()),
+        ];
+        let held = lap_held(&dir, &case, ("", false), (&report, &go), None, None, &envs);
+        if kill_at_stop(held, &report).is_err() {
+            break;
+        }
+        kill_marked(&case);
+        depth = level + 1;
+    }
+    if depth == 0 {
+        return None;
+    }
+    let last = lap(&dir, &case);
+    assert_eq!(
+        last.status.code(),
+        Some(0),
+        "{point} after depth {depth}: {}{}",
+        stdout(&last),
+        stderr(&last)
+    );
+    assert_eq!(procs_left(&case), 0, "{point}: no process survives");
+    let from = ran(&ledger, 0).len();
+    let settled = lap(&dir, &case);
+    assert!(settled.status.success(), "{point}: {}", stderr(&settled));
+    let again = ran(&ledger, from);
+    assert!(
+        again.is_empty(),
+        "{point}: a lap after the recovery ran {again:?}"
+    );
+    Some(depth)
+}
+
+/// X3: every engine stop point, its recoveries stopped at that point again to
+/// depth 3 ([`x3_cell`]), all in parallel. Ruled 6 Dec (lander): "every point
+/// during the recovery" is the same point at each depth; the full 14^3
+/// cross-product is 2,744 fixtures and X1 already covers every point once. The
+/// case fails unless the K3 chain reached depth 3.
+fn case_x3(_case: &Case) -> Outcome {
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    let cells: Vec<(&str, Option<usize>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = batten_facts::stop::POINTS
+            .iter()
+            .map(|&(point, _)| scope.spawn(move || (point, x3_cell(point))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("an X3 cell held its invariants"))
+            .collect()
+    });
+    let reached = cells.iter().filter(|(_, depth)| depth.is_some()).count();
+    let mut outcome = measured(&[("reached", &reached.to_string())]);
+    let k3 = cells
+        .iter()
+        .find(|(point, _)| *point == "K3")
+        .and_then(|(_, depth)| *depth);
+    outcome
+        .counters
+        .insert(String::from("k3_depth"), k3.unwrap_or(0).to_string());
+    if k3 != Some(3) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// K9, held at a store call: a `receipt publish` whose receive-pack the host
 /// never answers is killed there, and the same command again publishes: the
 /// state ref then holds the receipt, once (X12), and the stopped push left
@@ -8117,6 +8310,8 @@ cases! {
     x7b => "X7b", case_x7b;
     x8 => "X8", case_x8;
     x1 => "X1", case_x1;
+    x2 => "X2", case_x2;
+    x3 => "X3", case_x3;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
@@ -8191,8 +8386,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X2", "X3", "X4",
-    "T1", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X4", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
