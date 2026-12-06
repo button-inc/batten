@@ -19780,6 +19780,7 @@ run = [
   "mutate::",
   "mutate_schema::",
   "prune_watch::",
+  "receipt_conformance_traced::",
   "receipt_publish::",
   "step_cover::",
   "step_graph::",
