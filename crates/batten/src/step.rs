@@ -5323,6 +5323,9 @@ fn graph_phase(
         };
         let argv = if row.is_keyed() {
             let Some(engine) = engine() else {
+                // A NODE THAT NEVER SPAWNED STILL NAMES WHY (#1276): its verdict
+                // line carries `-`, so this line is the only pointer it has.
+                not_run(&row.id, "no engine to run it with");
                 return (ExitCode::Internal.code(), None);
             };
             let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
@@ -5346,7 +5349,10 @@ fn graph_phase(
                 &pinned,
             ) {
                 Ok(argv) => argv,
-                Err(_) => return (ExitCode::Usage.code(), None),
+                Err(error) => {
+                    not_run(&row.id, &format!("its `run` did not expand: {error}"));
+                    return (ExitCode::Usage.code(), None);
+                }
             }
         };
         // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
@@ -5382,6 +5388,12 @@ fn graph_phase(
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// Says on stderr why graph node `id` never spawned: its verdict line
+/// carries `-`, so this is the only pointer it has (#1276).
+fn not_run(id: &str, why: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "step graph: {id} not run — {why}");
 }
 
 /// A node's verdict line as it ends (CLOUD-2838), after `step graph: `:
