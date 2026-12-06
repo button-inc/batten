@@ -1909,17 +1909,15 @@ fn unexported_receipts() -> usize {
             .units
             .unexported(batten_facts::unit_store::STEP)
             .map_or(0, |rows| {
-                // A RECEIPT, NOT A SLOT: the step table also holds each
-                // checkout's slots, which are no unit's verdict.
-                // A slot's key is `<step>\0<family>@<git dir>` (`slot_key`); a
-                // receipt's is `<step>\0<key>`, which holds no `@`.
+                // A RECEIPT, NOT ANY STEP ROW (conformance T4): the step
+                // table also holds each checkout's slots and each step's
+                // start record, which are no unit's verdict. A receipt's
+                // address is `<step>\0<key>\0<pass|fail>` (A7), the reading
+                // the store's own `refuse_unread` takes. Counted by "no `@`",
+                // a lap whose store never answered reported 7 unpushed for
+                // its 2 receipts.
                 rows.iter()
-                    .filter(|row| {
-                        row.key
-                            .iter()
-                            .position(|byte| *byte == 0)
-                            .is_some_and(|at| !row.key[at..].contains(&b'@'))
-                    })
+                    .filter(|row| row.key.ends_with(b"\0pass") || row.key.ends_with(b"\0fail"))
                     .count()
             })
     })
