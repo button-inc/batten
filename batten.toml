@@ -22404,16 +22404,11 @@ id = "lint:rego:fmt"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "env",
-  "MISE_LOCKED_SCOPES=project",
   "batten",
   "exec",
   "--tee",
   "--tracked",
   "*.rego",
-  "--",
-  "mise",
-  "exec",
   "--",
   "opa",
   "fmt",
