@@ -665,8 +665,21 @@ fn lap_wired_command(
             || format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
             |(_, value)| (*value).to_owned(),
         );
+    // THE BINARY UNDER TEST RUNS THE STEPS TOO (X15): without its directory
+    // first on `PATH`, a step child is whatever `batten` the host installed,
+    // a release build in which no stop or fail point exists.
+    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+        .expect("join PATH");
     let mut command = common::batten();
+    // A CALLER'S `PATH` WINS (A1): one that puts a counting shim first already
+    // names the binary's directory, and must not be replaced by this one.
     command
+        .env("PATH", path)
         .envs(envs.iter().copied())
         .args(args)
         .env(MARK, case)
@@ -704,6 +717,11 @@ fn stage_verdicts(out: &Output) -> BTreeMap<String, String> {
 /// Linux there is no `/proc` to read and the count is 0, which is why each
 /// case that counts states its off-Linux contract with `cfg!` and returns.
 fn procs_left(case: &str) -> usize {
+    marked_pids(case).len()
+}
+
+/// The pids of live processes whose environment carries `MARK=case`.
+fn marked_pids(case: &str) -> Vec<i32> {
     let needle = format!("{MARK}={case}");
     std::fs::read_dir("/proc")
         .into_iter()
@@ -723,7 +741,24 @@ fn procs_left(case: &str) -> usize {
                     .any(|var| var == needle.as_bytes())
             })
         })
-        .count()
+        .filter_map(|entry| entry.file_name().to_string_lossy().parse().ok())
+        .collect()
+}
+
+/// SIGKILL every process marked `case`, the whole stopped run: a pass per
+/// generation a process could spawn between scans, bounded by a count.
+fn kill_marked(case: &str) {
+    for _ in 0..8 {
+        let pids = marked_pids(case);
+        if pids.is_empty() {
+            return;
+        }
+        for pid in pids {
+            if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
 }
 
 /// A watch on a held unit's pid that a reused pid cannot fool: a pidfd on
@@ -3159,17 +3194,9 @@ fn engines_in_turn(case: &Case) -> Outcome {
 const SCALE_STEPS: usize = 79;
 const SCALE_COMMITS: usize = 2_000;
 
-/// [`fixture`] at scale: [`UNITS`] plus rows to [`SCALE_STEPS`], each running
-/// `f-a`'s program over a file of its own, then [`SCALE_COMMITS`] commits of
-/// history on top, written by one `git fast-import`.
-fn scaled_fixture(name: &str) -> (PathBuf, PathBuf) {
-    let (dir, ledger) = fixture(name);
-    scale_into(&dir, &ledger);
-    (dir, ledger)
-}
-
-/// [`UNITS`]' rows at `dir` extended to [`SCALE_STEPS`], then
-/// [`SCALE_COMMITS`] commits of history, as [`scaled_fixture`] lays them.
+/// [`UNITS`]' rows at `dir` extended to [`SCALE_STEPS`], each running `f-a`'s
+/// program over a file of its own, then [`SCALE_COMMITS`] commits of history
+/// on top, written by one `git fast-import`.
 fn scale_into(dir: &Path, ledger: &Path) {
     let template = unit_row(&UNITS[0], ledger);
     let inputs = format!("inputs = [\"{}\"]", input_of(UNITS[0].file));
@@ -3201,20 +3228,25 @@ fn scale_into(dir: &Path, ledger: &Path) {
 /// in one `git fast-import` rather than a spawn per commit.
 fn history(dir: &Path, count: usize) {
     use std::fmt::Write as _;
+    // THE CURRENT BRANCH, AS DOCUMENTED, not `main`: a pooled container laps
+    // on a branch of its own.
+    let branch = common::git_in(dir, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_owned();
     let mut stream = String::new();
     for index in 0..count {
         let body = format!("{index}\n");
         let message = format!("history {index}\n");
         let _ = write!(
             stream,
-            "commit refs/heads/main\ncommitter c <c@example.com> {} +0000\n\
+            "commit refs/heads/{branch}\ncommitter c <c@example.com> {} +0000\n\
              data {}\n{message}{}M 100644 inline history.txt\ndata {}\n{body}\n",
             1_700_000_000 + index,
             message.len(),
             if index == 0 {
-                "from refs/heads/main^0\n"
+                format!("from refs/heads/{branch}^0\n")
             } else {
-                ""
+                String::new()
             },
             body.len(),
         );
@@ -3230,26 +3262,17 @@ fn history(dir: &Path, count: usize) {
         assert!(imported.status.success(), "{}", stderr(&imported));
     }
     std::fs::remove_file(&path).unwrap_or_default();
-    common::git_in(dir, &["reset", "-q", "--hard", "main"]);
+    common::git_in(dir, &["reset", "-q", "--hard", &branch]);
 }
 
-/// An F case: [`scaled_fixture`], one green lap, `change`, a second lap, its
+/// An F case: [`scale_into`], one green lap, `change`, a second lap, its
 /// counters compared with every counter `like`'s expectation states.
 /// `compiles` is counted through the shim, as A1 counts it.
+///
+/// WIRED, AS A1 IS: `like`'s expectation states `pushed`, which only a store
+/// can answer, so an unwired lap left it unmeasured and failed the case.
 fn at_scale(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
-    let (dir, ledger) = scaled_fixture(&own(case, ""));
-    let compiles = ledger.with_file_name("compiles");
-    let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
-    let first = lap_with(&dir, &case.id, Some(&shim));
-    assert!(first.status.success(), "{}", stderr(&first));
-    change(&dir);
-    let from = ran(&ledger, 0).len();
-    let compiled_before = shim_lines(&compiles);
-    let mut outcome = measure(&lap_with(&dir, &case.id, Some(&shim)), &ledger, from);
-    outcome.counters.insert(
-        String::from("compiles"),
-        (shim_lines(&compiles) - compiled_before).to_string(),
-    );
+    let mut outcome = wired_again(&own(case, ""), scale_into, change);
     if !states_hold(&outcome, &[like]) {
         outcome.broken.insert(String::from("behaviour"));
     }
@@ -6120,6 +6143,248 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
     );
 }
 
+/// X1's unwired slice: every engine stop point, SIGKILL, re-invoked in the same
+/// container. Each cell is its own fixture, held at its point through the
+/// engine's stop seam, killed (holder and lap), and laps again: the second lap
+/// exits 0, leaves no process behind, and runs no unit more than once past its
+/// stopped run. A point the unwired lap never reaches is reported, not earned.
+///
+/// Fails by: a recovery lap that fails or repeats a finished unit twice over,
+/// a process surviving the kill, or a hold that blocks a lap it should not.
+#[test]
+fn every_engine_stop_point_killed_recovers_in_the_same_container() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let cells: Vec<(&str, Option<Vec<String>>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = batten_facts::stop::POINTS
+            .iter()
+            .map(|&(point, _)| scope.spawn(move || (point, x1_cell(point))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a cell's thread"))
+            .collect()
+    });
+    let reached: Vec<&str> = cells
+        .iter()
+        .filter_map(|(point, rerun)| rerun.as_ref().map(|_| *point))
+        .collect();
+    // A SEAM THAT NEVER FIRES MEASURED NOTHING: K3 is a store write every
+    // cold lap makes, so an unwired lap that reaches no point is a broken
+    // seam, not a recovered one. THE MATRIX RUNS IN SECONDS (dispatcher,
+    // 5 Dec): one cell is one fixture and two laps, cells in parallel.
+    assert!(
+        reached.contains(&"K3"),
+        "the seam fired nowhere: {reached:?}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{} cells took {:?}",
+        cells.len(),
+        started.elapsed()
+    );
+}
+
+/// One lap of `dir` with the engine's stop seam set by `seam` (pairs added to
+/// STOP/REPORT/GO): `true` when a process reached the point and the whole run
+/// was killed there, `false` when the lap exited first (asserted green).
+fn held_run(dir: &Path, case: &str, label: &str, seam: &[(&str, &str)]) -> bool {
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (
+        root.join(format!("report-{label}")),
+        root.join(format!("go-{label}")),
+    );
+    common::fifo(&report);
+    common::fifo(&go);
+    let (unit_report, unit_go) = (root.join("unit-report"), root.join("unit-go"));
+    let (report_s, go_s) = (
+        report.to_str().expect("utf-8").to_owned(),
+        go.to_str().expect("utf-8").to_owned(),
+    );
+    let mut envs = vec![
+        (batten_facts::stop::REPORT, report_s.as_str()),
+        (batten_facts::stop::GO, go_s.as_str()),
+    ];
+    envs.extend_from_slice(seam);
+    let mut child = lap_held(
+        dir,
+        case,
+        ("no-such-unit", false),
+        (&unit_report, &unit_go),
+        None,
+        None,
+        &envs,
+    );
+    // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
+    // writer opens and closes the fifo, and the empty read says so.
+    let closer = {
+        let report = report.clone();
+        std::thread::spawn(move || {
+            let status = child.wait().expect("reap the lap");
+            drop(std::fs::OpenOptions::new().write(true).open(&report));
+            status
+        })
+    };
+    let pid = std::fs::read_to_string(&report).expect("read the report fifo");
+    if pid.trim().is_empty() {
+        let status = closer.join().expect("the closer");
+        assert!(status.success(), "{label}: an unheld lap is green");
+        return false;
+    }
+    let held = watch(&pid);
+    kill_marked(case);
+    // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already read, so a
+    // second read is its partner, ending when the closer closes.
+    let _ = std::fs::read_to_string(&report);
+    let _ = closer.join().expect("the closer");
+    await_gone(&held);
+    true
+}
+
+/// The store writes one uninterrupted lap of `dir` makes, counted by `N1`.
+fn writes_of(dir: &Path, case: &str, label: &str) -> u64 {
+    let count = dir
+        .parent()
+        .expect("the fixture's root")
+        .join(format!("count-{label}"));
+    let count_s = count.to_str().expect("utf-8").to_owned();
+    let reached = held_run(
+        dir,
+        case,
+        label,
+        &[
+            (batten_facts::stop::STOP, "N1"),
+            (batten_facts::stop::COUNT, &count_s),
+            (batten_facts::stop::NTH, "0"),
+        ],
+    );
+    assert!(!reached, "{label}: n=0 never holds");
+    std::fs::metadata(&count).map_or(0, |meta| meta.len())
+}
+
+// X14: every run stopped after exactly `n` store writes, for each `n` above
+// the `s` a start-up takes, completes within ceil(work / (n - s)) + 1 runs,
+// `work` the writes of an uninterrupted cold lap.
+fn case_x14(case: &Case) -> Outcome {
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    let (probe, _) = fixture(&own(case, "-probe"));
+    let tag = format!("x14-{}", std::process::id());
+    let work = writes_of(&probe, &tag, "cold");
+    let start = writes_of(&probe, &tag, "warm");
+    let mut outcome = measured(&[("work", &work.to_string()), ("s", &start.to_string())]);
+    if work <= start {
+        outcome.broken.insert(String::from("scenario"));
+        return outcome;
+    }
+    for n in start + 1..=start + 4 {
+        let (dir, _) = fixture(&own(case, &format!("-n{n}")));
+        let bound = work.div_ceil(n - start) + 1;
+        let mut runs = 0;
+        loop {
+            runs += 1;
+            let count = dir.parent().expect("root").join(format!("count-{runs}"));
+            let count_s = count.to_str().expect("utf-8").to_owned();
+            // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
+            // run stopped after exactly `n` (N1 holds before its commit).
+            let nth = (n + 1).to_string();
+            let stopped = held_run(
+                &dir,
+                &tag,
+                &format!("n{n}-{runs}"),
+                &[
+                    (batten_facts::stop::STOP, "N1"),
+                    (batten_facts::stop::COUNT, &count_s),
+                    (batten_facts::stop::NTH, &nth),
+                ],
+            );
+            if !stopped || runs > bound {
+                break;
+            }
+        }
+        outcome
+            .counters
+            .insert(format!("runs_n{n}"), runs.to_string());
+        if runs > bound {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
+    outcome
+}
+
+/// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
+/// the units the recovery lap ran.
+fn x1_cell(point: &str) -> Option<Vec<String>> {
+    let (dir, ledger) = fixture(&format!("x1-{point}"));
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (unit_report, unit_go) = (root.join("unit-report"), root.join("unit-go"));
+    let case = format!("x1-{point}-{}", std::process::id());
+    let (report_s, go_s) = (
+        report.to_str().expect("utf-8").to_owned(),
+        go.to_str().expect("utf-8").to_owned(),
+    );
+    let mut child = lap_held(
+        &dir,
+        &case,
+        ("no-such-unit", false),
+        (&unit_report, &unit_go),
+        None,
+        None,
+        &[
+            (batten_facts::stop::STOP, point),
+            (batten_facts::stop::REPORT, &report_s),
+            (batten_facts::stop::GO, &go_s),
+        ],
+    );
+    // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
+    // writer opens and closes the fifo, and the empty read says so.
+    let closer = {
+        let report = report.clone();
+        std::thread::spawn(move || {
+            let status = child.wait().expect("reap the lap");
+            drop(std::fs::OpenOptions::new().write(true).open(&report));
+            status
+        })
+    };
+    let pid = std::fs::read_to_string(&report).expect("read the report fifo");
+    if pid.trim().is_empty() {
+        let status = closer.join().expect("the closer");
+        assert!(status.success(), "{point}: an unheld lap is green");
+        return None;
+    }
+    let before = ran(&ledger, 0);
+    let held = watch(&pid);
+    kill_marked(&case);
+    // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already read, so a
+    // second read is its partner, ending when the closer closes.
+    let _ = std::fs::read_to_string(&report);
+    let _ = closer.join().expect("the closer");
+    await_gone(&held);
+    let again = lap(&dir, &case);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{point}: {}{}",
+        stdout(&again),
+        stderr(&again)
+    );
+    assert_eq!(procs_left(&case), 0, "{point}: no process survives");
+    let rerun = ran(&ledger, before.len());
+    for unit in &rerun {
+        assert!(
+            before.iter().filter(|done| *done == unit).count() <= 1,
+            "{point}: {unit} ran again after it had already run: {before:?} then {rerun:?}"
+        );
+    }
+    Some(rerun)
+}
+
 /// K9, held at a store call: a `receipt publish` whose receive-pack the host
 /// never answers is killed there, and the same command again publishes: the
 /// state ref then holds the receipt, once (X12), and the stopped push left
@@ -6737,10 +7002,11 @@ fn operations_fail(case: &Case) -> Outcome {
     // THE LOCAL KINDS: the lap's own command runs out of file handles
     // (`prlimit`), or with its local store on a 16 KiB tmpfs in a mount
     // namespace of its own (disk full). The same command again, unwrapped,
-    // is green with nothing unpushed. A local I/O error has no fixture.
+    // is green with nothing unpushed. A local I/O error is the engine's stop
+    // seam in its fail mode: the unit store's `put` (K3) returns one.
     let bin = env!("CARGO_BIN_EXE_batten");
     let mut unbitten = Vec::new();
-    for label in ["handles", "full"] {
+    for label in ["handles", "full", "io"] {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
@@ -6752,6 +7018,8 @@ fn operations_fail(case: &Case) -> Outcome {
         std::fs::create_dir_all(&records).expect("the local store's directory");
         let wrapped = if label == "handles" {
             format!("prlimit --nofile=20 {bin} step graph run lap")
+        } else if label == "io" {
+            format!("{bin} step graph run lap")
         } else {
             format!(
                 "unshare -rm sh -c 'mount -t tmpfs -o size=16k tmpfs {} && exec {bin} step graph run lap'",
@@ -6764,14 +7032,27 @@ fn operations_fail(case: &Case) -> Outcome {
             &name,
             (&host, &state),
             &["land", "verify"],
-            &[("LAND_VERIFY", wrapped.as_str())],
+            &[
+                ("LAND_VERIFY", wrapped.as_str()),
+                (
+                    batten_facts::stop::FAIL,
+                    if label == "io" { "K3" } else { "" },
+                ),
+            ],
         );
         // A FAULT THAT DID NOT BITE MEASURED NOTHING: a wrapped lap that
         // exits green never met the failure, so the kind is unbuilt.
-        if faulted.status.success() {
+        let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
+        // AN I/O ERROR ON A STORE WRITE IS NOT A RED (I8: nothing minted from
+        // it): a green faulted lap met the failure when its units ran and no
+        // record became durable. The next lap may still hit on the local
+        // log's complete entry, which a failed store write does not undo.
+        let faulted_err = stderr(&faulted);
+        let unminted = faulted_err.contains("step counters records=0")
+            && !faulted_err.contains("step counters records=1");
+        if faulted.status.success() && !(label == "io" && unminted) {
             unbitten.push(label);
         }
-        let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
         if !again.status.success() {
             manual += 1;
         }
@@ -6809,10 +7090,25 @@ fn store_rows(state_git: &Path) -> BTreeSet<String> {
 /// same container laps again. `compiles` from the shim's ledger, `pushed`
 /// from what the store gained during the second lap.
 fn same_head_again() -> Outcome {
-    let pool = Pool::new("a1");
+    wired_again("a1", |_, _| {}, |_| {})
+}
+
+/// [`same_head_again`]'s body: a pooled container named `name`, `prepare`d
+/// (given its directory and the pool's ledger), a green wired lap, `change`,
+/// and a second lap measured, `compiles` and `pushed` included.
+fn wired_again(
+    name: &str,
+    prepare: impl FnOnce(&Path, &Path),
+    change: impl FnOnce(&Path),
+) -> Outcome {
+    let pool = Pool::new(name);
     let (dir, state) = pool.container();
-    let compiles = pool.ledger.with_file_name("compiles-a1");
-    let shim = rustc_shim(&pool.ledger.with_file_name("shim-root-a1"), &compiles);
+    prepare(&dir, &pool.ledger);
+    let compiles = pool.ledger.with_file_name(format!("compiles-{name}"));
+    let shim = rustc_shim(
+        &pool.ledger.with_file_name(format!("shim-root-{name}")),
+        &compiles,
+    );
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
         .expect("the binary's directory")
@@ -6826,10 +7122,11 @@ fn same_head_again() -> Outcome {
     .expect("join PATH");
     let path = path.to_string_lossy().into_owned();
     let envs = [("PATH", path.as_str())];
-    let tag = format!("a1-{}", std::process::id());
+    let tag = format!("{name}-{}", std::process::id());
     let verify = ["land", "verify"];
     let first = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
     assert!(first.status.success(), "{}", stderr(&first));
+    change(&dir);
     let from = ran(&pool.ledger, 0).len();
     let compiled_before = shim_lines(&compiles);
     let before = store_rows(&pool.state_git);
@@ -7159,6 +7456,7 @@ cases! {
     x7b => "X7b", case_x7b;
     x13 => "X13", case_x13;
     x15 => "X15", case_x15;
+    x14 => "X14", case_x14;
     x12 => "X12", case_x12;
     c6 => "C6", case_c6;
     b16 => "B16", case_b16;
@@ -7228,7 +7526,7 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5", "X1",
-    "X2", "X3", "X4", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
+    "X2", "X3", "X4", "X7", "X8", "X9", "X10", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
