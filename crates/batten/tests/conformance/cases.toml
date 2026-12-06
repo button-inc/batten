@@ -374,8 +374,6 @@ id = "B16"
 section = "B. A branch moving forward"
 given = "change: a new file that is itself a unit"
 expect = "`ran=1 keys=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B17"
