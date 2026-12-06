@@ -243,9 +243,15 @@ same_stage(program, step) if {
 # already formatted, and the same program without it rewrites them. That is
 # a fix, never a second run of the check.
 rewrites_what_it_checks(program, step) if {
-	"--check" in step.arguments
-	not "--check" in program.arguments
+	some flag in step.arguments
+	flag in check_flags
+	count({word | some word in program.arguments; word in check_flags}) == 0
 }
+
+# THE SPELLINGS OF "REPORT, DO NOT WRITE": `rustfmt --check`, `opa fmt -l
+# --fail`, `deno fmt --check`, `taplo fmt --check`, `shfmt -d`. A step passing
+# any of them checks; the same program passing none of them rewrites.
+check_flags := {"--check", "--fail", "-l", "--list", "--diff", "-d"}
 
 # A MISE RUN IS THE TASKS IT RUNS (CLOUD-2788). Its verb is always `run`, so the
 # clause above would make every `mise run <task>` the stage a receipted
@@ -631,6 +637,26 @@ test_a_formatter_that_rewrites_is_not_its_check if {
 		"programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--edition", "2024", "--config", "skip_children=true", "src/a.rs"], "subcommand": null, "nested": null, "global-options": [], "via": null, "mediated": false}],
 		"task-programs": [],
 		"step-programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--check", "--edition", "2024", "--config", "skip_children=true"], "subcommand": null, "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "cargo-fmt", "mediated": true}],
+	}}
+}
+
+test_a_formatter_whose_check_is_spelled_fail_is_not_its_fix if {
+	count(violation) == 0 with input as {"call": {
+		"command": "opa fmt -w policy/a.rego",
+		"segments": [],
+		"programs": [{"program": "opa", "name": "opa", "arguments": ["fmt", "-w", "policy/a.rego"], "subcommand": "fmt", "nested": null, "global-options": [], "via": null, "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "opa", "name": "opa", "arguments": ["fmt", "-l", "--fail"], "subcommand": "fmt", "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "lint:rego:fmt", "mediated": true}],
+	}}
+}
+
+test_the_fail_spelled_check_run_by_hand_is_the_step if {
+	some _ in violation with input as {"call": {
+		"command": "opa fmt -l --fail",
+		"segments": [],
+		"programs": [{"program": "opa", "name": "opa", "arguments": ["fmt", "-l", "--fail"], "subcommand": "fmt", "nested": null, "global-options": [], "via": null, "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "opa", "name": "opa", "arguments": ["fmt", "-l", "--fail"], "subcommand": "fmt", "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "lint:rego:fmt", "mediated": true}],
 	}}
 }
 
