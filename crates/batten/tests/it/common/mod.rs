@@ -115,11 +115,51 @@ fn run_name() -> String {
     }
 }
 
-/// This run's scratch directory, created and held on first use.
+/// This TEST PROCESS's scratch directory inside the run's, created on first
+/// use, with every sibling whose process has exited reaped first (CLOUD-3018).
+///
+/// nextest runs one process per case, and a run's directory is reaped only
+/// when the NEXT run starts, so one lap kept every case's fixtures: 11,271
+/// directories, 9.1 G, measured 6 Dec, enough to stop a lap at its disk floor.
+/// Per process, a case's fixtures last until a sibling process starting after
+/// it has exited: about one directory per live worker. CRASH-ONLY: no exit hook
+/// is needed, and a killed case's directory goes at the next start, as
+/// [`collect_leaked_state`] does for leaked state.
 fn run_scratch() -> &'static Path {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
-    &RUN.get_or_init(|| held_run(&scratch_parent())).0
+    static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| {
+        let run = &RUN.get_or_init(|| held_run(&scratch_parent())).0;
+        reap_exited(run);
+        let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
+        fs::create_dir_all(&own).expect("create this process's scratch");
+        own
+    })
+}
+
+/// The prefix of a test process's directory inside its run's scratch.
+pub(crate) const PROCESS_PREFIX: &str = "p";
+
+/// Remove every `p<pid>` entry of `run` whose process has exited. Off Linux no
+/// process table is read, so nothing is removed and the run reaper collects it.
+pub(crate) fn reap_exited(run: &Path) {
+    let Ok(listing) = fs::read_dir(run) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PROCESS_PREFIX))
+            .filter(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        if cfg!(target_os = "linux") && !Path::new("/proc").join(pid).exists() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// THIS RUN'S directory under the shared temp root, for fixtures whose subject
