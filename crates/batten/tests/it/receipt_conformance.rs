@@ -2235,6 +2235,10 @@ fn scenario_k(case: &Case) -> Outcome {
         // units (`commit check`'s per-commit receipts) are keyed by patch
         // identity, so the replayed commits are held: `C` runs 0.
         "D6" => rebase_keeps_patches(case),
+        // D11: commits are dropped, reordered, then squashed. A commit whose
+        // patch and message a receipt already holds is not judged again;
+        // only the squash, a new patch under a new message, is.
+        "D11" => rewritten_history(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2303,6 +2307,56 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
     let mut broken = BTreeSet::new();
     if !passed || !held {
         broken.insert(String::from("behaviour"));
+    }
+    Outcome { counters, broken }
+}
+
+/// The count `commit check main..HEAD` judged in `dir`, from its own
+/// `judged <J> of <N>, <H> held` line, or `None` when it failed or said none.
+fn commits_judged(dir: &Path) -> Option<usize> {
+    let out = common::batten()
+        .current_dir(dir)
+        .args(["commit", "check", "main..HEAD"])
+        .output()
+        .expect("run batten commit check");
+    let said = stderr(&out);
+    let judged = said.split("judged ").nth(1)?.split_whitespace().next()?;
+    out.status.success().then(|| judged.parse().ok()).flatten()
+}
+
+/// D11: three commits on `topic` are judged. Then the first is dropped and
+/// the other two replayed in reverse order, each patch and message intact:
+/// none is judged. Then those two are squashed under a new message: the one
+/// new commit is judged, and nothing else.
+fn rewritten_history(case: &Case) -> Outcome {
+    let (dir, _) = fixture(&own(case, ""));
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    let mut commits = Vec::new();
+    for (path, message) in [
+        ("b.txt", "feat: one"),
+        ("c.txt", "feat: two"),
+        ("d.txt", "feat: three"),
+    ] {
+        common::write(&dir, path, "topic\n");
+        common::git_in(&dir, &["add", "-A"]);
+        common::git_in(&dir, &["commit", "-qm", message]);
+        commits.push(common::git_in(&dir, &["rev-parse", "HEAD"]));
+    }
+    assert_eq!(commits_judged(&dir), Some(3), "the first check judges all");
+    common::git_in(&dir, &["reset", "-q", "--hard", "main"]);
+    common::git_in(&dir, &["cherry-pick", &commits[2], &commits[1]]);
+    let reordered = commits_judged(&dir);
+    common::git_in(&dir, &["reset", "-q", "--soft", "HEAD~2"]);
+    common::git_in(&dir, &["commit", "-qm", "feat: squashed"]);
+    let squashed = commits_judged(&dir);
+    let mut counters = BTreeMap::new();
+    counters.insert(
+        String::from("ran"),
+        squashed.map_or_else(|| String::from("?"), |n| n.to_string()),
+    );
+    let mut broken = BTreeSet::new();
+    if reordered != Some(0) || squashed != Some(1) {
+        broken.insert(String::from("ran"));
     }
     Outcome { counters, broken }
 }
@@ -4651,7 +4705,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 85;
+const BUILT: usize = 86;
 
 // --- the harness's own cases ---------------------------------------------
 
