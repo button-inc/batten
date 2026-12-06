@@ -4917,7 +4917,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 86;
+const BUILT: usize = 88;
 
 // --- the harness's own cases ---------------------------------------------
 
