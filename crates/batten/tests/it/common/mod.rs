@@ -201,7 +201,19 @@ fn hold_linked(
             .write(true)
             .open(path)?;
         let held = if wait {
-            match acquire(file, path, mode, None)? {
+            let opened = identity(&file);
+            // A WAIT THAT FAILS BECAUSE ITS FILE WAS UNLINKED is the same
+            // hand-over as below, met earlier: off this process the wait runs
+            // in a helper that opens `path` itself, and a reaper that removed
+            // the run and unlinked the lock first leaves it nothing to open, so
+            // it exits 2. The path no longer names the file this process
+            // opened, so it reopens and waits again; any other failure stands.
+            let taken = match acquire(file, path, mode, None) {
+                Ok(taken) => taken,
+                Err(_) if opened.is_some() && identity_at(path) != opened => continue,
+                Err(error) => return Err(error),
+            };
+            match taken {
                 Taken::Held(held) => held,
                 Taken::Stopped | Taken::Reentrant => {
                     return Err(std::io::Error::other("the run lock could not be waited on"));
@@ -216,6 +228,34 @@ fn hold_linked(
         if still_linked(held.file(), path) {
             return Ok(Some(held));
         }
+    }
+}
+
+/// The device and inode of `file`, where the platform has them.
+fn identity(file: &fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// The device and inode of the file linked at `path` right now, if any.
+fn identity_at(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 
