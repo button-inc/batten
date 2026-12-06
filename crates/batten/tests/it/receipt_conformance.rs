@@ -3384,7 +3384,27 @@ fn lock_held(case: &Case) -> Outcome {
 /// prunes the pre-rebase commit, so its record's tree cannot be read and the
 /// lap compares to the target (`diff_base=target`), running the same.
 fn rebased_onto_lapped_target(case: &Case) -> Outcome {
-    let (dir, ledger) = fixture(&own(case, ""));
+    rebased_onto_lapped_target_as(case, ("", &[]))
+}
+
+/// [`rebased_onto_lapped_target`], run in a clone of the fixture made with
+/// `how` (conformance E11: `--depth 1` or `--filter=blob:none`) right after
+/// it is built, so every later commit, lap and rebase is in that clone.
+fn rebased_onto_lapped_target_as(case: &Case, (label, how): (&str, &[&str])) -> Outcome {
+    let (built, ledger) = fixture(&own(case, label));
+    let dir = if how.is_empty() {
+        built
+    } else {
+        let clone = built.with_extension("clone");
+        common::git_in(&built, &["config", "uploadpack.allowFilter", "true"]);
+        let url = format!("file://{}", built.display());
+        let mut args = vec!["clone", "-q"];
+        args.extend_from_slice(how);
+        args.extend([url.as_str(), clone.to_str().expect("a UTF-8 path")]);
+        common::git_in(built.parent().expect("a parent"), &args);
+        common::git_in(&clone, &["checkout", "-qB", "main"]);
+        clone
+    };
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
     common::git_in(
         &dir,
@@ -6077,7 +6097,7 @@ fn same_head_again() -> Outcome {
     outcome
 }
 
-/// E11's E1, E2, A2 and E3: each run as a full, a depth-1 and a blobless second
+/// E11's E1, E2, A2, E3 and D4: each run as a full, a depth-1 and a blobless second
 /// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
 /// must agree across the three.
 fn partial_clones(case: &Case) -> Outcome {
@@ -6114,6 +6134,28 @@ fn partial_clones(case: &Case) -> Outcome {
         if compared
             .iter()
             .any(|name| full.counters.get(*name) != other.counters.get(*name))
+        {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
+    // D4 the same way: the whole rebase flow inside a partial clone, run as
+    // D4 itself (its flow branches on its id), under E11's own labels.
+    let cases = cases();
+    let d4 = cases
+        .case
+        .iter()
+        .find(|row| row.id == "D4")
+        .expect("the D4 case");
+    let full = rebased_onto_lapped_target_as(d4, ("-e11-full", &[]));
+    for (label, how) in [
+        ("-e11-depth", &["--depth", "1"][..]),
+        ("-e11-blobless", &["--filter=blob:none"][..]),
+    ] {
+        let other = rebased_onto_lapped_target_as(d4, (label, how));
+        if compared
+            .iter()
+            .any(|name| full.counters.get(*name) != other.counters.get(*name))
+            || other.broken != full.broken
         {
             outcome.broken.insert(String::from("behaviour"));
         }
