@@ -591,8 +591,6 @@ id = "D6"
 section = "D. The merge target and rewritten history"
 given = "action: the rebase leaves every patch and message unchanged"
 expect = "`C` runs 0: a commit's patch is keyed as a stable patch id"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "D7"
@@ -611,8 +609,6 @@ id = "D9"
 section = "D. The merge target and rewritten history"
 given = "action: a branch name is reused for unrelated history"
 expect = "I8; `ran = |need|`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D10"
@@ -625,16 +621,12 @@ id = "D11"
 section = "D. The merge target and rewritten history"
 given = "action: commits are dropped, reordered or squashed as fixups"
 expect = "`ran` = units whose inputs differ from every receipted state; `C` runs only commits whose patch id or message is new"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "D12"
 section = "D. The merge target and rewritten history"
 given = "action: another container force-pushes the branch"
 expect = "as D3 or D4, by whether the old tip can be fetched"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "D13"
@@ -736,8 +728,6 @@ id = "F2"
 section = "F. Scale"
 given = "setup: F1 plus a one-path change"
 expect = "every counter equals B2's"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "F3"
