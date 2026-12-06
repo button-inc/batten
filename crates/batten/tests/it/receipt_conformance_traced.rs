@@ -1,0 +1,74 @@
+//! The receipt conformance cases that reach a tracer (CLOUD-1544, CLOUD-2789).
+//!
+//! T9 holds a lap at the step lock with a second runner, and only `step run`
+//! reaches that lock: `land verify` is one per clone and refuses a second
+//! outright. G1 sweeps a toy crate with `mutate cargo`. Both reach a tracer,
+//! so their cases live here, in a module the `test:traced` row names, and
+//! `receipt_conformance` stays outside the traced lane. Each is still judged
+//! by that module's table (its `@traced` rows).
+
+use std::path::Path;
+use std::process::Output;
+
+/// G1: one function's text changes; the sweep judges that function's
+/// mutants and no other's, and catches them.
+#[test]
+fn g1() {
+    crate::receipt_conformance::judge_one("G1");
+}
+
+/// G2: a test reaching one function changes; the sweep re-judges that
+/// function's mutants and reuses every other's.
+#[test]
+fn g2() {
+    crate::receipt_conformance::judge_one("G2");
+}
+
+/// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
+/// `mutant-changed` row runs it.
+pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
+    let provisioned = crate::common::batten()
+        .current_dir(dir)
+        .args(["provision", "apply"])
+        .output()
+        .expect("provision the toy");
+    assert!(
+        provisioned.status.success(),
+        "{}",
+        crate::common::stderr(&provisioned)
+    );
+    crate::common::batten()
+        .current_dir(dir)
+        .args(["mutate", "cargo"])
+        .env("NEXTEST_PROFILE", "mutants")
+        .env("MUTANT_JOB_DISK_MB", "6200")
+        .env("MUTANT_JOB_MEMORY_MB", "4000")
+        .env("MUTANT_JUDGE_MEMORY_MB", "3500")
+        .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
+        .env("BATTEN_LAP_BASE", base)
+        .output()
+        .expect("sweep the toy")
+}
+
+/// T9: every other recorded external call never returns; the lap record's
+/// last line names the wait, and killed there the same command proceeds.
+#[test]
+#[cfg(target_os = "linux")]
+fn t9() {
+    crate::receipt_conformance::judge_one("T9");
+}
+
+/// A second runner of `f-b` in `dir`, marked `mark`: it reaches the step lock
+/// a held lap's `f-b` holds, and waits there.
+pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::process::Child {
+    let mut second = crate::common::batten();
+    second
+        .args(["step", "run", "f-b"])
+        .env(var, mark)
+        .env_remove("CI")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    second.spawn().expect("start the second runner")
+}

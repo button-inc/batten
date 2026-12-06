@@ -884,7 +884,7 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
 /// `panicked`, so the judge still names what it is owed for rather than the
 /// panic standing in for a verdict. A case with no scenario built measured
 /// nothing, a failure of its own (`scenario`) that no owed mark covers.
-fn judge_one(id: &str) {
+pub(crate) fn judge_one(id: &str) {
     let cases = cases();
     let case = cases
         .case
@@ -3672,16 +3672,7 @@ fn lock_held(case: &Case) -> Outcome {
     // THE SECOND RUNNER IS A STEP, NOT A LAP: `land verify` is one per clone
     // and refuses a second outright, so only `step run f-b` reaches the lock
     // the first lap's `f-b` holds, and waits there.
-    let mut second = common::batten();
-    second
-        .args(["step", "run", "f-b"])
-        .env(MARK, &mark)
-        .env_remove("CI")
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut second = second.spawn().expect("start the second runner");
+    let mut second = crate::receipt_conformance_traced::second_runner(&dir, (MARK, &mark));
     let named = await_record_last(&dir, "wait step-lock f-b", &mut second);
     second.kill().expect("SIGKILL the waiting runner");
     second.wait().expect("reap the waiting runner");
@@ -6814,9 +6805,15 @@ type Run = fn(&Case) -> Outcome;
 /// `case::`, so nextest runs each alone and in parallel and a changed case
 /// reruns by itself (CLOUD-3043).
 macro_rules! cases {
-    ($($test:ident => $id:literal, $run:path;)*) => {
-        /// One row per case: its id and its own function.
-        const RUNS: &[(&str, Run)] = &[$(($id, $run)),*];
+    (
+        $($test:ident => $id:literal, $run:path;)*
+        @traced $($traced_id:literal, $traced_run:path;)*
+    ) => {
+        /// One row per case: its id and its own function. An `@traced` row is
+        /// judged here too, and its test lives in `receipt_conformance_traced`,
+        /// a module the `test:traced` row names: its case spawns `step run`,
+        /// which reaches a tracer, and this module must not.
+        const RUNS: &[(&str, Run)] = &[$(($id, $run),)* $(($traced_id, $traced_run),)*];
 
         /// One test per built case, each judged alone.
         mod case {
@@ -6871,8 +6868,6 @@ cases! {
     b18 => "B18", case_b18;
     a11 => "A11", case_a11;
     e5 => "E5", case_e5;
-    g1 => "G1", case_g1;
-    g2 => "G2", case_g2;
     g6 => "G6", case_g6;
     g7 => "G7", case_g7;
     r1 => "R1", case_r1;
@@ -6926,7 +6921,6 @@ cases! {
     t7 => "T7", case_t7;
     t8 => "T8", case_t8;
     t6 => "T6", case_t6;
-    t9 => "T9", case_t9;
     d3 => "D3", case_d3;
     d4 => "D4", case_d3;
     a7 => "A7", case_a7;
@@ -6959,6 +6953,10 @@ cases! {
     b20 => "B20", case_b20;
     c16 => "C16", case_c16;
     c17 => "C17", case_c17;
+    @traced
+    "T9", case_t9;
+    "G1", case_g1;
+    "G2", case_g2;
 }
 
 /// The cases that do not hold yet: no function measures them, or one does and
@@ -7018,28 +7016,6 @@ fn toy_crate(dir: &Path) -> String {
         .to_owned()
 }
 
-/// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
-/// `mutant-changed` row runs it.
-fn toy_sweep(dir: &Path, base: &str) -> Output {
-    let provisioned = common::batten()
-        .current_dir(dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("provision the toy");
-    assert!(provisioned.status.success(), "{}", stderr(&provisioned));
-    common::batten()
-        .current_dir(dir)
-        .args(["mutate", "cargo"])
-        .env("NEXTEST_PROFILE", "mutants")
-        .env("MUTANT_JOB_DISK_MB", "6200")
-        .env("MUTANT_JOB_MEMORY_MB", "4000")
-        .env("MUTANT_JUDGE_MEMORY_MB", "3500")
-        .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("BATTEN_LAP_BASE", base)
-        .output()
-        .expect("sweep the toy")
-}
-
 /// G1: the text of one function changes (`add`); the sweep judges that
 /// function's mutants and no other's (`neg`'s), and catches them.
 fn case_g1(case: &Case) -> Outcome {
@@ -7047,7 +7023,7 @@ fn case_g1(case: &Case) -> Outcome {
     let base = toy_crate(&dir);
     common::write(&dir, "src/lib.rs", &TOY_LIB.replace("a + b", "b + a"));
     common::git_in(&dir, &["commit", "-qam", "add's text"]);
-    let out = toy_sweep(&dir, &base);
+    let out = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
     let said = format!("{}{}", stdout(&out), stderr(&out));
     let mut broken = BTreeSet::new();
     if !out.status.success()
@@ -7074,7 +7050,7 @@ fn case_g2(case: &Case) -> Outcome {
     let both = TOY_LIB.replace("a + b", "b + a").replace("!a", "!(a)");
     common::write(&dir, "src/lib.rs", &both);
     common::git_in(&dir, &["commit", "-qam", "both functions' text"]);
-    let first = toy_sweep(&dir, &base);
+    let first = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
     assert!(first.status.success(), "{}", stderr(&first));
     let recorded = common::git_in(&dir, &["rev-parse", "HEAD"])
         .trim()
@@ -7085,7 +7061,7 @@ fn case_g2(case: &Case) -> Outcome {
         &TOY_TESTS.replace("add(2, 3), 5", "add(3, 4), 7"),
     );
     common::git_in(&dir, &["commit", "-qam", "adds' text"]);
-    let out = toy_sweep(&dir, &recorded);
+    let out = crate::receipt_conformance_traced::toy_sweep(&dir, &recorded);
     let said = format!("{}{}", stdout(&out), stderr(&out));
     let mut broken = BTreeSet::new();
     if !out.status.success() || !said.contains("3 reused, 4 ran") {
