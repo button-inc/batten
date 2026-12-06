@@ -3802,6 +3802,18 @@ fn add_ran_captures(outcome: &mut Outcome, out: &Output, state: &Path) {
             continue;
         };
         let captured = std::fs::read_to_string(capture).unwrap_or_default();
+        // A CAPTURE THE LAP ALREADY STREAMED IS NOT COUNTED AGAIN: where a run
+        // node's counter lines reach the lap's own stream, `engine_counters`
+        // summed them there, and adding the capture doubled every one.
+        let streamed: BTreeSet<&str> = text.lines().map(str::trim).collect();
+        if captured
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("step counters "))
+            .all(|line| streamed.contains(line))
+        {
+            continue;
+        }
         for (name, value) in captured
             .lines()
             .filter_map(|line| line.trim().strip_prefix("step counters "))
