@@ -8,6 +8,7 @@
 #MUTANT receipt-unexempt|s@^\tnot receipted(program)$@\ttrue@|the_development_forms_stay_allowed
 #MUTANT selection-unread|s@^\tselected(program) == selected(step)$@\ttrue@|the_development_forms_stay_allowed
 #MUTANT partition-unread|s@^\tword == "--partition"$@\tfalse@|a_partitioned_run_is_selection_not_the_stage
+#MUTANT fix-reads-as-check|s@^\tnot rewrites_what_it_checks(program, step)$@\ttrue@|a_formatter_that_rewrites_is_not_its_check
 #MUTANT joined-partition-unread|s@^\tstartswith(word, "--partition=")$@\tfalse@|a_partitioned_run_is_selection_not_the_stage
 # A land or verify stage, rerun by hand outside the lap that owns it.
 #
@@ -234,6 +235,16 @@ same_stage(program, step) if {
 	program.name == step.name
 	program.subcommand == step.subcommand
 	selected(program) == selected(step)
+	not rewrites_what_it_checks(program, step)
+}
+
+# A FIXER IS NOT ITS OWN CHECK (6 Dec, three refusals of a write-mode
+# `rustfmt` on #1276): a step that passes `--check` asks whether the files are
+# already formatted, and the same program without it rewrites them. That is
+# a fix, never a second run of the check.
+rewrites_what_it_checks(program, step) if {
+	"--check" in step.arguments
+	not "--check" in program.arguments
 }
 
 # A MISE RUN IS THE TASKS IT RUNS (CLOUD-2788). Its verb is always `run`, so the
@@ -610,6 +621,26 @@ test_a_steps_program_through_its_step_is_allowed if {
 		],
 		"task-programs": [],
 		"step-programs": [{"program": "cargo", "name": "cargo", "arguments": ["clippy", "--all-targets"], "subcommand": "clippy", "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "lint:clippy", "mediated": true}],
+	}}
+}
+
+test_a_formatter_that_rewrites_is_not_its_check if {
+	count(violation) == 0 with input as {"call": {
+		"command": "rustfmt --edition 2024 --config skip_children=true src/a.rs",
+		"segments": [],
+		"programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--edition", "2024", "--config", "skip_children=true", "src/a.rs"], "subcommand": null, "nested": null, "global-options": [], "via": null, "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--check", "--edition", "2024", "--config", "skip_children=true"], "subcommand": null, "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "cargo-fmt", "mediated": true}],
+	}}
+}
+
+test_the_formatters_check_run_by_hand_is_the_step if {
+	some _ in violation with input as {"call": {
+		"command": "rustfmt --check --edition 2024 --config skip_children=true src/a.rs",
+		"segments": [],
+		"programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--check", "--edition", "2024", "--config", "skip_children=true", "src/a.rs"], "subcommand": null, "nested": null, "global-options": [], "via": null, "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "rustfmt", "name": "rustfmt", "arguments": ["--check", "--edition", "2024", "--config", "skip_children=true"], "subcommand": null, "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "cargo-fmt", "mediated": true}],
 	}}
 }
 
