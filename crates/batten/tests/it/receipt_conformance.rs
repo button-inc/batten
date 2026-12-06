@@ -2370,6 +2370,7 @@ fn branch_name_reused(case: &Case) -> Outcome {
 /// verb's own `judged <J> of <N>, <H> held` line.
 fn rebase_keeps_patches(case: &Case) -> Outcome {
     let (dir, _) = fixture(&own(case, ""));
+    commit_policy(&dir);
     let check = |dir: &Path| {
         let out = common::batten()
             .current_dir(dir)
@@ -2451,6 +2452,21 @@ fn stale_target_ref(case: &Case) -> Outcome {
     outcome
 }
 
+/// A `[commit]` subject convention committed on `dir`'s current branch:
+/// `commit check` refuses to judge without one (no subject to judge by).
+fn commit_policy(dir: &Path) {
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    common::write(
+        dir,
+        "batten.toml",
+        &format!(
+            "{config}\n[commit]\nsubject_pattern = \"^(feat|fix|chore)(\\\\(.+\\\\))?!?: .+\"\n"
+        ),
+    );
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "chore: a commit convention"]);
+}
+
 /// The count `commit check main..HEAD` judged in `dir`, from its own
 /// `judged <J> of <N>, <H> held` line, or `None` when it failed or said none.
 fn commits_judged(dir: &Path) -> Option<usize> {
@@ -2470,6 +2486,7 @@ fn commits_judged(dir: &Path) -> Option<usize> {
 /// new commit is judged, and nothing else.
 fn rewritten_history(case: &Case) -> Outcome {
     let (dir, _) = fixture(&own(case, ""));
+    commit_policy(&dir);
     common::git_in(&dir, &["checkout", "-qb", "topic"]);
     let mut commits = Vec::new();
     for (path, message) in [
