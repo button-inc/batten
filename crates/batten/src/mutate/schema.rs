@@ -11646,6 +11646,12 @@ pub fn package_dirs(mutants: &[Listed]) -> std::collections::BTreeMap<String, St
     mutants
         .iter()
         .filter_map(|m| {
+            // A ROOT PACKAGE'S FILES START `src/` (CLOUD-3043 G2): its
+            // directory is the root, and without it no case of it had a
+            // source, so a test's own text never moved its digest.
+            if m.file.starts_with("src/") {
+                return Some((m.package.clone(), String::new()));
+            }
             let at = m.file.find("/src/")?;
             Some((m.package.clone(), m.file[..at].to_owned()))
         })
@@ -19414,6 +19420,19 @@ mod tests {
             .find_map(ast::Item::cast)
             .expect("an item");
         assert_eq!(item_names(&item), [String::from("Shape")]);
+    }
+
+    /// A package at the repository root lists `src/lib.rs`, with no `/src/`
+    /// in it: its directory is the root (CLOUD-3043 G2), so its cases' own
+    /// sources are found and a test's text moves its digest.
+    #[test]
+    fn a_root_package_has_the_root_as_its_dir() {
+        let mut nested = listed("FnValue", "true", (1, 1), (1, 2));
+        nested.file = String::from("crates/q/src/lib.rs");
+        nested.package = String::from("q");
+        let dirs = package_dirs(&[listed("FnValue", "true", (1, 1), (1, 2)), nested]);
+        assert_eq!(dirs.get("p").map(String::as_str), Some(""));
+        assert_eq!(dirs.get("q").map(String::as_str), Some("crates/q"));
     }
 
     fn listed(genre: &str, replacement: &str, from: (usize, usize), to: (usize, usize)) -> Listed {
