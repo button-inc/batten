@@ -30,7 +30,23 @@ pub const POINTS: &[(&str, &str)] = &[
         "R1",
         "the lap entry's retention pass, after its `wait retention` entry is recorded",
     ),
+    (
+        "K3",
+        "a unit store `put`, its row written and its transaction not yet committed",
+    ),
+    (
+        "K13",
+        "a unit store `put_many`, its rows written and its transaction not yet committed",
+    ),
+    ("K14", "a retention pass, between the groups it removes"),
+    (
+        "K15",
+        "a slot publish, its pack built and its compare-and-swap not yet sent",
+    ),
 ];
+
+/// The point at which [`fail`] returns an error, one of [`POINTS`].
+pub const FAIL: &str = "BATTEN_CONFORMANCE_FAIL";
 
 /// Hold here when [`STOP`] names `point` in a debug build; return at once
 /// otherwise.
@@ -71,6 +87,39 @@ pub fn at(point: &str) {
     }
 }
 
+/// Fail here when [`FAIL`] names `point` in a debug build: an I/O error the
+/// caller propagates as its own (conformance X15's local I/O error, which no
+/// fixture can make). `Ok(())` otherwise, and always in a release build.
+/// A hold stays a hold: [`at`] never fails, and this never blocks.
+///
+/// # Errors
+///
+/// `conformance fail at <point>`, when [`FAIL`] names `point` in a debug build.
+///
+/// # Panics
+///
+/// In a debug build, on a `point` missing from [`POINTS`].
+#[inline]
+pub fn fail(point: &str) -> std::io::Result<()> {
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            POINTS.iter().any(|(id, _)| *id == point),
+            "stop point {point} is not in batten_facts::stop::POINTS"
+        );
+        if std::env::var_os(FAIL).is_some_and(|named| named == point) {
+            return Err(std::io::Error::other(format!(
+                "conformance fail at {point}"
+            )));
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = point;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +154,20 @@ mod tests {
     #[test]
     fn a_release_build_ignores_the_seam() {
         at("not-a-point");
+    }
+
+    /// With nothing named, a fail point answers `Ok`.
+    #[test]
+    fn an_unnamed_fail_point_is_ok() {
+        assert!(fail("K3").is_ok());
+    }
+
+    /// A RELEASE BUILD NEVER FAILS: a fail point outside the table answers
+    /// `Ok`, where a debug build would panic, because a release `fail` reads
+    /// nothing.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_release_build_never_fails() {
+        assert!(fail("not-a-point").is_ok());
     }
 }
