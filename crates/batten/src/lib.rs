@@ -81,10 +81,9 @@ pub mod loader {
     pub mod resolve;
     pub mod trust;
 }
+pub use batten_base::config_edit;
 pub use loader::config_model;
 use loader::{config, resolve, trust};
-pub mod config_reads;
-pub use batten_base::config_edit;
 pub mod contract;
 pub mod decision;
 pub mod defects;
