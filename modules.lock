@@ -4,7 +4,7 @@
 crates/batten-base/src cycle=2 propagation=470 impls=0 shims=0
 crates/batten-codemods/src cycle=1 propagation=5000 impls=0 shims=0
 crates/batten-core/src cycle=3 propagation=1579 impls=0 shims=0
-crates/batten-facts/src cycle=1 propagation=1413 impls=0 shims=0
+crates/batten-facts/src cycle=1 propagation=1375 impls=0 shims=0
 crates/batten-fsio/src cycle=1 propagation=10000 impls=0 shims=0
 crates/batten-stream/src cycle=1 propagation=10000 impls=0 shims=0
 crates/batten/src cycle=61 propagation=4891 impls=0 shims=0
