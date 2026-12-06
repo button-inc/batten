@@ -907,12 +907,18 @@ fn record_at_start(
 /// shared store (conformance X6).
 static START_UNPUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What a run settles after its receipt and before its record closes.
+///
 /// THE COUNT OF UNRECEIPTED STEPS IS PRINTED (CLOUD-3044, A9), once per run
 /// of one: summed over a lap it is the ratchet a row's stated reason answers
-/// for, and the run minted nothing.
-fn unreceipted_counted(answer: &Answer, err: &mut dyn Write) {
+/// for, and the run minted nothing. A run whose record will close passes the
+/// engine's `receipt-close` stop point (conformance A0b).
+fn before_close(answer: &Answer, err: &mut dyn Write) {
     if matches!(answer, Answer::Unreceipted(_)) {
         counters(err, "step counters minted=0 unreceipted=1");
+    }
+    if answer.recording().is_some() {
+        batten_facts::stop::at("receipt-close");
     }
 }
 
@@ -1053,6 +1059,7 @@ fn base_answer(
         BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
         base_counters(
             err,
+            step,
             &format!(
                 "step counters diffs=0 diff_base=record keys={}",
                 usize::from(moved)
@@ -1124,6 +1131,7 @@ fn base_answer(
     BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
     base_counters(
         err,
+        step,
         &format!("step counters diffs=1 diff_base={label} keys={candidates}"),
     );
     if candidates > 0 {
@@ -1153,17 +1161,23 @@ fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
     crate::git::first_parents(root, &start, ANCESTOR_WINDOW).unwrap_or_default()
 }
 
-/// A base comparison's counters, ONCE A PROCESS: a miss is compared before
+/// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
 /// the build and again after it (`before_the_build`), and both are one
 /// comparison of one unit, so counting each doubled `diffs` and `keys`.
-fn base_counters(err: &mut dyn Write, line: &str) {
-    if !BASE_REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+fn base_counters(err: &mut dyn Write, step: &str, line: &str) {
+    let first = BASE_REPORTED
+        .lock()
+        .map_or(true, |mut reported| reported.insert(step.to_owned()));
+    if first {
         counters(err, line);
     }
 }
 
-/// Whether this process has reported its base comparison's counters.
-static BASE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The steps whose base comparison this process has reported, ONE LINE A STEP:
+/// an in-process graph runs many steps in one process, and a guard per
+/// process swallowed every step's line after the first (conformance A0b).
+static BASE_REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Whether this process's base comparison keyed its step: its counters line
 /// counted the key, so the miss that follows must not count it again.
@@ -2620,7 +2634,7 @@ fn run_step_once(
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
     // passing one, so the same commit answers red without running.
-    unreceipted_counted(&answer, err);
+    before_close(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(Path::new("."), (step, args), command, start, value);
         counters(err, &records_line());

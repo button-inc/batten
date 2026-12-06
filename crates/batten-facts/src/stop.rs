@@ -43,6 +43,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "K15",
         "a slot publish, its pack built and its compare-and-swap not yet sent",
     ),
+    (
+        "receipt-close",
+        "a step's run, after its receipt is durable and before its record closes",
+    ),
 ];
 
 /// The point at which [`fail`] returns an error, one of [`POINTS`].

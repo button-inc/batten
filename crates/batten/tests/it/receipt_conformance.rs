@@ -2335,6 +2335,62 @@ fn case_a8(case: &Case) -> Outcome {
     laps_at_once(case)
 }
 
+// A0b: a lap stopped with `f-b` receipted and its record still open.
+fn case_a0b(case: &Case) -> Outcome {
+    record_left_open(case)
+}
+
+/// A0b: a green lap at H, then a change to `b.txt` at H2, lapped and stopped at
+/// the engine's `receipt-close` point inside `f-b`, the one unit that runs:
+/// its receipt is durable and its record at H2 lists it open. The lap again
+/// runs nothing and keys only that open unit; the lap after it is A1.
+#[cfg(target_os = "linux")]
+fn record_left_open(case: &Case) -> Outcome {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let (dir, ledger) = fixture(&own(case, ""));
+    let green = lap(&dir, &case.id);
+    assert!(green.status.success(), "{}", stderr(&green));
+    commit_file(&dir, UNITS[1].file, "an edit\n");
+    let root = common::scratch(&format!("{}-fifos", own(case, "")));
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
+    let mut child = lap_held(
+        &dir,
+        &case.id,
+        ("none", false),
+        (&report, &go),
+        None,
+        None,
+        &[(STOP, "receipt-close"), (REPORT, &report_at), (GO, &go_at)],
+    );
+    let pid = std::fs::read_to_string(&report).expect("the held step reports");
+    let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
+    let pidfd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+        .expect("a pidfd on the held step");
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+        .expect("SIGKILL the held step");
+    common::await_gone_fd(&pidfd);
+    let _ = child.kill();
+    child.wait().expect("reap the lap");
+    let from = ran(&ledger, 0).len();
+    let again = lap(&dir, &case.id);
+    let mut outcome = measure(&again, &ledger, from);
+    let after = lap(&dir, &case.id);
+    if !again.status.success()
+        || engine_counters(&again).get("keys").map(String::as_str) != Some("1")
+        || !after.status.success()
+        || !ran(&ledger, from).is_empty()
+        || engine_counters(&after)
+            .get("keys")
+            .is_some_and(|keys| keys != "0")
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 // D14: an old container's local target ref is stale. Its lap reads
 // the same counters as a fresh container's on the same branch head.
 fn case_d14(case: &Case) -> Outcome {
@@ -6612,6 +6668,7 @@ cases! {
     g8 => "G8", case_g8;
     a9 => "A9", case_a9;
     a8 => "A8", case_a8;
+    a0b => "A0b", case_a0b;
     d14 => "D14", case_d14;
     b6 => "B6", case_b6;
     b7 => "B7", case_b7;
@@ -6626,7 +6683,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "A0b", "A6", "A6b", "A7", "A9b", "B2", "B10", "B15", "B16", "B17", "C7", "C10", "D4", "F3",
+    "A6", "A6b", "A7", "A9b", "B2", "B10", "B15", "B16", "B17", "C7", "C10", "D4", "F3",
     "F4", "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7",
     "X8", "X9", "X10", "X14", "T1", "T4", "P2",
 ];
