@@ -864,8 +864,6 @@ id = "X1"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: re-invoke in the same container"
 expect = "I1, I4, I5, I6, I8; units with a pushed receipt, or a complete entry in the local log, are not run"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X2"
@@ -936,8 +934,6 @@ id = "X9"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K16, K17, K18, K24"
 expect = "no worktree, hold, lock file or process survives into the next run; the checkout is clean; `manual=0`"
-owed_by = "CLOUD-1544"
-owed_for = "manual"
 
 [[case]]
 id = "X10"

@@ -6429,6 +6429,113 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
     Some(rerun)
 }
 
+/// One X1 cell at `point` in a WIRED container (a state host and its origin):
+/// `None` when the lap never reaches the point, else the units the recovery
+/// lap ran. The unwired [`x1_cell`] cannot reach the store's publish points
+/// (K9, K15), so X1 over the unwired matrix alone covered half its points.
+fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let name = format!("x1w-{point}");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name(format!("ledger-{name}"));
+    units_into(&one, &ledger);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let root = one.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (
+        root.join(format!("report-{name}")),
+        root.join(format!("go-{name}")),
+    );
+    common::fifo(&report);
+    common::fifo(&go);
+    let case = format!("{name}-{}", std::process::id());
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, point),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    let held = lap_held(
+        &one,
+        &case,
+        ("", false),
+        (&report, &go),
+        None,
+        Some((&host, &state)),
+        &envs,
+    );
+    if kill_at_stop(held, &report).is_err() {
+        return None;
+    }
+    kill_marked(&case);
+    let before = ran(&ledger, 0);
+    let again = lap_wired(&one, &case, (&host, &state), &["land", "verify"]);
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "{point} wired: {}{}",
+        stdout(&again),
+        stderr(&again)
+    );
+    assert_eq!(procs_left(&case), 0, "{point} wired: no process survives");
+    let rerun = ran(&ledger, before.len());
+    for unit in &rerun {
+        assert!(
+            before.iter().filter(|done| *done == unit).count() <= 1,
+            "{point} wired: {unit} ran again after it had already run: {before:?} then {rerun:?}"
+        );
+    }
+    Some(rerun)
+}
+
+/// X1: every engine stop point, killed there and re-invoked in the same
+/// container, unwired and wired, each cell its own fixture and in parallel.
+/// A cell asserts the recovery is green, leaves no process, and runs no unit
+/// that had already run; a point no lap reaches measures nothing, so the case
+/// fails unless both K3 cells (a store write every cold lap makes) fired.
+fn case_x1(_case: &Case) -> Outcome {
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    let cells: Vec<(String, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = batten_facts::stop::POINTS
+            .iter()
+            .flat_map(|&(point, _)| [(point, false), (point, true)])
+            .map(|(point, wired)| {
+                scope.spawn(move || {
+                    let reached = if wired {
+                        x1_wired_cell(point)
+                    } else {
+                        x1_cell(point)
+                    };
+                    (
+                        format!("{point}{}", if wired { "w" } else { "" }),
+                        reached.is_some(),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("an X1 cell held its invariants"))
+            .collect()
+    });
+    let reached: Vec<&str> = cells
+        .iter()
+        .filter(|(_, reached)| *reached)
+        .map(|(cell, _)| cell.as_str())
+        .collect();
+    let mut outcome = measured(&[("reached", &reached.len().to_string())]);
+    if !reached.contains(&"K3") || !reached.contains(&"K3w") {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// K9, held at a store call: a `receipt publish` whose receive-pack the host
 /// never answers is killed there, and the same command again publishes: the
 /// state ref then holds the receipt, once (X12), and the stopped push left
@@ -7009,6 +7116,27 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
     Ok(())
 }
 
+/// The pid a held stop writes to `report`, or `None` when the lap `lap_pid`
+/// exits before any stop reports. A bare read of the fifo blocks until a
+/// writer opens it, so a lap that exits first left X9 hanging until nextest's
+/// 1200 s timeout; a watcher on the lap's pidfd opens the fifo once the lap is
+/// gone, which ends the read empty instead.
+fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
+    let watched = watch(&lap_pid.to_string());
+    let wake = report.to_path_buf();
+    std::thread::spawn(move || {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        await_gone(&watched);
+        // NON-BLOCKING: with the reader already gone, the open fails at once.
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(&wake);
+    });
+    let pid = std::fs::read_to_string(report).expect("the stop reports");
+    (!pid.trim().is_empty()).then_some(pid)
+}
+
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
 /// publish; each followed by two laps that must both exit green.
 fn stopped_retention_and_publish(case: &Case) -> Outcome {
@@ -7170,6 +7298,63 @@ fn leftovers(dir: &Path) -> usize {
     usize::from(!stale.trim().is_empty()) + locks + usize::from(!dirty.trim().is_empty())
 }
 
+/// X9's worktree kinds: `land lap --hold` in a wired container, killed at the
+/// stop `kind` names (K16 at `WT1`, as the lap provisions its worktree; K17 as
+/// a red lap removes it), then the same command again. `true` when that run
+/// exits green and leaves no worktree, lock or dirt behind.
+///
+/// A WORKTREE IS A LAP'S, never `land verify`'s: the arm drove `verify`, which
+/// provisions none, so neither stop could be reached and the kind failed with
+/// an empty stderr.
+fn worktree_stop_cleared(case: &Case, kind: &str, (report, go): (&Path, &Path)) -> bool {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let pool = Pool::new(&format!("{}-{kind}", case.id.to_lowercase()));
+    let (dir, state) = pool.container();
+    let branch = common::git_in(&dir, &["branch", "--show-current"]);
+    let point = if kind == "k16" { "WT1" } else { "K17" };
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
+    if kind == "k17" {
+        // A RED LAP REMOVES ITS WORKTREE: a step that always fails.
+        common::write(
+            &dir,
+            "batten.toml",
+            &format!("{config}\n[[step]]\nid = \"red\"\ngroup = \"lap\"\nrun = [\"false\"]\n"),
+        );
+        common::git_in(&dir, &["commit", "-qam", "a step that always fails"]);
+    }
+    push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
+    let tag = format!("x9-{kind}-{}", std::process::id());
+    let args = ["land", "lap", "--hold"];
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, point),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+        ("LAND_ENTRY_GATES", ""),
+    ];
+    let mut command = lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let held = command.spawn().expect("start the held lap");
+    kill_at_stop(held, report)
+        .unwrap_or_else(|why| panic!("{kind}: the lap never reached {point}: {why}"));
+    if kind == "k17" {
+        common::write(&dir, "batten.toml", &config);
+        common::git_in(&dir, &["commit", "-qam", "the failing step removed"]);
+        push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
+    }
+    let again = lap_wired_env(
+        &dir,
+        &tag,
+        (&pool.host, &state),
+        &args,
+        &[("LAND_ENTRY_GATES", "")],
+    );
+    again.status.success() && leftovers(&dir) == 0
+}
+
 /// X9: each stop killed, then one run; `manual` counts the kinds whose next
 /// run did not exit green or left something behind.
 fn leftovers_cleared(case: &Case) -> Outcome {
@@ -7185,41 +7370,16 @@ fn leftovers_cleared(case: &Case) -> Outcome {
         common::fifo(&go);
         let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
         let mut held_pid = None;
-        match kind {
-            "k16" | "k17" => {
-                let point = if kind == "k16" { "WT1" } else { "K17" };
-                if kind == "k17" {
-                    // A RED LAP REMOVES ITS WORKTREE: a step that always fails.
-                    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
-                    common::write(
-                        &dir,
-                        "batten.toml",
-                        &format!(
-                            "{config}\n[[step]]\nid = \"red\"\ngroup = \"lap\"\nrun = [\"false\"]\n"
-                        ),
-                    );
-                    common::git_in(&dir, &["commit", "-qam", "a step that always fails"]);
-                }
-                let envs = [
-                    (STOP, point),
-                    (REPORT, report_path.as_ref()),
-                    (GO, go_path.as_ref()),
-                ];
-                kill_at_stop(
-                    lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
-                    &report,
-                )
-                .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
-                if kind == "k17" {
-                    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
-                    let green = config
-                        .split("\n[[step]]\nid = \"red\"")
-                        .next()
-                        .unwrap_or_default();
-                    common::write(&dir, "batten.toml", green);
-                    common::git_in(&dir, &["commit", "-qam", "the failing step removed"]);
-                }
+        if matches!(kind, "k16" | "k17") {
+            if !worktree_stop_cleared(case, kind, (&report, &go)) {
+                manual += 1;
+                outcome
+                    .counters
+                    .insert(format!("manual_{kind}"), String::from("1"));
             }
+            continue;
+        }
+        match kind {
             "k18" => {
                 // THE PARENT ONLY: the held unit child stays alive.
                 let mut child = lap_held(
@@ -7231,20 +7391,26 @@ fn leftovers_cleared(case: &Case) -> Outcome {
                     None,
                     &[],
                 );
-                let pid = std::fs::read_to_string(&report).expect("the unit reports");
+                let pid = report_or_exit(child.id(), &report);
                 child.kill().expect("SIGKILL the lap's parent");
-                child.wait().expect("reap the parent");
+                let out =
+                    batten::capture::StreamedChild::streamed_wait(child).expect("reap the parent");
+                let pid = pid.unwrap_or_else(|| {
+                    panic!("the lap exited before its unit reported: {}", stderr(&out))
+                });
                 held_pid = pid.trim().parse::<i32>().ok();
             }
             _ => {
                 let first = lap(&dir, &mark);
                 assert!(first.status.success(), "{}", stderr(&first));
+                // THE CHANGE IS COMMITTED FIRST: git refuses its own `add` while
+                // the planted lock stands, so the leftovers come after it.
+                commit_file(&dir, UNITS[0].file, "changed after the stop\n");
                 let git_dir = dir.join(".git");
                 std::fs::write(git_dir.join("index.lock"), "").expect("a git child's lock file");
                 let half = git_dir.join("worktrees").join("batten-lap-half");
                 std::fs::create_dir_all(&half).expect("a half-made worktree entry");
                 std::fs::write(half.join("gitdir"), "/nonexistent/.git\n").expect("its gitdir");
-                commit_file(&dir, UNITS[0].file, "changed after the stop\n");
             }
         }
         let from = ran(&ledger, 0).len();
@@ -7257,8 +7423,16 @@ fn leftovers_cleared(case: &Case) -> Outcome {
         if let Some(pid) = held_pid.and_then(rustix::process::Pid::from_raw) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }
-        if !out.status.success() || survivor || leftovers(&dir) != 0 {
+        let left = leftovers(&dir);
+        if !out.status.success() || survivor || left != 0 {
             manual += 1;
+            outcome.counters.insert(
+                format!("manual_{kind}"),
+                format!(
+                    "green={} survivor={survivor} leftovers={left}",
+                    out.status.success()
+                ),
+            );
         }
         outcome.counters.extend(next.counters);
     }
@@ -7942,6 +8116,7 @@ cases! {
     x7 => "X7", case_x7;
     x7b => "X7b", case_x7b;
     x8 => "X8", case_x8;
+    x1 => "X1", case_x1;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
@@ -8016,8 +8191,8 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X1", "X2", "X3",
-    "X4", "X9", "T1", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X2", "X3", "X4",
+    "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
