@@ -6538,6 +6538,28 @@ pub fn write_change(
     Ok(Some(sources.len()))
 }
 
+/// Whether the change since `base` touches a test file cargo-mutants' runner
+/// owns: a `tests/` path. Such a change edits no mutable line, so an
+/// `--in-diff` listing names none of the mutants it reaches (CLOUD-3043 G2);
+/// the caller lists the whole workspace instead, and the schema re-judges
+/// only the mutants whose reaching cases moved, reusing every other verdict.
+///
+/// # Errors
+///
+/// `base` does not resolve.
+pub fn changed_tests(root: &Path, registry: &Registry, base: &str) -> Result<bool> {
+    let Some(delta) = crate::git::base_delta(root, base, &[String::from("**")], false)? else {
+        bail!("mutate cargo: no {base} to compare against");
+    };
+    let changed: std::collections::BTreeSet<String> =
+        delta.added.into_iter().chain(delta.edited).collect();
+    Ok(
+        owned_changes(root, &changed, registry, RunnerKind::CargoMutants)
+            .iter()
+            .any(|path| path.starts_with("tests/") || path.contains("/tests/")),
+    )
+}
+
 /// Every mutant cargo-mutants makes of `diff`, or of the whole workspace where
 /// there is none, as `--list --json` names them: its own generator, so the
 /// schema judges exactly the set it would.

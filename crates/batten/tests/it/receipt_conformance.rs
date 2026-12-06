@@ -6864,6 +6864,7 @@ cases! {
     a11 => "A11", case_a11;
     e5 => "E5", case_e5;
     g1 => "G1", case_g1;
+    g2 => "G2", case_g2;
     g6 => "G6", case_g6;
     g7 => "G7", case_g7;
     r1 => "R1", case_r1;
@@ -6959,8 +6960,8 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
-    "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14",
-    "T1", "T4",
+    "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14", "T1",
+    "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
@@ -6973,7 +6974,7 @@ const TOY_LIB: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\n\
 /// mutants and no other's.
 const TOY_TESTS: &str = "use toy::{add, neg};\n\n#[test]\nfn adds() {\n    \
                          assert_eq!(add(2, 3), 5);\n}\n\n#[test]\nfn negates() {\n    \
-                         assert!(neg(false));\n}\n";
+                         assert!(neg(false));\n    assert!(!neg(true));\n}\n";
 
 /// The toy crate at `dir`, committed with this repository's own
 /// `cargo-mutants` provision row, its base commit returned.
@@ -7046,6 +7047,40 @@ fn case_g1(case: &Case) -> Outcome {
         || said.contains("neg ->")
         || !said.contains("{\"caught\": 4}")
     {
+        broken.insert(String::from("behaviour"));
+    }
+    Outcome {
+        counters: BTreeMap::new(),
+        broken,
+    }
+}
+
+/// G2: a test that reaches `m = 1` function (`adds`, which reaches `add`)
+/// changes; the sweep re-judges that function's mutants and no other's. A
+/// first sweep over both functions records every verdict and each mutant's
+/// reaching cases; after `adds` alone changes, `add`'s four mutants run again
+/// and `neg`'s three are reused.
+fn case_g2(case: &Case) -> Outcome {
+    let dir = common::scratch(&own(case, "")).join("toy");
+    let base = toy_crate(&dir);
+    let both = TOY_LIB.replace("a + b", "b + a").replace("!a", "!(a)");
+    common::write(&dir, "src/lib.rs", &both);
+    common::git_in(&dir, &["commit", "-qam", "both functions' text"]);
+    let first = toy_sweep(&dir, &base);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let recorded = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    common::write(
+        &dir,
+        "tests/t.rs",
+        &TOY_TESTS.replace("add(2, 3), 5", "add(3, 4), 7"),
+    );
+    common::git_in(&dir, &["commit", "-qam", "adds' text"]);
+    let out = toy_sweep(&dir, &recorded);
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    let mut broken = BTreeSet::new();
+    if !out.status.success() || !said.contains("3 reused, 4 ran") {
         broken.insert(String::from("behaviour"));
     }
     Outcome {
