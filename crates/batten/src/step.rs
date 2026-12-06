@@ -5550,11 +5550,7 @@ fn graph_phase(
         if code == 0 {
             record_pass(&row.id);
         }
-        let log = logged(&report);
-        if let Some(line) = unlogged_red(&row.id, code, log.is_some(), &report) {
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
-        }
-        (code, log)
+        (code, logged_or_said(&row.id, code, &report))
     };
     let mut emit = |line: String| {
         let _ = writeln!(err, "step graph: {line}");
@@ -5567,6 +5563,16 @@ fn graph_phase(
 /// (#1276): its verdict line carries `-`, so the exec report's tail (bounded
 /// to its last 8 lines) is the only cause it can name. `None` when it passed
 /// or has a pointer.
+/// A node's capture pointer ([`logged`]), and where a red has none, its
+/// [`unlogged_red`] line said on stderr so the red still names a cause.
+fn logged_or_said(id: &str, code: i32, report: &[u8]) -> Option<String> {
+    let log = logged(report);
+    if let Some(line) = unlogged_red(id, code, log.is_some(), report) {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
+    log
+}
+
 fn unlogged_red(id: &str, code: i32, has_pointer: bool, report: &[u8]) -> Option<String> {
     if code == 0 || has_pointer {
         return None;
@@ -6336,7 +6342,11 @@ mod tests {
         );
         assert_eq!(unlogged_red("x", 2, true, b"exec: exit 2\n"), None);
         assert_eq!(unlogged_red("x", 0, false, b""), None);
-        let long: String = (0..20).map(|n| format!("l{n}\n")).collect();
+        let long: String = (0..20).fold(String::new(), |mut acc, n| {
+            use std::fmt::Write as _;
+            let _ = writeln!(acc, "l{n}");
+            acc
+        });
         let said = unlogged_red("x", 1, false, long.as_bytes()).unwrap_or_default();
         assert!(
             said.ends_with("l12 | l13 | l14 | l15 | l16 | l17 | l18 | l19"),
