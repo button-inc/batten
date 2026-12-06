@@ -84,6 +84,11 @@ pub struct Step {
     /// and the reading policy denied for want of the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replays: Option<String>,
+    /// Why this step takes no receipt (CLOUD-3044, A9): its run costs less
+    /// than its key, so every lap runs it and mints nothing for it. The reason
+    /// is required, so the count of such steps rises only with a row saying why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreceipted: Option<String>,
 }
 
 /// How a step's verdict is read.
@@ -314,6 +319,7 @@ mod tests {
             journal: None,
             whole_tree: Vec::new(),
             replays: None,
+            unreceipted: None,
         }
     }
 
@@ -345,6 +351,7 @@ mod tests {
             journal: None,
             whole_tree: Vec::new(),
             replays: None,
+            unreceipted: None,
         }
     }
 
