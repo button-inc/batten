@@ -6683,7 +6683,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "A6", "A6b", "A7", "A9b", "B2", "B10", "B15", "B16", "B17", "C7", "C10", "D4", "F3",
-    "F4", "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7",
-    "X8", "X9", "X10", "X14", "T1", "T4", "P2",
+    "E11", "D14", "A6", "A6b", "A7", "A9b", "B10", "B15", "B16", "B17", "C7", "C10", "F3", "F4",
+    "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8",
+    "X9", "X10", "X14", "T1", "T4",
 ];
