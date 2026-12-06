@@ -20716,18 +20716,9 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
     let head = crate::git::head_commit(root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree();
     let base = mutate_incremental(root, (&store, &head), base, whole_range, out)?;
-    let (sources, listing) = match &base {
-        Some(base) => {
-            let Some(sources) = mutate::write_change(root, &registry, base, &diff)? else {
-                writeln!(
-                    out,
-                    "mutate cargo: no source cargo-mutants owns changed since {base}"
-                )?;
-                return Ok(ExitCode::Success);
-            };
-            (format!("{sources} changed source(s)"), Some(diff.as_path()))
-        }
-        None => (String::from("the whole workspace"), None),
+    let Some((sources, listing)) = mutate_scope(root, &registry, base.as_deref(), &diff, out)?
+    else {
+        return Ok(ExitCode::Success);
     };
     // A RUN OVER A TREE ALREADY SEEN PASSING WHOLE IS ANSWERED (CLOUD-2253,
     // C7) before anything is listed, rendered or reached: a land lap's rerun
@@ -20868,6 +20859,41 @@ fn mutate_incremental(
         )?;
     }
     Ok(Some(chosen))
+}
+
+/// What `mutate cargo` lists, and how it says so: the change since `base`
+/// written to `diff` and listed through it, the whole workspace where a test
+/// is among the changes or there is no base, or `None` where nothing
+/// cargo-mutants owns changed (already said).
+///
+/// A CHANGED TEST LISTS THE WHOLE WORKSPACE (CLOUD-3043 G2): its diff holds no
+/// mutable line, and the schema re-judges only the mutants whose reaching
+/// cases moved.
+fn mutate_scope<'d>(
+    root: &Path,
+    registry: &mutate::Registry,
+    base: Option<&str>,
+    diff: &'d Path,
+    out: &mut dyn Write,
+) -> Result<Option<(String, Option<&'d Path>)>> {
+    let Some(base) = base else {
+        return Ok(Some((String::from("the whole workspace"), None)));
+    };
+    let Some(sources) = mutate::write_change(root, registry, base, diff)? else {
+        writeln!(
+            out,
+            "mutate cargo: no source cargo-mutants owns changed since {base}"
+        )?;
+        return Ok(None);
+    };
+    Ok(Some(if mutate::changed_tests(root, registry, base)? {
+        (
+            format!("{sources} changed source(s), a test among them"),
+            None,
+        )
+    } else {
+        (format!("{sources} changed source(s)"), Some(diff))
+    }))
 }
 
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).
