@@ -978,8 +978,6 @@ id = "X14"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: stop every run after exactly `n` recorded operations, for every `n` above the count `s` a start-up takes"
 expect = "the lap completes within ⌈work ÷ (n − s)⌉ + 1 runs, work counted in recorded operations"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X15"
