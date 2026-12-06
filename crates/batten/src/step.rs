@@ -982,9 +982,24 @@ fn answer_for(step: &str, key: &str) -> Option<Answer> {
         return Some(Answer::Hit(key.to_owned()));
     }
     match failure_of(&body, key) {
-        Some((failure, false)) => Some(Answer::Red(key.to_owned(), failure)),
+        Some((failure, false)) if !red_from_another_engine(&body, &crate::engine::release()) => {
+            Some(Answer::Red(key.to_owned(), failure))
+        }
         _ => None,
     }
+}
+
+/// Whether a failure receipt was written by an engine other than `engine`
+/// (CLOUD-3050). A PASS IS REUSED ACROSS ENGINES, A RED IS NOT: the key covers
+/// the step's inputs, command and tools, never the engine judging them, so a
+/// red that an engine refusal wrote — the pin moved under a running lap, and
+/// a wrapped `batten` exited 1 at the mismatch — was replayed as the step's
+/// verdict by the engine the pin then named. A receipt with no `engine` line
+/// predates CLOUD-3033 and is read as before.
+fn red_from_another_engine(body: &str, engine: &str) -> bool {
+    body.lines()
+        .find_map(|line| line.strip_prefix("engine "))
+        .is_some_and(|wrote| wrote.trim() != engine)
 }
 
 /// Which base a run compared against (CLOUD-3044), for the counters line.
@@ -6108,6 +6123,20 @@ mod tests {
         assert_eq!(
             super::verdict_line("g", "a", 0, 1.0, Some("exec: stdout:h1 held:open stderr:")),
             "ok g a 0 1.000 stdout:h1"
+        );
+    }
+
+    /// Fails by: a red that another engine wrote replayed as this engine's
+    /// verdict (CLOUD-3050), or a red this engine wrote, or one written before
+    /// receipts named their engine, no longer answered.
+    #[test]
+    fn a_red_is_replayed_only_by_the_engine_that_wrote_it() {
+        let body = "t 2ms k exit 1\nengine v1\n";
+        assert!(red_from_another_engine(body, "v2"), "another engine's red");
+        assert!(!red_from_another_engine(body, "v1"), "this engine's red");
+        assert!(
+            !red_from_another_engine("t 2ms k exit 1\n", "v2"),
+            "a receipt naming no engine reads as before"
         );
     }
 
