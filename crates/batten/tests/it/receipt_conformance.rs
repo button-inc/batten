@@ -6685,6 +6685,7 @@ cases! {
     b18 => "B18", case_b18;
     a11 => "A11", case_a11;
     e5 => "E5", case_e5;
+    g1 => "G1", case_g1;
     g6 => "G6", case_g6;
     g7 => "G7", case_g7;
     r1 => "R1", case_r1;
@@ -6780,6 +6781,97 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
-    "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10",
-    "X14", "T1", "T4",
+    "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14",
+    "T1", "T4",
 ];
+
+/// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
+/// so a cold test build costs ~0.15 s (measured on CLOUD-3043). Edition 2024:
+/// the schema's probe prelude uses `let` chains.
+const TOY_LIB: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\n\
+                       pub fn neg(a: bool) -> bool {\n    !a\n}\n";
+
+/// The toy crate's tests: one per function, each catching that function's
+/// mutants and no other's.
+const TOY_TESTS: &str = "use toy::{add, neg};\n\n#[test]\nfn adds() {\n    \
+                         assert_eq!(add(2, 3), 5);\n}\n\n#[test]\nfn negates() {\n    \
+                         assert!(neg(false));\n}\n";
+
+/// The toy crate at `dir`, committed with this repository's own
+/// `cargo-mutants` provision row, its base commit returned.
+fn toy_crate(dir: &Path) -> String {
+    common::init_repo(dir);
+    common::write(
+        dir,
+        "Cargo.toml",
+        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    common::write(dir, "src/lib.rs", TOY_LIB);
+    common::write(dir, "tests/t.rs", TOY_TESTS);
+    common::write(dir, ".gitignore", "target\n");
+    let ours = include_str!("../../../../batten.toml");
+    let row = ours
+        .split("\n[[provision]]\n")
+        .find(|row| row.starts_with("name = \"cargo-mutants\""))
+        .expect("this repository provisions cargo-mutants");
+    let linux = row
+        .split("\n\n")
+        .filter(|part| part.starts_with("name") || part.starts_with("[provision.platforms."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    common::write(
+        dir,
+        "batten.toml",
+        &format!("version = 1\n\n[[provision]]\n{linux}\n"),
+    );
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "the toy crate"]);
+    common::git_in(dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned()
+}
+
+/// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
+/// `mutant-changed` row runs it.
+fn toy_sweep(dir: &Path, base: &str) -> Output {
+    let provisioned = common::batten()
+        .current_dir(dir)
+        .args(["provision", "apply"])
+        .output()
+        .expect("provision the toy");
+    assert!(provisioned.status.success(), "{}", stderr(&provisioned));
+    common::batten()
+        .current_dir(dir)
+        .args(["mutate", "cargo"])
+        .env("NEXTEST_PROFILE", "mutants")
+        .env("MUTANT_JOB_DISK_MB", "6200")
+        .env("MUTANT_JOB_MEMORY_MB", "4000")
+        .env("MUTANT_JUDGE_MEMORY_MB", "3500")
+        .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
+        .env("BATTEN_LAP_BASE", base)
+        .output()
+        .expect("sweep the toy")
+}
+
+/// G1: the text of one function changes (`add`); the sweep judges that
+/// function's mutants and no other's (`neg`'s), and catches them.
+fn case_g1(case: &Case) -> Outcome {
+    let dir = common::scratch(&own(case, "")).join("toy");
+    let base = toy_crate(&dir);
+    common::write(&dir, "src/lib.rs", &TOY_LIB.replace("a + b", "b + a"));
+    common::git_in(&dir, &["commit", "-qam", "add's text"]);
+    let out = toy_sweep(&dir, &base);
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    let mut broken = BTreeSet::new();
+    if !out.status.success()
+        || !said.contains("judging 4 mutant(s)")
+        || said.contains("neg ->")
+        || !said.contains("{\"caught\": 4}")
+    {
+        broken.insert(String::from("behaviour"));
+    }
+    Outcome {
+        counters: BTreeMap::new(),
+        broken,
+    }
+}
