@@ -336,8 +336,6 @@ id = "B10"
 section = "B. A branch moving forward"
 given = "change: step `s` last recorded 3 commits ago, the others at every commit"
 expect = "per step, `keys = |reach(own record..HEAD)|`"
-owed_by = "CLOUD-3044"
-owed_for = "keys"
 
 [[case]]
 id = "B11"

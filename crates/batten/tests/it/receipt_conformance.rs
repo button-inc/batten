@@ -622,6 +622,65 @@ fn case_c7(case: &Case) -> Outcome {
     outcome
 }
 
+/// One step of `dir` run on its own, as a row's task does (`batten step run
+/// <id>`): it keys, runs and records that step alone.
+fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
+    use batten::capture::Streamed as _;
+    let mut command = common::batten();
+    command
+        .args(["step", "run", step])
+        .env(MARK, case)
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("CI")
+        .current_dir(dir);
+    command.streamed_output().expect("run the step")
+}
+
+/// B10: `f-b` last recorded three commits back while `f-a` recorded at every
+/// commit since. `b.txt` changed in the first of those commits, `a.txt` in the
+/// two after. Keyed from ITS OWN record, `f-b` reaches its change and runs;
+/// keyed from the newest record any step left, it would answer a stale hit.
+fn case_b10(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "b.txt", "b, changed while f-b sat out\n");
+    for n in 0..3 {
+        if n > 0 {
+            commit_file(&dir, "a.txt", &format!("a, change {n}\n"));
+        }
+        let alone = step_alone(&dir, &case.id, "f-a");
+        assert!(alone.status.success(), "f-a alone: {}", stderr(&alone));
+    }
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    let ran_now = ran(&ledger, from);
+    outcome
+        .counters
+        .insert(String::from("ran_units"), ran_now.join(","));
+    // PER STEP, keys = |reach(own record..HEAD)|: `f-a`'s own record is HEAD
+    // (0), `f-b`'s reaches `b.txt` (1). Each step prints its own keyed line
+    // (`diff_base=record keys=N`), in the graph's order; the lap's `keys`
+    // counter is their sum, which is not what the case states.
+    let per_step: Vec<String> = stderr(&out)
+        .lines()
+        .filter(|line| line.contains("diff_base=record"))
+        .filter_map(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix("keys="))
+        })
+        .map(str::to_owned)
+        .collect();
+    outcome
+        .counters
+        .insert(String::from("keys_per_step"), per_step.join(","));
+    if !out.status.success() || ran_now != ["f-b"] || per_step != ["0", "1"] {
+        outcome.broken.insert(String::from("keys"));
+    }
+    outcome
+}
+
 /// A fixture repository with [`UNITS`], its ledger beside the repository.
 fn fixture(name: &str) -> (PathBuf, PathBuf) {
     let root = common::scratch(&format!("receipt-conformance-{name}"));
@@ -8456,6 +8515,7 @@ cases! {
     x2 => "X2", case_x2;
     x3 => "X3", case_x3;
     c7 => "C7", case_c7;
+    b10 => "B10", case_b10;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
@@ -8530,7 +8590,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B17", "F3", "F4", "F6", "G5", "X4", "T4",
+    "E11", "A6", "A6b", "A7", "B17", "F3", "F4", "F6", "G5", "X4", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
