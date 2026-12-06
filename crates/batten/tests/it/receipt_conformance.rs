@@ -8007,6 +8007,7 @@ cases! {
     "T9", case_t9;
     "G1", case_g1;
     "G2", case_g2;
+    "G3", case_g3;
 }
 
 /// The cases that do not hold yet: no function measures them, or one does and
@@ -8015,8 +8016,8 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G3", "G5", "X1", "X2",
-    "X3", "X4", "X9", "T1", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X1", "X2", "X3",
+    "X4", "X9", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
@@ -8171,4 +8172,31 @@ fn case_g4(case: &Case) -> Outcome {
         broken.insert(String::from("behaviour"));
     }
     Outcome { counters, broken }
+}
+/// G3: the branch differs from the target in both functions, and the last
+/// passing run's record is one change ago. The sweep reads the change from
+/// that record, not from the target: only `neg`'s three mutants are keyed,
+/// and its counters say `diff_base=record keys=3`.
+fn case_g3(case: &Case) -> Outcome {
+    let dir = common::scratch(&own(case, "")).join("toy");
+    let base = toy_crate(&dir);
+    common::write(&dir, "src/lib.rs", &TOY_LIB.replace("a + b", "b + a"));
+    common::git_in(&dir, &["commit", "-qam", "add's text"]);
+    let first = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::write(
+        &dir,
+        "src/lib.rs",
+        &TOY_LIB.replace("a + b", "b + a").replace("!a", "!(a)"),
+    );
+    common::git_in(&dir, &["commit", "-qam", "neg's text"]);
+    let out = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
+    let mut broken = BTreeSet::new();
+    if !out.status.success() {
+        broken.insert(String::from("behaviour"));
+    }
+    Outcome {
+        counters: engine_counters(&out),
+        broken,
+    }
 }

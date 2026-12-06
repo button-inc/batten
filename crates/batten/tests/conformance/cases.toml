@@ -765,8 +765,6 @@ section = "G. By unit kind"
 kinds = ["M"]
 given = "change: a test that reaches `m` functions"
 expect = "the mutants of those functions; 0 others"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "G3"
@@ -774,8 +772,6 @@ section = "G. By unit kind"
 kinds = ["M"]
 given = "change: the branch differs from the target in 664 files; the last record is one file ago"
 expect = "the mutants of that one file; `diff_base=record`; `keys` = the mutants that one file reaches"
-owed_by = "CLOUD-3044"
-owed_for = "diff_base"
 
 [[case]]
 id = "G4"

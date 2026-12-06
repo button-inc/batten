@@ -24,6 +24,13 @@ fn g2() {
     crate::receipt_conformance::judge_one("G2");
 }
 
+/// G3: the last passing run's record is one change ago; the sweep reads the
+/// change from that record, not from the target.
+#[test]
+fn g3() {
+    crate::receipt_conformance::judge_one("G3");
+}
+
 /// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
 /// `mutant-changed` row runs it.
 pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
