@@ -1820,8 +1820,8 @@ fn case_e4(_case: &Case) -> Outcome {
 }
 
 // X6 at K6: a wired lap held at its FIRST unit, before it ran. The
-// step's record at (step, HEAD) is already in the shared store, so a
-// container killed here leaves the fact that the step was owed.
+// step's record at (step, HEAD) was handed to the drain, which publishes it
+// without blocking the unit; once the lap ends the shared store holds it.
 fn case_x6(case: &Case) -> Outcome {
     record_before_first_unit(case)
 }
