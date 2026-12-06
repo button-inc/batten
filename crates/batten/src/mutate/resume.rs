@@ -1762,17 +1762,19 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
     let profile = journal_profile();
     let mut stanza = String::new();
     if report_name(&doc).is_none() {
+        let report = owned_report(root);
         let has_junit = doc
             .get("profile")
             .and_then(|profiles| profiles.get(&profile))
             .and_then(|table| table.get("junit"))
             .is_some();
         if has_junit {
-            doc["profile"][&profile]["junit"]["path"] = toml_edit::value(REPORT);
+            doc["profile"][&profile]["junit"]["path"] = toml_edit::value(report.as_str());
         } else {
             stanza = format!(
-                "\n[profile.{}.junit]\npath = \"{REPORT}\"\n",
-                toml_edit::Key::new(profile.as_str())
+                "\n[profile.{}.junit]\npath = {}\n",
+                toml_edit::Key::new(profile.as_str()),
+                toml_edit::Value::from(report.as_str())
             );
         }
     }
@@ -1790,6 +1792,24 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
 
 /// The `JUnit` report a journaled run writes where its profile names none.
 const REPORT: &str = "junit.xml";
+
+/// Where the journal's OWN report goes (CLOUD-3044, conformance F3): an
+/// absolute path in `root`'s state directory, which nextest's join onto its
+/// store leaves as it is. A relative name landed under the workspace's
+/// `target/nextest`, which for a step declaring its package as input is
+/// inside that input, so the engine refused the run its own report moved.
+/// [`REPORT`] relative to the store where `root` has no state directory.
+fn owned_report(root: &Path) -> String {
+    crate::state::repo_state_dir(root).map_or_else(
+        |_| REPORT.to_owned(),
+        |state| {
+            state
+                .join(format!("journal-{REPORT}"))
+                .display()
+                .to_string()
+        },
+    )
+}
 
 /// The nextest profile a journaled run uses: `NEXTEST_PROFILE`, or `default`.
 fn journal_profile() -> String {
@@ -1835,7 +1855,9 @@ pub(crate) fn report_path(root: &Path) -> Option<PathBuf> {
             || default_store(root, std::env::var_os("CARGO_TARGET_DIR")),
             |dir| root.join(dir),
         );
-    let name = report_name(&doc).unwrap_or_else(|| REPORT.to_owned());
+    // THE JOURNAL'S OWN REPORT is absolute ([`owned_report`]); a join keeps
+    // it as it is, and a name the repository's profile gives stays relative.
+    let name = report_name(&doc).unwrap_or_else(|| owned_report(root));
     Some(store.join(journal_profile()).join(name))
 }
 
