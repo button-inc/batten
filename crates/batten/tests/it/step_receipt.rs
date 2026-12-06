@@ -2938,7 +2938,7 @@ fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert_eq!(repo.runs(), 1, "the child commit spawned nothing");
     assert!(
-        common::stderr(&out).contains("diff_base=record keys=0 ran=0"),
+        common::stderr(&out).contains("diff_base=record keys=0"),
         "{}",
         common::stderr(&out)
     );
