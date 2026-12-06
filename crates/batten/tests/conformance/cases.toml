@@ -168,8 +168,6 @@ id = "A0b"
 section = "A. Same head"
 given = "setup: a green lap at H whose records list units open — action: lap again"
 expect = "`ran=0`; `keys` = the open units; each step's record is written once more with none open; the lap after is A1"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A1"
