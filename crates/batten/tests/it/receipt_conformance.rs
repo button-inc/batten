@@ -2346,6 +2346,51 @@ fn case_a8(case: &Case) -> Outcome {
     laps_at_once(case)
 }
 
+// B15: a receipt with no recorded reads cannot be written; every receipt a
+// lap mints carries its reads.
+fn case_b15(case: &Case) -> Outcome {
+    receipt_without_reads(case)
+}
+
+/// B15: after a green lap, every receipt row in the lap's store carries a
+/// `reads` line, and the store itself refuses a step receipt written without
+/// one while it takes the same body with one.
+fn receipt_without_reads(case: &Case) -> Outcome {
+    use batten_facts::unit_store::{READS_LINE, STEP, open};
+    let (dir, ledger) = fixture(&own(case, ""));
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, 0);
+    let units = open(&dir.join(".git").join("batten-records").join("units.redb"))
+        .expect("open the lap's store");
+    let rows = units.scan(STEP).expect("the receipt rows");
+    // RECEIPT ROWS ONLY: the table's other families (a pending key) are not
+    // receipts, and their address carries no verdict.
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.key.ends_with(b"\0pass") || row.key.ends_with(b"\0fail"))
+        .collect();
+    let unread = rows
+        .iter()
+        .filter(|row| {
+            !String::from_utf8_lossy(&row.value)
+                .lines()
+                .any(|line| line.starts_with(READS_LINE))
+        })
+        .count();
+    let body = "2026-12-06T00:00:00Z 5ms seeded\n";
+    let refused = units.put(STEP, b"f-a\0seeded\0pass", body.as_bytes(), "-");
+    let taken = units.put(
+        STEP,
+        b"f-a\0seeded\0pass",
+        format!("{body}{READS_LINE}declared\n").as_bytes(),
+        "-",
+    );
+    if rows.is_empty() || unread != 0 || refused.is_ok() || taken.is_err() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 // C10: the host triple changes. The engine's own triple is no part of any
 // key (the unit test `the_engine_host_is_no_part_of_a_key`), so only a step
 // that declares the host, as `f-a` does through its tool line, runs.
@@ -2391,7 +2436,8 @@ fn cheaper_than_keyed(case: &Case) -> Outcome {
             .put(
                 STEP,
                 format!("{step}\0seeded\0pass").as_bytes(),
-                format!("2026-12-06T00:00:00Z {run}ms seeded\nkeyed {key}ms\n").as_bytes(),
+                format!("2026-12-06T00:00:00Z {run}ms seeded\nkeyed {key}ms\nreads declared\n")
+                    .as_bytes(),
                 "-",
             )
             .expect("seed a receipt");
@@ -6978,6 +7024,7 @@ cases! {
     a0b => "A0b", case_a0b;
     a9b => "A9b", case_a9b;
     c10 => "C10", case_c10;
+    b15 => "B15", case_b15;
     d14 => "D14", case_d14;
     b6 => "B6", case_b6;
     b7 => "B7", case_b7;
@@ -6996,7 +7043,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
+    "E11", "D14", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
     "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14", "T1",
     "T4",
 ];

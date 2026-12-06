@@ -2373,10 +2373,24 @@ fn record_as(
     // An authority that will not load is no key, and no key never matches: the
     // record refuses below rather than erroring in a passed step's place.
     let row = declared(step);
-    let key = row
+    let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts))
-        .map(|material| key_of(&material));
+        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts));
+    let key = material.as_deref().map(key_of);
+    // THE READS THIS VERDICT RESTS ON, WRITTEN WITH IT (CLOUD-3044, B15): the
+    // traced set's digest where a traced pass kept one for this declaration,
+    // else the declaration itself stands for them (an untraced or journaled
+    // row reads what it declares). The store refuses a receipt without it.
+    let reads = git_dir
+        .as_deref()
+        .zip(material.as_deref())
+        .and_then(|(git_dir, material)| {
+            crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
+        })
+        .map_or_else(
+            || String::from("reads declared\n"),
+            |observed| format!("reads observed {}\n", shown(&key_of(&observed))),
+        );
     if key.as_deref() != Some(expected.as_str()) {
         writeln!(
             err,
@@ -2422,6 +2436,7 @@ fn record_as(
     if keyed != u64::MAX {
         let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
     }
+    receipt.push_str(&reads);
     if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,
