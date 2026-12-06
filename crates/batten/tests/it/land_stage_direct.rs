@@ -571,3 +571,61 @@ fn the_development_forms_stay_allowed() {
         ("mise run test:config-schema", true),
     ]);
 }
+
+/// A formatter that rewrites files is a fix, not a second run of the step
+/// that checks them: the `cargo-fmt` step runs `rustfmt --check`, and a hand
+/// `rustfmt` without it was refused as `gate run twice` three times on #1276
+/// (6 Dec), leaving a session to apply the diff by hand. Its `--check` run by
+/// hand is still the step.
+///
+/// THROUGH THE MODULE'S OWN CASES, run over the module alone: whether a lap
+/// lists the formatter's step among `step-programs` depends on its receipts at
+/// that moment, so a hook-path case would pass with the repair or without it.
+/// `test_a_formatter_that_rewrites_is_not_its_check` and
+/// `test_the_formatters_check_run_by_hand_is_the_step` decide it either way.
+///
+/// Fails by: `fix-reads-as-check`, which matches the hand program to the step
+/// whatever `--check` says.
+#[test]
+fn a_formatter_that_rewrites_is_not_its_check() {
+    let repo = common::scratch("land-stage-direct-module-alone");
+    common::write(
+        &repo,
+        "land-stage-direct.rego",
+        &common::policy_module("land-stage-direct.rego"),
+    );
+    common::write(&repo, "batten.toml", LAND_STAGE_DIRECT_ALONE);
+    common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    common::git_in(&repo, &["add", "-A"]);
+    let mut command = common::batten();
+    command.current_dir(&repo).args(["policy", "test"]);
+    let tested = command.streamed_output().expect("run batten policy test");
+    assert!(
+        tested.status.success(),
+        "the module's own cases pass: {}{}",
+        common::stdout(&tested),
+        common::stderr(&tested)
+    );
+}
+
+/// `land-stage-direct.rego` registered alone, with its class, for a fixture
+/// that runs the module's own cases and nothing else's.
+const LAND_STAGE_DIRECT_ALONE: &str = r#"version = 1
+
+[[rule]]
+id = "gate run twice"
+kind = "policy"
+scope = "mediated_call"
+module = "land-stage-direct.rego"
+severity = "deny"
+
+[[verdict]]
+id = "gate run twice"
+gloss = "a fixture copy of the shipped class"
+class = "A fixture copy; the registry's own row is in batten.toml."
+
+[[verdict.route]]
+id = "task run first"
+kind = "document"
+target = "land-stage-direct.rego"
+"#;
