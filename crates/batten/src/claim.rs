@@ -849,6 +849,20 @@ fn claim_text(receipt: &Path) -> Option<String> {
         return Some(text);
     }
     let name = receipt.file_name()?.to_str()?;
+    // A READ NEVER MINTS THE STORE (perf-gate, `check` 1.54x Ir): with no
+    // store file there is no row, and opening one would create it, arm the
+    // drain and read the remotes, all to answer `None`.
+    // The store sits in the COMMON git dir: git's own `commondir` file names
+    // it for a linked worktree, and its absence means the git dir is common.
+    // Read off the file, not a repository discovery, which costs ~300k Ir.
+    let git_dir = receipt.parent()?.parent()?;
+    let common = match crate::fsio::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim_end()),
+        Err(_) => git_dir.to_path_buf(),
+    };
+    if !common.join("batten-records").join("units.redb").is_file() {
+        return None;
+    }
     let units = receipt.parent().and_then(units_beside)?;
     let row = units
         .get(batten_facts::unit_store::CLAIM, name.as_bytes())
@@ -1150,6 +1164,21 @@ mod tests {
             claimed_token(&receipts, "user/branch").as_deref(),
             Some("CLOUD-9")
         );
+    }
+
+    /// A CLAIM READ NEVER MINTS THE STORE (perf-gate): with no claim file and
+    /// no store, the answer is `None` and the store file does not appear.
+    ///
+    /// Fails by: `claim_text` opening the unit store to look a row up, which
+    /// creates `units.redb` and arms the drain on every `batten check`.
+    #[test]
+    fn an_unclaimed_read_creates_no_store() {
+        let repo = scratch("claim-no-store");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let receipts = repo.join(".git").join("batten-receipts");
+        assert_eq!(claimed_token(&receipts, "user/branch"), None);
+        let store = crate::record::units_path(&repo).unwrap();
+        assert!(!store.exists(), "a read created {}", store.display());
     }
 
     /// ONE BRANCH, MANY ISSUES (CLOUD-472). The receipt's first line has always
