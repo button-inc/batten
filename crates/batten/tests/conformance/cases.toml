@@ -486,8 +486,6 @@ id = "C10"
 section = "C. Parts of the key that are not files"
 given = "change: the host triple"
 expect = "every unit of host-dependent steps; 0 elsewhere"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C11"
