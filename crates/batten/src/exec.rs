@@ -817,6 +817,78 @@ impl ChildSink {
     }
 }
 
+/// Where this process's output-stall wait is recorded, installed once by the
+/// binary (`install_output_wait`). INJECTED, NEVER IMPORTED (CLOUD-2821), as
+/// `step`'s store calls are: naming the lap record's writer from here would
+/// widen `exec`'s reach. With nothing installed the stall is held and not
+/// recorded.
+static OUTPUT_WAIT: std::sync::OnceLock<fn(&Path, &str)> = std::sync::OnceLock::new();
+
+/// Whether this process has recorded its output-stall wait: ONCE A PROCESS,
+/// never once a chunk (CLOUD-1544 T9, the case author's ruling).
+static OUTPUT_STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Install where this process's recorded waits go (the output stall, a
+/// journal fold). A second install is ignored.
+pub fn install_output_wait(sink: fn(&Path, &str)) {
+    let _ = OUTPUT_WAIT.set(sink);
+}
+
+/// Record `line` as a wait entry at `root` through the installed sink, if
+/// any: the one door for a wait whose module must not name the recorder.
+pub fn note_wait(root: &Path, line: &str) {
+    if let Some(sink) = OUTPUT_WAIT.get() {
+        sink(root, line);
+    }
+}
+
+/// A WRITE TO A STALLED OUTPUT PIPE IS A RECORDED WAIT (CLOUD-1544 T9): before
+/// a tee write, a zero-timeout poll asks whether the stream would take bytes.
+/// The first time it would not, the wait is recorded as `wait output` and the
+/// engine's `P1` stop is reached; the write then blocks as it always did.
+fn output_stall(stderr: bool) {
+    #[cfg(unix)]
+    {
+        if OUTPUT_STALLED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let ready = if stderr {
+            poll_writable(&std::io::stderr())
+        } else {
+            poll_writable(&std::io::stdout())
+        };
+        if ready || OUTPUT_STALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Some(sink) = OUTPUT_WAIT.get() {
+            sink(Path::new("."), "output");
+        }
+        batten_facts::stop::at("P1");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stderr;
+    }
+}
+
+/// Whether `stream` would take a write now. A poll that errors reads as
+/// ready: the probe is an instrument, never a reason to stop writing.
+#[cfg(unix)]
+fn poll_writable(stream: &impl std::os::fd::AsFd) -> bool {
+    let mut fds = [rustix::event::PollFd::new(
+        stream,
+        rustix::event::PollFlags::OUT,
+    )];
+    let zero = rustix::time::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    match rustix::event::poll(&mut fds, Some(&zero)) {
+        Ok(0) => false,
+        Ok(_) | Err(_) => true,
+    }
+}
+
 impl Write for ChildSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.discard {
@@ -825,6 +897,7 @@ impl Write for ChildSink {
                 while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = self.pending.drain(..=end).collect();
                     if is_progress_line(&String::from_utf8_lossy(&line)) {
+                        output_stall(true);
                         std::io::stderr().write_all(&line)?;
                     }
                 }
@@ -834,6 +907,7 @@ impl Write for ChildSink {
             // already accounted for.
             return Ok(buf.len());
         }
+        output_stall(self.stream.is_stderr());
         if self.stream.is_stderr() {
             self.dress(&mut std::io::stderr(), buf)?;
         } else {

@@ -373,6 +373,10 @@ fn counts(state: &Path) -> (usize, usize) {
 /// `err`, and answer a violation where the run's key moved under it
 /// ([`key_moved`]). `None` leaves the step's exit to its cases.
 pub fn settle(step: &str, root: &Path, err: &mut dyn std::io::Write) -> Option<crate::ExitCode> {
+    // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
+    // returns leaves `wait fold <step>` as the lap record's last line.
+    crate::exec::note_wait(Path::new("."), &format!("fold {step}"));
+    batten_facts::stop::at("F1");
     let _ = seed(root);
     let (held, ran) = closing(root);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));

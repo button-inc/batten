@@ -43,6 +43,9 @@ fn main() -> ExitCode {
     // only this binary has the helper entry above; a library or a test harness
     // installs none and is refused by name instead of spawning itself.
     let _installed = batten_facts::lock_wait::install(batten::exec::spawn_lock_helper);
+    // A STALLED OUTPUT PIPE'S WAIT reaches the lap record through this sink,
+    // so `exec` never names the recorder (CLOUD-1544 T9, CLOUD-2821).
+    batten::exec::install_output_wait(batten::recorder::record_wait_entry);
     // A STEP REACHES THE SHARED RECEIPT STORE through these, so `step` never
     // names `land` (CLOUD-2821).
     batten::step::install_shared_store(batten::step::SharedStore {

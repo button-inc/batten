@@ -44,6 +44,18 @@ pub const POINTS: &[(&str, &str)] = &[
         "a slot publish, its pack built and its compare-and-swap not yet sent",
     ),
     (
+        "F1",
+        "a journaled step's fold of its passed cases, after its `wait fold` entry is recorded",
+    ),
+    (
+        "WT1",
+        "a lap's worktree provisioning, after its `wait worktree` entry is recorded",
+    ),
+    (
+        "P1",
+        "a tee write whose stream would not take bytes, after its `wait output` entry is recorded",
+    ),
+    (
         "receipt-close",
         "a step's run, after its receipt is durable and before its record closes",
     ),
