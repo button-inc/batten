@@ -1778,6 +1778,20 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
             );
         }
     }
+    // NEXTEST'S STORE BESIDE THE REPORT (CLOUD-3044, conformance F3): where
+    // the repository names none, nextest makes `target/nextest/<profile>`
+    // under the workspace, which for a step declaring its package as input is
+    // inside that input, and the engine refused the run for writing it.
+    if doc
+        .get("store")
+        .and_then(|store| store.get("dir"))
+        .is_none()
+    {
+        if let Ok(state) = crate::state::repo_state_dir(root) {
+            doc["store"]["dir"] =
+                toml_edit::value(state.join("nextest-store").display().to_string());
+        }
+    }
     let mut config = doc.to_string();
     config.push_str(&stanza);
     let wrapper = toml_edit::Value::from(wrapper.to_string_lossy().into_owned());
