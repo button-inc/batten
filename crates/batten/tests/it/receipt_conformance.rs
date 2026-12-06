@@ -2219,11 +2219,43 @@ fn scenario_k(case: &Case) -> Outcome {
         // A4: a green lap at H, then three laps: the same lap again stores
         // nothing new (I7), so the receipt rows after the third are the first's.
         "A4" => laps_again(case),
+        // D12: another container rebases the lapped branch onto the moved
+        // target and force-pushes it; this container fetches and resets. The
+        // old tip is still readable here, so the lap compares as D3: one
+        // record, `diff_base=record`, nothing run.
+        "D12" => rebased_onto_lapped_target(case),
+        // D9: a branch name is reused for unrelated history. The new `topic`
+        // shares a name, not a tree, with the one lapped before: `ran` is the
+        // units whose inputs differ from every receipted state, `f-b` alone.
+        "D9" => branch_name_reused(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
         },
     }
+}
+
+/// D9: `topic` is lapped with `b.txt` changed, deleted, and cut again from
+/// `main` with a different `b.txt`. The old branch's record shares the name
+/// and not the tree, so it must not answer the new one (I8): the lap runs
+/// `f-b`, whose input matches no receipt, and never `f-a`, which matches.
+fn branch_name_reused(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    commit_file(&dir, "b.txt", "topic\n");
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    common::git_in(&dir, &["branch", "-qD", "topic"]);
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    commit_file(&dir, "b.txt", "unrelated\n");
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    if !out.status.success() || ran(&ledger, from) != ["f-b"] {
+        outcome.broken.insert(String::from("ran"));
+    }
+    outcome
 }
 
 /// A4: a green lap at H, then three more at H. An identical (key, verdict)
@@ -2974,7 +3006,23 @@ fn rebased_onto_lapped_target(case: &Case) -> Outcome {
     let target = lap(&dir, &case.id);
     assert!(target.status.success(), "{}", stderr(&target));
     common::git_in(&dir, &["checkout", "-q", "topic"]);
-    common::git_in(&dir, &["rebase", "-q", "main"]);
+    if case.id == "D12" {
+        // ANOTHER CONTAINER rebases and force-pushes: the new tip arrives by
+        // fetch and replaces the branch, and the old tip this container
+        // lapped is still in its object store, so D12 reads as D3.
+        let other = dir.with_extension("other");
+        let _ = std::fs::remove_dir_all(&other);
+        let (from, to) = (dir.to_string_lossy(), other.to_string_lossy());
+        common::git_in(
+            dir.parent().expect("a parent"),
+            &["clone", "-q", "-b", "topic", &from, &to],
+        );
+        common::git_in(&other, &["rebase", "-q", "origin/main"]);
+        common::git_in(&dir, &["fetch", "-q", &to, "topic"]);
+        common::git_in(&dir, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    } else {
+        common::git_in(&dir, &["rebase", "-q", "main"]);
+    }
     let want = if case.id == "D4" {
         common::git_in(&dir, &["update-ref", "-d", "ORIG_HEAD"]);
         common::git_in(&dir, &["reflog", "expire", "--expire=now", "--all"]);
@@ -4489,7 +4537,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 81;
+const BUILT: usize = 83;
 
 // --- the harness's own cases ---------------------------------------------
 
