@@ -60,6 +60,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "a tee write whose stream would not take bytes, after its `wait output` entry is recorded",
     ),
     (
+        "N1",
+        "the `n`th unit store write of a run, across its processes, not yet committed",
+    ),
+    (
         "receipt-close",
         "a step's run, after its receipt is durable and before its record closes",
     ),
@@ -67,6 +71,55 @@ pub const POINTS: &[(&str, &str)] = &[
 
 /// The point at which [`fail`] returns an error, one of [`POINTS`].
 pub const FAIL: &str = "BATTEN_CONFORMANCE_FAIL";
+
+/// The file [`nth`] counts a run's calls in, one byte appended per call.
+pub const COUNT: &str = "BATTEN_CONFORMANCE_COUNT";
+
+/// The call [`nth`] holds at, counted from 1 (conformance X14's `n`).
+pub const NTH: &str = "BATTEN_CONFORMANCE_N";
+
+/// Count one call of `point` and hold, as [`at`] does, at the [`NTH`] one.
+///
+/// THE COUNT SPANS THE RUN'S PROCESSES: each call appends a byte to the
+/// [`COUNT`] file with `O_APPEND`, so the file's length after the append is
+/// this call's number, whatever process made it. Debug builds only.
+///
+/// # Panics
+///
+/// In a debug build, on a `point` missing from [`POINTS`].
+#[inline]
+pub fn nth(point: &str) {
+    #[cfg(debug_assertions)]
+    {
+        use std::io::Write as _;
+        if std::env::var_os(STOP).is_none_or(|named| named != point) {
+            return;
+        }
+        let (Some(count), Some(target)) = (std::env::var_os(COUNT), std::env::var(NTH).ok()) else {
+            return;
+        };
+        let Ok(target) = target.parse::<u64>() else {
+            return;
+        };
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&count)
+        else {
+            return;
+        };
+        if file.write_all(b".").is_err() {
+            return;
+        }
+        if file.metadata().is_ok_and(|meta| meta.len() == target) {
+            at(point);
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = point;
+    }
+}
 
 /// Hold here when [`STOP`] names `point` in a debug build; return at once
 /// otherwise.
