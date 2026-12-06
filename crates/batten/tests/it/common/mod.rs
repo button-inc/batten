@@ -188,7 +188,7 @@ fn lock_helper(
 /// nobody else can see: it would believe it owns a path a fresh lock file now
 /// guards. Each such hand-over follows an unlink, so it reopens and tries
 /// again; nothing here waits on a clock.
-fn hold_linked(
+pub(crate) fn hold_linked(
     path: &Path,
     mode: batten_facts::lock_wait::Mode,
     wait: bool,
