@@ -2335,6 +2335,65 @@ fn case_a8(case: &Case) -> Outcome {
     laps_at_once(case)
 }
 
+// A9b: a receipted step recorded a run cheaper than its key; the build's
+// cost gate fails, and passes once the row says why it takes no receipt.
+fn case_a9b(case: &Case) -> Outcome {
+    cheaper_than_keyed(case)
+}
+
+/// A9b: `batten step costs` over a store seeded with recorded costs, no lap
+/// run, so no clock decides it. `f-a` recorded a 5 ms run under a 50 ms key
+/// and `f-b` the reverse: the gate exits 2 naming `f-a` alone. Once `f-a`'s
+/// row declares `unreceipted`, it exits 0.
+fn cheaper_than_keyed(case: &Case) -> Outcome {
+    use batten_facts::unit_store::{STEP, open};
+    let (dir, _) = fixture(&own(case, ""));
+    let records = dir.join(".git").join("batten-records");
+    std::fs::create_dir_all(&records).expect("the records directory");
+    let units = open(&records.join("units.redb")).expect("open the store");
+    for (step, run, key) in [("f-a", 5, 50), ("f-b", 50, 5)] {
+        units
+            .put(
+                STEP,
+                format!("{step}\0seeded\0pass").as_bytes(),
+                format!("2026-12-06T00:00:00Z {run}ms seeded\nkeyed {key}ms\n").as_bytes(),
+                "-",
+            )
+            .expect("seed a receipt");
+    }
+    drop(units);
+    let costs = |dir: &Path| {
+        let out = common::batten()
+            .args(["step", "costs"])
+            .current_dir(dir)
+            .streamed_output()
+            .expect("run step costs");
+        (out.status.code(), stdout(&out))
+    };
+    let mut outcome = Outcome {
+        counters: BTreeMap::new(),
+        broken: BTreeSet::new(),
+    };
+    let (code, said) = costs(&dir);
+    if code != Some(2) || said.lines().collect::<Vec<_>>() != ["cheaper f-a"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &config.replacen(
+            "id = \"f-a\"\n",
+            "id = \"f-a\"\nunreceipted = \"runs faster than it keys\"\n",
+            1,
+        ),
+    );
+    if costs(&dir).0 != Some(0) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 // A0b: a lap stopped with `f-b` receipted and its record still open.
 fn case_a0b(case: &Case) -> Outcome {
     record_left_open(case)
@@ -6680,6 +6739,7 @@ cases! {
     a9 => "A9", case_a9;
     a8 => "A8", case_a8;
     a0b => "A0b", case_a0b;
+    a9b => "A9b", case_a9b;
     d14 => "D14", case_d14;
     b6 => "B6", case_b6;
     b7 => "B7", case_b7;
@@ -6694,7 +6754,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "D14", "A6", "A6b", "A7", "A9b", "B10", "B15", "B16", "B17", "C7", "C10", "F3", "F4",
+    "E11", "D14", "A6", "A6b", "A7", "B10", "B15", "B16", "B17", "C7", "C10", "F3", "F4",
     "F5", "F6", "G1", "G2", "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8",
     "X9", "X10", "X14", "T1", "T4",
 ];

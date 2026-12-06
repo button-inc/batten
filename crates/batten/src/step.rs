@@ -934,6 +934,95 @@ fn record_at_start(
 /// shared store (conformance X6).
 static START_UNPUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What forming this process's last key cost, in milliseconds; `u64::MAX`
+/// until a key is formed.
+static KEY_MILLIS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// The key cost a receipt recorded: its `keyed <n>ms` line, or `None` for a
+/// receipt written before it carried one.
+fn recorded_key_millis(body: &str) -> Option<u64> {
+    body.lines().find_map(|line| {
+        line.strip_prefix("keyed ")?
+            .strip_suffix("ms")?
+            .parse()
+            .ok()
+    })
+}
+
+/// The receipted steps whose recorded run cost is below their recorded key
+/// cost, in table order: a step whose run is cheaper than its key should
+/// declare `unreceipted` (CLOUD-3044, A9b). `receipts` yields a step's stored
+/// receipt bodies; a step answered by any such receipt is named once.
+fn cheaper_than_keyed(steps: &[Step], receipts: impl Fn(&str) -> Vec<String>) -> Vec<&str> {
+    steps
+        .iter()
+        .filter(|row| row.unreceipted.is_none())
+        .filter(|row| {
+            receipts(&row.id).iter().any(|body| {
+                matches!(
+                    (recorded_millis(body), recorded_key_millis(body)),
+                    (Some(run), Some(key)) if run < key
+                )
+            })
+        })
+        .map(|row| row.id.as_str())
+        .collect()
+}
+
+/// `batten step costs`: exit 2 naming each receipted step of the committed
+/// table whose stored receipt recorded a run cheaper than its key, with the
+/// remedy; 0 when none did; 3 when the table or the store cannot be read.
+///
+/// TWO RECORDED NUMBERS ARE COMPARED, NEVER A CLOCK THRESHOLD: what a run cost
+/// and what its key cost, both as the run measured them.
+///
+/// # Errors
+///
+/// `out` or `err` cannot be written.
+pub fn run_costs(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let root = Path::new(".");
+    let (Ok(config), Some(units)) = (
+        crate::resolve::committed_here(root),
+        crate::record::open_units(root),
+    ) else {
+        writeln!(
+            err,
+            "step costs: the step table or the unit store cannot be read"
+        )?;
+        return Ok(ExitCode::Internal);
+    };
+    let receipts = |step: &str| {
+        units
+            .scan_prefix(
+                batten_facts::unit_store::STEP,
+                &crate::record::receipt_key(step, ""),
+            )
+            .map_or_default(|rows| {
+                rows.into_iter()
+                    .filter_map(|row| String::from_utf8(row.value).ok())
+                    .filter(|body| verdict_of(body) == "pass")
+                    .collect()
+            })
+    };
+    let cheap = cheaper_than_keyed(config.steps(), receipts);
+    for step in &cheap {
+        writeln!(out, "cheaper {step}")?;
+    }
+    if cheap.is_empty() {
+        writeln!(
+            err,
+            "step costs: no receipted step runs cheaper than its key"
+        )?;
+        return Ok(ExitCode::Success);
+    }
+    writeln!(
+        err,
+        "step costs: {} receipted step(s) run cheaper than their key; declare `unreceipted = \"<why>\"` on each",
+        cheap.len()
+    )?;
+    Ok(ExitCode::Violation)
+}
+
 /// What a run settles after its receipt and before its record closes.
 ///
 /// THE COUNT OF UNRECEIPTED STEPS IS PRINTED (CLOUD-3044, A9), once per run
@@ -2131,9 +2220,16 @@ fn check(
         return answer;
     }
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
+    let keying = std::time::Instant::now();
     let material = row
         .as_ref()
         .and_then(|row| material_with(Path::new("."), row, args, command, artifacts, HOST));
+    // WHAT THE KEY COST IS MEASURED (CLOUD-3044, A9b), so the receipt this run
+    // writes can say it beside what the run cost.
+    KEY_MILLIS.store(
+        millis_of(keying.elapsed()),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let Some(key) = material.as_deref().map(key_of) else {
         // Blank the pending slot so a later `record` has nothing to match.
         // Best-effort: a store that will not take it leaves a `record` that
@@ -2314,6 +2410,12 @@ fn record_as(
         &mut receipt,
         format_args!("engine {}\n", crate::engine::release()),
     );
+    // WHAT THE KEY COST, BESIDE WHAT THE RUN COST (CLOUD-3044, A9b): never line
+    // 1, which `stored_key` and `recorded_millis` read.
+    let keyed = KEY_MILLIS.load(std::sync::atomic::Ordering::SeqCst);
+    if keyed != u64::MAX {
+        let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
+    }
     if receipt_write(step, &expected, &receipt).is_none() {
         writeln!(
             err,

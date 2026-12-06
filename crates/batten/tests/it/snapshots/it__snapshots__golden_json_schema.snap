@@ -3679,7 +3679,7 @@ expression: stdout_of(&output)
         {
           "path": "receipt revoke",
           "id": "receipt.revoke",
-          "about": "Remove every receipt the named engine build minted from this checkout's unit store",
+          "about": "Bury every receipt the named engine build minted, or one step's stored failures, so no store that pulls them answers from them",
           "effect": "write",
           "data_channel": false,
           "flags": [
@@ -3690,6 +3690,14 @@ expression: stdout_of(&output)
               "takes_value": true,
               "positional": true,
               "help": "The engine build whose receipts are revoked, as each receipt's minter names it"
+            },
+            {
+              "name": "failures_of",
+              "short": null,
+              "long": "failures-of",
+              "takes_value": true,
+              "positional": false,
+              "help": "Revoke this step's stored failures instead of a build's receipts"
             }
           ],
           "subcommands": []
@@ -5293,6 +5301,15 @@ expression: stdout_of(&output)
           "subcommands": []
         },
         {
+          "path": "step costs",
+          "id": "step.costs",
+          "about": "Say whether any receipted step's recorded run cost is below its recorded key cost, naming each",
+          "effect": "read",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
+        },
+        {
           "path": "step cover",
           "id": "step.cover",
           "about": "Say whether every required CI check passed at HEAD or is exempt, naming each that did not",
@@ -6243,6 +6260,10 @@ expression: stdout_of(&output)
     {
       "id": "step.config",
       "path": "step config"
+    },
+    {
+      "id": "step.costs",
+      "path": "step costs"
     },
     {
       "id": "step.cover",

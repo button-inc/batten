@@ -741,6 +741,7 @@ mod tests {
         // off for `capture`'s reason, since `run` executes.
         "step base",
         "step config",
+        "step costs",
         "step cover",
         "step env",
         "step exists",
@@ -1426,6 +1427,7 @@ mod tests {
             "step base".to_owned(),
             "step check".to_owned(),
             "step config".to_owned(),
+            "step costs".to_owned(),
             "step cover".to_owned(),
             "step env".to_owned(),
             "step exists".to_owned(),

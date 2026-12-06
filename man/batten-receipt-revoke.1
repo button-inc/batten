@@ -2,15 +2,18 @@
 .el .ds Aq '
 .TH batten-receipt-revoke 1  batten 
 .SH NAME
-batten\-receipt\-revoke \- Remove every receipt the named engine build minted from this checkout\*(Aqs unit store
+batten\-receipt\-revoke \- Bury every receipt the named engine build minted, or one step\*(Aqs stored failures, so no store that pulls them answers from them
 .SH SYNOPSIS
-\fBbatten receipt revoke\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIbuild\fR> 
+\fBbatten receipt revoke\fR [\fB\-\-failures\-of\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIbuild\fR] 
 .SH DESCRIPTION
-Remove every receipt the named engine build minted from this checkout\*(Aqs unit store
+Bury every receipt the named engine build minted, or one step\*(Aqs stored failures, so no store that pulls them answers from them
 .SH OPTIONS
+.TP
+\fB\-\-failures\-of\fR \fI<failures_of>\fR
+Revoke this step\*(Aqs stored failures instead of a build\*(Aqs receipts
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIbuild\fR>
+[\fIbuild\fR]
 The engine build whose receipts are revoked, as each receipt\*(Aqs minter names it

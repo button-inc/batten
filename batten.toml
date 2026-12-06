@@ -22517,6 +22517,16 @@ group = "ci"
 depends_on = ["evaluator-io-record"]
 run = ["batten", "record", "derive", "signing-posture"]
 
+# THE COST GATE (CLOUD-3044, A9b): a receipted step whose recorded run is
+# cheaper than its recorded key fails verify until its row says why it takes no
+# receipt. It reads the unit store's receipts, which no tree key covers.
+[[step]]
+id = "step-costs"
+group = "ci"
+depends_on = ["tree-clean"]
+run = ["batten", "step", "costs"]
+unreceipted = "reads the unit store's receipts, which no tree key covers"
+
 # THE RECORD WRITERS' HEAD, SCHEDULE-ONLY (CLOUD-2974): an effect takes no receipt.
 [[step]]
 id = "tree-clean"
