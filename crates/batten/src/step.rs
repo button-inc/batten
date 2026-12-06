@@ -5306,8 +5306,14 @@ fn graph_phase(
                 };
                 if code == 0 {
                     record_pass(&row.id);
+                    return (code, None);
                 }
-                return (code, None);
+                // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a
+                // failure receipt names the streams of the run that failed, and
+                // `say_failure` wrote them into `said`. Returning `None` here
+                // left the verdict line `-`, so a lap's red named no log at all.
+                // `verdict_line` keeps only the `<stream>:<handle>` fields.
+                return (code, Some(String::from_utf8_lossy(&said).into_owned()));
             }
         }
         let engine = || {
@@ -6090,6 +6096,25 @@ mod tests {
         assert_eq!(
             super::verdict_line("g", "a", 0, 1.0, Some("exec: stdout:h1 held:open stderr:")),
             "ok g a 0 1.000 stdout:h1"
+        );
+    }
+
+    /// Fails by: a red answered from a failure receipt reaching the graph's
+    /// verdict line as `-` (CLOUD-3050) — `say_failure`'s words no longer
+    /// carrying the stored handles in a form `verdict_line` keeps.
+    #[test]
+    fn a_red_from_a_failure_receipt_points_at_the_run_that_failed() {
+        let failure = Failure {
+            code: 2,
+            log: Some(String::from("stdout:aa11 stderr:bb22")),
+            cases: None,
+        };
+        let mut said = Vec::new();
+        say_failure("lint:x", &failure, &mut said);
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!(
+            super::verdict_line("ci", "lint:x", 2, 0.05, Some(&said)),
+            "red ci lint:x 2 0.050 stdout:aa11,stderr:bb22"
         );
     }
 
