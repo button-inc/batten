@@ -6307,15 +6307,31 @@ fn record_after_a_stop(case: &Case) -> Outcome {
             rustix::process::Signal::KILL,
         );
         await_gone(&pidfd);
+        // THE START RECORDS THE KILLED LAP LEFT OPEN, counted in its own store:
+        // the next run closes each once, and `records` must be exactly that.
+        let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
+        let store = dir.join(".git").join("batten-records").join("units.redb");
+        let left_open = batten_facts::unit_store::open(&store)
+            .map(|units| {
+                units
+                    .scan(batten_facts::unit_store::STEP_AT_COMMIT)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|row| String::from_utf8_lossy(&row.key).contains(head.trim()))
+                    .count()
+            })
+            .unwrap_or(0);
         let from = ran(&ledger, 0).len();
         let next = measure(&lap(&dir, &mark), &ledger, from);
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
-        // BEFORE K6 THE RECORD WAS NOT WRITTEN, so the next run writes it;
-        // FROM K6 ON IT WAS, so the next run writes none (X6b's two halves).
+        // BEFORE K6 THE RECORD WAS NOT WRITTEN, so the next run writes it.
+        // FROM K6 ON IT WAS (the case author's 6 Dec ruling): the next run
+        // starts none and closes each record the killed lap left open, once,
+        // so `records` equals that count, never a duplicate close.
         let next_records = next.counters.get("records").map(String::as_str);
         let wrote_as_owed = if point == "K6" {
-            next_records == Some("0")
+            left_open > 0 && next_records == Some(left_open.to_string().as_str())
         } else {
             next_records.is_some_and(|n| n != "0")
         };
