@@ -1859,12 +1859,7 @@ fn keyed_command(
 /// keyed as `batten`, so one engine at two paths gives one key.
 fn running_engine(first: &Path) -> bool {
     let same = |other: &Path| {
-        first == other
-            || first
-                .canonicalize()
-                .ok()
-                .zip(other.canonicalize().ok())
-                .is_some_and(|(a, b)| a == b)
+        first == other || batten_core::git::canonical(first) == batten_core::git::canonical(other)
     };
     std::env::current_exe().is_ok_and(|exe| same(&exe))
         || std::env::var_os("BATTEN_BIN").is_some_and(|bin| same(Path::new(&bin)))
