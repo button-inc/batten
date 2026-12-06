@@ -465,6 +465,29 @@ pub(crate) fn wired_second(case: &str, first: &Path, host: &Host) -> PathBuf {
     dir
 }
 
+/// [`wired_second`], cloned with `how` (conformance E11): `["--depth", "1"]`
+/// for a shallow clone, `["--filter=blob:none"]` for one without blobs. Over
+/// `file://`, since a local path clone ignores both; the source allows filters.
+pub(crate) fn wired_second_as(case: &str, first: &Path, host: &Host, how: &[&str]) -> PathBuf {
+    let dir = scratch(&format!("{case}-two")).join("two");
+    git_in(first, &["config", "uploadpack.allowFilter", "true"]);
+    let url = format!("file://{}", first.display());
+    let mut args = vec!["clone", "-q"];
+    args.extend_from_slice(how);
+    args.extend([url.as_str(), dir.to_str().unwrap()]);
+    git_in(first, &args);
+    git_in(
+        &dir,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("{}/{ORIGIN_PATH}", host.base),
+        ],
+    );
+    dir
+}
+
 /// `batten receipt <verb>` in `repo`, the compiled binary, against `host` with
 /// `BATTEN_STATE_REPO` set to `state_repo`.
 pub(crate) fn verb(

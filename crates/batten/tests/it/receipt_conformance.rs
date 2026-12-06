@@ -619,15 +619,21 @@ fn lap_wired_env(
     envs: &[(&str, &str)],
 ) -> Output {
     use crate::common::StateHome as _;
+    // A CALLER'S `LAND_VERIFY` WINS (X15): the local kinds wrap the lap's
+    // command (`prlimit`, a mount namespace) and keep the rest of the wiring.
+    let verify = envs
+        .iter()
+        .find(|(name, _)| *name == "LAND_VERIFY")
+        .map_or_else(
+            || format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+            |(_, value)| (*value).to_owned(),
+        );
     let mut command = common::batten();
     command
         .envs(envs.iter().copied())
         .args(args)
         .env(MARK, case)
-        .env(
-            "LAND_VERIFY",
-            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
-        )
+        .env("LAND_VERIFY", verify)
         .env(
             batten::session::STATE_REPO_ENV,
             crate::receipt_publish::STATE_PATH,
@@ -1730,6 +1736,10 @@ fn scenario_c_6(case: &Case) -> Outcome {
         // E1: a new branch at a lapped target tip, no change, in a fresh
         // container: as A2, nothing runs. E2: as E1 with one unit changed:
         // that unit alone runs, keyed against the target.
+        // E11, E1 and E2 so far: each in a depth-1 clone and in a clone
+        // without blobs, its counters equal to the full clone's. A2, D4, E3
+        // and F5 are not yet run that way, so the scenario stays unbuilt.
+        "E11" => partial_clones(case),
         "E1" => off_target(case, false),
         "E2" => off_target(case, true),
         // E3: the target moves past its lapped tip by a commit reaching
@@ -2166,7 +2176,7 @@ fn scenario_f(case: &Case) -> Outcome {
             if !states_hold(&fresh, &["A1", "A2"]) {
                 outcome.broken.insert(String::from("behaviour"));
             }
-            let branched = off_target_over(case, true, seed_both);
+            let branched = off_target_over(case, true, ("", &[]), seed_both);
             if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
                 outcome.broken.insert(String::from("behaviour"));
             }
@@ -5313,7 +5323,7 @@ fn stopped_push(
 /// E1, E2: one container laps the target tip and publishes; a fresh container
 /// pulls, cuts a branch there, changes `f-a`'s file when `change`, and laps.
 fn off_target(case: &Case, change: bool) -> Outcome {
-    off_target_over(case, change, |_, _| {})
+    off_target_over(case, change, ("", &[]), |_, _| {})
 }
 
 /// [`off_target`], with `before_measure` applied to the second container and
@@ -5321,31 +5331,39 @@ fn off_target(case: &Case, change: bool) -> Outcome {
 fn off_target_over(
     case: &Case,
     change: bool,
+    (label, how): (&str, &[&str]),
     before_measure: impl FnOnce(&Path, &Path),
 ) -> Outcome {
     use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
-    let origin = state_repo(&own(case, "-origin"));
-    let state_git = state_repo(&own(case, ""));
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second, wired_second_as,
+    };
+    let tag = |suffix: &str| own(case, &format!("{label}{suffix}"));
+    let origin = state_repo(&tag("-origin"));
+    let state_git = state_repo(&tag(""));
     let host = https_host(
-        &own(case, ""),
+        &tag(""),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
-    let one = wired_clone(&own(case, ""), &host);
+    let one = wired_clone(&tag(""), &host);
     let ledger = one.with_file_name(format!("ledger-{}", case.id));
     units_into(&one, &ledger);
     // THE TARGET IS THE LAPPED TIP: `main`, the merge target, is moved to H,
     // so a branch cut in the second container starts at the target's tip.
     common::git_in(&one, &["branch", "-f", "main", "HEAD"]);
     let states = (
-        common::scratch(&own(case, "-state-1")).join("state"),
-        common::scratch(&own(case, "-state-2")).join("state"),
+        common::scratch(&tag("-state-1")).join("state"),
+        common::scratch(&tag("-state-2")).join("state"),
     );
     let first = lap_wired(&one, &case.id, (&host, &states.0), &["land", "verify"]);
     assert!(first.status.success(), "{}", stderr(&first));
     let published = lap_wired(&one, &case.id, (&host, &states.0), &["receipt", "publish"]);
     assert!(published.status.code().is_some(), "{}", stderr(&published));
-    let two = wired_second(&own(case, ""), &one, &host);
+    let two = if how.is_empty() {
+        wired_second(&tag(""), &one, &host)
+    } else {
+        wired_second_as(&tag(""), &one, &host, how)
+    };
     let pulled = lap_wired(&two, &case.id, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     common::git_in(&two, &["checkout", "-q", "-b", "feature"]);
@@ -5438,8 +5456,9 @@ fn store_refuses_a_row(case: &Case) -> Outcome {
 
 /// X15's network kinds: for each, a lap whose first store read and first push
 /// fail that way, then the same command again. The second lap exits green
-/// with nothing unpushed; `manual` counts the kinds that needed more. Disk
-/// full, no file handles and a local I/O error are not replayed here.
+/// with nothing unpushed; `manual` counts the kinds that needed more. Then
+/// the local kinds, no file handles and disk full, the same way; a local I/O
+/// error is not replayed here.
 fn operations_fail(case: &Case) -> Outcome {
     use crate::common::state_host::{Fault, https_host};
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
@@ -5470,9 +5489,57 @@ fn operations_fail(case: &Case) -> Outcome {
             broken = true;
         }
     }
+    // THE LOCAL KINDS: the lap's own command runs out of file handles
+    // (`prlimit`), or with its local store on a 16 KiB tmpfs in a mount
+    // namespace of its own (disk full). The same command again, unwrapped,
+    // is green with nothing unpushed. A local I/O error has no fixture.
+    let bin = env!("CARGO_BIN_EXE_batten");
+    let mut unbitten = Vec::new();
+    for label in ["handles", "full"] {
+        let name = own(case, &format!("-{label}"));
+        let origin = state_repo(&format!("{name}-origin"));
+        let state_git = state_repo(&name);
+        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let one = wired_clone(&name, &host);
+        let ledger = one.with_file_name(format!("ledger-{label}"));
+        units_into(&one, &ledger);
+        let records = one.join(".git").join("batten-records");
+        std::fs::create_dir_all(&records).expect("the local store's directory");
+        let wrapped = if label == "handles" {
+            format!("prlimit --nofile=20 {bin} step graph run lap")
+        } else {
+            format!(
+                "unshare -rm sh -c 'mount -t tmpfs -o size=16k tmpfs {} && exec {bin} step graph run lap'",
+                records.display()
+            )
+        };
+        let state = common::scratch(&format!("{name}-state")).join("state");
+        let faulted = lap_wired_env(
+            &one,
+            &name,
+            (&host, &state),
+            &["land", "verify"],
+            &[("LAND_VERIFY", wrapped.as_str())],
+        );
+        // A FAULT THAT DID NOT BITE MEASURED NOTHING: a wrapped lap that
+        // exits green never met the failure, so the kind is unbuilt.
+        if faulted.status.success() {
+            unbitten.push(label);
+        }
+        let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
+        if !again.status.success() {
+            manual += 1;
+        }
+        if engine_counters(&again).get("unpushed").map(String::as_str) != Some("0") {
+            broken = true;
+        }
+    }
     let mut outcome = measured(&[("manual", &manual.to_string())]);
     if broken {
         outcome.broken.insert(String::from("behaviour"));
+    }
+    if !unbitten.is_empty() {
+        outcome.broken.insert(String::from("scenario"));
     }
     outcome
 }
@@ -5531,5 +5598,36 @@ fn same_head_again() -> Outcome {
     outcome
         .counters
         .insert(String::from("pushed"), gained.to_string());
+    outcome
+}
+
+/// E11's E1 and E2: each run as a full, a depth-1 and a blobless second
+/// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
+/// must agree across the three.
+fn partial_clones(case: &Case) -> Outcome {
+    let compared = ["ran", "keys", "diffs", "diff_base", "records"];
+    let mut outcome = measured(&[]);
+    for change in [false, true] {
+        let full = off_target_over(case, change, (&format!("-full-{change}"), &[]), |_, _| {});
+        for (label, how) in [
+            ("depth", &["--depth", "1"][..]),
+            ("blobless", &["--filter=blob:none"][..]),
+        ] {
+            let other = off_target_over(
+                case,
+                change,
+                (&format!("-{label}-{change}"), how),
+                |_, _| {},
+            );
+            if compared
+                .iter()
+                .any(|name| full.counters.get(*name) != other.counters.get(*name))
+                || !other.broken.is_empty()
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+        }
+    }
+    outcome.broken.insert(String::from("scenario"));
     outcome
 }
