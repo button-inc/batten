@@ -14201,7 +14201,14 @@ fn under_build(
 
 /// What one case's digest was taken over within a sweep: the probes it ran
 /// and the paths it read, `None` untraced.
-type DigestInputs = (BTreeSet<usize>, Option<BTreeSet<String>>);
+/// What a case digest was taken over, for [`DigestMemo`]: the probes the case
+/// ran, what it read, and an id of its own source text.
+///
+/// ITS OWN TEXT TOO (CLOUD-3043 G2): a test binary reads no source at run
+/// time, so a test whose body was edited ran and read exactly what it did
+/// before, and the memo answered its old digest; every verdict it judged was
+/// then reused (7 reused, 0 ran after the reaching test changed).
+type DigestInputs = (BTreeSet<usize>, Option<BTreeSet<String>>, String);
 
 /// Each case's digest within one sweep, taken once per what it ran and read.
 ///
@@ -14285,13 +14292,14 @@ impl DigestMemo {
         &self,
         executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
         read: &std::collections::BTreeMap<Case, BTreeSet<String>>,
+        own: &dyn Fn(&Case) -> String,
         compute: impl FnOnce(
             &std::collections::BTreeMap<Case, BTreeSet<usize>>,
         ) -> std::collections::BTreeMap<Case, String>,
     ) -> std::collections::BTreeMap<Case, String> {
         let mut held = self.held.borrow_mut();
         let inputs = |case: &Case, ids: &BTreeSet<usize>| -> DigestInputs {
-            (ids.clone(), read.get(case).cloned())
+            (ids.clone(), read.get(case).cloned(), own(case))
         };
         let due: std::collections::BTreeMap<Case, BTreeSet<usize>> = executed
             .iter()
@@ -14437,10 +14445,24 @@ fn reached(
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
     let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme()));
+    // A CASE'S OWN TEXT KEYS ITS MEMO ENTRY (CLOUD-3043 G2): the files that
+    // hold it, by content, as `case_digests` reads them.
+    let own = |case: &Case| -> String {
+        let mut hasher = blake3::Hasher::new();
+        for file in case_sources(&dirs, &case.0, &case.1) {
+            hasher.update(file.as_bytes());
+            hasher.update(b"\x1f");
+            if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
+                hasher.update(&bytes);
+            }
+            hasher.update(b"\x1e");
+        }
+        hasher.finalize().to_hex().to_string()
+    };
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
          read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
-            memo.take(executed, read, |due| {
+            memo.take(executed, read, &own, |due| {
                 under_build(
                     digests_with(root, &dirs, schema, ids, (due, read), Some(&derived)),
                     (&build, &unprobed),
@@ -17313,14 +17335,15 @@ mod tests {
                 .map(|case| (case.clone(), String::from("d")))
                 .collect::<std::collections::BTreeMap<Case, String>>()
         };
-        let asked = |memo: &DigestMemo, executed: &Due| {
+        let asked_over = |memo: &DigestMemo, executed: &Due, text: &str| {
             let mut asked = 0;
-            memo.take(executed, &read, |due| {
+            memo.take(executed, &read, &|_: &Case| text.to_owned(), |due| {
                 asked = due.len();
                 taken(due)
             });
             asked
         };
+        let asked = |memo: &DigestMemo, executed: &Due| asked_over(memo, executed, "t");
         let key = memo_key("context", 1);
         let first = DigestMemo::loaded(&file, &key);
         assert_eq!(asked(&first, &executed), 1);
@@ -17331,7 +17354,15 @@ mod tests {
             0,
             "an unchanged context takes none"
         );
-        assert_eq!(again.take(&executed, &read, taken)[&case], "d");
+        assert_eq!(
+            again.take(&executed, &read, &|_: &Case| String::from("t"), taken)[&case],
+            "d"
+        );
+        assert_eq!(
+            asked_over(&DigestMemo::loaded(&file, &key), &executed, "edited"),
+            1,
+            "a case whose own text was edited is taken afresh (CLOUD-3043 G2)"
+        );
         assert!(again.recalled.get());
         for other in [memo_key("moved", 1), memo_key("context", 2)] {
             let fresh = DigestMemo::loaded(&file, &other);
@@ -21385,7 +21416,7 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let take = |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
                     read: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
-            memo.take(executed, read, |due| {
+            memo.take(executed, read, &|_: &Case| String::new(), |due| {
                 asked.borrow_mut().extend(due.keys().cloned());
                 due.iter()
                     .map(|(case, ids)| {

@@ -7031,6 +7031,7 @@ cases! {
     b20 => "B20", case_b20;
     c16 => "C16", case_c16;
     c17 => "C17", case_c17;
+    g4 => "G4", case_g4;
     @traced
     "T9", case_t9;
     "G1", case_g1;
@@ -7043,9 +7044,8 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "D14", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6",
-    "G3", "G4", "G5", "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14", "T1",
-    "T4",
+    "E11", "D14", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5",
+    "X1", "X2", "X3", "X4", "X6", "X6b", "X7", "X8", "X9", "X10", "X14", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
@@ -7072,7 +7072,7 @@ fn toy_crate(dir: &Path) -> String {
     common::write(dir, "src/lib.rs", TOY_LIB);
     common::write(dir, "tests/t.rs", TOY_TESTS);
     common::write(dir, ".gitignore", "target\n");
-    let ours = include_str!("../../../../batten.toml");
+    let ours = common::committed_config();
     let row = ours
         .split("\n[[provision]]\n")
         .find(|row| row.starts_with("name = \"cargo-mutants\""))
@@ -7149,4 +7149,55 @@ fn case_g2(case: &Case) -> Outcome {
         counters: BTreeMap::new(),
         broken,
     }
+}
+/// G4: `n = 2` new commits on a branch whose first three hold receipts. The
+/// commit check judges the two (`ran=2`) and reads only those two
+/// (`commits_visited=2`): the receipted prefix is counted, never walked.
+fn case_g4(case: &Case) -> Outcome {
+    let dir = common::scratch_repo(&own(case, "repo"));
+    common::git_in(&dir, &["config", "user.name", "Accountable Human"]);
+    common::git_in(&dir, &["config", "user.email", "human@example.test"]);
+    common::write(
+        &dir,
+        "batten.toml",
+        "version = 1\n\n[commit]\nsubject_pattern = \"^(feat|chore): .+\"\n",
+    );
+    let commit = |file: &str, subject: &str| {
+        common::write(&dir, file, subject);
+        common::git_in(&dir, &["add", "-A"]);
+        common::git_in(&dir, &["commit", "-q", "-m", subject]);
+    };
+    commit("base.txt", "chore: base");
+    let base = common::git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let check = || {
+        common::batten()
+            .current_dir(&dir)
+            .args(["commit", "check", &format!("{base}..HEAD")])
+            .output()
+            .expect("run batten")
+    };
+    for (file, subject) in [("a", "feat: one"), ("b", "feat: two"), ("c", "feat: three")] {
+        commit(file, subject);
+    }
+    let first = check();
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit("d", "feat: four");
+    commit("e", "feat: five");
+    let out = check();
+    let said = stderr(&out);
+    let judged = said
+        .split("commit check: judged ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or("?")
+        .to_owned();
+    let mut counters = engine_counters(&out);
+    counters.insert(String::from("ran"), judged);
+    let mut broken = BTreeSet::new();
+    if !out.status.success() {
+        broken.insert(String::from("behaviour"));
+    }
+    Outcome { counters, broken }
 }
