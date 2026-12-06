@@ -4109,7 +4109,17 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
             .next()
             .unwrap_or_default()
             .to_owned();
-        let failure = format!("{first_line} exit 1\n");
+        // A RECEIPT CARRIES ITS READS (B15): the store refuses a step receipt
+        // without its `reads` line, so the forged failure keeps the pass's.
+        let reads: String = String::from_utf8_lossy(&pass.value)
+            .lines()
+            .filter(|line| line.starts_with(batten_facts::unit_store::READS_LINE))
+            .fold(String::new(), |mut all, line| {
+                all.push_str(line);
+                all.push('\n');
+                all
+            });
+        let failure = format!("{first_line} exit 1\n{reads}");
         units
             .put(STEP, &key, failure.as_bytes(), &pass.commit)
             .expect("write the opposite verdict");
@@ -5359,12 +5369,12 @@ fn scenario_t1(case: &Case) -> Outcome {
         &[],
     );
     let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let named = lap_record_last(&dir).as_deref() == Some("wait step f-b")
-        && std::fs::read_to_string(&record)
-            .unwrap_or_default()
-            .lines()
-            .last()
-            .is_some_and(|line| line.ends_with("wait step f-b"));
+    // THE LAP RECORD, as T1's text and its siblings T2/T3 read it: the held
+    // unit's own `step run` prints its counters on stderr after the lap wrote
+    // the wait, so stderr's last line is that child's, never the lap's. Ruled
+    // 6 Dec (lander): the stderr conjunct asserted more than the case states.
+    let lap_last = lap_record_last(&dir).unwrap_or_default();
+    let named = lap_last == "wait step f-b";
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
         rustix::process::PidfdFlags::empty(),
@@ -5375,6 +5385,9 @@ fn scenario_t1(case: &Case) -> Outcome {
     common::await_gone_fd(&pidfd);
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, &mark), &ledger, from);
+    if !named {
+        outcome.counters.insert(String::from("lap_last"), lap_last);
+    }
     if !named || ran(&ledger, from) != ["f-b"] {
         outcome.broken.insert(String::from("behaviour"));
     }
@@ -7548,10 +7561,42 @@ fn worktree_stop_cleared(case: &Case, kind: &str, (report, go): (&Path, &Path)) 
     again.status.success() && leftovers(&dir) == 0
 }
 
+/// Whether `pid` is a running process: present, and in a state other than a
+/// zombie's (`Z`) or a dead one's (`X`).
+fn running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_owned))
+        })
+        .is_some_and(|state| state != "Z" && state != "X")
+}
+
+/// [`leftovers`], each kind named: `stale-worktree`, a lock file's name, `dirty`.
+fn leftover_kinds(dir: &Path) -> String {
+    let mut kinds = Vec::new();
+    let stale = common::git_in(dir, &["worktree", "prune", "--dry-run", "-v"]);
+    if !stale.trim().is_empty() {
+        kinds.push(String::from("stale-worktree"));
+    }
+    for name in ["index.lock", "HEAD.lock", "config.lock"] {
+        if dir.join(".git").join(name).exists() {
+            kinds.push(name.to_owned());
+        }
+    }
+    if !common::git_in(dir, &["status", "--porcelain"])
+        .trim()
+        .is_empty()
+    {
+        kinds.push(String::from("dirty"));
+    }
+    kinds.join(",")
+}
+
 /// X9: each stop killed, then one run; `manual` counts the kinds whose next
 /// run did not exit green or left something behind.
 fn leftovers_cleared(case: &Case) -> Outcome {
-    use batten_facts::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     let mut manual = 0;
     for kind in ["k16", "k17", "k18", "k24"] {
@@ -7561,7 +7606,6 @@ fn leftovers_cleared(case: &Case) -> Outcome {
         let (report, go) = (root.join("report"), root.join("go"));
         common::fifo(&report);
         common::fifo(&go);
-        let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
         let mut held_pid = None;
         if matches!(kind, "k16" | "k17") {
             if !worktree_stop_cleared(case, kind, (&report, &go)) {
@@ -7609,20 +7653,21 @@ fn leftovers_cleared(case: &Case) -> Outcome {
         let from = ran(&ledger, 0).len();
         let out = lap(&dir, &mark);
         let next = measure(&out, &ledger, from);
-        let survivor = held_pid.is_some_and(|pid| {
-            rustix::process::Pid::from_raw(pid)
-                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-        });
+        // A ZOMBIE IS NO SURVIVOR: killed, it waits only for whichever
+        // ancestor it was reparented to, and `kill(pid, 0)` still answers for
+        // it. A survivor is a process whose state is not `Z` or `X`.
+        let survivor = held_pid.is_some_and(running);
         if let Some(pid) = held_pid.and_then(rustix::process::Pid::from_raw) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }
         let left = leftovers(&dir);
+        let named = leftover_kinds(&dir);
         if !out.status.success() || survivor || left != 0 {
             manual += 1;
             outcome.counters.insert(
                 format!("manual_{kind}"),
                 format!(
-                    "green={} survivor={survivor} leftovers={left}",
+                    "green={} survivor={survivor} leftovers={left} {named}",
                     out.status.success()
                 ),
             );
@@ -8386,7 +8431,7 @@ cases! {
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X4", "T1", "T4",
+    "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F6", "G5", "X4", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,

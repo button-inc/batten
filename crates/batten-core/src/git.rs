@@ -451,6 +451,75 @@ pub fn canonical(path: &Path) -> PathBuf {
     plain(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// Remove what a KILLED git child left in `git_dir` (conformance X9, K24): a
+/// lock file no process holds open, and a `batten-lap-*` worktree entry whose
+/// checkout is gone. Returns the names removed.
+///
+/// HELD, NOT AGED: git keeps a lock's descriptor open from its `O_EXCL` create
+/// to its rename, so a lock no `/proc/*/fd` names is one whose writer is gone,
+/// however recent. A lock a live git holds is never touched. Off Linux nothing
+/// is read and nothing is removed.
+///
+/// ONLY BATTEN'S OWN WORKTREES: a lap names its worktree `batten-lap-*`; an
+/// entry of the user's own is theirs to prune.
+#[must_use]
+pub fn clear_dead_leftovers(git_dir: &Path) -> Vec<String> {
+    let mut removed = Vec::new();
+    if !cfg!(target_os = "linux") {
+        return removed;
+    }
+    let held = open_files();
+    for name in ["index.lock", "HEAD.lock", "config.lock"] {
+        let lock = git_dir.join(name);
+        if lock.is_file()
+            && !held.contains(&canonical(&lock))
+            && std::fs::remove_file(&lock).is_ok()
+        {
+            removed.push(name.to_owned());
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(git_dir.join("worktrees")) else {
+        return removed;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("batten-lap") {
+            continue;
+        }
+        let checkout = std::fs::read_to_string(entry.path().join("gitdir"))
+            .ok()
+            .map(|line| PathBuf::from(line.trim()));
+        if checkout.is_some_and(|gitdir| !gitdir.exists())
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
+            removed.push(format!("worktrees/{name}"));
+        }
+    }
+    removed
+}
+
+/// Every file some process on this host holds open, canonical: the targets of
+/// each readable `/proc/<pid>/fd/*`.
+fn open_files() -> BTreeSet<PathBuf> {
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return BTreeSet::new();
+    };
+    procs
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
+        .filter_map(|entry| std::fs::read_dir(entry.path().join("fd")).ok())
+        .flat_map(|fds| fds.filter_map(Result::ok).collect::<Vec<_>>())
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .map(|target| canonical(&target))
+        .collect()
+}
+
 /// Where a call's target sits (CLOUD-2672).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
