@@ -65,6 +65,27 @@ fn t9() {
     crate::receipt_conformance::judge_one("T9");
 }
 
+/// B10: a step last recorded three commits back keys from its own record.
+/// It reaches a tracer: the other step runs alone through `step run`.
+#[test]
+fn b10() {
+    crate::receipt_conformance::judge_one("B10");
+}
+
+/// One step of `dir` run on its own, as a row's task does (`batten step run
+/// <id>`): it keys, runs and records that step alone (B10).
+pub(crate) fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
+    use batten::capture::Streamed as _;
+    let mut command = crate::common::batten();
+    command
+        .args(["step", "run", step])
+        .env(crate::receipt_conformance::MARK, case)
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("CI")
+        .current_dir(dir);
+    command.streamed_output().expect("run the step")
+}
+
 /// A second runner of `f-b` in `dir`, marked `mark`: it reaches the step lock
 /// a held lap's `f-b` holds, and waits there.
 pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::process::Child {
