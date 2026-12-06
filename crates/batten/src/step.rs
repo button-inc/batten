@@ -470,7 +470,12 @@ pub const HOST: &str = env!("BATTEN_HOST_TRIPLE");
 /// legacy only where neither verdict row exists. At one scheme, an older
 /// engine's failure at the legacy address beside a newer pass would answer a
 /// hit where A7 says flaky; a new scheme keeps the two from sharing a key.
-pub const SCHEME: u32 = 3;
+///
+/// 4 (#1276, 6 Dec): eleven admitted changes to judging tests' expectations
+/// (`.batten/asked.jsonl` 195–455) landed at scheme 3, and a failure receipt
+/// is now replayed only by the engine that wrote it (`a5545bcb4`). Receipts
+/// judged by the old rules are not reused.
+pub const SCHEME: u32 = 4;
 
 /// The scheme every key reads: [`SCHEME`], and in a release build nothing
 /// else. A DEBUG BUILD (the test engine) adds [`SCHEME_RAISE_ENV`], so a

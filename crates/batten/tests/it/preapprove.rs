@@ -1959,14 +1959,14 @@ fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
     // path above renders no post-tool deny either way, so it cannot tell a
     // module that checks the event from one that does not.
     // `test_a_post_tool_echo_is_not_repeated` can.
-    let repo = common::scratch("preapprove-one-build-cache-module");
-    common::write(
-        &repo,
-        "one-build-cache.rego",
-        &common::policy_module("one-build-cache.rego"),
-    );
-    common::write(&repo, "batten.toml", ONE_BUILD_CACHE_ALONE);
-    common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    let repo = common::Fixture::new("preapprove-one-build-cache-module")
+        .file(
+            "one-build-cache.rego",
+            &common::policy_module("one-build-cache.rego"),
+        )
+        .config(ONE_BUILD_CACHE_ALONE)
+        .git()
+        .build();
     common::git_in(&repo, &["add", "-A"]);
     let mut command = common::batten();
     command.current_dir(&repo).args(["policy", "test"]);
