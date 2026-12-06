@@ -634,8 +634,6 @@ section = "D. The merge target and rewritten history"
 kinds = ["G"]
 given = "action: an old container's local target ref is stale"
 expect = "counters identical to a fresh container's; the target is fetched within the declared `rpc`"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "E1"
