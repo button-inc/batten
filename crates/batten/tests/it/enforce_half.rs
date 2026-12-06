@@ -294,9 +294,23 @@ fn a_hit_skips_the_tree_half_and_each_keyed_input_is_a_miss() {
     assert!(stepped(&dir), "the first run is a miss and does the work");
     assert!(!stepped(&dir), "an unchanged tree is a hit and skips it");
 
-    // A CHANGED TOOL ANSWER.
+    // A CHANGED TOOL ANSWER AT AN UNCHANGED COMMIT is answered from the
+    // step's stored record, its tools not asked again (the dispatcher's
+    // ruling, 6 Dec: a zero-change lap exits in seconds); a tool swapped
+    // with no commit is caught when the commit moves.
     git_in(&dir, &["config", "batten.knob", "2"]);
-    assert!(stepped(&dir), "a moved tool answer is a miss");
+    assert!(
+        !stepped(&dir),
+        "a moved tool answer at an unchanged commit is answered from the record"
+    );
+    git_in(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "the commit moves"],
+    );
+    assert!(
+        stepped(&dir),
+        "once the commit moves, the moved tool answer is a miss"
+    );
     assert!(!stepped(&dir), "and is receipted again");
 
     // A STAGED CHANGE.
