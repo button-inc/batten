@@ -407,3 +407,90 @@ fn a_childs_tmpdir_is_this_runs_root() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The variable naming the lock [`a_reaped_wait_holds`]'s child waits on.
+const REAPED_LOCK: &str = "BATTEN_REAPED_LOCK";
+
+/// A WAIT WHOSE LOCK IS REAPED UNDER ITS HELPER REOPENS AND HOLDS (CLOUD-2334).
+///
+/// A case waits on a run lock through a helper that opens the lock's path
+/// itself. A sibling run's reaper that took the lock first, removed the run and
+/// unlinked the file left the helper nothing to open: it exited 2 and
+/// `held_run` panicked, one lap in N (`test:skill-contract`, 4d23097fa). This
+/// case holds the helper at stop point `W1`, after it was spawned and before
+/// it opens the path, unlinks the lock and releases it there, then lets the
+/// helper go.
+///
+/// Fails by: `hold_linked` treating the helper's failure as final, so the
+/// child panics instead of reopening and holding the fresh lock.
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, test-only: the waiter must be another process, whose helper inherits the stop point from its environment, and a FIFO is made by `mkfifo`, which no door in `common` makes"
+)]
+fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
+    use batten_facts::lock_wait::{Mode, try_acquire};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    use std::io::Write as _;
+    let dir = crate::common::outside_tmp().join("reaped-wait");
+    std::fs::remove_dir_all(&dir).unwrap_or_default();
+    std::fs::create_dir_all(&dir).expect("the case's directory");
+    let lock = dir.join("run.lock");
+    let (report, go) = (dir.join("report"), dir.join("go"));
+    for fifo in [&report, &go] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo {}", fifo.display());
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .expect("open the lock");
+    let reaper = try_acquire(file, Mode::Exclusive)
+        .expect("take the lock")
+        .expect("no one else holds it");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .args([
+            "scratch_hygiene::a_reaped_wait_holds",
+            "--exact",
+            "--ignored",
+            "--quiet",
+            "--test-threads=1",
+        ])
+        .env(REAPED_LOCK, &lock)
+        .env(STOP, "W1")
+        .env(REPORT, &report)
+        .env(GO, &go)
+        .spawn()
+        .expect("start the waiter");
+    let held_at = std::fs::read_to_string(&report).expect("the helper reports at W1");
+    assert!(!held_at.trim().is_empty(), "the helper named its pid");
+    std::fs::remove_file(&lock).expect("the reaper unlinks the lock");
+    drop(reaper);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&go)
+        .and_then(|mut fifo| fifo.write_all(b"g"))
+        .expect("release the helper");
+    let status = child.wait().expect("the waiter ends");
+    assert!(status.success(), "the waiter reopened and held the lock");
+}
+
+/// The waiting half of [`a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds`],
+/// run as its own process.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds"]
+fn a_reaped_wait_holds() {
+    let lock = std::path::PathBuf::from(std::env::var_os(REAPED_LOCK).expect("the lock"));
+    let _installs = crate::common::outside_tmp();
+    let held = crate::common::hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
+        .expect("the wait ends")
+        .expect("a waiting hold answers once it holds");
+    drop(held);
+}
