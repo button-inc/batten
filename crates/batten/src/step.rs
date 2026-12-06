@@ -1063,17 +1063,7 @@ fn base_answer(
             .map(|record| (record, DiffBase::Record))
     };
     let on_target = || {
-        let target = target.as_deref()?;
-        // A SHALLOW CLONE HAS NO MERGE BASE TO WALK TO (CLOUD-3044, conformance
-        // E11): `--depth 1` cuts the history below `HEAD`, so the merge base
-        // does not resolve while the target's own tip, fetched with it, does.
-        // A branch cut at the lapped tip compares against that tip's record.
-        let merge = crate::git::merge_base(root, target)
-            .ok()
-            .flatten()
-            .or_else(|| crate::git::resolve_ref(root, target).ok().flatten())?;
-        crate::git::first_parents(root, &merge, ANCESTOR_WINDOW)
-            .ok()?
+        target_walk(root, target.as_deref(), &at.head)
             .into_iter()
             .find_map(|commit| {
                 records
@@ -1110,6 +1100,27 @@ fn base_answer(
         return None;
     }
     answer_for(step, record.key.as_deref()?)
+}
+
+/// The commits a target lookup tries, newest first: the target's merge base
+/// with `head` and its first parents.
+///
+/// A SHALLOW CLONE HAS NO MERGE BASE TO WALK TO (CLOUD-3044, conformance
+/// E11): `--depth 1` cuts the history below `head` and is single-branch, so
+/// neither the merge base nor the target itself need resolve. The walk falls
+/// back to the target's tip, then to `head`'s own ancestry, where the lapped
+/// commit the branch was cut at still is: the record a full clone finds
+/// through the merge base. Empty where nothing reads.
+fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
+    let start = target
+        .and_then(|target| {
+            crate::git::merge_base(root, target)
+                .ok()
+                .flatten()
+                .or_else(|| crate::git::resolve_ref(root, target).ok().flatten())
+        })
+        .unwrap_or_else(|| head.to_owned());
+    crate::git::first_parents(root, &start, ANCESTOR_WINDOW).unwrap_or_default()
 }
 
 /// A base comparison's counters, ONCE A PROCESS: a miss is compared before
