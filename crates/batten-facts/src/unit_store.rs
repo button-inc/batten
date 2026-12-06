@@ -618,6 +618,10 @@ impl Units {
         if let Some((step, branch)) = &origin {
             stamp_group(&txn, step, branch)?;
         }
+        // K3, THE ROW WRITTEN AND NOT COMMITTED (conformance X1–X4, X15): a
+        // case holds or fails here; a release build passes straight through.
+        crate::stop::at("K3");
+        crate::stop::fail("K3").map_err(fail)?;
         txn.commit().map_err(fail)?;
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
         // no caller can forget and none publishes the whole set at its end.
@@ -667,6 +671,9 @@ impl Units {
         if let Some((step, branch)) = &origin {
             stamp_group(&txn, step, branch)?;
         }
+        // K13, THE ROWS WRITTEN AND NOT COMMITTED (conformance X1–X4, X15).
+        crate::stop::at("K13");
+        crate::stop::fail("K13").map_err(fail)?;
         txn.commit().map_err(fail)?;
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {
             notify();

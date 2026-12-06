@@ -1153,6 +1153,9 @@ fn publish_slot(
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(Path::new("."), "push receipts");
+    // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
+    batten_facts::stop::at("K15");
+    batten_facts::stop::fail("K15")?;
     match lease::swap(remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
