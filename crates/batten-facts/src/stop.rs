@@ -21,10 +21,16 @@ pub const REPORT: &str = "BATTEN_CONFORMANCE_REPORT";
 pub const GO: &str = "BATTEN_CONFORMANCE_GO";
 
 /// Every point the engine can stop at, with where it sits.
-pub const POINTS: &[(&str, &str)] = &[(
-    "W1",
-    "a lock-wait helper, after the waiter spawned it and before it opens the lock",
-)];
+pub const POINTS: &[(&str, &str)] = &[
+    (
+        "W1",
+        "a lock-wait helper, after the waiter spawned it and before it opens the lock",
+    ),
+    (
+        "R1",
+        "the lap entry's retention pass, after its `wait retention` entry is recorded",
+    ),
+];
 
 /// Hold here when [`STOP`] names `point` in a debug build; return at once
 /// otherwise.
