@@ -313,6 +313,17 @@ fn a_hit_skips_the_tree_half_and_each_keyed_input_is_a_miss() {
     );
     assert!(!stepped(&dir), "and is receipted again");
 
+    // A TRACKED FILE EDITED IN THE WORKING TREE, NOT STAGED: the step runs
+    // in the checkout, so its keyed input differs from the commit and must
+    // miss, never answer from the commit's record.
+    write(&dir, "a.txt", "WARNME, edited\n");
+    assert!(
+        stepped(&dir),
+        "an unstaged edit to a tracked input is a miss"
+    );
+    git_in(&dir, &["checkout", "--", "a.txt"]);
+    assert!(!stepped(&dir), "the edit undone is the commit's tree again");
+
     // A STAGED CHANGE.
     write(&dir, "b.txt", "fine\n");
     git_in(&dir, &["add", "b.txt"]);
