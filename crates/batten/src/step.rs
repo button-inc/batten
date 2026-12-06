@@ -5550,13 +5550,38 @@ fn graph_phase(
         if code == 0 {
             record_pass(&row.id);
         }
-        (code, logged(&report))
+        let log = logged(&report);
+        if let Some(line) = unlogged_red(&row.id, code, log.is_some(), &report) {
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        }
+        (code, log)
     };
     let mut emit = |line: String| {
         let _ = writeln!(err, "step graph: {line}");
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// The line a spawned node that failed with no capture handle owes its red
+/// (#1276): its verdict line carries `-`, so the exec report's tail (bounded
+/// to its last 8 lines) is the only cause it can name. `None` when it passed
+/// or has a pointer.
+fn unlogged_red(id: &str, code: i32, has_pointer: bool, report: &[u8]) -> Option<String> {
+    if code == 0 || has_pointer {
+        return None;
+    }
+    let text = String::from_utf8_lossy(report);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(8)..].join(" | ");
+    let tail = if tail.is_empty() {
+        "nothing"
+    } else {
+        tail.as_str()
+    };
+    Some(format!(
+        "step graph: {id} exit {code} left no capture — its exec report said: {tail}"
+    ))
 }
 
 /// Says on stderr why graph node `id` never spawned: its verdict line
@@ -6297,6 +6322,29 @@ mod tests {
     /// Fails by: a red answered from a failure receipt reaching the graph's
     /// verdict line as `-` (CLOUD-3050) — `say_failure`'s words no longer
     /// carrying the stored handles in a form `verdict_line` keeps.
+    #[test]
+    fn a_spawned_red_without_a_pointer_names_its_exec_report() {
+        assert_eq!(
+            unlogged_red("lint:clippy", 101, false, b"exec: exit 101\n").as_deref(),
+            Some(
+                "step graph: lint:clippy exit 101 left no capture — its exec report said: exec: exit 101"
+            )
+        );
+        assert_eq!(
+            unlogged_red("x", 2, false, b"").as_deref(),
+            Some("step graph: x exit 2 left no capture — its exec report said: nothing")
+        );
+        assert_eq!(unlogged_red("x", 2, true, b"exec: exit 2\n"), None);
+        assert_eq!(unlogged_red("x", 0, false, b""), None);
+        let long: String = (0..20).map(|n| format!("l{n}\n")).collect();
+        let said = unlogged_red("x", 1, false, long.as_bytes()).unwrap_or_default();
+        assert!(
+            said.ends_with("l12 | l13 | l14 | l15 | l16 | l17 | l18 | l19"),
+            "{said}"
+        );
+        assert!(!said.contains("l11"), "{said}");
+    }
+
     #[test]
     fn a_red_from_a_failure_receipt_points_at_the_run_that_failed() {
         let failure = Failure {
