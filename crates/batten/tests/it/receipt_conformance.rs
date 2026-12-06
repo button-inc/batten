@@ -2231,6 +2231,10 @@ fn scenario_k(case: &Case) -> Outcome {
         // D13: 100 successive rebases onto a moving, lapped target, one lap
         // each. Every branch lap compares as D3 and mints nothing.
         "D13" => rebased_a_hundred_times(case),
+        // D6: a rebase leaves every patch and message unchanged. The commit
+        // units (`commit check`'s per-commit receipts) are keyed by patch
+        // identity, so the replayed commits are held: `C` runs 0.
+        "D6" => rebase_keeps_patches(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2259,6 +2263,48 @@ fn branch_name_reused(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("ran"));
     }
     outcome
+}
+
+/// D6: two commits on `topic` are judged by `commit check`, the target moves,
+/// and `topic` is rebased onto it with every patch and message unchanged.
+/// The second check judges none and holds both: `C` runs 0, read from the
+/// verb's own `judged <J> of <N>, <H> held` line.
+fn rebase_keeps_patches(case: &Case) -> Outcome {
+    let (dir, _) = fixture(&own(case, ""));
+    let check = |dir: &Path| {
+        let out = common::batten()
+            .current_dir(dir)
+            .args(["commit", "check", "main..HEAD"])
+            .output()
+            .expect("run batten commit check");
+        (out.status.success(), stderr(&out))
+    };
+    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    for (path, message) in [("b.txt", "feat: one"), ("c.txt", "feat: two")] {
+        common::write(&dir, path, "topic\n");
+        common::git_in(&dir, &["add", "-A"]);
+        common::git_in(&dir, &["commit", "-qm", message]);
+    }
+    let (judged, said) = check(&dir);
+    assert!(judged && said.contains("judged 2 of 2, 0 held"), "{said}");
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    commit_file(&dir, "a.txt", "moved\n");
+    common::git_in(&dir, &["checkout", "-q", "topic"]);
+    common::git_in(&dir, &["rebase", "-q", "main"]);
+    let (passed, said) = check(&dir);
+    let held = said.contains("judged 0 of 2, 2 held");
+    let judged = said
+        .split("judged ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or("?");
+    let mut counters = BTreeMap::new();
+    counters.insert(String::from("ran"), judged.to_owned());
+    let mut broken = BTreeSet::new();
+    if !passed || !held {
+        broken.insert(String::from("behaviour"));
+    }
+    Outcome { counters, broken }
 }
 
 /// D13: `topic` is lapped, then 100 times the target moves (`a.txt`), is
@@ -4597,7 +4643,7 @@ fn shim_lines(ledger: &Path) -> usize {
 
 /// How many cases [`every_case_holds_or_fails_on_exactly_what_it_is_owed_for`]
 /// judges without a failure beyond what they are owed for.
-const BUILT: usize = 84;
+const BUILT: usize = 85;
 
 // --- the harness's own cases ---------------------------------------------
 
