@@ -810,12 +810,6 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
         if same {
             return false;
         }
-        // ONE RECORD COUNTS ONCE (CLOUD-1544 A6b): a run writes its record
-        // owed at its start and closed at its end under one key, and that is
-        // one record completed, not two.
-        if let Ok(mut written) = RECORDS_WRITTEN.lock() {
-            written.insert(record_key(step, &at.head, run));
-        }
         let highest = units
             .scan_prefix(
                 batten_facts::unit_store::STEP_AT_COMMIT,
@@ -831,7 +825,7 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
             seq: highest + 1,
             ..record.clone()
         };
-        return units
+        let durable = units
             .put(
                 batten_facts::unit_store::STEP_AT_COMMIT,
                 &record_key(step, &at.head, run),
@@ -839,6 +833,14 @@ fn record_write(root: &Path, step: &str, run: &str, at: &AtCommit, record: &Step
                 &at.head,
             )
             .is_ok();
+        // ONE RECORD COUNTS ONCE (CLOUD-1544 A6b): a run writes its record
+        // owed at its start and closed at its end under one key, and that is
+        // one record completed, not two. COUNTED ONLY ONCE DURABLE (X15): a
+        // put that failed wrote no record, so `records=` never names one.
+        if durable && let Ok(mut written) = RECORDS_WRITTEN.lock() {
+            written.insert(record_key(step, &at.head, run));
+        }
+        return durable;
     }
     false
 }
