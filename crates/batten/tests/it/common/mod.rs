@@ -135,9 +135,44 @@ fn run_scratch() -> &'static Path {
 pub(crate) fn outside_tmp() -> PathBuf {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
-    RUN.get_or_init(|| held_run(&std::env::temp_dir().join(SUITE_TMP)))
-        .0
-        .clone()
+    RUN.get_or_init(|| {
+        collect_leaked_state();
+        held_run(&std::env::temp_dir().join(SUITE_TMP))
+    })
+    .0
+    .clone()
+}
+
+/// Remove the state dirs earlier runs leaked into the user's real data home
+/// (CLOUD-3043), before children got a data home of their own.
+///
+/// A leaked entry is named `<fixture>-<pid>-<hex>`: three or more parts.
+/// The real store is `batten-<hex>`, two parts, so it never matches. An entry
+/// whose pid is still alive is left, since an older run may be using it.
+/// Linux only: the liveness check reads `/proc`.
+fn collect_leaked_state() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    else {
+        return;
+    };
+    let root = home.join("batten");
+    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let parts: Vec<&str> = name.split('-').collect();
+        let leaked = parts.len() >= 3
+            && parts[parts.len() - 2].bytes().all(|b| b.is_ascii_digit())
+            && parts[parts.len() - 1]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit());
+        if leaked && !Path::new("/proc").join(parts[parts.len() - 2]).exists() {
+            fs::remove_dir_all(entry.path()).unwrap_or_default();
+        }
+    }
 }
 
 /// The directory under the system temp root that every run's

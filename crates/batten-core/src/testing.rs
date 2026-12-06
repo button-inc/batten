@@ -83,7 +83,39 @@ pub(crate) fn refuse_fall_through(start: &Path, git_dir: &Path) {
 /// a target — each row's case filter runs over the whole `it` binary, wherever
 /// the case lives.
 pub fn contained_data_dir() -> Option<&'static Path> {
-    CONTAINED.get().map(PathBuf::as_path)
+    CONTAINED
+        .get()
+        .map(PathBuf::as_path)
+        .or_else(|| UNDER_NEXTEST.get_or_init(nextest_data_dir).as_deref())
+}
+
+/// The data directory a process under nextest falls back to when no case
+/// contained it and nothing in its environment names one.
+static UNDER_NEXTEST: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// A TEST NEVER WRITES THE USER'S REAL DATA HOME (CLOUD-3043). A library unit
+/// test resolved the default `<home>/.local/share/batten` and left a
+/// `<fixture>-<pid>-<hash>` state dir there per run: 962 of them beside the
+/// one real store, and any walk of that directory paid for all of them. Under
+/// nextest (`NEXTEST_RUN_ID`), with no `XDG_DATA_HOME` or `APPDATA` set, the
+/// process's data home is `<temp>/batten-suite/run-<id>/data-home`: the
+/// integration suite's run directory, which the run-lock reap collects. A data
+/// home the environment names explicitly, as a case's pinned child has, is
+/// honoured, so this moves only a process that would have used the default.
+fn nextest_data_dir() -> Option<PathBuf> {
+    let id = std::env::var("NEXTEST_RUN_ID")
+        .ok()
+        .filter(|id| !id.is_empty())?;
+    if std::env::var_os("XDG_DATA_HOME").is_some() || std::env::var_os("APPDATA").is_some() {
+        return None;
+    }
+    let run: String = id.chars().take(8).collect();
+    Some(
+        std::env::temp_dir()
+            .join("batten-suite")
+            .join(format!("run-{run}"))
+            .join("data-home"),
+    )
 }
 
 /// The variables that place a child's state root at `<dir>/batten` on every
