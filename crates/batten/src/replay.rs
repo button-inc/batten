@@ -3341,8 +3341,13 @@ mod tests {
         };
         let unplaced =
             |_: &Splices| Some((BUILD_FAILED, String::from("error: could not compile `x`\n")));
-        let findings = judge(&tree, &splices, &unplaced_journal, &unplaced, &control).unwrap();
-        assert_eq!(keys(&findings).len(), 2, "every test still standing fails");
+        let Err(refused) = judge(&tree, &splices, &unplaced_journal, &unplaced, &control) else {
+            panic!("a build no body's error explains ran no test, so it judges none");
+        };
+        assert!(
+            refused.to_string().contains("no base body holds"),
+            "{refused}"
+        );
         assert!(controlled.get(), "HEAD's own build was asked about");
         for (path, (_, tests)) in &splices {
             for test in tests {
@@ -3421,15 +3426,21 @@ mod tests {
             ))
         };
         let tree = judged_tree("replay-head-builds");
-        let findings = judge(
+        // A HEAD THAT BUILDS MAKES THE UNCHARGED ERROR THE STEP'S OWN FAILURE:
+        // no test ran, so none is an expectation change an owner could admit
+        // unread (#1276: 607 such findings, from a `./` path no body matched).
+        let Err(refused) = judge(
             &tree,
             &splices,
             &journal("replay-head-builds-journal"),
             &unplaced,
             &builds,
-        )
-        .unwrap();
-        assert_eq!(keys(&findings).len(), 2, "every test still standing fails");
+        ) else {
+            panic!("an uncharged union refusal over a HEAD that builds judges nothing");
+        };
+        let said = refused.to_string();
+        assert!(said.contains("no base body holds"), "{said}");
+        assert!(said.contains("no test ran"), "{said}");
     }
 
     /// Fails by: the pre-build check stopping at the first test target that
