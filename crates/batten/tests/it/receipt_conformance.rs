@@ -313,9 +313,9 @@ fn input_of(file: &str) -> String {
         format!("{listed}/**")
     } else if file.starts_with('$') {
         UNITS[0].file.to_owned()
-    } else if file.starts_with('@') {
-        // A POINTING UNIT reads whatever its pointer names, so its row
-        // declares every text file the pointer can name.
+    } else if file.starts_with('@') || file.starts_with('^') {
+        // A POINTING UNIT reads whatever its pointer names, and a TURNING
+        // unit either of two files, so each row declares every text file.
         String::from("*.txt")
     } else {
         file.trim_start_matches('?').to_owned()
@@ -357,7 +357,7 @@ fn unit_program(unit: &Unit) {
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(ledger)
+            .open(&ledger)
             .expect("open the ledger"),
         "{}",
         unit.step
@@ -389,6 +389,13 @@ fn unit_program(unit: &Unit) {
         // so a change to the pointer changes the paths it reads.
         let named = std::fs::read_to_string(pointer).expect("the unit reads its pointer");
         std::fs::read(named.trim()).expect("the unit reads the file its pointer names");
+    } else if let Some(pair) = unit.file.strip_prefix('^') {
+        // A TURNING UNIT: green either way, it reads the first file while
+        // [`TURN_SENTINEL`] is absent beside the ledger and the second while
+        // it stands, so one tree yields two read sets.
+        let (first, second) = pair.split_once('|').expect("two files");
+        let turned = ledger.with_file_name(TURN_SENTINEL).exists();
+        std::fs::read(if turned { second } else { first }).expect("the unit reads its file");
     } else if let Some(probed) = unit.file.strip_prefix('?') {
         // A PROBING UNIT: it asks whether the path exists and is green
         // either way, so absence is an input it read.
@@ -473,6 +480,23 @@ const IGNORED: Unit = Unit {
 #[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
 fn unit_f_i() {
     unit_program(&IGNORED);
+}
+
+/// The file whose presence beside the ledger turns [`TURNER`] to `b.txt`.
+const TURN_SENTINEL: &str = "turned";
+
+/// A unit that reads `a.txt`, or `b.txt` once turned: A10 adds it.
+const TURNER: Unit = Unit {
+    step: "f-t",
+    file: "^a.txt|b.txt",
+    after: &[],
+};
+
+/// [`TURNER`], run by its row; never run by the suite itself.
+#[test]
+#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
+fn unit_f_t() {
+    unit_program(&TURNER);
 }
 
 /// The file whose presence beside the ledger turns [`FLAKY`] red.
@@ -2239,6 +2263,16 @@ fn scenario_k(case: &Case) -> Outcome {
         // patch and message a receipt already holds is not judged again;
         // only the squash, a new patch under a new message, is.
         "D11" => rewritten_history(case),
+        // A10: one unit reads `a` in one container and `b` in another.
+        #[cfg(target_os = "linux")]
+        "A10" => reads_turn(case),
+        // G8: a file no test reads changes; nothing runs and nothing compiles.
+        "G8" => unread_compiles_nothing(case),
+        // A9: every row declares itself unreceipted; a second lap runs all.
+        "A9" => unreceipted_laps(case),
+        // A8: two containers lap one head at once, overlapping at `f-b`.
+        #[cfg(target_os = "linux")]
+        "A8" => laps_at_once(case),
         _ => Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("scenario")].into(),
@@ -2421,6 +2455,183 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
 /// A4: a green lap at H, then three more at H. An identical (key, verdict)
 /// is never stored twice (I7): the receipt rows after the last lap are the
 /// rows after the first, and the last lap runs nothing.
+/// A8: no receipts at H; container one laps and is held inside `f-b`, its
+/// `f-a` finished; container two laps H whole meanwhile; then one goes on.
+/// In flight in both: `f-b` alone, so `ran` totals at most `|U| + 1`. A store
+/// that publishes only at a lap's exit hands two nothing of one's `f-a`, and
+/// the total is `2|U|`.
+#[cfg(target_os = "linux")]
+fn laps_at_once(case: &Case) -> Outcome {
+    use std::io::Write as _;
+    let pool = Pool::new("a8");
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let root = common::scratch("scenario-a8-fifos");
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (one, one_state) = pool.container();
+    let mut held = lap_held(
+        &one,
+        &mark,
+        ("f-b", false),
+        (&report, &go),
+        None,
+        Some((&pool.host, &one_state)),
+        &[],
+    );
+    std::fs::read_to_string(&report).expect("the held unit reports");
+    let (two, two_state) = pool.container();
+    let out = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
+    writeln!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&go)
+            .expect("open the FIFO")
+    )
+    .expect("release the held unit");
+    let finished = held.wait().expect("reap the held lap");
+    let mut outcome = measure(&out, &pool.ledger, 0);
+    let total = ran(&pool.ledger, 0).len();
+    outcome
+        .counters
+        .insert(String::from("ran"), total.to_string());
+    if total > UNITS.len() + 1 {
+        outcome.broken.insert(String::from("ran"));
+    }
+    if !finished.success() || !out.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// G8: a green lap at H, then a commit of a file no unit reads: the lap after
+/// runs nothing, and `compiles`, counted through the shim as A1 counts it, is 0.
+fn unread_compiles_nothing(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let compiles = ledger.with_file_name("compiles");
+    let shim = rustc_shim(&ledger.with_file_name("shim-root"), &compiles);
+    let first = lap_with(&dir, &case.id, Some(&shim));
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "unread.txt", "unread\n");
+    let from = ran(&ledger, 0).len();
+    let compiled_before = shim_lines(&compiles);
+    let mut outcome = measure(&lap_with(&dir, &case.id, Some(&shim)), &ledger, from);
+    outcome.counters.insert(
+        String::from("compiles"),
+        (shim_lines(&compiles) - compiled_before).to_string(),
+    );
+    outcome
+}
+
+/// A9: every row says why it takes no receipt. A second lap at the same head
+/// runs every unit and mints and records nothing, and the lap prints the count
+/// of unreceipted steps: one per row.
+fn unreceipted_laps(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        &dir,
+        "batten.toml",
+        &config.replace(
+            "group = \"lap\"\n",
+            "group = \"lap\"\nunreceipted = \"runs faster than it keys\"\n",
+        ),
+    );
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let from = ran(&ledger, 0).len();
+    let out = lap(&dir, &case.id);
+    let mut outcome = measure(&out, &ledger, from);
+    let printed = engine_counters(&out).get("unreceipted").cloned();
+    if printed != Some(UNITS.len().to_string()) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// A10: at one head, [`TURNER`] reads `a` in container one and `b` in
+/// container two. One is held after its read and before its receipt; two laps
+/// whole and publishes; then one goes on and publishes last. The union is
+/// recorded: a third container that pulls runs nothing (A1), and a change to
+/// `b`, which the last-published run never read, runs the unit.
+#[cfg(target_os = "linux")]
+fn reads_turn(case: &Case) -> Outcome {
+    use std::io::Write as _;
+    let pool = Pool::new("a10");
+    let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
+    commit_file(
+        &pool.one,
+        "batten.toml",
+        &format!("{config}{}", unit_row(&TURNER, &pool.ledger)),
+    );
+    pushed(&pool, &pool.one, "HEAD:refs/heads/work");
+    let mark = format!("{}-{}", case.id, std::process::id());
+    let root = common::scratch("scenario-a10-fifos");
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (one, one_state) = pool.container();
+    let mut held = lap_held(
+        &one,
+        &mark,
+        (TURNER.step, true),
+        (&report, &go),
+        None,
+        Some((&pool.host, &one_state)),
+        &[],
+    );
+    std::fs::read_to_string(&report).expect("the held unit reports");
+    let sentinel = pool.ledger.with_file_name(TURN_SENTINEL);
+    std::fs::write(&sentinel, "").expect("turn the unit");
+    let (two, two_state) = pool.container();
+    let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    writeln!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&go)
+            .expect("open the FIFO")
+    )
+    .expect("release the held unit");
+    assert!(
+        held.wait().expect("reap the held lap").success(),
+        "the held lap is green"
+    );
+    std::fs::remove_file(&sentinel).expect("turn the unit back");
+    let (three, three_state) = pool.container();
+    let pulled = lap_wired(
+        &three,
+        &mark,
+        (&pool.host, &three_state),
+        &["receipt", "pull"],
+    );
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&pool.ledger, 0).len();
+    let third = lap_wired(
+        &three,
+        &mark,
+        (&pool.host, &three_state),
+        &["land", "verify"],
+    );
+    let mut outcome = measure(&third, &pool.ledger, from);
+    commit_file(&three, "b.txt", "b moved\n");
+    let then = ran(&pool.ledger, 0).len();
+    let after = lap_wired(
+        &three,
+        &mark,
+        (&pool.host, &three_state),
+        &["land", "verify"],
+    );
+    if !after.status.success()
+        || !ran(&pool.ledger, then)
+            .iter()
+            .any(|step| step == TURNER.step)
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 fn laps_again(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let first = lap(&dir, &case.id);

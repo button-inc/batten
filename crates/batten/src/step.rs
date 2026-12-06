@@ -234,6 +234,9 @@ enum Answer {
     Off,
     /// No key could be computed, so the step runs and nothing is recorded.
     NoKey,
+    /// The row takes no receipt, for the reason it gives (CLOUD-3044): the
+    /// step runs and nothing is recorded.
+    Unreceipted(String),
     /// A receipt covers this exact key.
     Hit(String),
     /// A key, and no receipt for it.
@@ -266,6 +269,9 @@ impl Answer {
             Answer::NoKey => format!(
                 "miss — {step}: no key (dirty, unreadable, or undeclared inputs); running the step"
             ),
+            Answer::Unreceipted(why) => {
+                format!("miss — {step}: unreceipted ({why}); running the step")
+            }
             Answer::Hit(key) => format!(
                 "hit {} — {step}: this receipt already covers these exact inputs, command and \
                  tools; not re-deriving",
@@ -900,6 +906,15 @@ fn record_at_start(
 /// A start record this process wrote that has not yet been joined to the
 /// shared store (conformance X6).
 static START_UNPUBLISHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// THE COUNT OF UNRECEIPTED STEPS IS PRINTED (CLOUD-3044, A9), once per run
+/// of one: summed over a lap it is the ratchet a row's stated reason answers
+/// for, and the run minted nothing.
+fn unreceipted_counted(answer: &Answer, err: &mut dyn Write) {
+    if matches!(answer, Answer::Unreceipted(_)) {
+        counters(err, "step counters minted=0 unreceipted=1");
+    }
+}
 
 /// THE OWED LIST CLOSES ONCE (CLOUD-3044): the run that found its unit
 /// receipted at `key` writes the record with nothing owed. Only over a tree
@@ -2037,6 +2052,14 @@ fn check(
         return Answer::Off;
     }
     let row = declared(step);
+    // A STEP DECLARED UNRECEIPTED (CLOUD-3044, A9) costs less to run than to
+    // key: no key is formed, no receipt read or minted; it runs, every lap.
+    if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
+        if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
+            slot_write(&git_dir, PENDING, step, "\n");
+        }
+        return Answer::Unreceipted(why);
+    }
     // THE AT-COMMIT INDEX ANSWERS FIRST (CLOUD-2972), before any key is
     // computed or tool spawned, for a qualifying row over a clean tree.
     if let (Some(at), Some(command)) = (at, command)
@@ -2582,6 +2605,7 @@ fn run_step_once(
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
     // passing one, so the same commit answers red without running.
+    unreceipted_counted(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(Path::new("."), (step, args), command, start, value);
         counters(err, &records_line());
@@ -6652,6 +6676,7 @@ mod tests {
             journal: group.map(|_| crate::step_table::Journal::Nextest),
             whole_tree: Vec::new(),
             replays: None,
+            unreceipted: None,
             exclude: None,
         };
         let today = r#"row {"id":"s","inputs":["a"],"tools":[["t","--version"]]}"#;
@@ -6698,6 +6723,7 @@ mod tests {
             journal: None,
             whole_tree: Vec::new(),
             replays: None,
+            unreceipted: None,
             exclude: None,
         };
         // The platform's own shell spells each tool: one that answers, one
@@ -7018,6 +7044,7 @@ mod tests {
             journal: None,
             whole_tree: Vec::new(),
             replays: None,
+            unreceipted: None,
             exclude: None,
         };
         let held = material(&root, &row, &[], None).expect("the line keys the step");

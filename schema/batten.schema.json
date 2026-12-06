@@ -6675,6 +6675,14 @@
             }
           }
         },
+        "unreceipted": {
+          "description": "Why this step takes no receipt (CLOUD-3044, A9): its run costs less\nthan its key, so every lap runs it and mints nothing for it. The reason\nis required, so the count of such steps rises only with a row saying why.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
         "verdict": {
           "description": "How the step's verdict is read. One variant on purpose: it is where a\nstructured verdict is added, and a text pattern has none to be spelled in.",
           "anyOf": [

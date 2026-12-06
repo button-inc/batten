@@ -205,8 +205,6 @@ id = "A4"
 section = "A. Same head"
 given = "setup: green lap at H — action: three laps"
 expect = "I7"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "A5"
@@ -237,16 +235,12 @@ id = "A8"
 section = "A. Same head"
 given = "setup: no receipts at H — action: two containers lap at once"
 expect = "I1; total `ran ≤ |U|` + (units in flight in both + units finished during the push in flight)"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A9"
 section = "A. Same head"
 given = "setup: a step whose declared run cost is below its declared key cost — action: lap"
 expect = "`ran=|U| minted=0 records=0`; the count of such steps is printed and does not rise without a row saying why"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "A9b"
@@ -261,8 +255,6 @@ id = "A10"
 section = "A. Same head"
 given = "setup: a unit reads `a` on one run and `b` on the next — action: laps"
 expect = "the union is recorded; the third lap is A1"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "A11"
@@ -865,8 +857,6 @@ section = "G. By unit kind"
 kinds = ["T"]
 given = "change: a file no test reads"
 expect = "`ran=0 compiles=0`"
-owed_by = "CLOUD-3039"
-owed_for = "ran"
 
 [[case]]
 id = "G9"
