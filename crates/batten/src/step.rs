@@ -480,7 +480,11 @@ fn host() -> String {
 /// (`.batten/asked.jsonl` 195–455) landed at scheme 3, and a failure receipt
 /// is now replayed only by the engine that wrote it (`a5545bcb4`). Receipts
 /// judged by the old rules are not reused.
-pub const SCHEME: u32 = 4;
+///
+/// 5 (#1276, 6 Dec): `main` reached 4 on its own, so the rise above no longer
+/// counted against it (`version key stale` at the same eleven ledger lines).
+/// Receipts now carry their reads (B15) and no key carries the host (C10).
+pub const SCHEME: u32 = 5;
 
 /// The scheme every key reads: [`SCHEME`], and in a release build nothing
 /// else. A DEBUG BUILD (the test engine) adds [`SCHEME_RAISE_ENV`], so a
@@ -7141,8 +7145,8 @@ mod tests {
                 key_of(&material),
                 // Moved by the `scheme` line (CLOUD-3033): first at
                 // `scheme 1`, then at each rise, now 3 (A7's address); then by
-                // the `host` line leaving the key (CLOUD-3044, C10).
-                "2eb96d533385617f4d79bdd6ba80e2ff1d538f25e49f9eea883381aba36bfe70",
+                // the `host` line leaving the key (CLOUD-3044, C10); now 5.
+                "8e8badb33774dc568ac52404ba5ba7bbd45e0268ca08e12a0f60c784207b6646",
                 "{material}"
             );
         }
