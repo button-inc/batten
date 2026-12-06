@@ -198,9 +198,31 @@ fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
     let here = Path::new(".");
     let units = crate::record::open_units(here)?;
     let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+    let table = batten_facts::unit_store::STEP;
+    // A PASS REPLACES A FAILURE RECORDED FLAKY-SUSPECT (CLOUD-2253): every
+    // failing case's reach missed the change, so the failure was never this
+    // key's verdict, and leaving it beside the pass would answer the key as a
+    // flaky unit (A7) forever. A failure written as a real one stays: one key
+    // holding both real verdicts is the flaky unit A7 means.
+    if verdict_of(receipt) == "pass" {
+        let fail = crate::record::receipt_key_verdict(step, key, "fail");
+        let suspect = units
+            .row(table, &fail)
+            .ok()
+            .flatten()
+            .and_then(|row| String::from_utf8(row.value).ok())
+            .is_some_and(|body| {
+                body.lines()
+                    .next()
+                    .is_some_and(|first| first.ends_with(" flaky"))
+            });
+        if suspect {
+            let _ = units.delete(table, &fail);
+        }
+    }
     units
         .put(
-            batten_facts::unit_store::STEP,
+            table,
             &crate::record::receipt_key_verdict(step, key, verdict_of(receipt)),
             receipt.as_bytes(),
             &commit,
