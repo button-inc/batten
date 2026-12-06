@@ -7616,8 +7616,8 @@ fn leftovers_cleared(case: &Case) -> Outcome {
             }
             continue;
         }
-        match kind {
-            "k18" => {
+        if kind == "k18" {
+            {
                 // THE PARENT ONLY: the held unit child stays alive.
                 let mut child = lap_held(
                     &dir,
@@ -7637,7 +7637,8 @@ fn leftovers_cleared(case: &Case) -> Outcome {
                 });
                 held_pid = pid.trim().parse::<i32>().ok();
             }
-            _ => {
+        } else {
+            {
                 let first = lap(&dir, &mark);
                 assert!(first.status.success(), "{}", stderr(&first));
                 // THE CHANGE IS COMMITTED FIRST: git refuses its own `add` while
