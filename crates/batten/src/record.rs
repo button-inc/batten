@@ -1097,7 +1097,19 @@ pub fn try_open_units(
     };
     // ONE OPEN PER PROCESS: redb refuses a second open of the same file, and
     // the drainer (CLOUD-1544) reads the handle every caller writes through.
-    let units = batten_facts::unit_store::open_shared(&path)?;
+    // A TORN STORE IS DISCARDED, NEVER PARTLY READ (conformance X7): set
+    // aside for a reader to inspect, never deleted, and a fresh store opened;
+    // the next pull refetches the shared rows.
+    let units = match batten_facts::unit_store::open_shared(&path) {
+        Err(batten_facts::unit_store::OpenError::Torn) => {
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".torn");
+            let _ = std::fs::rename(&path, std::path::PathBuf::from(aside));
+            let _ = std::fs::remove_file(batten_facts::unit_store::length_sidecar(&path));
+            batten_facts::unit_store::open_shared(&path)?
+        }
+        opened => opened?,
+    };
     let (step, branch) = origin(root);
     units.set_origin(&step, &branch);
     // EVERY RECEIPT NAMES WHO MINTED IT (CLOUD-1544 V1): the engine build,
