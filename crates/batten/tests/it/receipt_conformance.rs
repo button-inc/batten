@@ -638,10 +638,23 @@ fn lap_wired(
 fn lap_wired_env(
     dir: &Path,
     case: &str,
-    (host, state): (&crate::common::state_host::Host, &Path),
+    wiring: (&crate::common::state_host::Host, &Path),
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Output {
+    lap_wired_command(dir, case, wiring, args, envs)
+        .streamed_output()
+        .expect("run batten")
+}
+
+/// [`lap_wired_env`]'s command, not yet run, so a case can spawn and hold it.
+fn lap_wired_command(
+    dir: &Path,
+    case: &str,
+    (host, state): (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> common::Batten {
     use crate::common::StateHome as _;
     // A CALLER'S `LAND_VERIFY` WINS (X15): the local kinds wrap the lap's
     // command (`prlimit`, a mount namespace) and keep the rest of the wiring.
@@ -670,10 +683,8 @@ fn lap_wired_env(
         .env_remove("GH_REPO")
         .env_remove("CI")
         .current_dir(dir);
+    command.state_dir(state);
     command
-        .state_dir(state)
-        .streamed_output()
-        .expect("run batten")
 }
 
 /// Each stage's verdict as the lap reported it: `ran` or `hit`.
@@ -2565,8 +2576,16 @@ fn stale_target_ref(case: &Case) -> Outcome {
     let head = common::git_in(&pool.one, &["rev-parse", "HEAD"]);
     let (stale, stale_state) = pool.container();
     commit_file(&pool.one, "unread.txt", "the target moved\n");
-    common::git_in(&pool.one, &["push", "-q", "origin", "HEAD:main"]);
+    push_to_origin(&pool, &pool.one, "HEAD:main");
     let (fresh, fresh_state) = pool.container();
+    // A THIRD CONTAINER LAPS THE SAME CHANGE FIRST, so the stale and fresh
+    // laps read one store: without it the first to lap publishes and the
+    // second hits on it, which is order, not staleness.
+    let (seed, seed_state) = pool.container();
+    common::git_in(&seed, &["checkout", "-q", "-b", "topic", &head]);
+    commit_file(&seed, UNITS[0].file, "topic\n");
+    let (seeded, _) = lap_in((&seed, &seed_state));
+    assert!(seeded.status.success(), "{}", stderr(&seeded));
     let mut measured = Vec::new();
     for (dir, state) in [(&stale, &stale_state), (&fresh, &fresh_state)] {
         common::git_in(dir, &["checkout", "-q", "-b", "topic", &head]);
@@ -2582,6 +2601,14 @@ fn stale_target_ref(case: &Case) -> Outcome {
         .iter()
         .any(|name| outcome.counters.get(*name) != fresh_outcome.counters.get(*name));
     if !stale_ok || !fresh_ok || differs {
+        // THE FRESH SIDE RIDES THE VERDICT, so a difference is read, not hunted.
+        for name in compared {
+            if let Some(value) = fresh_outcome.counters.get(name) {
+                outcome
+                    .counters
+                    .insert(format!("fresh_{name}"), value.clone());
+            }
+        }
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -2611,6 +2638,23 @@ fn commit_policy(dir: &Path) {
     );
     common::git_in(dir, &["add", "-A"]);
     common::git_in(dir, &["commit", "-qm", "chore: a commit convention"]);
+}
+
+/// `git push origin <refspec>` from `dir` to `pool`'s loopback origin, whose
+/// certificate only its own CA vouches for: the push carries it, as every
+/// wired lap does.
+fn push_to_origin(pool: &Pool, dir: &Path, refspec: &str) {
+    let pushed = common::git_command(dir, &["push", "-q", "origin", refspec])
+        .env("GIT_SSL_CAINFO", &pool.host.ca)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .streamed_output()
+        .expect("run git push");
+    assert!(
+        pushed.status.success(),
+        "push {refspec} to the origin: {}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
 }
 
 /// The count `commit check main..HEAD` judged in `dir`, from its own
@@ -2709,11 +2753,23 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
         let from = ran(&ledger, 0).len();
         let out = lap(&dir, &case.id);
         outcome = measure(&out, &ledger, from);
+        let after = receipts();
+        let base = outcome.counters.get("diff_base").cloned();
+        let ran_now = ran(&ledger, from);
         if !out.status.success()
-            || outcome.counters.get("diff_base").map(String::as_str) != Some("record")
-            || !ran(&ledger, from).is_empty()
-            || receipts() != before
+            || base.as_deref() != Some("record")
+            || !ran_now.is_empty()
+            || after != before
         {
+            // THE ROUND AND THE ROW COUNTS RIDE THE VERDICT, so a broken D13
+            // says where it broke without a print the suite forbids.
+            outcome
+                .counters
+                .insert(String::from("round"), round.to_string());
+            outcome.counters.insert(
+                String::from("receipts"),
+                format!("{}->{}", before.len(), after.len()),
+            );
             outcome.broken.insert(String::from("behaviour"));
             break;
         }
@@ -3626,18 +3682,125 @@ fn lock_held(case: &Case) -> Outcome {
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &mark);
     let mut outcome = measure(&out, &ledger, from);
-    if !named || !held.success() || !out.status.success() {
-        outcome.broken.insert(String::from("behaviour"));
+    // EACH HOLD SAYS WHETHER IT HELD, so a broken T9 names the wait it lost
+    // rather than one `behaviour` for seven.
+    let holds = [
+        ("lock", named && held.success() && out.status.success()),
+        ("retention", retention_held(&dir, &mark, (&report, &go))),
+        ("output", output_held(&dir, &mark, (&report, &go))),
+        ("worktree", worktree_held(case, (&report, &go))),
+        ("fold", fold_held(case, (&report, &go))),
+    ];
+    for (wait, ok) in holds {
+        if !ok {
+            outcome
+                .counters
+                .insert(format!("lost_{wait}"), String::from("1"));
+            outcome.broken.insert(String::from("behaviour"));
+        }
     }
-    if !retention_held(&dir, &mark, (&report, &go)) {
-        outcome.broken.insert(String::from("behaviour"));
-    }
-    // A CHILD'S EXIT AND A FETCH ARE T1'S AND T3'S HOLDS; A LOCK AND A
-    // RETENTION PASS ARE THIS ONE'S. A worktree command, a fold and a write
-    // to a stalled output pipe are not yet held by any scenario, so T9 stays
-    // owed for `behaviour` until each is.
-    outcome.broken.insert(String::from("behaviour"));
+    // A CHILD'S EXIT AND A FETCH ARE T1'S AND T3'S HOLDS; A LOCK, A RETENTION
+    // PASS, A STALLED OUTPUT PIPE, A WORKTREE COMMAND AND A FOLD ARE THIS
+    // ONE'S, each held at its own stop and named by the record's last line.
     outcome
+}
+
+/// T9, a fold: a one-unit journaled nextest step (the smallest suite that
+/// reaches the fold), held at the engine's `F1` stop as it folds its passed
+/// cases. The lap record's last line is `wait fold f-u`; killed there, the
+/// same command again proceeds.
+fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let (dir, ledger) = fixture(&own(case, "-fold"));
+    // THE UNITS CRATE BUILDS INSIDE ITS OWN INPUTS: ignored, so a killed
+    // lap's build output is never a moved input to the lap after it.
+    commit_file(&dir, ".gitignore", "units/target/\n");
+    journaled_into(&dir, &ledger, 1);
+    let mark = format!("{}-fold-{}", case.id, std::process::id());
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "F1"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    let mut held = lap_held(&dir, &mark, ("", false), (report, go), None, None, &envs);
+    let named = await_record_last(&dir, "wait fold f-u", &mut held);
+    held.kill().expect("SIGKILL the held lap");
+    held.wait().expect("reap the held lap");
+    let again = lap(&dir, &mark);
+    named && again.status.success()
+}
+
+/// T9, a worktree command: `land lap --hold` in a wired container, held at
+/// the engine's `WT1` stop as it provisions the lap's worktree. The lap
+/// record's last line is `wait worktree`; killed there, the same command
+/// again proceeds. `--hold` never leases, pushes or readies.
+fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let pool = Pool::new(&format!("{}-worktree", case.id.to_lowercase()));
+    let (dir, state) = pool.container();
+    // THE BRANCH IS ON THE ORIGIN, as a lapped branch is: `land lap` leases
+    // against the remote's copy and refuses a branch it does not advertise.
+    let branch = common::git_in(&dir, &["branch", "--show-current"]);
+    push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
+    let tag = format!("{}-{}", case.id, std::process::id());
+    let args = ["land", "lap", "--hold"];
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    // NO ENTRY GATES: this repository's own `LAND_ENTRY_GATES` reaches the
+    // suite's environment, and the fixture declares none of them.
+    let envs = [
+        (STOP, "WT1"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+        ("LAND_ENTRY_GATES", ""),
+    ];
+    let mut command = lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut held = command.spawn().expect("start the held lap");
+    let named = await_record_last(&dir, "wait worktree", &mut held);
+    held.kill().expect("SIGKILL the held lap");
+    held.wait().expect("reap the held lap");
+    let again = lap_wired_env(
+        &dir,
+        &tag,
+        (&pool.host, &state),
+        &args,
+        &[("LAND_ENTRY_GATES", "")],
+    );
+    named && again.status.success()
+}
+
+/// T9, a write to a stalled output pipe: the lap's stderr is a pipe nobody
+/// reads, filled to its last page slot first, so the lap's first lines merge
+/// into that slot and its first forwarded line meets a full pipe. Held at
+/// `P1`, the lap record's last line is `wait output`; killed there, the same
+/// command again proceeds.
+fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    use std::io::Write as _;
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    // A DEFAULT PIPE IS 16 PAGE SLOTS, and poll reports it full once every
+    // slot holds data: 15 whole pages leave exactly one for the lap.
+    writer
+        .write_all(&vec![b'.'; 15 * 4096])
+        .expect("fill all but one page slot");
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "P1"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    let mut command = lap_held_command(dir, mark, ("", false), (report, go), None, None, &envs);
+    command.stderr(writer);
+    let mut held = command.spawn().expect("start the lap");
+    let named = await_record_last(dir, "wait output", &mut held);
+    held.kill().expect("SIGKILL the held lap");
+    held.wait().expect("reap the held lap");
+    drop(reader);
+    named && lap(dir, mark).status.success()
 }
 
 /// T9, a retention pass: with a `[records] budget` committed, a lap is held
@@ -5704,12 +5867,27 @@ fn compiles_is_read_from_the_shim_ledger() {
 fn lap_held(
     dir: &Path,
     case: &str,
+    held: (&str, bool),
+    fifos: (&Path, &Path),
+    record: Option<&Path>,
+    wired: Option<(&crate::common::state_host::Host, &Path)>,
+    envs: &[(&str, &str)],
+) -> std::process::Child {
+    lap_held_command(dir, case, held, fifos, record, wired, envs)
+        .spawn()
+        .expect("start the lap")
+}
+
+/// [`lap_held`]'s command, not yet spawned, so a case can replace a stream.
+fn lap_held_command(
+    dir: &Path,
+    case: &str,
     (unit, after): (&str, bool),
     (report, go): (&Path, &Path),
     record: Option<&Path>,
     wired: Option<(&crate::common::state_host::Host, &Path)>,
     envs: &[(&str, &str)],
-) -> std::process::Child {
+) -> common::Batten {
     use crate::common::StateHome as _;
     let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
         .parent()
@@ -5762,7 +5940,7 @@ fn lap_held(
             .env("no_proxy", "127.0.0.1")
             .state_dir(state);
     }
-    command.spawn().expect("start the lap")
+    command
 }
 
 /// K6, held at a unit: a lap killed while one unit blocks at its start, before
