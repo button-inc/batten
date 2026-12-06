@@ -14,7 +14,14 @@ fn with(base: &str, extra: &str) -> String {
 }
 
 fn smells(text: &str) -> Vec<&'static str> {
-    batten::lint::smells(text, "test", None, &[])
+    smells_from(text, "test")
+}
+
+/// `source` is where `text` was read: the repository's own `batten.toml` is
+/// judged as that file, so this tree's build answers the engine pin it carries
+/// (`engine::check`'s in-tree arm), as every task in the tree does.
+fn smells_from(text: &str, source: &str) -> Vec<&'static str> {
+    batten::lint::smells(text, source, None, &[])
         .unwrap()
         .into_iter()
         .map(|smell| smell.id.as_str())
@@ -102,8 +109,9 @@ fn every_rule_in_this_repository_declares_its_remedy() {
     // The whole-tree instance of the predicate, over this repository's own
     // authority — the consumer this gate exists for is first of all this one.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("batten.toml")).unwrap();
-    let found: Vec<_> = smells(&text)
+    let config = root.join("batten.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let found: Vec<_> = smells_from(&text, &config.to_string_lossy())
         .into_iter()
         .filter(|id| *id == "remedy-undeclared" || *id == "fix-reason-unclassed")
         .collect();

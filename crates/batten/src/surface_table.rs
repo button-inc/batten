@@ -7764,7 +7764,7 @@ pub const SURFACE: &[CommandDecl] = &[
     },
     // `step lap-base` (CLOUD-2973): reads HEAD, the spec base and the trunk's
     // tracking ref and writes nothing: `read`. No merge base is could-not-look.
-    // unreached: "step lap-base" CLOUD-2973 mise.toml's [env] template execs it to set BATTEN_LAP_BASE.
+    // unreached: "step lap-base" CLOUD-2973 the runner config's [env] template execs it to set BATTEN_LAP_BASE.
     CommandDecl {
         path: "step lap-base",
         id: "step.lap_base",
