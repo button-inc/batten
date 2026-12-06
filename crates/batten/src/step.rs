@@ -1749,7 +1749,7 @@ use crate::exec::LAP_BASE;
 /// the lap's base computed here ([`computed_lap_base`]).
 ///
 /// THE BASE IS ASKED WHERE IT IS READ, NEVER IN THE TASK RUNNER'S ENVIRONMENT
-/// (CLOUD-2633): `mise.toml`'s `[env]` spawned `step lap-base` on every `mise`
+/// (CLOUD-2633): the runner config's `[env]` spawned `step lap-base` on every `mise`
 /// call, 58-61 ms of every git hook, measured 4 Dec, for a value most calls
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
@@ -6220,7 +6220,7 @@ mod tests {
             )
         };
         assert!(found(&named, "runner.toml").is_empty());
-        assert_eq!(found(&named, "mise.toml"), ["mise.toml"]);
+        assert_eq!(found(&named, "other.toml"), ["other.toml"]);
         assert_eq!(found(&[], "runner.toml"), ["runner.toml"]);
     }
 
