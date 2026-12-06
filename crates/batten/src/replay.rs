@@ -1601,8 +1601,7 @@ fn judge(
             // an owner was to admit unread.
             let at: Vec<String> = outcome
                 .as_ref()
-                .map(|(_, output)| compile_errors(output))
-                .unwrap_or_default()
+                .map_or_default(|(_, output)| compile_errors(output))
                 .into_iter()
                 .map(|(path, line)| format!("{path}:{line}"))
                 .collect();
