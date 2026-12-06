@@ -4096,7 +4096,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // state is written by the case rather than inherited from whatever is running
     // — and `another_task_is_none_of_this_gates_business` beside it is what keeps
     // the row from becoming a blanket refusal of `mise run`.
-    let command = "gh pr view 42";
+    let command = "mise exec -- gh pr view 42";
     let output = run_hook_in(&root, "exit-code", &claude_payload(command));
     assert_eq!(
         output.status.code(),
