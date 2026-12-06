@@ -1838,7 +1838,14 @@ pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
 ///
 /// A removal the filesystem refuses.
 pub fn remove_worktree(common: &Path, id: &str, dir: &Path) -> Result<()> {
-    for target in [dir.to_path_buf(), common.join("worktrees").join(id)] {
+    for (at, target) in [dir.to_path_buf(), common.join("worktrees").join(id)]
+        .into_iter()
+        .enumerate()
+    {
+        // K17, BETWEEN THE CHECKOUT'S REMOVAL AND ITS ADMIN ENTRY'S (X9).
+        if at == 1 {
+            batten_facts::stop::at("K17");
+        }
         match std::fs::remove_dir_all(&target) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

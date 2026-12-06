@@ -1868,6 +1868,45 @@ fn case_x6(case: &Case) -> Outcome {
     record_before_first_unit(case)
 }
 
+// X7 at K13: a green lap published, then its local store torn mid-file.
+// The next lap sets the torn file aside and refetches: it reads nothing from
+// what survived, runs no unit the store already holds a receipt for, and
+// leaves nothing unpushed.
+// and at K3 (the case author's 6 Dec ruling: the local log IS the store):
+// a wired lap killed inside a put, before its commit. The next run opens the
+// store as it is, keeps every row committed before the kill, pushes them, and
+// sets nothing aside.
+fn case_x7(case: &Case) -> Outcome {
+    let mut outcome = torn_store_refetched(case);
+    if !killed_mid_put(case) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+// X8 at K14 (a retention pass between two groups) and K15 (a slot publish
+// before its compare-and-swap): killed there, the next lap exits green and the
+// one after it too, so a second pass completes; at worst units run again.
+fn case_x8(case: &Case) -> Outcome {
+    stopped_retention_and_publish(case)
+}
+
+// X9 at K16 (worktree creation), K17 (worktree removal, on a red lap), K18
+// (the parent killed, a unit child alive) and K24 (a git child's lock file
+// and half-made worktree entry left behind): the next run leaves no stale
+// worktree, lock file or held process, a clean checkout, and `manual=0`.
+fn case_x9(case: &Case) -> Outcome {
+    leftovers_cleared(case)
+}
+
+// X10 at K20 (a second lap in the same container while the first is alive)
+// and K20b (a new commit, and a lap at it, while the old lap is alive): both
+// proceed or exactly one does, the store still opens, and neither ends in a
+// refusal that needs an operator (exit 2).
+fn case_x10(case: &Case) -> Outcome {
+    two_laps_at_once(case)
+}
+
 // X7b at K13 with the store unreachable: a green lap, then its local
 // store torn mid-file, then every store request failing. Every unit
 // is a candidate and runs; nothing refuses (exit 2).
@@ -6891,6 +6930,416 @@ fn off_target_over(
     outcome
 }
 
+/// X7: a torn local store with the store reachable.
+fn torn_store_refetched(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, "");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x7");
+    units_into(&one, &ledger);
+    let state = common::scratch(&own(case, "-state")).join("state");
+    let first = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let published = lap_wired(&one, "X7", (&host, &state), &["receipt", "publish"]);
+    assert!(published.status.code().is_some(), "{}", stderr(&published));
+    let store = one.join(".git").join("batten-records").join("units.redb");
+    let bytes = std::fs::read(&store).expect("the local store");
+    std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
+    let from = ran(&ledger, 0).len();
+    let out = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
+    let mut outcome = measure(&out, &ledger, from);
+    let set_aside = store.with_file_name("units.redb.torn").exists();
+    outcome.counters.insert(
+        String::from("set_aside"),
+        usize::from(set_aside).to_string(),
+    );
+    if !out.status.success()
+        || !set_aside
+        || !ran(&ledger, from).is_empty()
+        || outcome.counters.get("unpushed").is_some_and(|n| n != "0")
+    {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// Kill a held lap and the process holding at the stop it reported.
+fn kill_at_stop(mut child: std::process::Child, report: &Path) {
+    let pid = std::fs::read_to_string(report).expect("the stop reports");
+    let pidfd = watch(&pid);
+    child.kill().expect("SIGKILL the lap at its stop");
+    child.wait().expect("reap the lap");
+    let _ = rustix::process::kill_process(
+        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+        rustix::process::Signal::KILL,
+    );
+    await_gone(&pidfd);
+}
+
+/// X8: a lap killed inside a retention pass, and one killed inside a slot
+/// publish; each followed by two laps that must both exit green.
+fn stopped_retention_and_publish(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let mut outcome = measured(&[]);
+    // K14: three branches of groups, then a budget of one byte.
+    let (dir, ledger) = fixture(&own(case, "-k14"));
+    let mark = format!("x8-k14-{}", std::process::id());
+    for branch in ["b1", "b2", "b3"] {
+        common::git_in(&dir, &["checkout", "-qb", branch]);
+        commit_file(&dir, UNITS[0].file, &format!("{branch}\n"));
+        let out = lap(&dir, &mark);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = 1\n"),
+    );
+    common::git_in(&dir, &["commit", "-qam", "a budget of one byte"]);
+    let root = dir.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report"), root.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "K14"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    kill_at_stop(
+        lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
+        &report,
+    );
+    for _ in 0..2 {
+        let from = ran(&ledger, 0).len();
+        let out = lap(&dir, &mark);
+        let next = measure(&out, &ledger, from);
+        if !out.status.success() {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+        outcome.counters.extend(next.counters);
+    }
+    // K15: a wired lap killed before its slot's compare-and-swap.
+    let name = own(case, "-k15");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x8");
+    units_into(&one, &ledger);
+    let state = common::scratch(&own(case, "-k15-state")).join("state");
+    let root = one.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report-k15"), root.join("go-k15"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "K15"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    kill_at_stop(
+        lap_held(
+            &one,
+            "X8",
+            ("", false),
+            (&report, &go),
+            None,
+            Some((&host, &state)),
+            &envs,
+        ),
+        &report,
+    );
+    for _ in 0..2 {
+        let out = lap_wired(&one, "X8", (&host, &state), &["land", "verify"]);
+        let next = measure(&out, &ledger, 0);
+        if !out.status.success() || next.counters.get("unpushed").is_some_and(|n| n != "0") {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+    }
+    // TWO SWAPS OF ONE SLOT AT ONCE: two clones, each a branch of its own,
+    // lapping together; a third that pulls holds every step row of both.
+    if !two_swaps_keep_the_union(case, &one, &host) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// X8's race: `one` and a second clone lap at once on branches of their own.
+fn two_swaps_keep_the_union(
+    case: &Case,
+    one: &Path,
+    host: &crate::common::state_host::Host,
+) -> bool {
+    use crate::receipt_publish::wired_second;
+    use batten_facts::unit_store::STEP;
+    let two = wired_second(&own(case, "-two"), one, host);
+    let clones = [(one.to_path_buf(), "x8-one"), (two, "x8-two")];
+    for (dir, branch) in &clones {
+        common::git_in(dir, &["checkout", "-q", "-b", branch]);
+        commit_file(dir, UNITS[0].file, &format!("{branch}\n"));
+    }
+    let green = std::thread::scope(|scope| {
+        let laps: Vec<_> = clones
+            .iter()
+            .enumerate()
+            .map(|(n, (dir, _))| {
+                scope.spawn(move || {
+                    let state = common::scratch(&own(case, &format!("-race-{n}"))).join("state");
+                    let out = lap_wired(dir, "X8", (host, &state), &["land", "verify"]);
+                    out.status.success() && stdout_or_err_unpushed_zero(&out)
+                })
+            })
+            .collect();
+        laps.into_iter().all(|lap| lap.join().unwrap_or(false))
+    });
+    let three = wired_second(&own(case, "-three"), one, host);
+    let state = common::scratch(&own(case, "-three-state")).join("state");
+    let pulled = lap_wired(&three, "X8", (host, &state), &["receipt", "pull"]);
+    let store = |dir: &Path| dir.join(".git").join("batten-records").join("units.redb");
+    let union = rows_but_stamps(&store(&three));
+    let held = union.get(STEP).cloned().unwrap_or_default();
+    green
+        && pulled.status.success()
+        && clones.iter().all(|(dir, _)| {
+            rows_but_stamps(&store(dir))
+                .get(STEP)
+                .is_none_or(|rows| rows.iter().all(|row| held.contains(row)))
+        })
+}
+
+/// A lap's own report says nothing was left unpushed.
+fn stdout_or_err_unpushed_zero(out: &Output) -> bool {
+    let text = format!("{}{}", stdout(out), stderr(out));
+    !text.contains("unpushed=")
+        || text
+            .lines()
+            .filter(|l| l.contains("unpushed="))
+            .last()
+            .is_some_and(|l| l.contains("unpushed=0"))
+}
+
+/// What a killed lap may leave that the next run must clear: a worktree
+/// entry whose checkout is gone, a lock file under the git dir, a dirty
+/// checkout. Each is one count.
+fn leftovers(dir: &Path) -> usize {
+    let stale = common::git_in(dir, &["worktree", "prune", "--dry-run", "-v"]);
+    let git_dir = dir.join(".git");
+    let locks = ["index.lock", "HEAD.lock", "config.lock"]
+        .iter()
+        .filter(|name| git_dir.join(name).exists())
+        .count();
+    let dirty = common::git_in(dir, &["status", "--porcelain"]);
+    usize::from(!stale.trim().is_empty()) + locks + usize::from(!dirty.trim().is_empty())
+}
+
+/// X9: each stop killed, then one run; `manual` counts the kinds whose next
+/// run did not exit green or left something behind.
+fn leftovers_cleared(case: &Case) -> Outcome {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let mut outcome = measured(&[]);
+    let mut manual = 0;
+    for kind in ["k16", "k17", "k18", "k24"] {
+        let (dir, ledger) = fixture(&own(case, &format!("-{kind}")));
+        let mark = format!("x9-{kind}-{}", std::process::id());
+        let root = dir.parent().expect("the fixture's root").to_path_buf();
+        let (report, go) = (root.join("report"), root.join("go"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+        let mut held_pid = None;
+        match kind {
+            "k16" | "k17" => {
+                let point = if kind == "k16" { "WT1" } else { "K17" };
+                if kind == "k17" {
+                    // A RED LAP REMOVES ITS WORKTREE: a step that always fails.
+                    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
+                    common::write(
+                        &dir,
+                        "batten.toml",
+                        &format!(
+                            "{config}\n[[step]]\nid = \"red\"\ngroup = \"lap\"\nrun = [\"false\"]\n"
+                        ),
+                    );
+                    common::git_in(&dir, &["commit", "-qam", "a step that always fails"]);
+                }
+                let envs = [
+                    (STOP, point),
+                    (REPORT, report_path.as_ref()),
+                    (GO, go_path.as_ref()),
+                ];
+                kill_at_stop(
+                    lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
+                    &report,
+                );
+                if kind == "k17" {
+                    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
+                    let green = config
+                        .split("\n[[step]]\nid = \"red\"")
+                        .next()
+                        .unwrap_or_default();
+                    common::write(&dir, "batten.toml", green);
+                    common::git_in(&dir, &["commit", "-qam", "the failing step removed"]);
+                }
+            }
+            "k18" => {
+                // THE PARENT ONLY: the held unit child stays alive.
+                let mut child = lap_held(
+                    &dir,
+                    &mark,
+                    (UNITS[0].step, false),
+                    (&report, &go),
+                    None,
+                    None,
+                    &[],
+                );
+                let pid = std::fs::read_to_string(&report).expect("the unit reports");
+                child.kill().expect("SIGKILL the lap's parent");
+                child.wait().expect("reap the parent");
+                held_pid = pid.trim().parse::<i32>().ok();
+            }
+            _ => {
+                let first = lap(&dir, &mark);
+                assert!(first.status.success(), "{}", stderr(&first));
+                let git_dir = dir.join(".git");
+                std::fs::write(git_dir.join("index.lock"), "").expect("a git child's lock file");
+                let half = git_dir.join("worktrees").join("batten-lap-half");
+                std::fs::create_dir_all(&half).expect("a half-made worktree entry");
+                std::fs::write(half.join("gitdir"), "/nonexistent/.git\n").expect("its gitdir");
+                commit_file(&dir, UNITS[0].file, "changed after the stop\n");
+            }
+        }
+        let from = ran(&ledger, 0).len();
+        let out = lap(&dir, &mark);
+        let next = measure(&out, &ledger, from);
+        let survivor = held_pid.is_some_and(|pid| {
+            rustix::process::Pid::from_raw(pid)
+                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+        });
+        if let Some(pid) = held_pid.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        if !out.status.success() || survivor || leftovers(&dir) != 0 {
+            manual += 1;
+        }
+        outcome.counters.extend(next.counters);
+    }
+    outcome
+        .counters
+        .insert(String::from("manual"), manual.to_string());
+    if manual != 0 {
+        outcome.broken.insert(String::from("manual"));
+    }
+    outcome
+}
+
+/// X10: the first lap held at its first unit; the second started beside it
+/// (at the same head for K20, at a new commit for K20b); then the first
+/// released.
+fn two_laps_at_once(case: &Case) -> Outcome {
+    use std::io::Write as _;
+    let mut outcome = measured(&[]);
+    for kind in ["k20", "k20b"] {
+        let (dir, _ledger) = fixture(&own(case, &format!("-{kind}")));
+        let mark = format!("x10-{kind}-{}", std::process::id());
+        let root = dir.parent().expect("the fixture's root").to_path_buf();
+        let (report, go) = (root.join("report"), root.join("go"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let first = lap_held(
+            &dir,
+            &mark,
+            (UNITS[0].step, false),
+            (&report, &go),
+            None,
+            None,
+            &[],
+        );
+        let _ = std::fs::read_to_string(&report).expect("the first lap holds");
+        if kind == "k20b" {
+            commit_file(&dir, UNITS[1].file, "a new commit, the old lap alive\n");
+        }
+        let second = std::thread::scope(|scope| {
+            let second = scope.spawn(|| lap(&dir, &mark));
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&go)
+                .and_then(|mut fifo| fifo.write_all(b"g"))
+                .expect("release the first lap");
+            second.join().expect("the second lap")
+        });
+        let first = first.wait_with_output().expect("the first lap");
+        let codes = [first.status.code(), second.status.code()];
+        let proceeded = codes.iter().filter(|code| **code == Some(0)).count();
+        let store = dir.join(".git").join("batten-records").join("units.redb");
+        let opens = batten_facts::unit_store::open(&store).is_ok();
+        if codes.contains(&Some(2)) || proceeded == 0 || !opens {
+            outcome.broken.insert(String::from("behaviour"));
+        }
+        outcome
+            .counters
+            .insert(format!("proceeded_{kind}"), proceeded.to_string());
+    }
+    outcome
+}
+
+/// X7 at K3: a wired lap killed inside a put, then the same lap again.
+fn killed_mid_put(case: &Case) -> bool {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let name = own(case, "-k3");
+    let origin = state_repo(&format!("{name}-origin"));
+    let state_git = state_repo(&name);
+    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let one = wired_clone(&name, &host);
+    let ledger = one.with_file_name("ledger-x7-k3");
+    units_into(&one, &ledger);
+    let state = common::scratch(&own(case, "-k3-state")).join("state");
+    let root = one.parent().expect("the fixture's root").to_path_buf();
+    let (report, go) = (root.join("report-k3"), root.join("go-k3"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
+    let envs = [
+        (STOP, "K3"),
+        (REPORT, report_path.as_ref()),
+        (GO, go_path.as_ref()),
+    ];
+    kill_at_stop(
+        lap_held(
+            &one,
+            "X7",
+            ("", false),
+            (&report, &go),
+            None,
+            Some((&host, &state)),
+            &envs,
+        ),
+        &report,
+    );
+    let store = one.join(".git").join("batten-records").join("units.redb");
+    let before = rows_but_stamps(&store);
+    let out = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
+    let next = measure(&out, &ledger, 0);
+    let after = rows_but_stamps(&store);
+    let kept = before.iter().all(|(table, rows)| {
+        rows.iter()
+            .all(|row| after.get(table).is_some_and(|now| now.contains(row)))
+    });
+    out.status.success()
+        && kept
+        && !store.with_file_name("units.redb.torn").exists()
+        && next.counters.get("unpushed").map(String::as_str) == Some("0")
+}
+
 /// X7b: a torn local store with the store unreachable.
 fn torn_store_unreachable(case: &Case) -> Outcome {
     use crate::common::state_host::{Fault, https_host};
@@ -7453,7 +7902,11 @@ cases! {
     e4 => "E4", case_e4;
     x6 => "X6", case_x6;
     x6b => "X6b", case_x6b;
+    x7 => "X7", case_x7;
     x7b => "X7b", case_x7b;
+    x8 => "X8", case_x8;
+    x9 => "X9", case_x9;
+    x10 => "X10", case_x10;
     x13 => "X13", case_x13;
     x15 => "X15", case_x15;
     x14 => "X14", case_x14;
@@ -7526,7 +7979,7 @@ cases! {
 /// the lists to `cases.toml`.
 const UNBUILT: &[&str] = &[
     "E11", "A6", "A6b", "A7", "B10", "B16", "B17", "C7", "F3", "F4", "F5", "F6", "G3", "G5", "X1",
-    "X2", "X3", "X4", "X7", "X8", "X9", "X10", "T1", "T4",
+    "X2", "X3", "X4", "X8", "X9", "X10", "T1", "T4",
 ];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
