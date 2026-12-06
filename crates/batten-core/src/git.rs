@@ -2754,10 +2754,15 @@ pub fn first_parents(dir: &Path, from: &str, limit: usize) -> Result<Vec<String>
         .detach();
     let mut out = Vec::new();
     while out.len() < limit {
+        // A SHALLOW BOUNDARY ENDS THE WALK (CLOUD-3044, E11): a parent a
+        // `--depth` clone never fetched is history this clone does not hold,
+        // not a failure of the commits it does. Only `from` itself must read.
+        let commit = match repo.find_commit(id) {
+            Ok(commit) => commit,
+            Err(_) if !out.is_empty() => break,
+            Err(err) => return Err(anyhow::anyhow!("reading {id}: {err}")),
+        };
         out.push(id.to_hex().to_string());
-        let commit = repo
-            .find_commit(id)
-            .map_err(|err| anyhow::anyhow!("reading {id}: {err}"))?;
         let Some(parent) = commit.parent_ids().next() else {
             break;
         };
@@ -9796,6 +9801,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A `--depth 1` clone's first-parent walk is its one commit (CLOUD-3044,
+    /// E11). Fails by: the walk erroring at the parent the clone never
+    /// fetched, which discards the commit it does hold.
+    #[test]
+    fn a_shallow_boundary_ends_the_first_parent_walk() {
+        let source = scratch("shallow-walk-source");
+        git(&source, &["init", "-q"]);
+        for message in ["one", "two"] {
+            git(&source, &["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        let shallow = scratch("shallow-walk-clone");
+        let _ = fs::remove_dir(&shallow);
+        let url = format!("file://{}", source.display());
+        git(
+            source.parent().unwrap(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                &url,
+                &shallow.to_string_lossy(),
+            ],
+        );
+        let walked = first_parents(&shallow, "HEAD", 10).unwrap();
+        assert_eq!(walked.len(), 1, "{walked:?}");
     }
 
     /// Fails by: the version key dropped for every tag, or tags compared as
