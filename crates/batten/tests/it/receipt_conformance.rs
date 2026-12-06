@@ -2172,7 +2172,7 @@ fn scenario_f(case: &Case) -> Outcome {
             let mut outcome = seeded(case, "A1", |_| {});
             let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
             outcome.broken.extend(changed.broken);
-            let fresh = scenario_a2_over(case, &[], |_, _| {}, seed_both);
+            let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
             if !states_hold(&fresh, &["A1", "A2"]) {
                 outcome.broken.insert(String::from("behaviour"));
             }
@@ -2188,7 +2188,7 @@ fn scenario_f(case: &Case) -> Outcome {
         // F5: a fresh container on the 2,000-commit branch: as A2, whose own
         // expectation is A1's counters plus one record listing.
         "F5" => {
-            let mut outcome = scenario_a2_over(case, &[], scale_into, |_, _| {});
+            let mut outcome = scenario_a2_over(case, &[], ("", &[]), scale_into, |_, _| {});
             if !states_hold(&outcome, &["A1", "A2"]) {
                 outcome.broken.insert(String::from("behaviour"));
             }
@@ -4336,7 +4336,7 @@ fn scenario_a2(case: &Case) -> Outcome {
 
 /// [`scenario_a2`], the fresh container's lap run with `envs` set.
 fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
-    scenario_a2_over(case, envs, |_, _| {}, |_, _| {})
+    scenario_a2_over(case, envs, ("", &[]), |_, _| {}, |_, _| {})
 }
 
 /// [`scenario_a2_with`], with `extend` applied to the first container's
@@ -4344,30 +4344,38 @@ fn scenario_a2_with(case: &Case, envs: &[(&str, &str)]) -> Outcome {
 fn scenario_a2_over(
     case: &Case,
     envs: &[(&str, &str)],
+    (label, how): (&str, &[&str]),
     extend: impl FnOnce(&Path, &Path),
     before_measure: impl FnOnce(&Path, &Path),
 ) -> Outcome {
     use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
-    let origin = state_repo(&own(case, "-origin"));
-    let state_git = state_repo(&own(case, ""));
+    use crate::receipt_publish::{
+        ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second, wired_second_as,
+    };
+    let tag = |suffix: &str| own(case, &format!("{label}{suffix}"));
+    let origin = state_repo(&tag("-origin"));
+    let state_git = state_repo(&tag(""));
     let host = https_host(
-        &own(case, ""),
+        &tag(""),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
-    let one = wired_clone(&own(case, ""), &host);
+    let one = wired_clone(&tag(""), &host);
     let ledger = one.with_file_name("ledger-a2");
     units_into(&one, &ledger);
     extend(&one, &ledger);
     let states = (
-        common::scratch(&own(case, "-state-1")).join("state"),
-        common::scratch(&own(case, "-state-2")).join("state"),
+        common::scratch(&tag("-state-1")).join("state"),
+        common::scratch(&tag("-state-2")).join("state"),
     );
     let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
     assert!(first.status.success(), "{}", stderr(&first));
     let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
     assert!(published.status.code().is_some(), "{}", stderr(&published));
-    let two = wired_second(&own(case, ""), &one, &host);
+    let two = if how.is_empty() {
+        wired_second(&tag(""), &one, &host)
+    } else {
+        wired_second_as(&tag(""), &one, &host, how)
+    };
     let pulled = lap_wired(&two, "A2", (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     before_measure(&two, &state_git);
@@ -5755,7 +5763,7 @@ fn same_head_again() -> Outcome {
     outcome
 }
 
-/// E11's E1 and E2: each run as a full, a depth-1 and a blobless second
+/// E11's E1, E2 and A2: each run as a full, a depth-1 and a blobless second
 /// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
 /// must agree across the three.
 fn partial_clones(case: &Case) -> Outcome {
@@ -5780,6 +5788,20 @@ fn partial_clones(case: &Case) -> Outcome {
             {
                 outcome.broken.insert(String::from("behaviour"));
             }
+        }
+    }
+    // A2 the same way: a fresh container at H, after a pull, runs nothing.
+    let full = scenario_a2_over(case, &[], ("-a2-full", &[]), |_, _| {}, |_, _| {});
+    for (label, how) in [
+        ("-a2-depth", &["--depth", "1"][..]),
+        ("-a2-blobless", &["--filter=blob:none"][..]),
+    ] {
+        let other = scenario_a2_over(case, &[], (label, how), |_, _| {}, |_, _| {});
+        if compared
+            .iter()
+            .any(|name| full.counters.get(*name) != other.counters.get(*name))
+        {
+            outcome.broken.insert(String::from("behaviour"));
         }
     }
     outcome.broken.insert(String::from("scenario"));
