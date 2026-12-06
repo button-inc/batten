@@ -3441,16 +3441,34 @@ fn rebased_onto_lapped_target_as(case: &Case, (label, how): (&str, &[&str])) -> 
     } else {
         common::git_in(&dir, &["rebase", "-q", "main"]);
     }
-    let want = if case.id == "D4" {
-        common::git_in(&dir, &["update-ref", "-d", "ORIG_HEAD"]);
-        common::git_in(&dir, &["reflog", "expire", "--expire=now", "--all"]);
-        common::git_in(&dir, &["gc", "-q", "--prune=now"]);
-        "target"
+    // D4 IS A FRESH CONTAINER, NOT A PRUNE: a gc in this one keeps whatever
+    // a worktree or ref here still names, so the pre-rebase tree can survive
+    // it and the record would rightly answer. A clone holds only what is
+    // reachable from the branches it fetched, and the store carries over.
+    let (lap_dir, want) = if case.id == "D4" {
+        let fresh = dir.with_extension("fresh");
+        let _ = std::fs::remove_dir_all(&fresh);
+        let (from, to) = (dir.to_string_lossy(), fresh.to_string_lossy());
+        common::git_in(
+            dir.parent().expect("a parent"),
+            &["clone", "-q", "--no-local", "-b", "topic", &from, &to],
+        );
+        common::git_in(
+            &fresh,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let records = |root: &Path| root.join(".git").join("batten-records");
+        common::copy_tree(&records(&dir), &records(&fresh));
+        (fresh, "target")
     } else {
-        "record"
+        (dir.clone(), "record")
     };
     let from = ran(&ledger, 0).len();
-    let out = lap(&dir, &case.id);
+    let out = lap(&lap_dir, &case.id);
     let mut outcome = measure(&out, &ledger, from);
     let keys = outcome
         .counters
