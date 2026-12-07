@@ -407,8 +407,6 @@ id = "C1"
 section = "C. Parts of the key that are not files"
 given = "change: a judging tool's version"
 expect = "every unit of the steps that tool judges; 0 elsewhere"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C2"
