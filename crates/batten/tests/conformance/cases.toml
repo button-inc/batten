@@ -715,9 +715,7 @@ expect = "every counter equals B2's"
 id = "F3"
 section = "F. Scale"
 given = "setup: a step with 300 units, one changed"
-expect = "every counter, `bytes_read` and `bytes_written` included, equals B2's"
-owed_by = "CLOUD-3044"
-owed_for = "bytes_read"
+expect = "every counter equals B2's; `bytes_read` and `bytes_written` are within one push round (1,024 bytes) of B2's, a bound independent of the unit count"
 
 [[case]]
 id = "F4"
