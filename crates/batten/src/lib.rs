@@ -13050,6 +13050,11 @@ fn run_land(
                 anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
             let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
             clear_leftovers(&resolved, err)?;
+            // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
+            // a fresh container answers from what other containers published.
+            if land::receipts::pull_at_start(&resolved).is_some() {
+                writeln!(err, "step counters record_listings=1")?;
+            }
             let verdict = run_land_verify(root, &standing, &branch, None, &boundary, out, err);
             // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
             // no node process joins its drainer at exit, so a container whose
@@ -13057,7 +13062,7 @@ fn run_land(
             // not finished. Open the store (arming the drainer here), wake it
             // over whatever is unexported, and wait for that pass, once a lap.
             drop(record::open_units(&resolved));
-            land::receipts::wake();
+            land::receipts::wake_leftovers();
             land::receipts::join();
             // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
             // T4), as a lap's is: counted after that last pass.

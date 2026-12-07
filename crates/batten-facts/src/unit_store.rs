@@ -925,6 +925,40 @@ impl Units {
         self.set_flag(table, keys, EXPORTED)
     }
 
+    /// [`Units::mark_exported`] for rows whose value is still the one pushed
+    /// (CLOUD-3044, conformance F5): a row rewritten while its push was in
+    /// flight is a newer row the push never carried, so it stays unexported
+    /// and the next drain publishes it. Marked by key alone, a step record
+    /// closed during the push of its owed copy was recorded as published and
+    /// never was, and a fresh container wrote it again.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn mark_exported_unchanged(
+        &self,
+        table: &str,
+        pushed: &[(&[u8], &[u8])],
+    ) -> Result<(), StoreError> {
+        self.write(table, |handle| {
+            for (key, value) in pushed {
+                let stored = match handle.get(*key).map_err(fail)? {
+                    Some(stored) => stored.value().to_vec(),
+                    None => continue,
+                };
+                if decode(key, &stored)?.value.as_slice() != *value {
+                    continue;
+                }
+                let mut updated = stored;
+                if let Some(flags) = updated.first_mut() {
+                    *flags |= EXPORTED;
+                }
+                handle.insert(*key, updated.as_slice()).map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
     fn set_flag(&self, table: &str, keys: &[&[u8]], flag: u8) -> Result<(), StoreError> {
         self.write(table, |handle| {
             for key in keys {
@@ -1298,6 +1332,37 @@ fn record_len(path: &Path) {
     reason = "a fixture that cannot be written is a broken test, not a reachable path"
 )]
 mod tests {
+    /// Fails by: a row rewritten while its push was in flight marked
+    /// exported, or a row still as pushed left unexported.
+    #[test]
+    fn only_a_row_still_as_pushed_is_marked_exported() {
+        let units =
+            super::open(&crate::scratch::scratch("unit-store-mark-unchanged").join("units.redb"))
+                .expect("open the store");
+        units
+            .put(super::STEP_AT_COMMIT, b"k", b"owed 1", "c")
+            .expect("put");
+        units
+            .put(super::STEP_AT_COMMIT, b"k", b"owed 0", "c")
+            .expect("rewrite");
+        units
+            .mark_exported_unchanged(super::STEP_AT_COMMIT, &[(b"k", b"owed 1")])
+            .expect("mark");
+        assert_eq!(
+            units.unexported(super::STEP_AT_COMMIT).expect("scan").len(),
+            1
+        );
+        units
+            .mark_exported_unchanged(super::STEP_AT_COMMIT, &[(b"k", b"owed 0")])
+            .expect("mark");
+        assert!(
+            units
+                .unexported(super::STEP_AT_COMMIT)
+                .expect("scan")
+                .is_empty()
+        );
+    }
+
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, Command, Stdio};
