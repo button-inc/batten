@@ -16763,6 +16763,12 @@ fn run_step_watched(
         .filter(|_| !covered)
         .and_then(|root| disk_watcher(root, prune_rules.as_ref()));
     let watched = root.as_deref().filter(|_| watch.is_some() || covered);
+    // CASE PASSES LEAVE AS THEY LAND (CLOUD-2959, crash-only): the run-wrapper
+    // keeps each passing case's row in the checkout's store, a process with no
+    // drainer of its own, so this step wakes its drainer whenever the suite
+    // reports a pass. A container killed mid-suite has pushed every pass
+    // already drained, not none of them.
+    exec::on_child_write(wake_on_pass);
     let (ran, lines) = disk_watch::around(watch, || {
         crate::step::run_step(step, args, command, watched, &mut *err)
     });
@@ -20931,6 +20937,15 @@ fn mutate_counters(
         None => format!("step counters keys={keys}"),
     };
     step::counters(err, &line);
+}
+
+/// [`exec::on_child_write`]'s hook for a step: wake the receipt drainer on a
+/// chunk holding a nextest pass line. One push runs at a time and a wake
+/// during it is drained by its next pass, so a burst costs no extra push.
+fn wake_on_pass(chunk: &[u8]) {
+    if chunk.windows(6).any(|window| window == b" PASS ") {
+        land::receipts::wake();
+    }
 }
 
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).

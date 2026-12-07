@@ -63,6 +63,24 @@ fn toy_command(dir: &Path, base: &str) -> crate::common::Batten {
     command
 }
 
+/// A FRESH CONTAINER REUSES CASE PASSES ANOTHER PUBLISHED (CLOUD-2959): a
+/// case's pass is content, keyed with no branch, commit or container.
+///
+/// Fails by: passes kept only in the run's own state, so the fresh container
+/// re-runs every case of the suite for one changed unit.
+#[test]
+fn a_fresh_container_runs_only_the_changed_case_of_a_journaled_step() {
+    let (ran, notes) = crate::receipt_conformance::journaled_fresh(
+        &format!("journaled-fresh-{}", std::process::id()),
+        20,
+    );
+    assert_eq!(
+        ran,
+        ["u0"],
+        "the fresh container ran {ran:?}; its step said: {notes}"
+    );
+}
+
 /// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
 /// `mutant-changed` row runs it.
 pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
