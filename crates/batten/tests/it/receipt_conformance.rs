@@ -3984,6 +3984,11 @@ fn case_g5(case: &Case) -> Outcome {
     outcome
         .counters
         .insert(String::from("packages"), packages.join(","));
+    // WHAT THE FIRST LAP RAN, so a ledger that never fills reads as the
+    // fixture's and not as a skip.
+    outcome
+        .counters
+        .insert(String::from("first_ran"), ran(&ledger, 0)[..from].join(","));
     if packages != ["a", "b"] {
         outcome.broken.insert(String::from("behaviour"));
     }
