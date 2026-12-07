@@ -145,7 +145,13 @@ fn failures(case: &Case, outcome: &Outcome) -> BTreeSet<String> {
 }
 
 /// Every `name=N` a case's expectation states, N a plain number.
+///
+/// THE FIRST STATEMENT OF A NAME IS THE MEASURED LAP'S (B9b): an expectation
+/// that walks on, "`ran=0`; then `x` changes: `ran=1`", states its later
+/// phase for the case to check itself, and comparing both values against one
+/// lap made it unpassable.
 fn stated(case: &Case) -> Vec<(String, String)> {
+    let mut seen = BTreeSet::new();
     case.expect
         .split('`')
         .skip(1)
@@ -157,6 +163,7 @@ fn stated(case: &Case) -> Vec<(String, String)> {
             (asserted_name(name) && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
                 .then(|| (name.to_owned(), value.to_owned()))
         })
+        .filter(|(name, _)| seen.insert(name.clone()))
         .collect()
 }
 
