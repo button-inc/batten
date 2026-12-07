@@ -453,9 +453,10 @@ fn unit_program(unit: &Unit) {
             "the flaky unit fails while its sentinel stands"
         );
     } else if let Some(variable) = unit.file.strip_prefix('$') {
-        // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
-        // then the file every unit reads.
-        let _ = std::env::var_os(variable);
+        // AN ENVIRONMENT-READING UNIT: it needs a variable no row declares,
+        // then reads the file every unit reads. Scrubbed from its
+        // environment (C6b), the variable is unset and the unit fails.
+        std::env::var_os(variable).expect("the unit needs its variable");
         std::fs::read(UNITS[0].file).expect("the unit reads its file");
     } else if let Some(pointer) = unit.file.strip_prefix('@') {
         // A POINTING UNIT: what it reads next is named by what it reads first,
