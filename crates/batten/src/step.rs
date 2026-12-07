@@ -2683,10 +2683,21 @@ fn run_step_once(
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
     // keyed on the test binaries it executes, so they exist before the key is
     // taken, and every run, sharded or not, executes this one archive.
+    // THE BUILD IS TIMED APART FROM THE RUN (CLOUD-2789): `stage … ran` times
+    // the command alone, so a step that waited minutes on its suite's build
+    // showed a 9 s run inside a 594 s wall, and nothing named where it went.
+    let building = std::time::Instant::now();
     let archived = match archive_suite(command, (&settings, &published, &mut report), err) {
         Ok(archived) => archived,
         Err(code) => return code,
     };
+    if archived.is_some() {
+        let _ = writeln!(
+            err,
+            "{}",
+            stage_line(step, "built", Some(millis_of(building.elapsed())))
+        );
+    }
     let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
     let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
