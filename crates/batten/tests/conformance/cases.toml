@@ -694,8 +694,6 @@ id = "E11"
 section = "E. Branches off the target"
 given = "setup and action: E1, E2, E3, A2, D4 and F5 in a depth-1 clone, and in a clone without blobs"
 expect = "counters unchanged; objects fetched bounded by the row's constant plus `Δ`"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "F1"
@@ -729,8 +727,6 @@ section = "F. Scale"
 real = true
 given = "setup: fresh container on the 2,000-commit branch"
 expect = "as A2"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "F6"

@@ -1378,6 +1378,10 @@ fn unexported_entries(
             if only.is_some_and(|batch| !batch.contains(&((*table).to_owned(), row.key.clone()))) {
                 continue;
             }
+            if *table == batten_facts::unit_store::STEP && crate::record::is_checkout_slot(&row.key)
+            {
+                continue;
+            }
             let hex = batten_facts::digest::hex(&row.key);
             let shard = hex.get(..2).unwrap_or("00").to_owned();
             entries.insert(
@@ -1752,7 +1756,12 @@ pub fn pull_at_start(root: &Path) -> Option<usize> {
         return None;
     };
     let repo = crate::git::store_git_dir(root).ok()?;
-    let units = crate::record::open_units(root)?;
+    // OPENED HERE AND CLOSED ON RETURN, NEVER ARMED OR CACHED: redb allows one
+    // open of a store at a time, and this verb's step processes open it next.
+    // Through `open_units` the parent held it for the whole lap, and a step
+    // that could not open the store died of it (F5: verify exited 3 after
+    // 71 of 79 steps).
+    let units = batten_facts::unit_store::open(&crate::record::units_path(root).ok()?).ok()?;
     pull_rows(&remote, &repo, &units).ok()
 }
 
