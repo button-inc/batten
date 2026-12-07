@@ -88,7 +88,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
         )
     };
     pass_store(state, false).is_some_and(|units| held(&units))
-        || shared_passes().is_some_and(|units| held(&units))
+        || shared_passes(state).is_some_and(|units| held(&units))
 }
 
 /// The checkout's own unit store, the one its receipts are published from
@@ -100,9 +100,23 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn shared_passes() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+fn shared_passes(_state: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    if !SHARED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let root = crate::git::repo_root(Path::new(".")).ok()?;
     crate::record::open_units(&root)
+}
+
+/// Whether this process keeps passes in the repository's shared store: set
+/// by the entry points a run takes ([`share_passes`]), never by a unit test
+/// driving the functions beneath them, which keeps its passes to its own state
+/// and out of the checkout it runs in.
+static SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep this process's passes in the repository's shared store.
+fn share_passes() {
+    SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Keep dependency key `key` as passed under `state`.
@@ -128,7 +142,7 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
     // case under the key it already passed under, and a put of the same row
     // still marked it unexported, so each lap re-pushed one row per case of
     // the suite (300 for one changed unit). Store traffic follows what changed.
-    if let Some(shared) = shared_passes()
+    if let Some(shared) = shared_passes(state)
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(_))
@@ -154,6 +168,7 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
     if args.first().map(String::as_str) != Some(CASE_ARG) {
         return None;
     }
+    share_passes();
     let code = case(args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
             &mut std::io::stderr(),
@@ -161,6 +176,10 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
         );
         101
     });
+    // THE PASS LEAVES WITH THE CASE (F6, crash-only): the wrapper is a process
+    // per case and ended before its drainer pushed, so every pass a killed
+    // lap had earned stayed in that container's store.
+    crate::land::receipts::join_if_written();
     Some(std::process::ExitCode::from(code))
 }
 
@@ -183,6 +202,7 @@ pub fn journaled(
     artifacts: Option<&std::collections::BTreeMap<String, String>>,
     whole_tree: &[String],
 ) -> Result<Vec<String>> {
+    share_passes();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
@@ -716,6 +736,7 @@ pub fn held_census(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<(HeldCases, Census)> {
+    let mut keyed_moved = 0;
     let mut held = std::collections::BTreeMap::new();
     let base = crate::state::repo_state_dir(&crate::git::state_checkout(root))?
         .join("mutate")
@@ -729,7 +750,11 @@ pub fn held_census(
     if sealed.is_empty() {
         return Ok((held, census));
     }
-    let build = build_digest(root, resources).context("the compiler cannot be asked")?;
+    // THE CASE'S BUILD, NOT THE WORKSPACE'S (CLOUD-3044): a case's own
+    // package closure, manifests and lockfile entries reach its key through
+    // [`format_build`]'s fold; the build half here is only what every build
+    // shares. Whole, one lockfile bump re-keyed all 12,732 cases (lap 21).
+    let build = case_build_digest(root, resources).context("the compiler cannot be asked")?;
     let flags = schema::build_flags();
     let mut formats: std::collections::BTreeMap<&str, Vec<&schema::Sealed>> =
         std::collections::BTreeMap::new();
@@ -756,9 +781,18 @@ pub fn held_census(
         let keyed = keyed_resources(resources, &format);
         let now = schema::test_digests(root, &index, &format.dirs, &cases, &keyed);
         for record in records {
-            if now.get(&record.case).and_then(Option::as_deref) != Some(record.tested.as_str()) {
+            // A MOVED CASE IS KEYED TOO (F6, crash-only): its key is what its
+            // recorded reach reads NOW, as a held case's is, so the pass it
+            // earns this run is published under it and a container that pulls
+            // it holds the case. Unkeyed, every case a change reached passed
+            // into nothing, and a lap killed before its seed left none.
+            let Some(tested) = now.get(&record.case).and_then(Option::as_deref) else {
                 census.moved += 1;
                 continue;
+            };
+            if tested != record.tested.as_str() {
+                census.moved += 1;
+                keyed_moved += 1;
             }
             let (name, binary) = &record.case;
             // THE CASE'S OWN PACKAGE'S UNPROBED FOLD (CLOUD-2904, C6).
@@ -772,11 +806,11 @@ pub fn held_census(
             let build = format_build(&build, fold);
             held.insert(
                 record.case.clone(),
-                expected(name, binary, &record.tested, &build, env),
+                expected(name, binary, tested, &build, env),
             );
         }
     }
-    census.held = held.len();
+    census.held = held.len() - keyed_moved;
     Ok((held, census))
 }
 
@@ -1079,6 +1113,32 @@ pub fn build_digest(
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
     Some(build_digest_with(root, resources, &compiler_version(root)?))
+}
+
+/// The build inputs every case of the workspace shares: the root manifest, the
+/// toolchain pin, cargo's and nextest's config, and the compiler. A member's
+/// manifest, build script and lockfile entries are its own package's, and reach
+/// only that package's cases, through [`unprobed_folds`]. `None` where the
+/// compiler cannot be asked.
+#[must_use]
+pub fn case_build_digest(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let compiler = compiler_version(root)?;
+    let mut hasher = blake3::Hasher::new();
+    for (path, id) in resources {
+        if path == "Cargo.toml"
+            || path == "rust-toolchain"
+            || path == "rust-toolchain.toml"
+            || path.starts_with(".cargo/config")
+            || path == ".config/nextest.toml"
+        {
+            hasher.update(format!("{path}\x1f{id}\x1e").as_bytes());
+        }
+    }
+    hasher.update(&compiler);
+    Some(hasher.finalize().to_hex().to_string())
 }
 
 /// [`build_digest`] with the compiler's `-vV` already in hand.
@@ -1547,6 +1607,7 @@ fn retire_legacy(state: &Path) -> Result<()> {
 ///
 /// The state cannot be read or written.
 pub fn promote(root: &Path) -> Result<usize> {
+    share_passes();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(root)
@@ -1559,6 +1620,82 @@ pub fn promote(root: &Path) -> Result<usize> {
 /// either is unknown, which is a pass of an unknown tree.
 fn stood(started: Option<&str>, now: Option<&str>) -> bool {
     started.is_some() && started == now
+}
+
+/// The passes a journaled run in the checkout at `root` has left pending so far,
+/// moved to the store while the tree the run started on still stands: each
+/// pending pass on its own, and the directory kept for the cases still running.
+///
+/// PUBLISHED AS THEY PASS (F6, crash-only): a pass held pending until the
+/// run's end was lost with a killed run's container. This runs in the step's
+/// own process, never a case's, so its tree read is not one of the step's.
+///
+/// # Errors
+///
+/// The state cannot be read or written.
+pub fn promote_passed(root: &Path) -> Result<usize> {
+    share_passes();
+    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    let started = crate::fsio::read_to_string(state.join(RUN)).ok();
+    let now = schema::resource_ids(root)
+        .map(|ids| schema::tree_ids_digest(&ids))
+        .ok();
+    if !stood(started.as_deref(), now.as_deref()) {
+        return Ok(0);
+    }
+    let Ok(entries) = std::fs::read_dir(state.join(PENDING)) else {
+        return Ok(0);
+    };
+    let mut promoted = 0;
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+            put_pass(&state, name)?;
+            std::fs::remove_file(&path)?;
+            promoted += 1;
+        }
+    }
+    Ok(promoted)
+}
+
+/// A pass line was seen since the promoter last read the pending passes.
+static PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The one promoter thread, while it runs.
+static PROMOTER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+/// A case passed: run [`promote_passed`] over the checkout this process runs
+/// in, once per pass of the promoter however many lines arrive during it.
+pub fn wake_promoter() {
+    PASSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Ok(mut worker) = PROMOTER.lock() else {
+        return;
+    };
+    if worker
+        .as_ref()
+        .is_some_and(|running| !running.is_finished())
+    {
+        return;
+    }
+    if let Some(done) = worker.take() {
+        let _ = done.join();
+    }
+    *worker = std::thread::Builder::new()
+        .name("batten-promote".to_owned())
+        .spawn(|| {
+            while PASSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = promote_passed(Path::new("."));
+            }
+        })
+        .ok();
+}
+
+/// Wait for the promoter's last pass, so the run's own end reads what it left.
+pub fn join_promoter() {
+    let worker = PROMOTER.lock().ok().and_then(|mut worker| worker.take());
+    if let Some(worker) = worker {
+        let _ = worker.join();
+    }
 }
 
 /// [`promote`]'s move, `stood` saying whether the run's tree still stands.
@@ -2084,6 +2221,7 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(root: &Path) -> Result<usize> {
     use std::io::Write as _;
+    share_passes();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
@@ -2824,6 +2962,45 @@ mod tests {
         assert_eq!(held, flags_digest(&flags(&[("RUSTFLAGS", "-Cx")])));
         assert_ne!(held, flags_digest(&flags(&[("RUSTFLAGS", "-Cy")])));
         assert_ne!(held, flags_digest(&flags(&[])));
+    }
+
+    /// A CASE'S BUILD KEY IS WHAT EVERY BUILD SHARES (CLOUD-3044, lap 21):
+    /// the root manifest and the configs move it; the lockfile and a member's
+    /// manifest do not, since each reaches only its own package's cases
+    /// through [`unprobed_folds`].
+    ///
+    /// Fails by: `Cargo.lock` or a member manifest folded back in, so one
+    /// lockfile bump re-keys every case of the workspace.
+    #[test]
+    fn a_case_build_key_moves_with_the_workspace_and_not_with_one_package() {
+        let root = crate::scratch::scratch("test-run-case-build-key");
+        let ids = |manifest: &str, lock: &str, member: &str, cargo: &str| {
+            [
+                ("Cargo.toml", manifest),
+                ("Cargo.lock", lock),
+                ("crates/a/Cargo.toml", member),
+                (".cargo/config.toml", cargo),
+            ]
+            .map(|(path, id)| (path.to_owned(), id.to_owned()))
+            .into()
+        };
+        let held = case_build_digest(&root, &ids("1", "1", "1", "1")).expect("rustc answers");
+        assert_eq!(
+            held,
+            case_build_digest(&root, &ids("1", "2", "1", "1")).unwrap()
+        );
+        assert_eq!(
+            held,
+            case_build_digest(&root, &ids("1", "1", "2", "1")).unwrap()
+        );
+        assert_ne!(
+            held,
+            case_build_digest(&root, &ids("2", "1", "1", "1")).unwrap()
+        );
+        assert_ne!(
+            held,
+            case_build_digest(&root, &ids("1", "1", "1", "2")).unwrap()
+        );
     }
 
     /// Fails by: a cargo config, the nextest config or a file a build script

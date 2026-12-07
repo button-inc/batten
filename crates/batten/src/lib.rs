@@ -20929,6 +20929,9 @@ fn mutate_counters(
 /// during it is drained by its next pass, so a burst costs no extra push.
 fn wake_on_pass(chunk: &[u8]) {
     if chunk.windows(6).any(|window| window == b" PASS ") {
+        // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
+        // wrapper reading the tree to check it stood was a read of the step's.
+        mutate::resume::wake_promoter();
         land::receipts::wake();
     }
 }
