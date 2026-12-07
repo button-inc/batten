@@ -1161,13 +1161,6 @@ fn publish_slot(
         .collect();
     objects.push(commit);
     let pack = lease::pack_of(&objects)?;
-    // UP TO DATE BEFORE THE PUSH: this container imported the slot at the tip
-    // the push replaces, so the new tip holds nothing it lacks.
-    let current = head == ZERO
-        || crate::git::resolve_ref(repo, &pulled_ref(name))
-            .ok()
-            .flatten()
-            .is_some_and(|held| held == head);
     let update = Update {
         old: head,
         new: new.clone(),
@@ -1182,14 +1175,6 @@ fn publish_slot(
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
                 let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
-                // A CONTAINER NEVER READS BACK WHAT IT PUSHED (F3): the slot's
-                // new tip is the old one, which it held, plus its own rows,
-                // so the next pull skips the slot instead of listing it whole.
-                // Store traffic then follows what changed, not the store's
-                // size (a 300-unit lap read 25,644 bytes to a 2-unit's 6,034).
-                if current {
-                    let _ = crate::gitwrite::set_ref(repo, &pulled_ref(name), &new);
-                }
             }
             Ok(Ok(Moved {
                 reference: name.to_owned(),
