@@ -20924,11 +20924,19 @@ fn mutate_counters(
     step::counters(err, &line);
 }
 
+/// Whether `chunk` holds a nextest pass line, plain or coloured.
+fn names_a_pass(chunk: &[u8]) -> bool {
+    chunk.windows(5).any(|window| window == b" PASS")
+}
+
 /// [`exec::on_child_write`]'s hook for a step: wake the receipt drainer on a
 /// chunk holding a nextest pass line. One push runs at a time and a wake
 /// during it is drained by its next pass, so a burst costs no extra push.
 fn wake_on_pass(chunk: &[u8]) {
-    if chunk.windows(6).any(|window| window == b" PASS ") {
+    // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
+    // word ends in an escape (`PASS\x1b[0m [`) and ` PASS ` never matched: no
+    // pass ever woke the drainer or the promoter.
+    if names_a_pass(chunk) {
         // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
         // wrapper reading the tree to check it stood was a read of the step's.
         mutate::resume::wake_promoter();
@@ -40225,6 +40233,25 @@ mod tests {
 }
 
 /// The `row-rulings` judgement over a recorded field 7 (CLOUD-2966).
+#[cfg(test)]
+mod pass_line_tests {
+    use super::names_a_pass;
+
+    /// Fails by: a match that needs the space after `PASS`, which nextest's
+    /// coloured status never has, so no pass woke the drainer (F6, 7 Dec).
+    #[test]
+    fn a_pass_line_is_seen_plain_and_coloured() {
+        assert!(names_a_pass(b"        PASS [   0.119s] (1/300) units u0\n"));
+        assert!(names_a_pass(
+            b"\x1b[32;1m        PASS\x1b[0m [   0.119s] (1/300) units u0\n"
+        ));
+        assert!(!names_a_pass(
+            b"        FAIL [   0.119s] (1/300) units u0\n"
+        ));
+        assert!(!names_a_pass(b"    Starting 300 tests across 1 binary\n"));
+    }
+}
+
 #[cfg(test)]
 mod row_rulings_tests {
     use super::row_rulings;
