@@ -1427,9 +1427,19 @@ fn publish_batch(
     let (entries, marks) = unexported_entries(units, only)?;
     let refused = match publish_entries(remote, repo, &entries, seconds)? {
         Ok(moved) => {
+            // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction
+            // costs a sync to the latest commit, and a push of N rows marked
+            // row by row paid it N times.
+            let mut by_table: BTreeMap<&str, Vec<(&[u8], &[u8])>> = BTreeMap::new();
             for (table, key, value) in &marks {
-                let _ = units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
+                by_table
+                    .entry(table)
+                    .or_default()
+                    .push((key.as_slice(), value.as_slice()));
                 pushed_receipt(key);
+            }
+            for (table, pushed) in &by_table {
+                let _ = units.mark_exported_unchanged(table, pushed);
             }
             // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this
             // process's next pass publishes it whole.
