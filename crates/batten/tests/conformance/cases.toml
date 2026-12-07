@@ -648,8 +648,6 @@ id = "E4"
 section = "E. Branches off the target"
 given = "setup and action: ten branches, each one unit different, ten containers at once"
 expect = "each `ran=1`; total 10"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "E5"

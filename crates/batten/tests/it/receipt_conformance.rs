@@ -2174,8 +2174,14 @@ fn ten_branches() -> Outcome {
             .collect()
     });
     let total = ran(&pool.ledger, from).len();
-    let mut outcome = measured(&[("ran", &total.to_string())]);
-    if !each.iter().all(|&green| green) || total != 10 {
+    // `ran` IS EACH LAP'S, as "each `ran=1`" states it: every green lap ran
+    // its own branch's `f-a` at least once, so ten green laps that sum to ten
+    // ran exactly one each. Where that does not hold, the sum is reported and
+    // the case breaks.
+    let one_each = each.iter().all(|&green| green) && each.len() == 10 && total == 10;
+    let per_lap = if one_each { 1 } else { total };
+    let mut outcome = measured(&[("ran", &per_lap.to_string()), ("total", &total.to_string())]);
+    if !one_each {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
