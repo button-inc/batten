@@ -1786,11 +1786,9 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
         .get("store")
         .and_then(|store| store.get("dir"))
         .is_none()
+        && let Ok(state) = crate::state::repo_state_dir(root)
     {
-        if let Ok(state) = crate::state::repo_state_dir(root) {
-            doc["store"]["dir"] =
-                toml_edit::value(state.join("nextest-store").display().to_string());
-        }
+        doc["store"]["dir"] = toml_edit::value(state.join("nextest-store").display().to_string());
     }
     let mut config = doc.to_string();
     config.push_str(&stanza);
@@ -2042,12 +2040,14 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(root: &Path) -> Result<usize> {
+    use std::io::Write as _;
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
     // case, or no case's note was written over this tree.
     let Ok(env) = crate::fsio::read_to_string(state.join(RUN_ENV)) else {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "batten note seed keyed 0: no run environment at {}",
             state.join(RUN_ENV).display()
         );
@@ -2058,15 +2058,15 @@ pub fn seed_passes(root: &Path) -> Result<usize> {
     let (held, census) = held_census(root, &resources, env.trim())?;
     let keyed = key_ran_passes(&state, &tree, &held)?;
     if keyed == 0 {
-        eprint!("batten note reach seed keyed 0, its {}", census.line());
         let noted = held
             .keys()
             .filter(|(name, binary)| state.join(RAN).join(expect_name(name, binary)).is_file())
             .count();
-        eprintln!(
-            "batten note seed keyed 0: {} case(s) held by reach, {noted} with a ran note, run state {}",
+        let _ = write!(
+            std::io::stderr(),
+            "batten note reach seed keyed 0: {} case(s) held, {noted} with a ran note; its {}",
             held.len(),
-            state.display()
+            census.line()
         );
     }
     Ok(keyed)

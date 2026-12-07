@@ -87,7 +87,6 @@ fn b10() {
 /// One step of `dir` run on its own, as a row's task does (`batten step run
 /// <id>`): it keys, runs and records that step alone (B10).
 pub(crate) fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
-    use batten::capture::Streamed as _;
     let mut command = crate::common::batten();
     command
         .args(["step", "run", step])
@@ -114,7 +113,6 @@ pub(crate) fn seed_reach(
     case: &str,
     wiring: (&crate::common::state_host::Host, &Path),
 ) -> Output {
-    use batten::capture::Streamed as _;
     // THE TOOLING FIRST, as `toy_sweep` provisions it: the seed runs
     // cargo-mutants, which the fixture declares but nothing has installed.
     // UNWIRED, as `toy_sweep` provisions: the wired environment routes the
