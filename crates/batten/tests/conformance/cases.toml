@@ -326,8 +326,6 @@ id = "B9b"
 section = "B. A branch moving forward"
 given = "change: a unit read {x} at A and {y} at B; back at A, `y` changes"
 expect = "`ran=0`; then `x` changes: `ran=1`"
-owed_by = "CLOUD-3044"
-owed_for = "ran"
 
 [[case]]
 id = "B10"
