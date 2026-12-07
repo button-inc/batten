@@ -3104,17 +3104,37 @@ fn split_tail(argv: &[String]) -> (&[String], &[String]) {
     )
 }
 
+/// A leading `env NAME=value …` of `argv`, and the command after it.
+///
+/// EVERY SUITE ROW STARTS WITH ONE (CLOUD-2904): `test:cargo` and
+/// `test:traced` are `env INSTA_UPDATE=no … cargo nextest run …`, and an
+/// archive matched only an argv that BEGAN `cargo nextest run`, so neither row
+/// ever archived. Both ran their binaries in place in the shared target, keyed
+/// on none of them, and a rebuild there during a lap deleted them under it
+/// (lap 8: 34 traced cases "could not run … it-<hash>: No such file").
+fn env_prefix(argv: &[String]) -> (&[String], &[String]) {
+    if argv.first().map(String::as_str) != Some("env") {
+        return (&[], argv);
+    }
+    let assignments = argv
+        .iter()
+        .skip(1)
+        .take_while(|word| !word.starts_with('-') && word.contains('='))
+        .count();
+    argv.split_at(1 + assignments)
+}
+
 /// The `cargo nextest archive` building what `command`, a `cargo nextest run`,
 /// would run, into `archive`; `None` for any other command.
 fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
+    let (env, command) = env_prefix(command);
     let (head, _) = split_tail(command);
     let options = head.get(3..)?;
     if head.get(..3)? != ["cargo", "nextest", "run"] {
         return None;
     }
-    let mut argv: Vec<String> = ["cargo", "nextest", "archive", "--archive-file"]
-        .map(str::to_owned)
-        .to_vec();
+    let mut argv: Vec<String> = env.to_vec();
+    argv.extend(["cargo", "nextest", "archive", "--archive-file"].map(str::to_owned));
     argv.push(archive.to_string_lossy().into_owned());
     // THE MANIFEST THE RUN NAMES (CLOUD-2784): not build scope, so the run over
     // the archive keeps it too, but the archive's own `cargo metadata` needs
@@ -3178,9 +3198,11 @@ fn shard_argv(journaled: &[String], archive: &Path, k: u32, n: u32) -> Vec<Strin
 
 /// `journaled` over `archive`, with `extra` options ahead of any `--`.
 fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<String> {
+    let (env, journaled) = env_prefix(journaled);
     let (head, tail) = split_tail(journaled);
     let (program, options) = head.split_at(head.len().min(3));
-    let mut argv = program.to_vec();
+    let mut argv = env.to_vec();
+    argv.extend(program.iter().cloned());
     argv.extend(split_scope(options).1);
     argv.extend([
         String::from("--archive-file"),
@@ -3262,6 +3284,7 @@ fn archived_binaries(
     command: &[String],
     published: &[(String, String)],
 ) -> Result<Artifacts, String> {
+    let (_, command) = env_prefix(command);
     let (head, _) = split_tail(command);
     let mut list: Vec<String> = [
         "cargo",
@@ -6839,6 +6862,35 @@ mod tests {
         assert!(refused.contains("1 unlisted"), "{refused}");
         let refused = super::shard_coverage(&std::collections::BTreeSet::new(), &four).unwrap_err();
         assert!(refused.contains("lists no case"), "{refused}");
+    }
+
+    // A SUITE ROW'S `env` PREFIX IS KEPT, NEVER A REASON NOT TO ARCHIVE
+    // (CLOUD-2904): both real suite rows begin `env NAME=value …`.
+    #[test]
+    fn an_env_prefixed_nextest_row_archives_and_runs_over_its_archive() {
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        let command =
+            words("env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run -p x --test it");
+        let archive = std::path::Path::new("/s/suite.tar.zst");
+        assert_eq!(
+            super::archive_argv(&command, archive),
+            Some(words(
+                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest archive \
+                 --archive-file /s/suite.tar.zst -p x --test it"
+            ))
+        );
+        assert_eq!(
+            super::archive_run_argv(&command, archive),
+            words(
+                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run \
+                 --archive-file /s/suite.tar.zst"
+            )
+        );
+        assert_eq!(
+            super::archive_argv(&words("env A=1 cargo test --workspace"), archive),
+            None,
+            "only a nextest run archives"
+        );
     }
 
     // THE ARCHIVE TAKES THE BUILD SCOPE ONCE, and each shard runs the journaled
