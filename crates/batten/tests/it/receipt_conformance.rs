@@ -2372,6 +2372,7 @@ fn case_x11(case: &Case) -> Outcome {
 // `f-b` held before it ran). The next run is the run an uninterrupted
 // lap would have left: `f-b` alone, then a lap that runs nothing.
 fn case_x5(case: &Case) -> Outcome {
+    let k11 = own(case, "-k11");
     let (dir, ledger) = fixture(&own(case, ""));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let (report, go) = (root.join("report"), root.join("go"));
@@ -2393,14 +2394,86 @@ fn case_x5(case: &Case) -> Outcome {
     let resumed_ran = ran(&ledger, from);
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, &case), &ledger, from);
-    // K11 IS NOT YET EXERCISED: the fixture has no hold after a
-    // receipt records, so only K12 is measured here. X5 stays owed
-    // until a hold at K11 exists.
-    outcome.broken.insert(String::from("behaviour"));
+    outcome.counters.insert(
+        String::from("k12"),
+        format!(
+            "{:?} {resumed_ran:?} {}",
+            resumed.status.code(),
+            procs_left(&case)
+        ),
+    );
     if !resumed.status.success() || resumed_ran != ["f-b"] || procs_left(&case) != 0 {
         outcome.broken.insert(String::from("behaviour"));
     }
+    let k11 = k11_resumes_as_uninterrupted(&k11);
+    outcome.counters.insert(String::from("k11"), k11.clone());
+    if k11 != "ok" {
+        outcome.broken.insert(String::from("behaviour"));
+    }
     outcome
+}
+
+/// X5 at K11: the lap's push lands at the store and its reply never comes,
+/// so the receipt is pushed and the step has not exited; the lap is killed
+/// there. The next lap then runs nothing (A1), and so does the one after.
+fn k11_resumes_as_uninterrupted(name: &str) -> String {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let wired = |label: &str| {
+        let name = format!("{name}-{label}");
+        let origin = state_repo(&format!("{name}-origin"));
+        let state_git = state_repo(&name);
+        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let one = wired_clone(&name, &host);
+        let ledger = one.with_file_name("ledger-k11");
+        units_into(&one, &ledger);
+        let state = common::scratch(&format!("{name}-state")).join("state");
+        (host, one, ledger, state)
+    };
+    let mark = format!("{name}-{}", std::process::id());
+    // THE LAST PUSH IS K11: the first is the record written owed at the
+    // step's start, before any unit runs. An uninterrupted lap counts them.
+    let (control, dir, _, state) = wired("control");
+    let _ = lap_wired(&dir, &mark, (&control, &state), &["land", "verify"]);
+    let pushes = control
+        .requests()
+        .iter()
+        .filter(|target| target.ends_with("git-receive-pack"))
+        .count();
+    if pushes == 0 {
+        return String::from("an uninterrupted lap pushed nothing");
+    }
+    let (host, one, ledger, state) = wired("held");
+    for _ in 1..pushes {
+        host.fault_on("git-receive-pack", Fault::Answer);
+    }
+    host.fault_on("git-receive-pack", Fault::ApplyNeverAnswer);
+    let mut child = lap_wired_command(&one, &mark, (&host, &state), &["land", "verify"], &[])
+        .spawn()
+        .expect("start the lap");
+    host.await_applied("git-receive-pack", pushes);
+    child.kill().expect("SIGKILL the lap");
+    child.wait().expect("reap the lap");
+    let from = ran(&ledger, 0).len();
+    let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
+    let next_ran = ran(&ledger, from).len();
+    let from = ran(&ledger, 0).len();
+    let after = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
+    let after_ran = ran(&ledger, from).len();
+    if next.status.success() && after.status.success() && next_ran == 0 && after_ran == 0 {
+        String::from("ok")
+    } else {
+        format!(
+            "next {:?} ran {next_ran}, after {:?} ran {after_ran}: {}",
+            next.status.code(),
+            after.status.code(),
+            stderr(&next)
+                .lines()
+                .filter(|line| line.contains("deny") || line.contains("error"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        )
+    }
 }
 
 // T2, T3: a store call the host never answers. Before it starts the
@@ -8816,7 +8889,34 @@ fn torn_store_unreachable(case: &Case) -> Outcome {
     let from = ran(&ledger, 0).len();
     let out = lap_wired(&one, "X7b", (&host, &state), &["land", "verify"]);
     let mut outcome = measure(&out, &ledger, from);
-    if out.status.code() == Some(2) || ran(&ledger, from).len() != UNITS.len() {
+    // EVERY UNIT IS A CANDIDATE, AND EACH SKIP IS JUSTIFIED (I8): a unit
+    // not run is one a step record in git still answers at this unchanged
+    // tree. The lap need not open the torn store at all; X7 asserts the
+    // set-aside where the lap does.
+    let records = outcome
+        .counters
+        .get("records")
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    outcome.counters.insert(
+        String::from("exit"),
+        format!(
+            "{:?} {}",
+            out.status.code(),
+            stderr(&out)
+                .lines()
+                .filter(|line| !line.contains("step counters"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ),
+    );
+    // NOT GREEN IS T4's VERDICT, NOT A REFUSAL: the store is unreachable for
+    // the whole lap, so its rows stay unexported and the lap exits 2 on that
+    // line alone. Any deny, or an exit 2 for anything else, is a refusal.
+    let refused = stderr(&out).contains("deny")
+        || (out.status.code() == Some(2) && !stderr(&out).contains("receipts unexported"))
+        || !matches!(out.status.code(), Some(0 | 2));
+    if refused || ran(&ledger, from).len() + records < UNITS.len() {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
@@ -9279,7 +9379,10 @@ fn case_c16(case: &Case) -> Outcome {
 fn case_c17(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let keyed = "inputs = [\"b.txt\"]\n";
+    // AN UNRECEIPTED ROW DECLARES NEITHER `inputs` NOR `tools`: a row with
+    // one alone is refused at load.
+    let keyed =
+        "inputs = [\"b.txt\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]\n";
     assert!(
         config.contains(keyed),
         "the fixture's `f-b` row declares b.txt"
@@ -9310,13 +9413,25 @@ fn case_c17(case: &Case) -> Outcome {
         );
         outcome.counters.insert(
             String::from("gate"),
-            stderr(&out)
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), stderr(&out))
                 .lines()
-                .filter(|line| line.contains("deny") || line.contains("refus"))
+                .filter(|line| !line.contains("step counters"))
                 .map(|line| line.chars().take(240).collect::<String>())
                 .collect::<Vec<_>>()
                 .join(" | "),
         );
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+        if let Some(path) = text
+            .lines()
+            .find(|line| line.contains("gate log"))
+            .and_then(|line| line.split("; read ").nth(1))
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            outcome.counters.insert(
+                String::from("gate_log"),
+                std::fs::read_to_string(path).unwrap_or_else(|error| format!("{path}: {error}")),
+            );
+        }
     }
     outcome
 }

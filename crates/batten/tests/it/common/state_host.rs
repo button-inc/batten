@@ -120,6 +120,12 @@ pub(crate) enum Fault {
     NeverAnswer,
     /// Apply the request and close the connection with no reply.
     ApplyDropReply,
+    /// Answer plainly: a placeholder in the queue, so a later fault lands on
+    /// the request it names.
+    Answer,
+    /// Apply the request and never answer: the push has landed, and the
+    /// pusher waits on its reply until the host is dropped (K11).
+    ApplyNeverAnswer,
     /// Apply the first half of the request's body and answer what that gives.
     ApplyInPart,
     /// Answer 429 and apply nothing: a rate limit.
@@ -345,6 +351,10 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                     signal.notify_all();
                 }
                 if fault == Some(Fault::ApplyDropReply) {
+                    return;
+                }
+                if fault == Some(Fault::ApplyNeverAnswer) {
+                    unanswered.lock().unwrap().push(tls);
                     return;
                 }
                 let head = match (&answer, fault) {
