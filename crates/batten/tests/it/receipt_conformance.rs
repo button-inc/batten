@@ -3974,11 +3974,20 @@ fn case_g5(case: &Case) -> Outcome {
     commit_file(
         &dir,
         "a/src/lib.rs",
-        "/// `a`'s answer.\n#[must_use]\npub fn value() -> u32 {\n    1 + 0\n}\n",
+        // A CHANGE THE PROGRAM CARRIES: `1 + 0` folds to the same binary as
+        // `1`, and a case keyed on its binary's digest keeps its pass across
+        // it, correctly (CLOUD-2995). `2` changes what `a` answers.
+        "/// `a`'s answer.\n#[must_use]\npub fn value() -> u32 {\n    2\n}\n",
     );
     let from = ran(&ledger, 0).len();
     let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
     let mut outcome = measure(&out, &ledger, from);
+    // EACH STEP'S OWN VERDICT, so a step answered from a receipt reads apart
+    // from cases the selection held.
+    outcome.counters.insert(
+        String::from("stages"),
+        format!("{:?}", stage_verdicts(&out)),
+    );
     let mut packages = ran(&ledger, from);
     packages.sort();
     outcome
