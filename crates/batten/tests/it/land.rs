@@ -630,8 +630,8 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = first.spawn().expect("spawn batten land verify");
-    // THE START IS AN EVENT: this read blocks until the escaped child writes.
-    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    // THE START IS AN EVENT: the escaped child's write, or the verify's exit.
+    let pid = fifo_or_exit(&leak, &child);
     let pid = pid.trim().to_owned();
     let raw: i32 = pid.parse().expect("a pid");
     let pidfd = rustix::process::pidfd_open(
@@ -663,6 +663,42 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
             .expect("end the escaped child");
         common::await_gone_fd(&pidfd);
     }
+}
+
+/// What a gate writes to `fifo`, or a panic once `child` has exited without
+/// writing it: one `poll` over the FIFO and a pidfd on the child. A lap that
+/// ended before its gate (refused at the disk floor, measured 7 Dec) left the
+/// blocking read waiting until nextest's 20-minute kill.
+#[cfg(target_os = "linux")]
+fn fifo_or_exit(fifo: &std::path::Path, child: &std::process::Child) -> String {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use std::io::Read as _;
+    let reader = rustix::fs::open(
+        fifo,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("open the fifo");
+    let lap = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the lap");
+    let mut fds = [
+        PollFd::new(&reader, PollFlags::IN),
+        PollFd::new(&lap, PollFlags::IN),
+    ];
+    poll(&mut fds, None).expect("poll the fifo and the lap");
+    let written = fds[0].revents().contains(PollFlags::IN);
+    assert!(written, "the lap exited before its gate wrote the fifo");
+    // BLOCKING AGAIN FOR THE READ: the writer may not have closed yet, and a
+    // non-blocking read would stop short of its end.
+    rustix::fs::fcntl_setfl(&reader, rustix::fs::OFlags::empty()).expect("clear O_NONBLOCK");
+    let mut said = String::new();
+    std::fs::File::from(reader)
+        .read_to_string(&mut said)
+        .expect("read the fifo");
+    said
 }
 
 /// **A KILLED LAND LAP LEAVES NO PROCESS ONCE THE NEXT LAP STARTS**
@@ -703,7 +739,7 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let mut child = first.spawn().expect("spawn batten land lap");
-    let pid = std::fs::read_to_string(&leak).expect("read the escaped child's pid");
+    let pid = fifo_or_exit(&leak, &child);
     let pid = pid.trim().to_owned();
     let raw: i32 = pid.parse().expect("a pid");
     let pidfd = rustix::process::pidfd_open(
