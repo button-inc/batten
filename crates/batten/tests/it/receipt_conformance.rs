@@ -2511,16 +2511,40 @@ fn case_f2(case: &Case) -> Outcome {
 // The remote entries are seeded on the store host's refs directly,
 // after the pull, so the measured lap is the one that meets them.
 fn case_f4(case: &Case) -> Outcome {
-    let mut outcome = seeded(case, "A1", |_| {});
-    let changed = seeded(case, "B2", |dir| commit_file(dir, "a.txt", "an edit\n"));
-    outcome.broken.extend(changed.broken);
+    // A1 AND B2 AS THEY RUN THEMSELVES, wired, over the seeded store, so
+    // `compiles` and `pushed` are measured rather than missing.
+    let mut outcome = wired_again("f4-a1", |dir, _| seed_store(dir), |_| {});
+    if !states_hold(&outcome, &["A1"]) {
+        outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("a1"), format!("{:?}", outcome.counters));
+    }
+    let changed = wired_again(
+        "f4-b2",
+        |dir, _| seed_store(dir),
+        |dir| commit_file(dir, "a.txt", "an edit\n"),
+    );
+    if !states_hold(&changed, &["B2"]) {
+        outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("b2"), format!("{:?}", changed.counters));
+    }
     let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
     if !states_hold(&fresh, &["A1", "A2"]) {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("fresh"), format!("{:?}", fresh.counters));
     }
     let branched = off_target_over(case, true, ("", &[]), seed_both);
     if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(
+            String::from("branched"),
+            format!("{:?} broke {:?}", branched.counters, branched.broken),
+        );
     }
     outcome
 }
@@ -4208,6 +4232,19 @@ const SEED_REMOTE: usize = 10_000;
 /// the host's ([`seed_remote`]).
 fn seed_both(dir: &Path, state_git: &Path) {
     seed_store(dir);
+    // THE SEEDED STORE HOLDS WHAT IT WAS SEEDED WITH, AND NOTHING THIS CLONE
+    // PULLED: the template replaces the store a pull filled, so the clone's
+    // pulled markers would claim rows it no longer holds, and every lap
+    // after would skip the slots carrying them. A clone that never pulled
+    // into this store has none.
+    for reference in common::git_in(
+        dir,
+        &["for-each-ref", "--format=%(refname)", "refs/batten/pulled/"],
+    )
+    .lines()
+    {
+        common::git_in(dir, &["update-ref", "-d", reference]);
+    }
     seed_remote(state_git);
 }
 
@@ -4277,22 +4314,6 @@ fn seed_remote(state_git: &Path) {
         assert!(imported.status.success(), "{}", stderr(&imported));
     }
     std::fs::remove_file(&path).unwrap_or_default();
-}
-
-/// An F4 arm: the two-unit fixture over a seeded store, one green lap,
-/// `change`, a second lap, held to `like`'s stated counters.
-fn seeded(case: &Case, like: &str, change: impl FnOnce(&Path)) -> Outcome {
-    let (dir, ledger) = fixture(&own(case, &format!("-{}", like.to_lowercase())));
-    seed_store(&dir);
-    let first = lap(&dir, &case.id);
-    assert!(first.status.success(), "{}", stderr(&first));
-    change(&dir);
-    let from = ran(&ledger, 0).len();
-    let mut outcome = measure(&lap(&dir, &case.id), &ledger, from);
-    if !states_hold(&outcome, &[like]) {
-        outcome.broken.insert(String::from("behaviour"));
-    }
-    outcome
 }
 
 /// Whether every counter each of `like`'s expectations states holds in
@@ -9439,7 +9460,7 @@ cases! {
 /// still red, so one that starts holding is earned by deleting it here, as an
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
-const UNBUILT: &[&str] = &["F4"];
+const UNBUILT: &[&str] = &[];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
 /// so a cold test build costs ~0.15 s (measured on CLOUD-3043). Edition 2024:
