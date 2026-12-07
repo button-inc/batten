@@ -123,6 +123,14 @@ fn f3() {
     crate::receipt_conformance::judge_one("F3");
 }
 
+/// G5: a change in package `a` runs `a`'s test and those of the packages
+/// depending on it, and no other. It reaches a tracer: the seed is a
+/// `mutate cargo` reach run.
+#[test]
+fn g5() {
+    crate::receipt_conformance::judge_one("G5");
+}
+
 /// The reach seed a passing journaled lap leaves for the next one, run in the
 /// foreground: the command `resume::request_seed` spawns detached once the lap
 /// releases the land lock.
