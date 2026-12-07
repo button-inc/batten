@@ -3684,6 +3684,10 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
         String::from("bytes_written"),
         traffic.bytes_written.to_string(),
     );
+    outcome.counters.insert(
+        String::from("small_bytes"),
+        format!("read {} written {}", small.bytes_read, small.bytes_written),
+    );
     if traffic.bytes_read != small.bytes_read {
         outcome.broken.insert(String::from("bytes_read"));
     }
@@ -3773,7 +3777,7 @@ fn journaled_lap(
         String::from("selection"),
         note(
             &format!("{}{}{captured}", stdout(&out), stderr(&out)),
-            "selection",
+            "batten note",
         ),
     );
     (outcome, traffic)
