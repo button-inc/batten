@@ -766,8 +766,6 @@ section = "G. By unit kind"
 kinds = ["P"]
 given = "change: a file in package `a`"
 expect = "`a` and the packages that depend on it; 0 others"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "G6"
