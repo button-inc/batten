@@ -242,8 +242,13 @@ pub const READS_LINE: &str = "reads ";
 /// engine published still answers.
 fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
     let receipt = key.ends_with(b"\0pass") || key.ends_with(b"\0fail");
+    // A TOMBSTONE IS NO RECEIPT (conformance V2): a revocation buries a
+    // receipt by writing a tombstone under its own key, and refusing that for
+    // having no reads made every `receipt revoke` of a verdict-addressed
+    // receipt fail before it buried anything.
     if table == STEP
         && receipt
+        && !is_tombstone(value)
         && !value
             .split(|byte| *byte == b'\n')
             .any(|line| line.starts_with(READS_LINE.as_bytes()))

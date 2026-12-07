@@ -315,8 +315,36 @@ const UNITS: [Unit; 2] = [
 /// test, so the program is Rust the harness compiles anyway. The ledger's path
 /// rides as a second libtest filter, `ledger=<path>`, which `--exact` matches to
 /// no test name.
+/// This test binary, hard-linked into this process's scratch on first use.
+///
+/// A REBUILD MUST NOT KILL A RUNNING CASE: a fixture's units run this binary,
+/// and cargo replaces it by unlinking the old file. A row naming
+/// `current_exe()` then fails every unit with `strace: Cannot stat '… (deleted)'`
+/// (E11's F5 sweep, 7 Dec, 78 red). A hard link keeps the inode this process
+/// runs, at no copy, for as long as the scratch lives. Where no link can be
+/// made, the binary's own path is used, as before.
+fn held_exe() -> PathBuf {
+    static HELD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let exe = std::env::current_exe().expect("this test binary");
+        let held = common::target_tmp().join("held-exe");
+        // ALREADY REPLACED BEFORE THIS FIRST USE (a lap's build shares the
+        // target): the path is gone, so the running image is copied from
+        // `/proc/self/exe`, which still reads it.
+        if held.is_file()
+            || std::fs::hard_link(&exe, &held).is_ok()
+            || std::fs::copy("/proc/self/exe", &held).is_ok()
+        {
+            held
+        } else {
+            exe
+        }
+    })
+    .clone()
+}
+
 fn unit_row(unit: &Unit, ledger: &Path) -> String {
-    let exe = std::env::current_exe().expect("this test binary");
+    let exe = held_exe();
     let argv = [
         exe.display().to_string(),
         format!("receipt_conformance::unit_{}", unit.step.replace('-', "_")),
@@ -5089,6 +5117,12 @@ fn revoked_build(case: &Case) -> Outcome {
     let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
     if build.is_empty() || !revoked.status.success() {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("build"), build.clone());
+        outcome
+            .counters
+            .insert(String::from("revoke_stderr"), stderr(&revoked));
     }
     outcome
 }
@@ -7728,6 +7762,9 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
         let next = measure(&out, &ledger, from);
         if !out.status.success() {
             outcome.broken.insert(String::from("behaviour"));
+            outcome
+                .counters
+                .insert(String::from("k14_lap_stderr"), stderr(&out));
         }
         outcome.counters.extend(next.counters);
     }
@@ -7768,12 +7805,23 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
         let next = measure(&out, &ledger, 0);
         if !out.status.success() || next.counters.get("unpushed").is_some_and(|n| n != "0") {
             outcome.broken.insert(String::from("behaviour"));
+            outcome.counters.insert(
+                String::from("k15_lap"),
+                format!(
+                    "code={:?} unpushed={:?}",
+                    out.status.code(),
+                    next.counters.get("unpushed")
+                ),
+            );
         }
     }
     // TWO SWAPS OF ONE SLOT AT ONCE: two clones, each a branch of its own,
     // lapping together; a third that pulls holds every step row of both.
     if !two_swaps_keep_the_union(case, &one, &host) {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("union"), String::from("lost"));
     }
     outcome
 }
@@ -7812,13 +7860,36 @@ fn two_swaps_keep_the_union(
     let store = |dir: &Path| dir.join(".git").join("batten-records").join("units.redb");
     let union = rows_but_stamps(&store(&three));
     let held = union.get(STEP).cloned().unwrap_or_default();
-    green
-        && pulled.status.success()
-        && clones.iter().all(|(dir, _)| {
+    let missing: Vec<String> = clones
+        .iter()
+        .flat_map(|(dir, branch)| {
             rows_but_stamps(&store(dir))
                 .get(STEP)
-                .is_none_or(|rows| rows.iter().all(|row| held.contains(row)))
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|row| !held.contains(row) && !checkout_slot(row))
+                .map(move |row| format!("{branch}: {row:?}"))
+                .collect::<Vec<_>>()
         })
+        .collect();
+    if !green || !pulled.status.success() || !missing.is_empty() {
+        eprintln!(
+            "X8 union: green={green} pulled={} missing={missing:#?}",
+            pulled.status.success()
+        );
+    }
+    green && pulled.status.success() && missing.is_empty()
+}
+
+/// Whether a step-table row is one checkout's own slot (`<step>\0<family>@<checkout>`).
+///
+/// A SLOT IS NO SHARED FACT (X8): its key names the checkout that wrote it, so
+/// no other container could read it, and a slot written after a lap's last
+/// drain stays local. The union two racing swaps must keep is of what
+/// containers share: receipts and step records.
+fn checkout_slot((key, _): &(Vec<u8>, Vec<u8>)) -> bool {
+    key.windows(2).any(|pair| pair == b"@/")
 }
 
 /// A lap's own report says nothing was left unpushed.
