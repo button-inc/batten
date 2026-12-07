@@ -16,6 +16,18 @@ listed at the bottom with their bypasses so a refusal can be told from a defect.
 fetch → rebase → `verify` → `verified` → push → `ci-wait` ∥ `main-watch` →
 `/fast-forward` → read the answer → lap.
 
+**A lap judges its own frozen worktree, never the checkout** (`lap_tree.rs`,
+CLOUD-2971): it builds and runs from a tree cut at the pushed HEAD, so an edit in
+the checkout cannot change what a running lap compiles or decides. **Keep
+editing, building and testing while a lap runs** — that is the loop. The one
+target is shared on purpose: one cache, so every step and every build hits the
+same compiled units (`lap_tree::lap_target`); never split it and never
+`cargo clean` a crate out of it. A red you cannot explain is a finding to
+measure, not a license to idle: on 7 Dec an agent read one line number in a lap
+capture as "the lap compiles the checkout", wrote that into a row as fact,
+then cited its own comment as a rule to stop working. Verify a theory about
+the lap against `lap_tree.rs` before acting on it.
+
 **What the lap is FOR, before any of its mechanics: landing is fast-forward and
 PRESERVES the sha**, so the runs that went green on the pushed head _are_ the
 runs on trunk and CI never runs twice. The lock is therefore the **linearization**
