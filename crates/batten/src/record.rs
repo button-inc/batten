@@ -1200,6 +1200,16 @@ pub(crate) fn origin(root: &Path) -> (String, String) {
 /// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
 /// step id can never run into the key that follows it.
 #[must_use]
+/// Whether a `step` row's key is a checkout's own slot (`<step>\0<family>@<git
+/// dir>`, `step::slot_key`) rather than a content key, which is hex: state
+/// of one checkout that is never published (CLOUD-3044, F5).
+#[must_use]
+pub fn is_checkout_slot(key: &[u8]) -> bool {
+    key.iter()
+        .position(|byte| *byte == 0)
+        .is_some_and(|at| key[at + 1..].contains(&b'@'))
+}
+
 pub fn receipt_key(step: &str, key: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(step.len() + 1 + key.len());
     bytes.extend_from_slice(step.as_bytes());
@@ -2616,6 +2626,18 @@ pub fn run_journal_show(family: &str, out: &mut dyn std::io::Write) -> Result<Ex
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a checkout's slot published as a receipt, or a content or
+    /// verdict key withheld as a slot.
+    #[test]
+    fn only_a_checkout_slot_key_is_withheld() {
+        assert!(super::is_checkout_slot(b"f-a\0pending@/tmp/x/.git"));
+        assert!(!super::is_checkout_slot(&super::receipt_key("f-a", "0a1b")));
+        assert!(!super::is_checkout_slot(&super::receipt_key_verdict(
+            "f-a", "0a1b", "pass"
+        )));
+        assert!(!super::is_checkout_slot(b"no-separator@x"));
+    }
+
     use super::*;
     #[cfg(test)]
     /// A committed repository carrying `files`, entered as this case's working
