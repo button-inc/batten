@@ -1196,10 +1196,6 @@ pub(crate) fn origin(root: &Path) -> (String, String) {
     (step, branch)
 }
 
-/// A step receipt's row key in the `step` table: `<step id> 0x00 <content
-/// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
-/// step id can never run into the key that follows it.
-#[must_use]
 /// Whether a `step` row's key is a checkout's own slot (`<step>\0<family>@<git
 /// dir>`, `step::slot_key`) rather than a content key, which is hex: state
 /// of one checkout that is never published (CLOUD-3044, F5).
@@ -1210,6 +1206,10 @@ pub fn is_checkout_slot(key: &[u8]) -> bool {
         .is_some_and(|at| key[at + 1..].contains(&b'@'))
 }
 
+/// A step receipt's row key in the `step` table: `<step id> 0x00 <content
+/// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
+/// step id can never run into the key that follows it.
+#[must_use]
 pub fn receipt_key(step: &str, key: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(step.len() + 1 + key.len());
     bytes.extend_from_slice(step.as_bytes());
