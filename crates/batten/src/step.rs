@@ -1180,13 +1180,20 @@ fn base_answer(
         })
         .collect();
     if let Some(here) = records.get(&at.head) {
-        // THE SAME COMMIT COMPARES NO FILE AND SPAWNS NO TOOL, but compares
-        // what is read in process (`enforce_half`): a baseline or an
-        // admission that moved at an unchanged commit can change the verdict,
-        // and reading it costs no spawn. A record that predates the digest
-        // (`-`) answers as before.
-        let moved = here.inproc != "-"
-            && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc);
+        // THE SAME COMMIT COMPARES NO FILE, but compares what is read in
+        // process (`enforce_half`), a baseline or an admission that moved at
+        // an unchanged commit, and what the row's tools say now. A record
+        // that predates either digest (`-`) answers as before.
+        let moved = (here.inproc != "-"
+            && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc))
+            // AND THE ROW'S TOOLS ARE ASKED AGAIN (CLOUD-3044, conformance
+            // C12b): a tool reads outside the tree, so its answer can move,
+            // or fail, at an unchanged commit. A record that answered without
+            // asking skipped a step whose remote could not be reached; one
+            // whose tools say what they said when it was written still answers.
+            || (here.nonfile != "-"
+                && current_nonfile(root, &row, args, command)
+                    .is_none_or(|now| now != here.nonfile));
         BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
         base_counters(
             err,
