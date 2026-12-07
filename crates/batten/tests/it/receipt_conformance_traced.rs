@@ -31,9 +31,15 @@ fn g3() {
     crate::receipt_conformance::judge_one("G3");
 }
 
-/// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
-/// `mutant-changed` row runs it.
-pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
+/// B17: a new test reaching a function; its mutants run, and still do when
+/// the sweep is killed partway and run again.
+#[test]
+fn b17() {
+    crate::receipt_conformance::judge_one("B17");
+}
+
+/// The `batten mutate cargo` command [`toy_sweep`] runs, not yet started.
+fn toy_command(dir: &Path, base: &str) -> crate::common::Batten {
     let provisioned = crate::common::batten()
         .current_dir(dir)
         .args(["provision", "apply"])
@@ -44,7 +50,8 @@ pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
         "{}",
         crate::common::stderr(&provisioned)
     );
-    crate::common::batten()
+    let mut command = crate::common::batten();
+    command
         .current_dir(dir)
         .args(["mutate", "cargo"])
         .env("NEXTEST_PROFILE", "mutants")
@@ -52,9 +59,14 @@ pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
         .env("MUTANT_JOB_MEMORY_MB", "4000")
         .env("MUTANT_JUDGE_MEMORY_MB", "3500")
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("BATTEN_LAP_BASE", base)
-        .output()
-        .expect("sweep the toy")
+        .env("BATTEN_LAP_BASE", base);
+    command
+}
+
+/// `batten mutate cargo` over the toy crate at `dir` against `base`, as the
+/// `mutant-changed` row runs it.
+pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
+    toy_command(dir, base).output().expect("sweep the toy")
 }
 
 /// T9: every other recorded external call never returns; the lap record's
@@ -103,6 +115,26 @@ pub(crate) fn seed_reach(
     wiring: (&crate::common::state_host::Host, &Path),
 ) -> Output {
     use batten::capture::Streamed as _;
+    // THE TOOLING FIRST, as `toy_sweep` provisions it: the seed runs
+    // cargo-mutants, which the fixture declares but nothing has installed.
+    // UNWIRED, as `toy_sweep` provisions: the wired environment routes the
+    // network to the fixture's store host, so a download through it fails
+    // to connect (`fetch … client error (Connect)`).
+    // INTO THE LAP'S OWN STATE HOME: the seed reads what is provisioned there.
+    let provisioned = {
+        use crate::common::StateHome as _;
+        let mut command = crate::common::batten();
+        command.current_dir(dir).args(["provision", "apply"]);
+        command
+            .state_dir(wiring.1)
+            .output()
+            .expect("provision the fixture")
+    };
+    assert!(
+        provisioned.status.success(),
+        "{}",
+        crate::common::stderr(&provisioned)
+    );
     crate::receipt_conformance::lap_wired_command(
         dir,
         case,
