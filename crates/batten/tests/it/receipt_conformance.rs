@@ -1951,13 +1951,20 @@ fn case_c12(case: &Case) -> Outcome {
     let from = ran(&ledger, 0).len();
     let unchanged = lap(&dir, "C12");
     let quiet = unchanged.status.success() && ran(&ledger, from).is_empty();
+    // THE STATED COUNTERS ARE THE UNCHANGED VALUE'S (`ran=0`); the moved
+    // value's lap is held by `behaviour`: the step reading it, and only it,
+    // runs. Measured on the moved lap, `ran=0` held only while a same-head
+    // record answered without asking the tool (C12b).
+    let mut outcome = measure(&unchanged, &ledger, from);
     std::fs::write(&value, "value 2\n").expect("move the value");
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, "C12");
     let ran_now = ran(&ledger, from);
-    let mut outcome = measure(&out, &ledger, from);
-    if !quiet || (ran_now.len() == 1 && ran_now != [UNITS[0].step]) {
+    if !quiet || !out.status.success() || ran_now != [UNITS[0].step] {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("moved_ran"), ran_now.join(","));
     }
     outcome
 }
@@ -9286,6 +9293,30 @@ fn case_c17(case: &Case) -> Outcome {
     let mut outcome = measure(&out, &ledger, from);
     if ran_now != [UNITS[1].step] {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(
+            String::from("stages"),
+            format!("{:?}", stage_verdicts(&out)),
+        );
+        outcome.counters.insert(
+            String::from("exit"),
+            format!(
+                "{:?} {}",
+                out.status.code(),
+                stderr(&out)
+                    .lines()
+                    .find(|line| line.contains("deny") || line.contains("error"))
+                    .unwrap_or("")
+            ),
+        );
+        outcome.counters.insert(
+            String::from("gate"),
+            stderr(&out)
+                .lines()
+                .filter(|line| line.contains("deny") || line.contains("refus"))
+                .map(|line| line.chars().take(240).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
     }
     outcome
 }

@@ -492,8 +492,6 @@ section = "C. Parts of the key that are not files"
 kinds = ["X"]
 given = "change: the remote is unreachable"
 expect = "the step runs or fails; never a skip"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "C13"
