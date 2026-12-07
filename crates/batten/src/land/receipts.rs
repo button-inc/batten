@@ -1112,10 +1112,37 @@ fn publish_slot(
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
+    // THE SWAP IS THE OBSERVATION WHERE THIS CLONE HOLDS THE SLOT'S LAST TIP
+    // (F3, F4): the push names `old`, so a tip that moved since is rejected
+    // and nothing is written. The advertisement it replaces lists EVERY ref
+    // the state repository holds, so each push cost grew with refs no push
+    // touches (F3 read one more ref's line per round; F4's store holds
+    // 10,000 branches). A rejection or a transport failure here falls through
+    // to the observed path, whose answer is the authoritative one.
+    if let Ok(Some(cached)) = crate::git::resolve_ref(repo, &cache_ref(name))
+        && let Ok(Ok(moved)) = publish_over((remote, repo, name), entries, seconds, &cached)
+    {
+        return Ok(Ok(moved));
+    }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
-    let observed = advertised.head_of(name);
+    publish_over(
+        (remote, repo, name),
+        entries,
+        seconds,
+        advertised.head_of(name),
+    )
+}
+
+/// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
+/// patch, the commit and the swap that expects `observed`.
+fn publish_over(
+    (remote, repo, name): (&str, &Path, &str),
+    entries: &BTreeMap<String, Vec<u8>>,
+    seconds: i64,
+    observed: &str,
+) -> Result<std::result::Result<Moved, String>> {
     // A TIP THIS REPOSITORY ALREADY HOLDS IS NOT FETCHED AGAIN (F3): after
     // this process's own push, or a pull that brought it, the advertised
     // commit is in the odb, and objects are content-addressed, so the odb's
