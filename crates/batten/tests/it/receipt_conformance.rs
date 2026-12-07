@@ -9368,14 +9368,13 @@ fn case_b17(case: &Case) -> Outcome {
     // change already swept.
     #[expect(
         clippy::disallowed_types,
-        clippy::disallowed_methods,
         reason = "B17's test step: the toy crate's own `cargo test`, run as the lap's test row would, its output only asserted green"
     )]
     let tested = std::process::Command::new("cargo")
         .args(["test", "--quiet"])
         .current_dir(&dir)
         .env("CARGO_TARGET_DIR", dir.join("target"))
-        .output()
+        .streamed_output()
         .expect("run the test step");
     assert!(tested.status.success(), "{}", stderr(&tested));
     let again = crate::receipt_conformance_traced::toy_sweep(&dir, &recorded);
