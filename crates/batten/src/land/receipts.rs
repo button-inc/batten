@@ -1116,8 +1116,20 @@ fn publish_slot(
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     let observed = advertised.head_of(name);
+    // A TIP THIS REPOSITORY ALREADY HOLDS IS NOT FETCHED AGAIN (F3): after
+    // this process's own push, or a pull that brought it, the advertised
+    // commit is in the odb, and objects are content-addressed, so the odb's
+    // copy is the slot's. Fetching it cost a second advertisement and a pack
+    // per push, which is what made a lap's traffic follow its push count.
+    let local_root = (observed != ZERO)
+        .then(|| body_of(&BTreeMap::new(), repo, &observed, lease::ObjectKind::Commit).ok())
+        .flatten()
+        .and_then(|commit| lease::commit_tree(&commit).ok())
+        .filter(|root| body_of(&BTreeMap::new(), repo, root, lease::ObjectKind::Tree).is_ok());
     let (head, root, fetched) = if observed == ZERO {
         (ZERO.to_owned(), None, BTreeMap::new())
+    } else if let Some(root) = local_root {
+        (observed.to_owned(), Some(root), BTreeMap::new())
     } else {
         let fetched = lease::fetch(remote, repo, name)?;
         if !fetched.objects.is_empty()
