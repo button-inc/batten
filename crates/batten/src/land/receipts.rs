@@ -1303,6 +1303,7 @@ pub fn publish_rows(
         Ok(moved) => {
             for (table, key) in &marks {
                 let _ = units.mark_exported(table, &[key.as_slice()]);
+                pushed_receipt(key);
             }
             return Ok(moved);
         }
@@ -1337,6 +1338,7 @@ pub fn publish_rows(
                 moved.reference = pushed.reference;
                 moved.commit = pushed.commit;
                 let _ = units.mark_exported(table, &[key.as_slice()]);
+                pushed_receipt(key);
             }
             Err(_) => rejected.push((table, key)),
         }
@@ -1354,6 +1356,15 @@ pub fn publish_rows(
         let _ = units.mark_exported(table, &[key.as_slice()]);
     }
     Ok(moved)
+}
+
+/// U1 (conformance X4): one receipt the store took, counted across the run's
+/// processes, so a run can be stopped after exactly one more is pushed. A
+/// step's slot or start record is no unit's verdict and is not counted.
+fn pushed_receipt(key: &[u8]) {
+    if key.ends_with(b"\0pass") || key.ends_with(b"\0fail") {
+        batten_facts::stop::nth("U1");
+    }
 }
 
 /// `entries` into one slot: starting at [`first_slot`], a lost swap takes the

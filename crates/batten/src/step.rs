@@ -883,12 +883,18 @@ pub fn counters(err: &mut dyn Write, line: &str) {
     }
 }
 
-/// The `records` counter line for this process's step run.
+/// The `records` counter line for the records written since the last line,
+/// which it then forgets.
+///
+/// DRAINED, NEVER A RUNNING TOTAL (CLOUD-1544 A6b): one process runs many
+/// steps in a lap, and the lap SUMS every line. A set read without clearing
+/// made each later step report every earlier step's records too: a hit wrote
+/// none and still said `records=31`, and A6b counted 2 where one was written.
 fn records_line() -> String {
-    format!(
-        "step counters records={}",
-        RECORDS_WRITTEN.lock().map_or(0, |written| written.len())
-    )
+    let written = RECORDS_WRITTEN
+        .lock()
+        .map_or(0, |mut written| std::mem::take(&mut *written).len());
+    format!("step counters records={written}")
 }
 
 /// The record at `at` for this run, if any.
@@ -2262,7 +2268,11 @@ fn check(
     }
     // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
     // only where that run never looked, so its verdict stands for this one.
+    // NEVER OVER A FAILURE AT THIS KEY (conformance A7): a flaky-suspect or
+    // conflicted key holds a failure the pass's reads say nothing about, and
+    // answering it a hit replayed the pass and never ran the unit.
     if ready
+        && failed.is_none()
         && let (Some(git_dir), Some(material)) = (&git_dir, &material)
         && let Ok(root) = crate::git::repo_root(Path::new("."))
         && observed_holds(git_dir, &crate::git::canonical(&root), material)
