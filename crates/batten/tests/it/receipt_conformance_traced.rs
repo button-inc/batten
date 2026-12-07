@@ -86,6 +86,37 @@ pub(crate) fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
     command.streamed_output().expect("run the step")
 }
 
+/// F3: one unit of a 300-case journaled step changes, after the seed its
+/// first lap leaves; the next lap runs that case alone. It reaches a tracer:
+/// the seed is a `mutate cargo` reach run.
+#[test]
+fn f3() {
+    crate::receipt_conformance::judge_one("F3");
+}
+
+/// The reach seed a passing journaled lap leaves for the next one, run in the
+/// foreground: the command `resume::request_seed` spawns detached once the lap
+/// releases the land lock.
+pub(crate) fn seed_reach(
+    dir: &Path,
+    case: &str,
+    wiring: (&crate::common::state_host::Host, &Path),
+) -> Output {
+    use batten::capture::Streamed as _;
+    crate::receipt_conformance::lap_wired_command(
+        dir,
+        case,
+        wiring,
+        &["mutate", "cargo"],
+        &[
+            (batten::mutate::resume::SEED_ENV, "1"),
+            (batten::mutate::schema::PHASE, "reach"),
+        ],
+    )
+    .streamed_output()
+    .expect("run the seed")
+}
+
 /// A second runner of `f-b` in `dir`, marked `mark`: it reaches the step lock
 /// a held lap's `f-b` holds, and waits there.
 pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::process::Child {

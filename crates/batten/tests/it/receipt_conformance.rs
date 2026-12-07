@@ -770,7 +770,7 @@ fn lap_wired_env(
 }
 
 /// [`lap_wired_env`]'s command, not yet run, so a case can spawn and hold it.
-fn lap_wired_command(
+pub(crate) fn lap_wired_command(
     dir: &Path,
     case: &str,
     (host, state): (&crate::common::state_host::Host, &Path),
@@ -2349,6 +2349,22 @@ fn case_t4(case: &Case) -> Outcome {
     let mut outcome = measure(&out, &ledger, 0);
     if out.status.success() || outcome.counters.get("unpushed") != outcome.counters.get("ran") {
         outcome.broken.insert(String::from("behaviour"));
+        // WHICH ROWS COUNTED: every unexported step-table row with a verdict
+        // address, its step and key, so an `unpushed` past `ran` names them.
+        let rows = batten_facts::unit_store::open(
+            &one.join(".git").join("batten-records").join("units.redb"),
+        )
+        .ok()
+        .and_then(|units| units.unexported(batten_facts::unit_store::STEP).ok())
+        .unwrap_or_default();
+        let named: Vec<String> = rows
+            .iter()
+            .filter(|row| row.key.ends_with(b"\0pass") || row.key.ends_with(b"\0fail"))
+            .map(|row| String::from_utf8_lossy(&row.key).replace('\0', "|"))
+            .collect();
+        outcome
+            .counters
+            .insert(String::from("unpushed_rows"), named.join(" "));
     }
     outcome
 }
@@ -3621,6 +3637,11 @@ fn journaled_lap(
         stdout(&first),
         stderr(&first)
     );
+    // THE SEED BETWEEN THE LAPS, as the loop has it: a passing journaled run
+    // seeds the reach of the cases it passed once its lap releases the land
+    // lock (`resume::request_seed`), and only a later lap can hold them.
+    let seeded = crate::receipt_conformance_traced::seed_reach(&dir, &case.id, (&host, &state));
+    assert!(seeded.status.success(), "the seed: {}", stderr(&seeded));
     commit_file(&dir, "units/u/0.txt", "changed\n");
     let from = ran(&ledger, 0).len();
     let before = host.traffic();
@@ -5063,11 +5084,35 @@ fn killed_then_fresh(case: &Case) -> Outcome {
     let two = wired_second(&name, &one, &host);
     let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
+    // WHAT THE FRESH CONTAINER RECEIVED: the step records the pull brought,
+    // and the branch each names, so a second record in this container reads
+    // as unpublished (none here) or as another branch's (named here).
+    let pulled_records: Vec<String> =
+        batten_facts::unit_store::open(&two.join(".git").join("batten-records").join("units.redb"))
+            .ok()
+            .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                let text = String::from_utf8_lossy(&row.value).into_owned();
+                text.lines()
+                    .find_map(|line| line.strip_prefix("branch "))
+                    .unwrap_or("-")
+                    .to_owned()
+            })
+            .collect();
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(
         &lap_wired(&two, &mark, (&host, &states.1), &["land", "verify"]),
         &ledger,
         from,
+    );
+    outcome
+        .counters
+        .insert(String::from("pulled_records"), pulled_records.join(","));
+    outcome.counters.insert(
+        String::from("fresh_branch"),
+        common::git_in(&two, &["branch", "--show-current"]),
     );
     let ran_now = ran(&ledger, from);
     // `n − j ≤ ran ≤ n − j` + the units whose push was in flight at the
@@ -8537,7 +8582,6 @@ cases! {
     f1 => "F1", case_f1;
     f2 => "F2", case_f2;
     f4 => "F4", case_f4;
-    f3 => "F3", case_f3;
     f5 => "F5", case_f5;
     p5 => "P5", case_p5;
     a3b => "A3b", case_a3b;
@@ -8568,6 +8612,7 @@ cases! {
     @traced
     "T9", case_t9;
     "B10", case_b10;
+    "F3", case_f3;
     "G1", case_g1;
     "G2", case_g2;
     "G3", case_g3;
