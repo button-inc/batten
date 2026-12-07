@@ -222,6 +222,15 @@ fn judge(case: &Case, outcome: &Outcome) -> Result<(), String> {
 /// The engine's counters for one lap: every `step counters` line's pairs,
 /// a number SUMMED across the lap's steps (each step prints its own), any
 /// other value the last one printed.
+/// Whether a `step counters` line's rest is the lap's closing sum.
+fn closing_line(rest: &str) -> bool {
+    let names: Vec<&str> = rest
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once('=').map(|(name, _)| name))
+        .collect();
+    names == ["diffs", "keys", "records"]
+}
+
 fn engine_counters(out: &Output) -> BTreeMap<String, String> {
     let mut counters: BTreeMap<String, String> = BTreeMap::new();
     // THE LAP'S CLOSING LINE IS NOT READ (`lap_counts::say`): exactly
@@ -230,13 +239,7 @@ fn engine_counters(out: &Output) -> BTreeMap<String, String> {
     for (name, value) in format!("{}{}", stdout(out), stderr(out))
         .lines()
         .filter_map(|line| line.trim().strip_prefix("step counters "))
-        .filter(|rest| {
-            let names: Vec<&str> = rest
-                .split_whitespace()
-                .filter_map(|pair| pair.split_once('=').map(|(name, _)| name))
-                .collect();
-            names != ["diffs", "keys", "records"]
-        })
+        .filter(|rest| !closing_line(rest))
         .flat_map(|rest| {
             rest.split_whitespace()
                 .filter_map(|pair| pair.split_once('='))
@@ -260,6 +263,23 @@ fn engine_counters(out: &Output) -> BTreeMap<String, String> {
                 + add
         });
         counters.insert(name, summed.map_or(value, |sum| sum.to_string()));
+    }
+    // A COUNTER NO STEP LINE NAMED is the closing line's: a lap whose steps
+    // printed no `records` still says `records=0` there (A9).
+    if let Some(rest) = stdout(out)
+        .lines()
+        .rev()
+        .filter_map(|line| line.trim().strip_prefix("step counters "))
+        .find(|rest| closing_line(rest))
+    {
+        for (name, value) in rest
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+        {
+            counters
+                .entry(name.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
     }
     counters
 }
@@ -3378,6 +3398,9 @@ fn engines_in_turn(case: &Case) -> Outcome {
     outcome
         .counters
         .insert(String::from("rpc"), rpc.to_string());
+    outcome
+        .counters
+        .insert(String::from("a1_rpc"), a1_rpc.to_string());
     let store = dir.join(".git").join("batten-records").join("units.redb");
     if rpc != a1_rpc || !store.is_file() {
         outcome.broken.insert(String::from("behaviour"));
@@ -5128,6 +5151,13 @@ fn killed_then_fresh(case: &Case) -> Outcome {
     child.kill().expect("SIGKILL the lap");
     child.wait().expect("reap the lap");
     common::await_gone_fd(&pidfd);
+    // "AFTER `j` OF `n` UNITS PUSHED" (A6b's given): the kill lands while the
+    // drain may still hold f-a's closed record, which then reached the fresh
+    // container owed and was closed again there (records=2). What the killed
+    // container holds is published before the fresh one pulls, so the setup
+    // is the one the case states, every run.
+    let published = lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"]);
+    assert!(published.status.code().is_some(), "{}", stderr(&published));
     let two = wired_second(&name, &one, &host);
     let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
@@ -5577,11 +5607,30 @@ fn scenario_a2_over(
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     before_measure(&two, &state_git);
     let from = ran(&ledger, 0).len();
-    measure(
+    let held = objects_in(&two);
+    let mut outcome = measure(
         &lap_wired_env(&two, "A2", (&host, &states.1), &["land", "verify"], envs),
         &ledger,
         from,
-    )
+    );
+    // OBJECTS THE MEASURED LAP BROUGHT INTO THE CLONE (E11): a partial clone
+    // fetches what it lacks on demand, so its lap must stay within a bound.
+    outcome.counters.insert(
+        String::from("objects"),
+        objects_in(&two).saturating_sub(held).to_string(),
+    );
+    outcome
+}
+
+/// The objects `dir`'s repository holds, loose and packed.
+fn objects_in(dir: &Path) -> u64 {
+    common::git_in(dir, &["count-objects", "-v"])
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            matches!(name, "count" | "in-pack").then(|| value.trim().parse::<u64>().ok())?
+        })
+        .sum()
 }
 
 /// The `T1` arm of [`scenario`], out of line for the length limit.
@@ -8361,18 +8410,38 @@ fn partial_clones(case: &Case) -> Outcome {
             }
         }
     }
-    // A2 the same way: a fresh container at H, after a pull, runs nothing.
-    let full = scenario_a2_over(case, &[], ("-a2-full", &[]), |_, _| {}, |_, _| {});
-    for (label, how) in [
-        ("-a2-depth", &["--depth", "1"][..]),
-        ("-a2-blobless", &["--filter=blob:none"][..]),
-    ] {
-        let other = scenario_a2_over(case, &[], (label, how), |_, _| {}, |_, _| {});
-        if compared
-            .iter()
-            .any(|name| full.counters.get(*name) != other.counters.get(*name))
-        {
-            outcome.broken.insert(String::from("behaviour"));
+    // A2 and F5 the same way: a fresh container at H after a pull, on the
+    // fixture's own branch and on the 2,000-commit one, runs nothing.
+    for (row, extend) in [("a2", None), ("f5", Some(scale_into as fn(&Path, &Path)))] {
+        let over = |label: &str, how: &[&str]| {
+            scenario_a2_over(
+                case,
+                &[],
+                (&format!("-{row}{label}"), how),
+                |dir, ledger| {
+                    if let Some(extend) = extend {
+                        extend(dir, ledger);
+                    }
+                },
+                |_, _| {},
+            )
+        };
+        let full = over("-full", &[]);
+        for (label, how) in [
+            ("-depth", &["--depth", "1"][..]),
+            ("-blobless", &["--filter=blob:none"][..]),
+        ] {
+            let other = over(label, how);
+            outcome.counters.insert(
+                format!("objects_{row}{label}"),
+                other.counters.get("objects").cloned().unwrap_or_default(),
+            );
+            if compared
+                .iter()
+                .any(|name| full.counters.get(*name) != other.counters.get(*name))
+            {
+                outcome.broken.insert(String::from("behaviour"));
+            }
         }
     }
     // D4 the same way: the whole rebase flow inside a partial clone, run as
