@@ -258,6 +258,11 @@ fn refuse_unread(table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError
     Ok(())
 }
 
+/// The hook a committed write calls (CLOUD-3078): the table and the keys of
+/// that ONE write, so a publisher can push writes as they were made, in
+/// order, and the same writes always make the same pushes.
+pub type Wake = fn(&str, &[&[u8]]);
+
 /// An open unit store.
 pub struct Units {
     db: Database,
@@ -272,7 +277,7 @@ pub struct Units {
     /// Called after every `put` commits (CLOUD-1544): the binary's drainer,
     /// which publishes the row. `import` never calls it; an imported row is
     /// already exported.
-    on_put: std::sync::Mutex<Option<fn()>>,
+    on_put: std::sync::Mutex<Option<Wake>>,
     /// Re-records the length once [`Units::db`] has closed (field order).
     _closed: Closed,
 }
@@ -703,7 +708,7 @@ impl Units {
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
         // no caller can forget and none publishes the whole set at its end.
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {
-            notify();
+            notify(table, &[key]);
         }
         Ok(())
     }
@@ -758,7 +763,8 @@ impl Units {
         txn.commit().map_err(fail)?;
         self.committed();
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {
-            notify();
+            let keys: Vec<&[u8]> = rows.iter().map(|(key, _)| *key).collect();
+            notify(table, &keys);
         }
         Ok(())
     }
@@ -777,7 +783,7 @@ impl Units {
     }
 
     /// Call `notify` after every `put` this store commits from now on.
-    pub fn on_put(&self, notify: fn()) {
+    pub fn on_put(&self, notify: Wake) {
         if let Ok(mut held) = self.on_put.lock() {
             *held = Some(notify);
         }
@@ -1958,7 +1964,7 @@ mod tests {
     /// other case registers this hook.
     static WAKES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    fn count_wake() {
+    fn count_wake(_: &str, _: &[&[u8]]) {
         WAKES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 

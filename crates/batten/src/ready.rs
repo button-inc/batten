@@ -1893,6 +1893,12 @@ pub const VERDICT_READY: &str = "ready";
 /// The token a block carrying at least one finding renders as.
 pub const VERDICT_UNREADY: &str = "unready";
 
+/// The verdict of a write that closed its row: nothing left to refine.
+pub const VERDICT_CLOSED: &str = "closed";
+
+/// The tracker status types that close a row.
+const CLOSED_STATUS_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
+
 /// What this authority says about one raw tracker payload, **in the spawned
 /// program's own contract** rather than in this crate's (CLOUD-1100).
 ///
@@ -2084,6 +2090,17 @@ pub fn verdict_token(
     payload: &serde_json::Value,
     root: &Path,
 ) -> Option<&'static str> {
+    // A CLOSED ROW IS SETTLED, NOT UNREFINED (CLOUD-3078): "close the row you
+    // filed and fix it in this diff" is `issue file unclear`'s own remedy, and
+    // a close read back `unready` off its body, so the gate refused the very
+    // write it asks for and every edit after it.
+    if payload
+        .get("statusType")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| CLOSED_STATUS_TYPES.contains(&status))
+    {
+        return Some(VERDICT_CLOSED);
+    }
     match adjudicate(grammar, payload, root) {
         Some((0, _)) => Some(VERDICT_READY),
         Some((1, _)) => Some(VERDICT_UNREADY),
@@ -2845,6 +2862,12 @@ mod lint_tests {
             Some(2)
         );
         assert_eq!(verdict_token(&grammar, &partial, root), None);
+        // CLOUD-3078: the same unrefined body, closed, is settled.
+        let mut closed = unready.clone();
+        closed["statusType"] = json!("duplicate");
+        assert_eq!(verdict_token(&grammar, &closed, root), Some("closed"));
+        closed["statusType"] = json!("backlog");
+        assert_eq!(verdict_token(&grammar, &closed, root), Some("unready"));
     }
 
     #[test]
