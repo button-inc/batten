@@ -20562,6 +20562,12 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
             "mutate cargo: reach seed keyed {keyed} journaled pass(es) for the next head"
         )?;
     }
+    // THE SEED'S PASSES LEAVE WITH IT (F3): no exit joins the drainer, so the
+    // rows `seed_passes` wrote went out in the next lap's pushes, one per case
+    // of the suite (132 of 300 for one changed unit), and that lap's store
+    // traffic grew with the suite, not with what changed.
+    drop(record::open_units(root));
+    land::receipts::join();
     Ok(mutate::schema::exit_of(swept.code))
 }
 
