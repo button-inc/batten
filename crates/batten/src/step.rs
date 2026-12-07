@@ -2724,6 +2724,7 @@ fn run_step_once(
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
     // the whole of it; an economy either way, so its failure is swallowed.
     if let Some((_, root)) = &journaled {
+        crate::mutate::resume::join_promoter();
         let _ = crate::mutate::resume::promote(root);
     }
     let elapsed = started.elapsed();
