@@ -1255,7 +1255,7 @@ fn slots_in(bare: &Path) -> Vec<String> {
 
 /// The slot a writer in this process starts at.
 fn own_slot() -> u8 {
-    u8::try_from(std::process::id() & 0xf).unwrap()
+    receipts::first_slot()
 }
 
 /// Fails by: a publish replacing the slot's tree with its own rows (no union),

@@ -1318,12 +1318,28 @@ pub fn slot_ref(n: u8) -> String {
 pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 
 /// The slot this process tries first: [`SLOT_ENV`], else the low four bits of
-/// its process id, so concurrent writers spread over the slots.
-fn first_slot() -> u8 {
+/// a hash of its command line, so concurrent writers spread over the slots
+/// and one process takes the same slot on every run.
+#[must_use]
+pub fn first_slot() -> u8 {
     std::env::var(SLOT_ENV)
         .ok()
         .and_then(|value| value.parse::<u8>().ok())
-        .unwrap_or_else(|| u8::try_from(std::process::id() & 0xf).unwrap_or(0))
+        // BY WHAT THE PROCESS IS, NOT WHICH PID IT GOT (CLOUD-3078): two steps
+        // whose pids shared their low bits took one slot, and which steps did
+        // changed from run to run. The command line is the same each run and
+        // still spreads the steps of one lap across the slots.
+        .unwrap_or_else(|| {
+            let hash = std::env::args_os().fold(0xcbf2_9ce4_8422_2325_u64, |hash, arg| {
+                arg.as_encoded_bytes()
+                    .iter()
+                    .chain(&[0])
+                    .fold(hash, |hash, byte| {
+                        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                    })
+            });
+            u8::try_from(hash & 0xf).unwrap_or(0)
+        })
 }
 
 /// Every row the store has not exported, as the shared store names it:
@@ -1331,11 +1347,17 @@ fn first_slot() -> u8 {
 /// The shared store's entries by path, and each row's (table, key) to mark.
 type Unexported = (BTreeMap<String, Vec<u8>>, Vec<(&'static str, Vec<u8>)>);
 
-fn unexported_entries(units: &batten_facts::unit_store::Units) -> Result<Unexported> {
+fn unexported_entries(
+    units: &batten_facts::unit_store::Units,
+    only: Option<&Batch>,
+) -> Result<Unexported> {
     let mut entries = BTreeMap::new();
     let mut marks = Vec::new();
     for table in batten_facts::unit_store::TABLES {
         for row in units.unexported(table)? {
+            if only.is_some_and(|batch| !batch.contains(&((*table).to_owned(), row.key.clone()))) {
+                continue;
+            }
             let hex = batten_facts::digest::hex(&row.key);
             let shard = hex.get(..2).unwrap_or("00").to_owned();
             entries.insert(
@@ -1363,7 +1385,22 @@ pub fn publish_rows(
     units: &batten_facts::unit_store::Units,
     seconds: i64,
 ) -> Result<Moved> {
-    let (entries, marks) = unexported_entries(units)?;
+    publish_batch(remote, repo, units, seconds, None)
+}
+
+/// One write's rows: (table, key) for each row it put.
+type Batch = std::collections::BTreeSet<(String, Vec<u8>)>;
+
+/// [`publish_rows`] over the unexported rows of `only` (every unexported row
+/// for `None`).
+fn publish_batch(
+    remote: &str,
+    repo: &Path,
+    units: &batten_facts::unit_store::Units,
+    seconds: i64,
+    only: Option<&Batch>,
+) -> Result<Moved> {
+    let (entries, marks) = unexported_entries(units, only)?;
     let refused = match publish_entries(remote, repo, &entries, seconds)? {
         Ok(moved) => {
             for (table, key) in &marks {
@@ -1518,6 +1555,9 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         return;
     }
     units.on_put(wake_written);
+    // WHAT A KILLED PROCESS LEFT goes first, as one push of every row the
+    // store holds unexported.
+    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
     wake();
 }
 
@@ -1525,9 +1565,24 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
 /// the drainer too, and a process that only armed must never wait on it.
 static WROTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The store's `on_put`: [`wake`], and remember that a row was written.
-fn wake_written() {
+/// Writes not yet pushed, in the order they were made, each its own batch.
+static QUEUE: std::sync::Mutex<std::collections::VecDeque<Batch>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The next pass pushes every unexported row, not one batch: set at arming
+/// and after a failed push, so a row a batch could not push is never left.
+static LEFTOVERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The store's `on_put`: queue the write's rows as one batch, [`wake`], and
+/// remember that a row was written.
+fn wake_written(table: &str, keys: &[&[u8]]) {
     WROTE.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut queue) = QUEUE.lock() {
+        queue.push_back(
+            keys.iter()
+                .map(|key| (table.to_owned(), key.to_vec()))
+                .collect(),
+        );
+    }
     wake();
 }
 
@@ -1573,10 +1628,29 @@ fn drain() {
     let Some(drain) = DRAIN.get() else {
         return;
     };
+    // ONE PUSH PER WRITE, IN ORDER (CLOUD-3078): a pass that pushed whatever
+    // was unexported when it read made the batching follow the timing of the
+    // writes against the thread, so two laps of the same work pushed a
+    // different number of times (F3, 552 bytes apart). Each write is pushed
+    // as it was made; the same writes make the same pushes.
     while DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
-        if let Ok(moved) = publish_rows(&drain.remote, &drain.repo, &drain.units, seconds) {
-            PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
+        let push = |only: Option<&Batch>| {
+            let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
+            match publish_batch(&drain.remote, &drain.repo, &drain.units, seconds, only) {
+                Ok(moved) => {
+                    PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(_) => LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst),
+            }
+        };
+        if LEFTOVERS.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            push(None);
+            if let Ok(mut queue) = QUEUE.lock() {
+                queue.clear();
+            }
+        }
+        while let Some(batch) = QUEUE.lock().ok().and_then(|mut queue| queue.pop_front()) {
+            push(Some(&batch));
         }
     }
 }
