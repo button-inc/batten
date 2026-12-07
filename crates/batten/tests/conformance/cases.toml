@@ -518,8 +518,6 @@ id = "C17"
 section = "C. Parts of the key that are not files"
 given = "change: a step moves between receipted and unreceipted"
 expect = "the step runs once; 0 elsewhere"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "D1"
@@ -856,8 +854,6 @@ id = "X5"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K11 and K12"
 expect = "the next run is exactly the run that follows an uninterrupted lap: A0b, then A1. Nothing was pending on the step's exit"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X6"
@@ -882,8 +878,6 @@ id = "X7b"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: K13 with the store unreachable"
 expect = "every unit is a candidate; I8; no refusal"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X8"
