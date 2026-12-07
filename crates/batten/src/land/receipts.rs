@@ -1362,7 +1362,10 @@ pub fn first_slot() -> u8 {
 /// Every row the store has not exported, as the shared store names it:
 /// `<table>/<first two hex of key>/<key hex>`, one blob per row.
 /// The shared store's entries by path, and each row's (table, key) to mark.
-type Unexported = (BTreeMap<String, Vec<u8>>, Vec<(&'static str, Vec<u8>)>);
+type Unexported = (
+    BTreeMap<String, Vec<u8>>,
+    Vec<(&'static str, Vec<u8>, Vec<u8>)>,
+);
 
 fn unexported_entries(
     units: &batten_facts::unit_store::Units,
@@ -1381,7 +1384,7 @@ fn unexported_entries(
                 format!("{table}/{shard}/{hex}"),
                 batten_facts::unit_store::encode_row(&row),
             );
-            marks.push((*table, row.key));
+            marks.push((*table, row.key, row.value));
         }
     }
     Ok((entries, marks))
@@ -1420,9 +1423,21 @@ fn publish_batch(
     let (entries, marks) = unexported_entries(units, only)?;
     let refused = match publish_entries(remote, repo, &entries, seconds)? {
         Ok(moved) => {
-            for (table, key) in &marks {
-                let _ = units.mark_exported(table, &[key.as_slice()]);
+            for (table, key, value) in &marks {
+                let _ = units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
                 pushed_receipt(key);
+            }
+            // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this
+            // process's next pass publishes it whole.
+            if marks.iter().any(|(table, key, _)| {
+                units
+                    .row(table, key)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| !row.exported)
+            }) {
+                LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+                DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             return Ok(moved);
         }
@@ -1443,7 +1458,7 @@ fn publish_batch(
         count: 0,
     };
     let mut rejected = Vec::new();
-    for (table, key) in &marks {
+    for (table, key, value) in &marks {
         let hex = batten_facts::digest::hex(key);
         let shard = hex.get(..2).unwrap_or("00");
         let path = format!("{table}/{shard}/{hex}");
@@ -1456,7 +1471,7 @@ fn publish_batch(
                 moved.count += pushed.count;
                 moved.reference = pushed.reference;
                 moved.commit = pushed.commit;
-                let _ = units.mark_exported(table, &[key.as_slice()]);
+                let _ = units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
                 pushed_receipt(key);
             }
             Err(_) => rejected.push((table, key)),
@@ -1619,6 +1634,14 @@ pub fn join_if_written() {
 /// The store's `on_put`: mark the store dirty and start the drainer if none
 /// runs. One push is in flight at a time; a wake during it is drained by the
 /// same thread's next pass.
+/// [`wake`] over every unexported row, not only queued writes: a process's
+/// last pass (`land verify`'s end), which publishes a row a batch left
+/// unexported because it changed during its push ([`publish_batch`]).
+pub fn wake_leftovers() {
+    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+    wake();
+}
+
 pub fn wake() {
     DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
     let Ok(mut worker) = WORKER.lock() else {
@@ -1710,6 +1733,27 @@ pub fn pushed_line() -> Option<String> {
             DROPPED.load(std::sync::atomic::Ordering::Relaxed)
         )
     })
+}
+
+/// The shared store's rows, pulled once as a lap starts (CLOUD-3044,
+/// conformance A2): a fresh container's lap lists every slot once and imports
+/// what this clone lacks, so the records and receipts another container
+/// published answer here without a `receipt pull` run by hand. `None`, and
+/// no network call, where the state repository is unset or unusable; else
+/// the rows imported, the listing counted in `record_listings`.
+#[must_use]
+pub fn pull_at_start(root: &Path) -> Option<usize> {
+    let value = std::env::var(crate::session::STATE_REPO_ENV).ok();
+    let origin = crate::git::remotes(root)
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|(name, url)| (name == "origin").then_some(url));
+    let Remote::At(remote) = state_remote(value.as_deref(), origin.as_deref()) else {
+        return None;
+    };
+    let repo = crate::git::store_git_dir(root).ok()?;
+    let units = crate::record::open_units(root)?;
+    pull_rows(&remote, &repo, &units).ok()
 }
 
 /// On a normal exit: wait for the drainer, then drain once more here, so a
@@ -1889,8 +1933,13 @@ fn blob_gap(
         let Some((table, key)) = row_of(path) else {
             return false;
         };
-        let needed = batten_facts::unit_store::MUTABLE.contains(&table)
-            || units.row(table, &key).ok().flatten().is_none();
+        // A HELD OWED STEP RECORD IS NEEDED TOO: its pulled copy may close it
+        // ([`closes_owed`]), which only its blob can say.
+        let needed =
+            batten_facts::unit_store::MUTABLE.contains(&table)
+                || units.row(table, &key).ok().flatten().is_none_or(|held| {
+                    closes_owed(table, &held.value, || Some(b"owed 0".to_vec()))
+                });
         needed && !blobs.contains_key(id) && lease::odb_object(repo, id).is_err()
     })
 }
