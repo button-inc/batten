@@ -1017,6 +1017,15 @@ split-debuginfo = "unpacked"
 debug = 0
 opt-level = 2
 
+# REDB WITHOUT ITS DEBUG ASSERTIONS (CLOUD-3044, conformance F4): with them on,
+# every write transaction's `begin_write` walks every page of the database
+# (`Database::mark_allocated_page_for_debug`), so a test over F4's million-row
+# store spent minutes per drain write and three lap processes queued on the
+# writer byte. The release engine never runs that walk; tests should not
+# either.
+[profile.dev.package.redb]
+debug-assertions = false
+
 # AND THE WORKSPACE CRATE TOO, BECAUSE THE SENTENCE ABOVE WAS WORTH 0.51 SECONDS
 # (CLOUD-1878).
 #
