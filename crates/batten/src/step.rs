@@ -2958,15 +2958,6 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
     let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
     published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
     published.push((crate::lap_counts::SHARD.to_owned(), shard));
-    // A UNIT SEES THE VARIABLES ITS ROW DECLARES, AND THE BASELINE, NOTHING
-    // ELSE (CLOUD-3044, conformance C6b): Bazel's strict action environment.
-    // A read of an undeclared variable makes no syscall, so no trace sees it;
-    // scrubbed, it reads as unset every time, and a unit that needs it fails
-    // instead of being keyed blind to it. A row declares a variable in its
-    // `run`'s `env NAME=value` prefix or a `batten step env --` tool line.
-    if let Some(row) = declared(step) {
-        published.push((crate::exec::KEEP_ENV.to_owned(), kept_env(&row).join("\n")));
-    }
     // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
     // batten process it runs. Emptied first, so the file names this run only.
     if let Some(path) = config_reads_path(step) {
@@ -2982,58 +2973,6 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
         }
     }
     published
-}
-
-/// The variables every unit keeps, whatever its row declares: the process
-/// basics a tool cannot start without, the network a fetch goes through, the
-/// toolchain manager's own state, and the engine's (CLOUD-3044, C6b). A
-/// pattern ending `*` is a prefix.
-const BASELINE_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "TMPDIR",
-    "TERM",
-    "TZ",
-    "LANG",
-    "LC_*",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "CI",
-    "MISE_*",
-    "__MISE_*",
-    "BATTEN_*",
-];
-
-/// The variables a unit of `row` keeps: [`BASELINE_ENV`], each pattern its
-/// `batten step env --` tool lines declare, and each name its run's `env`
-/// prefix sets.
-fn kept_env(row: &Step) -> Vec<String> {
-    let mut kept: Vec<String> = BASELINE_ENV.iter().map(|name| (*name).to_owned()).collect();
-    for line in row.tools.iter().flatten() {
-        if let Some(patterns) =
-            line.strip_prefix(&["batten", "step", "env", "--"].map(str::to_owned)[..])
-        {
-            kept.extend(patterns.iter().cloned());
-        }
-    }
-    let run = row.run.clone().unwrap_or_default();
-    let (prefix, _) = env_prefix(&run);
-    kept.extend(
-        prefix
-            .iter()
-            .skip(1)
-            .filter_map(|assignment| assignment.split_once('=').map(|(name, _)| name.to_owned())),
-    );
-    kept
 }
 
 /// The record family holding each step's last passing run's config reads.

@@ -256,19 +256,6 @@ pub(crate) fn publish(pairs: Vec<(String, String)>) {
     }
 }
 
-/// The published variable naming the inherited variables a child keeps, one
-/// pattern a line (CLOUD-3044, C6b); its presence scrubs every other.
-pub(crate) const KEEP_ENV: &str = "BATTEN_KEEP_ENV";
-
-/// Whether `name` matches a line of `keep`: equal, or a prefix before `*`.
-fn keeps(keep: &str, name: &str) -> bool {
-    keep.lines().any(|pattern| {
-        pattern
-            .strip_suffix('*')
-            .map_or(pattern == name, |prefix| name.starts_with(prefix))
-    })
-}
-
 /// What [`publish`] holds, in order.
 #[must_use]
 pub(crate) fn published() -> Vec<(String, String)> {
@@ -3413,17 +3400,6 @@ fn run_one(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .envs(published.iter().map(|(name, value)| (name, value)));
-        // A KEEP-LIST SCRUBS THE REST (CLOUD-3044, conformance C6b): the child
-        // starts from no environment and takes back only the inherited
-        // variables a pattern names, then everything published.
-        if let Some((_, keep)) = published.iter().find(|(name, _)| name == KEEP_ENV) {
-            builder.env_clear();
-            builder.envs(
-                std::env::vars_os()
-                    .filter(|(name, _)| name.to_str().is_some_and(|name| keeps(keep, name))),
-            );
-            builder.envs(published.iter().map(|(name, value)| (name, value)));
-        }
         // Every other run inherits the caller's working directory.
         if let Some(dir) = &lap_tree {
             builder.current_dir(dir);
