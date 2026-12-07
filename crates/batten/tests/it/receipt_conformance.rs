@@ -3675,7 +3675,7 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
 /// `bytes_written`, which is what F3 is owed for.
 fn journaled_at(case: &Case, units: usize) -> Outcome {
     let (big, traffic) = journaled_lap(case, units, "-big");
-    let (_, small) = journaled_lap(case, 2, "-small");
+    let (small_outcome, small) = journaled_lap(case, 2, "-small");
     let mut outcome = big;
     outcome
         .counters
@@ -3683,6 +3683,14 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
     outcome.counters.insert(
         String::from("bytes_written"),
         traffic.bytes_written.to_string(),
+    );
+    outcome.counters.insert(
+        String::from("small_pushed_rows"),
+        small_outcome
+            .counters
+            .get("pushed_rows")
+            .cloned()
+            .unwrap_or_default(),
     );
     outcome.counters.insert(
         String::from("small_bytes"),
@@ -3703,6 +3711,23 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
 /// One wired container over a journaled step of `units`: a green lap, unit
 /// 0's file changed, a measured lap. Its outcome and the store traffic the
 /// measured lap made.
+/// Every blob the state repository's refs hold: `<ref> <path> <size>` per row.
+fn state_rows(state_git: &Path) -> BTreeSet<String> {
+    let refs = common::git_in(state_git, &["for-each-ref", "--format=%(refname)"]);
+    refs.lines()
+        .flat_map(|reference| {
+            common::git_in(state_git, &["ls-tree", "-r", "-l", reference])
+                .lines()
+                .map(|line| {
+                    let (meta, path) = line.split_once('\t').unwrap_or((line, ""));
+                    let size = meta.split_whitespace().nth(3).unwrap_or("-");
+                    format!("{reference} {path} {size}")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 fn journaled_lap(
     case: &Case,
     units: usize,
@@ -3711,18 +3736,26 @@ fn journaled_lap(
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, suffix);
+    let state_git = state_repo(&name);
     let host = https_host(
         &name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
-            (STATE_PATH, state_repo(&name)),
+            (STATE_PATH, state_git.clone()),
         ],
     );
     let dir = wired_clone(&name, &host);
     let ledger = dir.with_file_name(format!("ledger-{}", case.id));
     journaled_into(&dir, &ledger, units);
     let state = common::scratch(&format!("{name}-state")).join("state");
-    let first = lap_wired(&dir, &case.id, (&host, &state), &["land", "verify"]);
+    // ONE SEED, THE HARNESS'S, BETWEEN THE LAPS: a real `land lap` holds the
+    // land singleton, so the seed its end requests defers until it is gone.
+    // These laps are `land verify`, which holds none, and the engine's own
+    // detached seed raced the measured lap (F3 read ran=1 and ran=300 on one
+    // tree). Marked nested, a lap requests no seed of its own.
+    let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
+    let verify = ["land", "verify"];
+    let first = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
     assert!(
         first.status.success(),
         "{:?}\n{}{}",
@@ -3743,7 +3776,8 @@ fn journaled_lap(
     commit_file(&dir, "units/u/0.txt", "changed\n");
     let from = ran(&ledger, 0).len();
     let before = host.traffic();
-    let out = lap_wired(&dir, &case.id, (&host, &state), &["land", "verify"]);
+    let pushed_before = state_rows(&state_git);
+    let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
     let after = host.traffic();
     let traffic = crate::common::state_host::Traffic {
         rpc: after.rpc - before.rpc,
@@ -3751,6 +3785,16 @@ fn journaled_lap(
         bytes_written: after.bytes_written - before.bytes_written,
     };
     let mut outcome = measure(&out, &ledger, from);
+    // WHAT THE MEASURED LAP PUSHED (F3's bytes_written): each path the state
+    // repository gained or changed, with its size, so a write that grows with
+    // the unit count names itself.
+    let pushed: Vec<String> = state_rows(&state_git)
+        .into_iter()
+        .filter(|row| !pushed_before.contains(row))
+        .collect();
+    outcome
+        .counters
+        .insert(String::from("pushed_rows"), pushed.join(" | "));
     // WHERE THE SEED'S PASSES WENT (CLOUD-2959): what it keyed, and what the
     // measured lap's selection held of them.
     let note = |text: &str, needle: &str| {
@@ -3781,6 +3825,67 @@ fn journaled_lap(
         ),
     );
     (outcome, traffic)
+}
+
+/// A journaled step's case passes cross containers (CLOUD-2959): one
+/// container laps `units`, seeds and publishes; a fresh container pulls,
+/// changes one unit and laps. What it runs, from the ledger: one unit, every
+/// other case's pass found under its content key though no run here made it.
+pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String) {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
+    let host = https_host(
+        name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_repo(name)),
+        ],
+    );
+    let one = wired_clone(name, &host);
+    let ledger = one.with_file_name(format!("ledger-{name}"));
+    journaled_into(&one, &ledger, units);
+    let states = (
+        common::scratch(&format!("{name}-state-1")).join("state"),
+        common::scratch(&format!("{name}-state-2")).join("state"),
+    );
+    let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
+    let verify = ["land", "verify"];
+    let first = lap_wired_env(&one, name, (&host, &states.0), &verify, &no_seed);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let seeded = crate::receipt_conformance_traced::seed_reach(&one, name, (&host, &states.0));
+    assert!(
+        seeded.status.success(),
+        "{}{}",
+        stdout(&seeded),
+        stderr(&seeded)
+    );
+    let published = lap_wired(&one, name, (&host, &states.0), &["receipt", "publish"]);
+    assert!(published.status.success(), "{}", stderr(&published));
+    commit_file(&one, "units/u/0.txt", "changed\n");
+    let two = wired_second(&format!("{name}-fresh"), &one, &host);
+    let pulled = lap_wired(&two, name, (&host, &states.1), &["receipt", "pull"]);
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let from = ran(&ledger, 0).len();
+    let out = lap_wired_env(&two, name, (&host, &states.1), &verify, &no_seed);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // THE STEP'S OWN NOTES, behind the handle its graph line points at: what
+    // its selection held, so a miss says whether the hold or the pass failed.
+    let notes: String = stderr(&out)
+        .lines()
+        .filter(|line| line.contains("step graph: ") && line.contains(" f-u "))
+        .filter_map(|line| line.split("stderr:").nth(1))
+        .filter_map(|rest| rest.split([',', ' ']).next())
+        .filter_map(|handle| find_file(&states.1, &format!("stderr-{handle}")))
+        .map(|file| std::fs::read_to_string(file).unwrap_or_default())
+        .flat_map(|text| {
+            text.lines()
+                .filter(|line| line.contains("batten note"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (ran(&ledger, from), notes)
 }
 
 /// The published entries F4's store host holds that no pull has imported.

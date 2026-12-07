@@ -170,6 +170,11 @@ inputs = ["input.txt"]
 tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "at-commit"]]
 
 [[step]]
+id = "atread"
+inputs = ["."]
+tools = [["counted"], ["batten", "step", "at-commit"]]
+
+[[step]]
 id = "unmarked"
 inputs = ["input.txt"]
 tools = [["counted"], ["batten", "step", "untraced"]]
@@ -3031,6 +3036,38 @@ fn a_hit_compares_to_the_record_and_never_to_the_target() {
         "{}",
         common::stderr(&out)
     );
+}
+
+/// A ROW DECLARING THE WHOLE TREE IS COMPARED OVER WHAT IT READ (CLOUD-2784):
+/// its traced pass kept the paths it read, so a later commit touching none of
+/// them answers from the record, keying nothing, and one touching them runs.
+///
+/// Fails by: the base diffing the declaration (`.`), so every commit is a
+/// candidate and pays a key, or a commit to a read path answered stale.
+#[test]
+fn a_whole_tree_row_is_compared_over_what_its_pass_read() {
+    let repo = Repo::new("at-commit-observed");
+    let read_input = [
+        "sh",
+        "-c",
+        "cat input.txt >/dev/null && echo ran >>bin/ran.log",
+    ];
+    let out = repo.run_step(&["atread"], &read_input, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1, "the first run ran");
+    repo.commit_files(&[("unread.md", "read by nothing\n")]);
+    let out = repo.run_step(&["atread"], &read_input, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 1, "a commit outside the reads spawned nothing");
+    assert!(
+        common::stderr(&out).contains("diff_base=record keys=0"),
+        "{}",
+        common::stderr(&out)
+    );
+    repo.commit_files(&[("input.txt", "read, and changed\n")]);
+    let out = repo.run_step(&["atread"], &read_input, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.runs(), 2, "a commit to a read path ran the step");
 }
 
 /// A CHANGED NON-FILE PART MAKES ITS UNITS CANDIDATES (CLOUD-3044): a tool

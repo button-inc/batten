@@ -889,8 +889,21 @@ fn poll_writable(stream: &impl std::os::fd::AsFd) -> bool {
     }
 }
 
+/// A function every chunk a tee'd child writes is shown to, set once per
+/// process ([`on_child_write`]).
+static WRITE_HOOK: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
+
+/// Show every chunk a tee'd child writes to `hook`, from now on. The first
+/// call wins; the hook must be cheap, since it runs on the child's stream.
+pub fn on_child_write(hook: fn(&[u8])) {
+    let _ = WRITE_HOOK.set(hook);
+}
+
 impl Write for ChildSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(hook) = WRITE_HOOK.get() {
+            hook(buf);
+        }
         if self.discard {
             if self.echo {
                 self.pending.extend_from_slice(buf);

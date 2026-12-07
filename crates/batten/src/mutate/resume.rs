@@ -81,12 +81,28 @@ fn pass_store(
 /// Whether a run under `state` passed dependency key `key`: one row of the
 /// `test_case` table, kept until the commit it names lands, never by age.
 fn has_pass(state: &Path, key: &str) -> bool {
-    pass_store(state, false).is_some_and(|units| {
+    let held = |units: &batten_facts::unit_store::Units| {
         matches!(
             units.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(_))
         )
-    })
+    };
+    pass_store(state, false).is_some_and(|units| held(&units))
+        || shared_passes().is_some_and(|units| held(&units))
+}
+
+/// The checkout's own unit store, the one its receipts are published from
+/// and pulled into, found from the working directory every caller runs in.
+///
+/// A CASE'S PASS IS CONTENT, NOT A RUN'S (CLOUD-2959): its key names the case,
+/// the binary, what it tested, the build and the environment, and no branch,
+/// commit or container. Kept only in the run's own state, a pass any other
+/// container published under the same key was never found, and every fresh
+/// container re-ran the whole suite. Here it is published with the receipts
+/// and read back from whatever a pull brought.
+fn shared_passes() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    crate::record::open_units(&root)
 }
 
 /// Keep dependency key `key` as passed under `state`.
@@ -104,7 +120,28 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
             b"",
             "-",
         )
-        .map_err(|error| anyhow::anyhow!("pass: {error}"))
+        .map_err(|error| anyhow::anyhow!("pass: {error}"))?;
+    // PUBLISHED WITH THE RECEIPTS ([`shared_passes`]). An economy: a shared
+    // store that will not take the row costs another container a run, never
+    // this run its verdict.
+    // A PASS ALREADY HELD IS NOT WRITTEN AGAIN (F3): a lap re-keys every held
+    // case under the key it already passed under, and a put of the same row
+    // still marked it unexported, so each lap re-pushed one row per case of
+    // the suite (300 for one changed unit). Store traffic follows what changed.
+    if let Some(shared) = shared_passes()
+        && !matches!(
+            shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
+            Ok(Some(_))
+        )
+    {
+        let _ = shared.put(
+            batten_facts::unit_store::TEST_CASE,
+            key.as_bytes(),
+            b"",
+            "-",
+        );
+    }
+    Ok(())
 }
 
 /// As the run-wrapper: run the case unless its pass is journaled under its key,

@@ -1249,7 +1249,7 @@ fn base_answer(
         .chain(std::iter::once_with(on_target))
         .flatten()
         .find_map(|(record, kind)| {
-            crate::git::paths_changed_in(root, &record.tree, &tree, &inputs)
+            crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
                 .ok()
                 .map(|diffs| (record, kind, diffs))
         })?;
@@ -4763,6 +4763,11 @@ type Accessed = Vec<(std::path::PathBuf, crate::mutate::trace::Access)>;
 /// per digest of its key material short of the tree ([`fixed_part`]).
 pub const OBSERVED: &str = "step-observed";
 
+/// The family each passing key's observed PATHS live under, by the content key
+/// a step record carries ([`StepRecord::key`]): what the at-commit base diffs
+/// against when it has them, before any key is formed (CLOUD-2784).
+pub const OBSERVED_PATHS: &str = "step-observed-paths";
+
 /// Each trace of a run linted, the gravest stop standing, and the paths every
 /// trace saw where every one was read whole and passed its lint.
 fn lint_all(
@@ -4931,7 +4936,48 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
     };
     if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
         let _ = crate::record::keyed_write(git_dir, OBSERVED, &key_of(fixed_part(material)), &body);
+        // THE SAME READS BY THE PASS'S OWN KEY, paths only: the base a later
+        // commit is compared with names this key, and is answered before any
+        // key is formed, so it can read these and nothing keyed on material.
+        if !body.trim().is_empty() {
+            let paths: Vec<&str> = body
+                .lines()
+                .filter_map(|line| line.split('\t').nth(1))
+                .collect();
+            let _ = crate::record::keyed_write(
+                git_dir,
+                OBSERVED_PATHS,
+                &key_of(material),
+                &paths.join("\n"),
+            );
+        }
     }
+}
+
+/// What `record`'s base is compared over: the paths its pass was observed to
+/// read, where a traced pass kept them, else the row's declared `inputs`.
+///
+/// WHAT THE STEP READ, NOT WHAT IT DECLARES (CLOUD-2784): a row declaring the
+/// whole tree skips a commit that touched nothing its pass read.
+fn read_by(root: &Path, record: &StepRecord, inputs: &[String]) -> Vec<String> {
+    record
+        .key
+        .as_deref()
+        .and_then(|key| observed_paths(root, key))
+        .unwrap_or_else(|| inputs.to_vec())
+}
+
+/// The paths a pass under content key `key` was observed to read, where a
+/// traced pass kept them ([`keep_observed`]); `None` otherwise.
+fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let body = crate::record::keyed_read(&git_dir, OBSERVED_PATHS, key)?;
+    let paths: Vec<String> = body
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!paths.is_empty()).then_some(paths)
 }
 
 /// Read `file`'s trace against `step`'s declared inputs, writing the
