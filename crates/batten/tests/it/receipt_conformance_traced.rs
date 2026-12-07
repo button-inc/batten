@@ -123,6 +123,15 @@ fn f3() {
     crate::receipt_conformance::judge_one("F3");
 }
 
+/// F6: a lap killed with one unit of a 300-unit journaled step open; a fresh
+/// container keys and runs that unit alone. It reaches a tracer: the lap's
+/// step runs the journaled suite.
+#[test]
+#[cfg(target_os = "linux")]
+fn f6() {
+    crate::receipt_conformance::judge_one("F6");
+}
+
 /// G5: a change in package `a` runs `a`'s test and those of the packages
 /// depending on it, and no other. It reaches a tracer: the seed is a
 /// `mutate cargo` reach run.
