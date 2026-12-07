@@ -2043,13 +2043,32 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(root: &Path) -> Result<usize> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
+    // word of whether the run left no environment, the reach store held no
+    // case, or no case's note was written over this tree.
     let Ok(env) = crate::fsio::read_to_string(state.join(RUN_ENV)) else {
+        eprintln!(
+            "batten note seed keyed 0: no run environment at {}",
+            state.join(RUN_ENV).display()
+        );
         return Ok(0);
     };
     let resources = schema::resource_ids(root)?;
     let tree = schema::tree_ids_digest(&resources);
     let held = held_cases(root, &resources, env.trim())?;
-    key_ran_passes(&state, &tree, &held)
+    let keyed = key_ran_passes(&state, &tree, &held)?;
+    if keyed == 0 {
+        let noted = held
+            .keys()
+            .filter(|(name, binary)| state.join(RAN).join(expect_name(name, binary)).is_file())
+            .count();
+        eprintln!(
+            "batten note seed keyed 0: {} case(s) held by reach, {noted} with a ran note, run state {}",
+            held.len(),
+            state.display()
+        );
+    }
+    Ok(keyed)
 }
 
 /// [`seed_passes`]' keying over the run state `state`: a pass for each case of

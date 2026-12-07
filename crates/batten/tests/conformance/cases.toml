@@ -378,8 +378,6 @@ id = "B17"
 section = "B. A branch moving forward"
 given = "change: a new test that reaches function `f` (`T`, `M`)"
 expect = "the test runs; `f`'s mutants run; the same holds when the lap is killed between the two steps"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B18"
