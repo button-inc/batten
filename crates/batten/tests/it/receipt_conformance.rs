@@ -224,9 +224,19 @@ fn judge(case: &Case, outcome: &Outcome) -> Result<(), String> {
 /// other value the last one printed.
 fn engine_counters(out: &Output) -> BTreeMap<String, String> {
     let mut counters: BTreeMap<String, String> = BTreeMap::new();
+    // THE LAP'S CLOSING LINE IS NOT READ (`lap_counts::say`): exactly
+    // `diffs keys records`, it repeats what the step lines already said, and
+    // summed with them it counted twice (A6b: one record written, 2 read).
     for (name, value) in format!("{}{}", stdout(out), stderr(out))
         .lines()
         .filter_map(|line| line.trim().strip_prefix("step counters "))
+        .filter(|rest| {
+            let names: Vec<&str> = rest
+                .split_whitespace()
+                .filter_map(|pair| pair.split_once('=').map(|(name, _)| name))
+                .collect();
+            names != ["diffs", "keys", "records"]
+        })
         .flat_map(|rest| {
             rest.split_whitespace()
                 .filter_map(|pair| pair.split_once('='))
@@ -234,6 +244,14 @@ fn engine_counters(out: &Output) -> BTreeMap<String, String> {
                 .collect::<Vec<_>>()
         })
     {
+        // `unpushed` IS A LEVEL, NOT A DELTA (`receipts::pushed_line`): every
+        // process prints the receipts still unexported when it ends, so the
+        // last line is the lap's, and summing them counted one wait per
+        // printer (T4: 2 receipts unpushed read as 7).
+        if name == "unpushed" {
+            counters.insert(name, value);
+            continue;
+        }
         let summed = value.parse::<u64>().ok().map(|add| {
             counters
                 .get(&name)
@@ -4253,6 +4271,7 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
     let store = dir.join(".git").join("batten-records").join("units.redb");
+    let forged_over: String;
     let passes = |units: &batten_facts::unit_store::Units, verdict: &[u8]| {
         units
             .scan_prefix(STEP, b"f-a\0")
@@ -4263,7 +4282,13 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     };
     {
         let units = open(&store).expect("open the lap's store");
-        let pass = passes(&units, b"\0pass").pop().expect("f-a's pass");
+        let all = passes(&units, b"\0pass");
+        forged_over = all
+            .iter()
+            .map(|row| String::from_utf8_lossy(&row.key).replace('\0', "|"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let pass = all.into_iter().last().expect("f-a's pass");
         let mut key = pass.key.clone();
         key.truncate(key.len() - b"pass".len());
         key.extend_from_slice(b"fail");
@@ -4290,7 +4315,18 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &case.id);
     let mut outcome = measure(&out, &ledger, from);
-    let said_flaky = format!("{}{}", stdout(&out), stderr(&out)).contains("flaky");
+    // REPORTED THROUGH ITS POINTER: a node that ran keeps its stderr behind
+    // the `stderr:<digest>` handle on its graph line, so the step's flaky
+    // line is read where the lap points, as `measure` reads its counters.
+    let captured: String = stderr(&out)
+        .lines()
+        .filter(|line| line.contains("step graph: ") && line.contains(" f-a "))
+        .filter_map(|line| line.split("stderr:").nth(1))
+        .filter_map(|rest| rest.split([',', ' ']).next())
+        .filter_map(|handle| find_file(common::scratch_state_root(), &format!("stderr-{handle}")))
+        .map(|file| std::fs::read_to_string(file).unwrap_or_default())
+        .collect();
+    let said_flaky = format!("{}{}{captured}", stdout(&out), stderr(&out)).contains("flaky");
     let units = open(&store).expect("open the lap's store");
     let once = passes(&units, b"\0pass").len() == 1 && passes(&units, b"\0fail").len() == 1;
     if out.status.success() || !said_flaky || !once || ran(&ledger, from) != ["f-a"] {
@@ -4298,6 +4334,17 @@ fn pass_and_failure_at_one_key(case: &Case) -> Outcome {
         outcome
             .counters
             .insert(String::from("lap_stderr"), stderr(&out));
+        outcome
+            .counters
+            .insert(String::from("pass_rows"), forged_over);
+        outcome.counters.insert(
+            String::from("checks"),
+            format!(
+                "said_flaky={said_flaky} once={once} pass={} fail={}",
+                passes(&units, b"\0pass").len(),
+                passes(&units, b"\0fail").len()
+            ),
+        );
     }
     outcome
 }
@@ -5094,19 +5141,16 @@ fn killed_then_fresh(case: &Case) -> Outcome {
             .unwrap_or_default()
             .into_iter()
             .map(|row| {
-                let text = String::from_utf8_lossy(&row.value).into_owned();
-                text.lines()
-                    .find_map(|line| line.strip_prefix("branch "))
-                    .unwrap_or("-")
-                    .to_owned()
+                format!(
+                    "[{}] {}",
+                    String::from_utf8_lossy(&row.key).replace('\0', "|"),
+                    String::from_utf8_lossy(&row.value).replace('\n', ";")
+                )
             })
             .collect();
     let from = ran(&ledger, 0).len();
-    let mut outcome = measure(
-        &lap_wired(&two, &mark, (&host, &states.1), &["land", "verify"]),
-        &ledger,
-        from,
-    );
+    let verified = lap_wired(&two, &mark, (&host, &states.1), &["land", "verify"]);
+    let mut outcome = measure(&verified, &ledger, from);
     outcome
         .counters
         .insert(String::from("pulled_records"), pulled_records.join(","));
@@ -6812,6 +6856,64 @@ fn x2_cell(point: &str) -> Option<usize> {
         "{point}: a fresh container after the recovery ran {after:?}"
     );
     Some(recovered.len())
+}
+
+/// X4: one wired container at concurrency 1, every run stopped after exactly
+/// one more receipt is pushed (U1, counted from a fresh file per run), until a
+/// run completes. It must complete within `|need|` + 1 runs, and no unit runs
+/// twice: each unit's receipt was pushed before the stop that followed it.
+fn case_x4(case: &Case) -> Outcome {
+    use batten_facts::stop::{COUNT, GO, NTH, REPORT, STOP};
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    let pool = Pool::new(&case.id.to_lowercase());
+    let (dir, state) = pool.container();
+    let tag = format!("x4-{}", std::process::id());
+    let need = UNITS.len();
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        let root = common::scratch(&format!("scenario-x4-{runs}"));
+        let (report, go, count) = (root.join("report"), root.join("go"), root.join("count"));
+        common::fifo(&report);
+        common::fifo(&go);
+        let (report_s, go_s, count_s) = (
+            report.to_string_lossy().into_owned(),
+            go.to_string_lossy().into_owned(),
+            count.to_string_lossy().into_owned(),
+        );
+        let held = lap_held(
+            &dir,
+            &tag,
+            ("", false),
+            (&report, &go),
+            None,
+            Some((&pool.host, &state)),
+            &[
+                (STOP, "U1"),
+                (COUNT, &count_s),
+                (NTH, "1"),
+                (REPORT, &report_s),
+                (GO, &go_s),
+            ],
+        );
+        if kill_at_stop(held, &report).is_err() || runs > need + 1 {
+            break;
+        }
+        kill_marked(&tag);
+    }
+    let after = lap_wired(&dir, &tag, (&pool.host, &state), &["land", "verify"]);
+    let ran_units = ran(&pool.ledger, 0);
+    let twice: Vec<&String> = ran_units
+        .iter()
+        .filter(|unit| ran_units.iter().filter(|other| other == unit).count() > 1)
+        .collect();
+    let mut outcome = measured(&[("runs", &runs.to_string()), ("ran", &ran_units.join(","))]);
+    if runs > need + 1 || !twice.is_empty() || !after.status.success() {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
 }
 
 /// X2: every engine stop point, killed in a wired container that is then
@@ -8548,6 +8650,7 @@ cases! {
     x1 => "X1", case_x1;
     x2 => "X2", case_x2;
     x3 => "X3", case_x3;
+    x4 => "X4", case_x4;
     c7 => "C7", case_c7;
     x9 => "X9", case_x9;
     x10 => "X10", case_x10;
@@ -8623,9 +8726,7 @@ cases! {
 /// still red, so one that starts holding is earned by deleting it here, as an
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
-const UNBUILT: &[&str] = &[
-    "E11", "A6", "A6b", "A7", "B17", "F3", "F4", "F6", "G5", "X4", "T4",
-];
+const UNBUILT: &[&str] = &["E11", "B17", "F3", "F4", "F6", "G5"];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
 /// so a cold test build costs ~0.15 s (measured on CLOUD-3043). Edition 2024:

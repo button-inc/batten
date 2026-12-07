@@ -71,6 +71,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "receipt-close",
         "a step's run, after its receipt is durable and before its record closes",
     ),
+    (
+        "U1",
+        "the `n`th receipt a drain pushed, across a run's processes, after it is marked exported",
+    ),
 ];
 
 /// The point at which [`fail`] returns an error, one of [`POINTS`].
