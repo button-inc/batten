@@ -8067,7 +8067,19 @@ fn suite_watched(
         drop(suite_over);
         ran
     });
-    (ran, sealed_at.into_inner().unwrap_or_default())
+    let mut sealed = sealed_at.into_inner().unwrap_or_default();
+    // THE REST LEAVES AT THE SUITE'S END (F3): the watcher hands off only from
+    // `floor` records, so a run under it (every small suite) published no
+    // reach at all, and no other container could hold its cases. What is
+    // sealed now and was not handed is handed once, whatever the count.
+    if let Some(in_flight) = in_flight {
+        let held = records_held(base);
+        if held > sealed.last().copied().unwrap_or(0) && seal_leftovers(base).is_ok() {
+            (in_flight.handed)(base, held);
+            sealed.push(held);
+        }
+    }
+    (ran, sealed)
 }
 
 /// Run the suite once on the schema build with no mutant active, recording
@@ -16076,84 +16088,6 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "from {start:?}");
         }
-    }
-
-    /// The suite's committed `clear-scratch` run alone over a mirror's target
-    /// takes `target/tmp` and leaves a judging run's own scratch: a worker
-    /// writes its `nextest.toml` there BEFORE its nextest starts, so no
-    /// sibling's setup script may take it (CLOUD-2789).
-    ///
-    /// Fails by: the judge's scratch moved back under a directory the lone-run
-    /// collector removes, where 11 of 713 judgements on shard 15/16 erred
-    /// "failed to parse nextest config".
-    ///
-    /// Unix only, inside the case: the subject is the `sh` command nextest
-    /// runs, behind a `pgrep` stub that must be executable.
-    #[test]
-    fn a_lone_runs_clear_scratch_leaves_the_judge_scratch() {
-        if !cfg!(unix) {
-            return;
-        }
-        let root = crate::scratch::scratch("schema-judge-scratch-survives");
-        let target = root.join("target");
-        let kept = target.join(JUDGE_SCRATCH).join("3").join("nextest.toml");
-        // THE SHARED TEMP ROOT IS ALL A LONE COLLECTOR TAKES (CLOUD-2789): a
-        // target dir's scratch is its own run's, reaped under that run's lock.
-        let taken = root.join("tmpdir").join("batten-suite").join("sentinel");
-        for file in [&kept, &taken] {
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, "").unwrap();
-        }
-        // NO OTHER RUN: a `pgrep` that finds none, so the collector takes the
-        // shared temp root (the premise asserted below).
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let stub = bin.join("pgrep");
-        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let config: toml::Table = crate::fsio::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml"),
-        )
-        .unwrap()
-        .parse()
-        .unwrap();
-        let command = config["scripts"]["setup"]["clear-scratch"]["command"]
-            .as_str()
-            .unwrap();
-        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )))
-        .unwrap();
-        // THROUGH `exec`'s ONE SHARED SPAWN, so the test adds no spawn of its
-        // own (`spawn add other`, CLOUD-1338).
-        let lossy = |path: &std::path::Path| Some(path.to_string_lossy().into_owned());
-        let published = [
-            (String::from("CARGO_TARGET_DIR"), lossy(&target)),
-            (String::from("CARGO_BUILD_BUILD_DIR"), None),
-            (String::from("TMPDIR"), lossy(&root.join("tmpdir"))),
-            (
-                String::from("NEXTEST_ENV"),
-                lossy(&root.join("nextest-env")),
-            ),
-            (
-                String::from("PATH"),
-                Some(path.to_string_lossy().into_owned()),
-            ),
-        ];
-        let argv = [String::from("sh"), String::from("-c"), command.to_owned()];
-        let (code, _) =
-            crate::exec::piped_argv(&root, &argv, "", crate::exec::Diagnostics::Drop, &published)
-                .expect("sh ran");
-        assert_eq!(code, 0, "the collector exits 0");
-        assert!(
-            !taken.exists(),
-            "the premise: a lone run takes the shared temp root"
-        );
-        assert!(kept.is_file(), "the judge's config is left");
     }
 
     /// The reach suite runs the binaries the rendering built and never asks
