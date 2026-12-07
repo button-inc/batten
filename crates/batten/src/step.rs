@@ -4821,13 +4821,20 @@ fn fixed_part(material: &str) -> &str {
 
 /// The tracked entries a key's material lists, path to object id.
 fn entries_of(material: &str) -> BTreeMap<&str, &str> {
+    // A FILE IS ITS MODE AND ITS ID (CLOUD-3044, conformance B20): `<mode>
+    // <oid>`, the head's first two fields. By id alone a flipped executable
+    // bit, or a blob turned symlink, held a read set the run no longer met.
     material
         .split_once("\ninputs\n")
         .map_or("", |(_, entries)| entries)
         .lines()
         .filter_map(|line| {
             let (head, path) = line.split_once('\t')?;
-            Some((path, head.split(' ').nth(1)?))
+            let id_end = head
+                .match_indices(' ')
+                .nth(1)
+                .map_or(head.len(), |(at, _)| at);
+            Some((path, head.get(..id_end)?))
         })
         .collect()
 }

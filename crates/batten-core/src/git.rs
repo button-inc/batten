@@ -5685,10 +5685,46 @@ pub fn branch_once_held(dir: &Path, branch: &str, commit: &str) -> bool {
 ///
 /// When the repository cannot be opened or either revision is not a tree.
 pub fn paths_changed_between(dir: &Path, from: &str, to: &str) -> Result<BTreeSet<String>> {
-    Ok(blobs_changed_between(dir, from, to, "**")?
-        .into_iter()
-        .map(|(path, _, _)| path)
-        .collect())
+    // BY MODE AND ID, AND EVERY ENTRY A STEP CAN READ (CLOUD-3044, conformance
+    // B20): a flipped executable bit, a symlink's target and a submodule
+    // pointer each change what a step reads while a blob-only walk saw the
+    // same ids, so the record compared equal and the step reading the path
+    // did not run.
+    let repository = open(dir)?;
+    let entries = |rev: &str| -> Result<BTreeMap<Vec<u8>, (u16, gix::ObjectId)>> {
+        let tree = repository
+            .rev_parse_single(rev)
+            .map_err(|_| UsageError::raise(format!("{rev:?} does not resolve to a tree")))?
+            .object()
+            .map_err(|err| anyhow::anyhow!("reading {rev}: {err}"))?
+            .peel_to_tree()
+            .map_err(|err| anyhow::anyhow!("{rev} names no tree: {err}"))?;
+        let mut recorder = gix::traverse::tree::Recorder::default();
+        tree.traverse()
+            .breadthfirst(&mut recorder)
+            .map_err(|_| UsageError::raise(format!("cannot walk the tree at {rev:?}")))?;
+        Ok(recorder
+            .records
+            .into_iter()
+            .filter(|entry| !entry.mode.is_tree())
+            .map(|entry| (entry.filepath.to_vec(), (entry.mode.value(), entry.oid)))
+            .collect())
+    };
+    let (mut before, after) = (entries(from)?, entries(to)?);
+    let mut changed = BTreeSet::new();
+    for (path, entry) in after {
+        if before.remove(&path) != Some(entry)
+            && let Ok(path) = String::from_utf8(path)
+        {
+            changed.insert(path);
+        }
+    }
+    changed.extend(
+        before
+            .into_keys()
+            .filter_map(|path| String::from_utf8(path).ok()),
+    );
+    Ok(changed)
 }
 
 /// The tree id `commit` names (CLOUD-3044): what a step's record stores, so a
