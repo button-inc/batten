@@ -441,6 +441,8 @@ id = "C6b"
 section = "C. Parts of the key that are not files"
 given = "change: a unit reads an undeclared variable"
 expect = "the build fails"
+owed_by = "CLOUD-3044"
+owed_for = "behaviour"
 
 [[case]]
 id = "C7"
