@@ -2055,9 +2055,10 @@ pub fn seed_passes(root: &Path) -> Result<usize> {
     };
     let resources = schema::resource_ids(root)?;
     let tree = schema::tree_ids_digest(&resources);
-    let held = held_cases(root, &resources, env.trim())?;
+    let (held, census) = held_census(root, &resources, env.trim())?;
     let keyed = key_ran_passes(&state, &tree, &held)?;
     if keyed == 0 {
+        eprint!("batten note reach seed keyed 0, its {}", census.line());
         let noted = held
             .keys()
             .filter(|(name, binary)| state.join(RAN).join(expect_name(name, binary)).is_file())
