@@ -1208,7 +1208,8 @@ fn publish_over(
         .map(|(path, bytes)| (path.as_str(), bytes))
         .collect();
     let mut written = Vec::new();
-    let patched = patch_tree(root.as_deref(), &items, &read, &mut written)?;
+    let mut bases = BTreeMap::new();
+    let patched = patch_tree(root.as_deref(), &items, &read, (&mut written, &mut bases))?;
     if root.as_deref() == Some(patched.id.as_str()) {
         return Ok(Ok(Moved {
             reference: name.to_owned(),
@@ -1225,7 +1226,8 @@ fn publish_over(
         .filter(|object| seen.insert(object.id.clone()))
         .collect();
     objects.push(commit);
-    let pack = lease::pack_of(&objects)?;
+    // THIN: each rewritten tree a delta against the one the slot's tip holds.
+    let pack = lease::thin_pack_of(&objects, &bases)?;
     let update = Update {
         old: head,
         new: new.clone(),
@@ -1258,10 +1260,13 @@ fn patch_tree(
     root: Option<&str>,
     items: &[(&str, &Vec<u8>)],
     read: &impl Fn(&str) -> Result<Vec<u8>>,
-    objects: &mut Vec<Object>,
+    (objects, bases): (&mut Vec<Object>, &mut Bases),
 ) -> Result<Object> {
-    let mut here: BTreeMap<String, lease::TreeEntry> = match root {
-        Some(id) => entries(&read(id)?)?
+    let base = root
+        .map(|id| read(id).map(|body| (id.to_owned(), body)))
+        .transpose()?;
+    let mut here: BTreeMap<String, lease::TreeEntry> = match &base {
+        Some((_, body)) => entries(body)?
             .into_iter()
             .map(|entry| (entry.0.clone(), entry))
             .collect(),
@@ -1285,7 +1290,12 @@ fn patch_tree(
             .get(dir)
             .filter(|entry| entry.2)
             .map(|entry| entry.1.clone());
-        let sub = patch_tree(existing.as_deref(), &inner, read, objects)?;
+        let sub = patch_tree(
+            existing.as_deref(),
+            &inner,
+            read,
+            (&mut *objects, &mut *bases),
+        )?;
         here.insert(dir.to_owned(), (dir.to_owned(), sub.id.clone(), true));
         objects.push(sub);
     }
@@ -1301,8 +1311,15 @@ fn patch_tree(
         };
         key(a).cmp(&key(b))
     });
-    tree(&listed)
+    let patched = tree(&listed)?;
+    if let Some(base) = base.filter(|(id, _)| *id != patched.id) {
+        bases.insert(patched.id.clone(), base);
+    }
+    Ok(patched)
 }
+
+/// Each rewritten tree's id, and the id and body of the tree it replaced.
+type Bases = BTreeMap<String, (String, Vec<u8>)>;
 
 /// The shared store's slot refs (CLOUD-1544): a fixed set, so no ref is ever
 /// named for a branch or a container and none needs deleting.
@@ -1778,7 +1795,14 @@ pub fn pull_rows(
                 mutable.push((!list, table.to_owned(), key, id));
                 continue;
             }
-            if units.row(table, &key).ok().flatten().is_some() {
+            if let Some(held) = units.row(table, &key).ok().flatten()
+                && !closes_owed(table, &held.value, || {
+                    body_of(&blobs, repo, &id, lease::ObjectKind::Blob)
+                        .ok()
+                        .and_then(|body| batten_facts::unit_store::decode_row(&body))
+                        .map(|row| row.value)
+                })
+            {
                 continue;
             }
             // A REVOCATION'S BURIAL LIST IS APPLIED, NOT JUST STORED (#1276): an
@@ -1829,6 +1853,24 @@ pub fn pull_rows(
         count += imported + settled;
     }
     Ok(count)
+}
+
+/// Whether a pulled step record CLOSES the owed one this store holds
+/// (CLOUD-3044, conformance F5): a step's record is written owed at its start
+/// and closed at its end under one key, and each write may go to another slot.
+/// A held key is otherwise final to an import, so a pull that read the owed
+/// copy's slot first kept it, and the fresh lap re-closed the record (F5: 59
+/// of 79 records written where A2 says none). Closed supersedes owed; nothing
+/// supersedes closed.
+fn closes_owed(table: &str, held: &[u8], pulled: impl FnOnce() -> Option<Vec<u8>>) -> bool {
+    let owed = |value: &[u8]| {
+        value
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == b"owed 1")
+    };
+    table == batten_facts::unit_store::STEP_AT_COMMIT
+        && owed(held)
+        && pulled().is_some_and(|value| !owed(&value))
 }
 
 /// Whether a row this pull needs has its blob in neither `blobs` (the fetch's
@@ -3048,6 +3090,25 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a closed record kept over by a held owed one, an owed one
+    /// taken over a held closed one, or the rule reaching another table.
+    #[test]
+    fn a_pulled_closed_step_record_supersedes_a_held_owed_one() {
+        use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
+        let owed = b"tree t\nowed 1\nseq 1\n".to_vec();
+        let closed = b"tree t\nowed 0\nseq 2\n".to_vec();
+        assert!(super::closes_owed(STEP_AT_COMMIT, &owed, || Some(
+            closed.clone()
+        )));
+        assert!(!super::closes_owed(STEP_AT_COMMIT, &closed, || Some(
+            owed.clone()
+        )));
+        assert!(!super::closes_owed(STEP_AT_COMMIT, &owed, || Some(
+            owed.clone()
+        )));
+        assert!(!super::closes_owed(STEP_AT_COMMIT, &owed, || None));
+        assert!(!super::closes_owed(STEP, &owed, || Some(closed.clone())));
+    }
 
     /// Fails by: a partial reach archive carrying the records it names but not
     /// the formats they were taken in, so every pulled record reads as an

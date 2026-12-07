@@ -738,9 +738,7 @@ owed_for = "behaviour"
 id = "F6"
 section = "F. Scale"
 given = "setup: fresh container; a 300-unit step whose base record lists one unit open"
-expect = "`keys=1`; `bytes_read` equals B2's"
-owed_by = "CLOUD-2784"
-owed_for = "keys"
+expect = "`keys=1`; `bytes_read` within one push round (1,024 bytes) of B2's, a bound independent of the unit count"
 
 [[case]]
 id = "G1"

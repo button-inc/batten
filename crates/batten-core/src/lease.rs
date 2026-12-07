@@ -979,25 +979,53 @@ const PACK_VERSION: u32 = 2;
 ///
 /// A body that will not compress, or a trailer that will not hash.
 pub fn pack_of(objects: &[Object]) -> Result<Vec<u8>> {
-    use std::io::Write as _;
+    thin_pack_of(objects, &std::collections::BTreeMap::new())
+}
 
+/// [`pack_of`], each object in `bases` sent as a reference delta against the
+/// base it names (CLOUD-2784, conformance F6) where that delta is smaller.
+///
+/// A THIN PACK: the base is the object the receiver already holds (the tree a
+/// published slot's tip points at), so it is named and never carried, and the
+/// receiver completes the pack from its own odb. A tree that gains one row
+/// costs that row, not every row it already listed; whole, every push resent
+/// each rewritten tree, and a lap's traffic grew with the rows the store held.
+///
+/// # Errors
+///
+/// As [`pack_of`].
+pub fn thin_pack_of(
+    objects: &[Object],
+    bases: &std::collections::BTreeMap<String, (String, Vec<u8>)>,
+) -> Result<Vec<u8>> {
+    use std::io::Write as _;
     let count = u32::try_from(objects.len())
         .map_err(|_| anyhow::anyhow!("lease: a pack cannot carry {} objects", objects.len()))?;
     let mut pack = Vec::from(*b"PACK");
     pack.extend_from_slice(&PACK_VERSION.to_be_bytes());
     pack.extend_from_slice(&count.to_be_bytes());
     for object in objects {
+        // A DELTA ONLY WHERE IT IS SMALLER: the base named, never carried.
+        let delta = bases.get(&object.id).and_then(|(base_id, base)| {
+            let delta = delta_of(base, &object.body);
+            let raw = gix::hash::ObjectId::from_hex(base_id.as_bytes()).ok()?;
+            (delta.len() + 20 < object.body.len()).then(|| (raw, delta))
+        });
+        let (number, payload): (u8, &[u8]) = match &delta {
+            Some((_, delta)) => (REF_DELTA, delta),
+            None => (pack_type(object.kind), &object.body),
+        };
         // The type/size header: four size bits in the first byte beside the
         // type, then seven per continuation byte, little-endian, with the high
         // bit meaning "another byte follows".
-        let size = object.body.len();
+        let size = payload.len();
         #[expect(
             clippy::cast_possible_truncation,
             reason = "masked to four bits before the cast"
         )]
         // A SUM OF DISJOINT FIELDS rather than `|`, which `^` would equal: the
         // type sits above bit 3 and the size bits below it.
-        let mut byte = (pack_type(object.kind) << 4) + ((size & 0x0f) as u8);
+        let mut byte = (number << 4) + ((size & 0x0f) as u8);
         // ANOTHER BYTE WHILE ANY SIZE IS LEFT, asked as "is the rest non-zero"
         // rather than compared: a comparison's `>=` mutant never lets the rest
         // reach a stop, and hangs where it should fail.
@@ -1015,10 +1043,13 @@ pub fn pack_of(objects: &[Object]) -> Result<Vec<u8>> {
             rest = left.get() >> 7;
         }
         pack.push(byte);
+        if let Some((raw, _)) = &delta {
+            pack.extend_from_slice(raw.as_slice());
+        }
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder
-            .write_all(&object.body)
+            .write_all(payload)
             .and_then(|()| encoder.finish())
             .map_err(|err| anyhow::anyhow!("lease: an object will not compress: {err}"))
             .map(|compressed| pack.extend_from_slice(&compressed))?;
@@ -1170,6 +1201,79 @@ const OFS_DELTA: u8 = 6;
 
 /// The pack type number for a delta naming its base by object id.
 const REF_DELTA: u8 = 7;
+
+/// A git delta turning `base` into `target`: the common prefix copied, the
+/// changed middle inserted, the common suffix copied. Sorted trees that gain
+/// or swap one entry differ in one run, which this captures whole.
+#[must_use]
+pub fn delta_of(base: &[u8], target: &[u8]) -> Vec<u8> {
+    let prefix = base.iter().zip(target).take_while(|(a, b)| a == b).count();
+    let most = base.len().min(target.len()) - prefix;
+    let suffix = base
+        .iter()
+        .rev()
+        .zip(target.iter().rev())
+        .take(most)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut delta = delta_varint(base.len());
+    delta.extend(delta_varint(target.len()));
+    copy_runs(&mut delta, 0, prefix);
+    for chunk in target[prefix..target.len() - suffix].chunks(0x7f) {
+        #[expect(clippy::cast_possible_truncation, reason = "a chunk is at most 0x7f")]
+        delta.push(chunk.len() as u8);
+        delta.extend_from_slice(chunk);
+    }
+    copy_runs(&mut delta, base.len() - suffix, suffix);
+    delta
+}
+
+/// A delta header's size: seven bits per byte, little-endian.
+fn delta_varint(mut value: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        #[expect(clippy::cast_possible_truncation, reason = "masked to seven bits")]
+        let low = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(low);
+            return out;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+/// Copy instructions for `len` bytes of the base from `offset`, in runs of at
+/// most 0x10000, each naming only its non-zero offset and size bytes.
+fn copy_runs(delta: &mut Vec<u8>, mut offset: usize, mut len: usize) {
+    while len > 0 {
+        let run = len.min(0x1_0000);
+        let mut op = 0x80_u8;
+        let mut args = Vec::new();
+        for (bit, shift) in [(0x01, 0), (0x02, 8), (0x04, 16), (0x08, 24)] {
+            #[expect(clippy::cast_possible_truncation, reason = "one byte of the offset")]
+            let byte = (offset >> shift) as u8;
+            if byte != 0 {
+                op |= bit;
+                args.push(byte);
+            }
+        }
+        // A SIZE OF 0x10000 IS WRITTEN AS NO SIZE BYTES, as git reads it.
+        let size = if run == 0x1_0000 { 0 } else { run };
+        for (bit, shift) in [(0x10, 0), (0x20, 8), (0x40, 16)] {
+            #[expect(clippy::cast_possible_truncation, reason = "one byte of the size")]
+            let byte = (size >> shift) as u8;
+            if byte != 0 {
+                op |= bit;
+                args.push(byte);
+            }
+        }
+        delta.push(op);
+        delta.extend(args);
+        offset += run;
+        len -= run;
+    }
+}
 
 /// Read an offset delta's base distance — git's other variable-length integer.
 ///
@@ -6880,6 +6984,45 @@ mod tests {
     /// default, an insert, a size varint, an object header past one byte, or
     /// either delta form's base read wrong — each yields bytes, or an id,
     /// other than git's.
+    /// A THIN PACK'S DELTA IS GIT'S (CLOUD-2784, conformance F6): a tree
+    /// gaining one entry in its middle, a copy longer than one 0x10000 run,
+    /// a base equal to its target, and a wholly different target each apply
+    /// back to the target, and the one-entry delta costs about the entry.
+    ///
+    /// Fails by: a copy run's size or offset byte dropped, the 0x10000 run
+    /// written with a size, an insert over 0x7f bytes in one op, or the
+    /// suffix overlapping the prefix.
+    #[test]
+    fn a_delta_rebuilds_its_target_and_costs_only_the_change() {
+        let base: Vec<u8> = (0..70_100_usize)
+            .map(|n| u8::try_from(n * 7 % 251).expect("a byte"))
+            .collect();
+        let mut grown = base.clone();
+        grown.splice(40_000..40_000, b"a new entry".iter().copied());
+        let delta = delta_of(&base, &grown);
+        assert_eq!(apply_delta(&base, &delta).expect("applies"), grown);
+        assert!(delta.len() < 40, "{}", delta.len());
+        let long: Vec<u8> = (0..300_usize)
+            .map(|n| u8::try_from(n % 256).expect("a byte"))
+            .collect();
+        for (from, to) in [
+            (&base, &base),
+            (&long, &grown),
+            (&grown, &base),
+            (&base, &long[..2].to_vec()),
+        ] {
+            assert_eq!(
+                &apply_delta(from, &delta_of(from, to)).expect("applies"),
+                to
+            );
+        }
+        let doubled = [b"ab".as_slice(), b"ab"].concat();
+        assert_eq!(
+            apply_delta(b"ab", &delta_of(b"ab", &doubled)).expect("applies"),
+            doubled
+        );
+    }
+
     #[test]
     fn both_delta_forms_resolve_to_the_objects_git_would_read() {
         let base: Vec<u8> = (0..70_100_usize)
