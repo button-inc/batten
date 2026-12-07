@@ -3553,7 +3553,7 @@ fn seed_store(dir: &Path) {
             .join("conformance-seed");
         std::fs::create_dir_all(&root).expect("the templates' directory");
         let path = root.join(format!(
-            "units-{SEED_ROWS}-{SEED_BRANCHES}-{:016x}.redb",
+            "units-{SEED_ROWS}-{SEED_BRANCHES}-exported-{:016x}.redb",
             digest.finish()
         ));
         if !path.is_file() {
@@ -3594,10 +3594,19 @@ fn seed_into(path: &Path) {
             })
             .collect();
         let rows: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (&key[..], &b"seeded"[..])).collect();
+        // SEEDED AS A STORE THAT HOLDS THEM HOLDS THEM: EXPORTED. A store of a
+        // million receipts got them from laps that published them; seeded
+        // unexported, every lap's drainer pushed two million rows as leftovers,
+        // 4.8 GB of scratch in one F4 run, below the disk floor every gate
+        // after it refused at.
+        let written: Vec<&[u8]> = keys.iter().map(|key| &key[..]).collect();
         for table in [STEP, STEP_AT_COMMIT] {
             units
                 .put_many(table, &rows, "seed")
                 .expect("seed the store");
+            units
+                .mark_exported(table, &written)
+                .expect("mark the seed exported");
         }
     }
 }

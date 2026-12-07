@@ -182,8 +182,6 @@ section = "A. Same head"
 real = true
 given = "setup: green lap at H elsewhere — action: lap in a fresh container"
 expect = "as A1; `record_listings=1`; fresh-container ceiling"
-owed_by = "CLOUD-3044"
-owed_for = "record_listings"
 
 [[case]]
 id = "A3"
