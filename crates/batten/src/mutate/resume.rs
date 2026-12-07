@@ -1331,10 +1331,16 @@ pub fn compiler_version(root: &Path) -> Option<Vec<u8>> {
 }
 
 /// The variables a journaled case is keyed on where no step declares its own
-/// ([`journal_env`]): Batten's own, Rust's and cargo's, CI and home. NEVER
-/// `PATH` (CLOUD-2973): its first entry differs per container while every tool
-/// on it is the same, and the tools a run finds are keyed by its tool lines.
-pub const DEFAULT_ENV: [&str; 5] = ["BATTEN_*", "RUST*", "CARGO_*", "CI", "HOME"];
+/// ([`journal_env`]): Rust's and cargo's, CI and home. NEVER `PATH`
+/// (CLOUD-2973): its first entry differs per container while every tool on it
+/// is the same, and the tools a run finds are keyed by its tool lines.
+///
+/// NEVER `BATTEN_*` (CLOUD-2959): the engine's own variables describe the run,
+/// not the code under test, and several change on every one of them
+/// (`BATTEN_TASK_PID`, `BATTEN_LAND_LAP`, `BATTEN_LAP_TREE`, …). Keyed, no
+/// journaled pass ever matched the next lap's key: F3 held 299 of 300 cases
+/// and still ran all 300, and ran 1 once the engine's variables were out.
+pub const DEFAULT_ENV: [&str; 4] = ["RUST*", "CARGO_*", "CI", "HOME"];
 
 /// The tool line a step declares its keyed environment with (CLOUD-2786):
 /// `batten step env [--exclude NAME]... -- PATTERN...`, an entry of the row's
@@ -2890,15 +2896,21 @@ mod tests {
             digest(&[("DATABASE_URL", "a"), ("PATH", "/bin")]),
             "PATH is undeclared here"
         );
-        // THE FALLBACK LIST, BYTE FOR BYTE, where nothing is declared; `PATH`
-        // is not on it (CLOUD-2973).
+        // THE FALLBACK LIST, BYTE FOR BYTE, where nothing is declared; neither
+        // `PATH` (CLOUD-2973) nor the engine's own `BATTEN_*` (CLOUD-2959) is on
+        // it, so a lap's task pid never moves a case's key.
         let fallback = DeclaredEnv::fallback();
         let today = env_digest(
-            vars(&[("PATH", "/bin"), ("BATTEN_X", "1"), ("TERM", "a")]),
+            vars(&[
+                ("PATH", "/bin"),
+                ("BATTEN_TASK_PID", "1"),
+                ("CARGO_X", "1"),
+                ("TERM", "a"),
+            ]),
             &fallback,
         );
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"BATTEN_X=1\x1e");
+        hasher.update(b"CARGO_X=1\x1e");
         assert_eq!(today, hasher.finalize().to_hex().to_string());
         for refused in ["lower", "A-B", "1X", "*"] {
             assert_eq!(env_ask(&owned(&["--", refused])), None, "{refused}");
