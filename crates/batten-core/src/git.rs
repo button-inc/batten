@@ -6484,7 +6484,7 @@ pub struct RangeCommit {
 /// commit | sed '/^$/q'` matched for `gpgsig`), and which paths it touched
 /// (`show --name-only`). None of those is prose, so none moves rule 4; the body
 /// is still structurally absent.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitMeta {
     /// The commit's sha.
     pub commit: String,
@@ -7250,13 +7250,35 @@ pub fn metadata_facts(
         // commit in an unbounded range is the cost `COMMIT_META`'s doc says to
         // measure rather than quote.
         let repo = open(dir)?;
+        let cache = crate::state::repo_state_dir(dir)
+            .ok()
+            .and_then(|state| batten_facts::cache::root_under(&state))
+            .map(|root| root.join("commit-meta"));
         let mut commits = Vec::new();
         for subject in subjects_in_range(dir, base, head)? {
+            // A COMMIT IS IMMUTABLE, SO ITS META IS KEPT BY ITS ID (CLOUD-2904):
+            // a tree diff per commit per scan made every `state record` on a
+            // 2,447-commit branch spin for minutes, its cost growing with each
+            // commit. A held entry answers; only a new commit is diffed.
+            let key = batten_facts::cache::key(COMMIT_META_FORMAT, &[subject.commit.as_bytes()]);
+            let held = cache.as_ref().and_then(|path| {
+                serde_json::from_slice::<CommitMeta>(
+                    &batten_facts::cache::read(path, &key)?.into_vec(),
+                )
+                .ok()
+            });
             // Skipped rather than fatal, and skipped rather than fabricated: a
             // commit whose object cannot be peeled contributes nothing, where an
             // entry with empty identity fields would read to a module as a commit
             // authored by nobody.
-            if let Some(meta) = commit_meta(&repo, &subject.commit) {
+            let meta = held.or_else(|| {
+                let meta = commit_meta(&repo, &subject.commit)?;
+                if let (Some(path), Ok(body)) = (cache.as_ref(), serde_json::to_vec(&meta)) {
+                    batten_facts::cache::write(path, &key, &body);
+                }
+                Some(meta)
+            });
+            if let Some(meta) = meta {
                 commits.push(meta);
             }
         }
@@ -7264,6 +7286,9 @@ pub fn metadata_facts(
     }
     Ok(facts)
 }
+
+/// The encoding of a [`metadata_facts`] cache entry; bumped when it changes.
+const COMMIT_META_FORMAT: &str = "commit-meta-v1";
 
 /// One commit's [`CommitMeta`], or `None` when any field cannot be read.
 ///
@@ -9312,6 +9337,11 @@ mod tests {
         assert_eq!(latest.trailers, ["Trailer: x"]);
         assert_eq!(latest.author, "batten <batten@localhost>");
         assert_eq!(metadata["v1..HEAD"][1].paths, ["a.txt", "c.txt"]);
+        // A SECOND READ IS ANSWERED FROM THE PER-COMMIT CACHE and says the same.
+        assert_eq!(
+            metadata_facts(&dir, &names(&["v1..HEAD", "v1..nope"])).unwrap(),
+            metadata
+        );
         assert_eq!(
             staged_facts(&dir, &names(&["a.txt", "b.txt"])).unwrap(),
             BTreeMap::from([("a.txt".to_owned(), "two\n".to_owned())])
