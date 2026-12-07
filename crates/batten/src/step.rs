@@ -2612,7 +2612,16 @@ fn millis_of(elapsed: std::time::Duration) -> u64 {
 /// not its inputs: nothing runs and nothing is recorded. `None` otherwise,
 /// including where the authority cannot be read, which the run itself reports.
 fn pin_moved_under(step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
-    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    pin_moved_under_at(Path::new("."), step, err)
+}
+
+/// [`pin_moved_under`] for a step run from `start`.
+fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
+    // THE WORKING TREE'S AUTHORITY, NOT THE REPOSITORY'S (`worktree_root`'s
+    // rule): in a lap's linked worktree `repo_root` is the OWNER checkout, so
+    // an edit to the checkout's pin refused a lap judging another tree (lap
+    // 14, 7 Dec: `test:skill-contract` read /home/user/batten/batten.toml).
+    let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
     let text = std::fs::read_to_string(&path).ok()?;
     let refused = pin_refusal(&text, &path.display().to_string())?;
@@ -5950,6 +5959,43 @@ mod tests {
         let mismatched = "version = 1\nengine = { release = \"v9.9.9\" }\n";
         assert!(pin_refusal(mismatched, "batten.toml").is_some());
         assert!(pin_refusal("version = 1\n", "batten.toml").is_none());
+    }
+
+    /// A LAP'S WORKTREE IS JUDGED BY ITS OWN PIN (7 Dec, lap 14): the owner
+    /// checkout pins an engine this one is not, the linked worktree the step
+    /// runs in pins none, and the step is not refused.
+    ///
+    /// Fails by: the pin read through `repo_root`, which from a linked
+    /// worktree is the owner checkout, so an edit there refused the lap.
+    #[test]
+    fn a_linked_worktree_is_judged_by_its_own_pin() {
+        let owner = crate::scratch::scratch("step-pin-worktree").join("owner");
+        crate::gitwrite::init_on_main(&owner).expect("a repository");
+        std::fs::write(
+            owner.join(crate::config_model::CONFIG_FILE),
+            "version = 1\n",
+        )
+        .expect("the authority");
+        crate::gitwrite::commit_paths(
+            &owner,
+            &[crate::config_model::CONFIG_FILE.to_owned()],
+            "chore: seed",
+        )
+        .expect("a commit");
+        let (lap, _) = crate::lap_tree::provision(&owner, "HEAD").expect("a lap tree");
+        let tree = lap.dir.clone();
+        std::fs::write(
+            owner.join(crate::config_model::CONFIG_FILE),
+            "version = 1\nengine = { release = \"v9.9.9\" }\n",
+        )
+        .expect("move the owner's pin");
+        let mut err = Vec::new();
+        assert!(
+            pin_moved_under_at(&tree, "s", &mut err).is_none(),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        assert!(pin_moved_under_at(&owner, "s", &mut err).is_some());
     }
 
     /// An ELF object with `.text`, `.debug_line` and a build-id note, written
