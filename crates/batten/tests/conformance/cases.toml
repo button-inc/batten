@@ -531,9 +531,11 @@ id = "D2"
 section = "D. The merge target and rewritten history"
 kinds = ["G"]
 given = "action: the target moves at a path the step reads; HEAD unchanged"
-expect = "the units that read it"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
+# RESTATED 7 Dec, the owner's ruling (CLOUD-3044): a unit with a valid
+# receipt is never rerun. HEAD unchanged, every unit reads what its receipt
+# was keyed on, so the receipt answers; a target move reaches a unit only once
+# it is merged into the branch (D10, which runs it).
+expect = "`ran=0`"
 
 [[case]]
 id = "D3"

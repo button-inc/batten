@@ -1773,12 +1773,13 @@ fn case_d1(case: &Case) -> Outcome {
     })
 }
 
-// D2: the target moves at a path one step reads; HEAD unchanged.
+// D2: the target moves at a path one step reads; HEAD unchanged. Every
+// unit still reads what its receipt was keyed on, so nothing runs.
 fn case_d2(case: &Case) -> Outcome {
     let outcome = after_target_moves(case, |dir| {
         commit_file(dir, UNITS[0].file, "moved on main\n");
     });
-    ran_exactly(outcome, 1)
+    ran_exactly(outcome, 0)
 }
 
 // D10: the target, moved at a path f-a reads, is merged into the
