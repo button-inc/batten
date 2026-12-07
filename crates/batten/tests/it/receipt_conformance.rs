@@ -3602,6 +3602,10 @@ fn seed_into(path: &Path) {
     }
 }
 
+/// How far F3's store traffic may stand from B2's, in bytes either way: one
+/// push round, independent of the unit count.
+const TRAFFIC_BOUND: u64 = 1024;
+
 /// The units F3's journaled step holds: one test case each.
 const JOURNALED_UNITS: usize = 300;
 
@@ -3696,10 +3700,15 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
         String::from("small_bytes"),
         format!("read {} written {}", small.bytes_read, small.bytes_written),
     );
-    if traffic.bytes_read != small.bytes_read {
+    // WITHIN ONE PUSH ROUND, EITHER WAY (operator, 7 Dec): how a lap's rows
+    // batch into pushes follows the drainer's timing, and which slot a push
+    // takes follows its pid, so two laps of the same work differ by a push
+    // (552 bytes measured). Neither follows the unit count; a cost that did
+    // would pass the bound at 300 units from 4 bytes a unit.
+    if traffic.bytes_read.abs_diff(small.bytes_read) > TRAFFIC_BOUND {
         outcome.broken.insert(String::from("bytes_read"));
     }
-    if traffic.bytes_written != small.bytes_written {
+    if traffic.bytes_written.abs_diff(small.bytes_written) > TRAFFIC_BOUND {
         outcome.broken.insert(String::from("bytes_written"));
     }
     if !states_hold(&outcome, &["B2"]) {
@@ -9184,7 +9193,7 @@ cases! {
 /// still red, so one that starts holding is earned by deleting it here, as an
 /// owed line is (CLOUD-3043). [`every_case_is_built_or_listed_unbuilt`] holds
 /// the lists to `cases.toml`.
-const UNBUILT: &[&str] = &["E11", "F3", "F4", "F6"];
+const UNBUILT: &[&str] = &["E11", "F4", "F6"];
 
 /// The toy crate G1–G3 sweep: two functions, one test each, no dependencies,
 /// so a cold test build costs ~0.15 s (measured on CLOUD-3043). Edition 2024:
