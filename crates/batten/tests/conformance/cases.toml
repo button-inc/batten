@@ -876,8 +876,6 @@ id = "X4"
 section = "Expected, for every stop point × scenario × kind of stop"
 given = "recovery: concurrency 1; stop every run after exactly one more receipt is pushed"
 expect = "the lap completes in `|need|` + 1 runs; no unit with a pushed receipt runs twice"
-owed_by = "CLOUD-1544"
-owed_for = "behaviour"
 
 [[case]]
 id = "X5"
