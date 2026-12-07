@@ -900,7 +900,10 @@ fn replay(
     // 5308 MB under the state directory while every lap closed below the warm
     // floor and ran the volume out. `target/replay` is a nested build tree the
     // prune derives, exactly as `mutate`'s `target/mutate` is.
-    let target = root.join("target").join("replay");
+    // THE OWNER'S `target/`, NEVER THE LAP TREE'S (CLOUD-3018): run from a
+    // lap, `root` is the frozen worktree, and its own `target/replay` was a
+    // second build cache no prune ranks (721 MB measured on #1276).
+    let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root)).join("replay");
     let retired = state.join("target");
     if retired.exists() {
         std::fs::remove_dir_all(&retired)
