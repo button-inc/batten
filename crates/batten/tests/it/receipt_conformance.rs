@@ -9278,6 +9278,24 @@ fn partial_clones(case: &Case) -> Outcome {
         }
     }
     e3_partial(&compared, &mut outcome);
+    // OBJECTS FETCHED ARE THE ROW'S CONSTANT PLUS `Δ`: A2 and F5 sit at H
+    // after a pull (`Δ` = 0), so a partial clone of the 2,000-commit branch
+    // fetches no more than one of the fixture's own. A count that grew with
+    // history (measured 7 Dec: 5 and 5 in both clone kinds) breaks it.
+    for label in ["-depth", "-blobless"] {
+        let objects = |row: &str| {
+            outcome
+                .counters
+                .get(&format!("objects_{row}{label}"))
+                .and_then(|count| count.parse::<u64>().ok())
+        };
+        match (objects("a2"), objects("f5")) {
+            (Some(fixture), Some(scaled)) if scaled <= fixture => {}
+            _ => {
+                outcome.broken.insert(String::from("behaviour"));
+            }
+        }
+    }
     outcome
 }
 
