@@ -3415,11 +3415,16 @@ fn sync_dir(
     at: &std::path::Path,
     rendered: &BTreeSet<String>,
 ) -> anyhow::Result<()> {
-    std::fs::create_dir_all(to)?;
+    // EVERY FAILURE NAMES ITS PATH: a bare `?` here surfaced as "No such file
+    // or directory (os error 2)" with nothing to act on (F3, 7 Dec).
+    use anyhow::Context as _;
+    std::fs::create_dir_all(to).with_context(|| format!("mirror: create {}", to.display()))?;
     let top = at.as_os_str().is_empty();
     let mut present = BTreeSet::new();
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
+    for entry in
+        std::fs::read_dir(from).with_context(|| format!("mirror: read {}", from.display()))?
+    {
+        let entry = entry.with_context(|| format!("mirror: read {}", from.display()))?;
         let name = entry.file_name();
         if top && name == "target" || engine_runtime(at, &name) {
             continue;
@@ -3428,34 +3433,41 @@ fn sync_dir(
         let source = entry.path();
         let dest = to.join(&name);
         let relative = at.join(&name);
-        let kind = entry.file_type()?;
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("mirror: stat {}", entry.path().display()))?;
         if kind.is_dir() {
             sync_dir(&source, &dest, &relative, rendered)?;
         } else if kind.is_symlink() {
-            let link = std::fs::read_link(&source)?;
+            let link = std::fs::read_link(&source)
+                .with_context(|| format!("mirror: read link {}", source.display()))?;
             if std::fs::read_link(&dest).ok() != Some(link.clone()) {
                 let _ = std::fs::remove_file(&dest);
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(&link, &dest)?;
+                std::os::unix::fs::symlink(&link, &dest)
+                    .with_context(|| format!("mirror: link {}", dest.display()))?;
             }
         } else if rendered.contains(relative.to_string_lossy().as_ref()) && dest.exists() {
             // The build writes it, only when its rendering changes.
         } else if !same_bytes(&dest, &source) {
-            std::fs::copy(&source, &dest)?;
+            std::fs::copy(&source, &dest).with_context(|| {
+                format!("mirror: copy {} to {}", source.display(), dest.display())
+            })?;
         }
     }
-    for entry in std::fs::read_dir(to)? {
-        let entry = entry?;
+    for entry in std::fs::read_dir(to).with_context(|| format!("mirror: read {}", to.display()))? {
+        let entry = entry.with_context(|| format!("mirror: read {}", to.display()))?;
         let name = entry.file_name();
         if (top && name == "target") || present.contains(&name) {
             continue;
         }
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(&path)?;
+        let gone = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
         } else {
-            std::fs::remove_file(&path)?;
-        }
+            std::fs::remove_file(&path)
+        };
+        gone.with_context(|| format!("mirror: remove {}", path.display()))?;
     }
     Ok(())
 }
