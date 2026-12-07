@@ -2188,6 +2188,10 @@ fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
             value.as_bytes(),
             &commit,
         );
+        // THIS CHECKOUT'S OWN STATE, NEVER SHARED (CLOUD-3044, F5): a slot is
+        // keyed by this checkout's git dir, so no other container can read it,
+        // and published it cost a fresh lap one push per step (`pushed=79`).
+        let _ = units.mark_exported(batten_facts::unit_store::STEP, &[key.as_slice()]);
     }
 }
 

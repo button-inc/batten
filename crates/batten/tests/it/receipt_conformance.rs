@@ -2015,9 +2015,8 @@ fn case_p1c(_case: &Case) -> Outcome {
 // E1: a new branch at a lapped target tip, no change, in a fresh
 // container: as A2, nothing runs. E2: as E1 with one unit changed:
 // that unit alone runs, keyed against the target.
-// E11, E1 and E2 so far: each in a depth-1 clone and in a clone
-// without blobs, its counters equal to the full clone's. A2, D4, E3
-// and F5 are not yet run that way, so the scenario stays unbuilt.
+// E11: E1, E2, E3, A2, D4 and F5, each in a depth-1 clone and in a
+// clone without blobs, its counters equal to the full clone's.
 fn case_e11(case: &Case) -> Outcome {
     partial_clones(case)
 }
@@ -6104,9 +6103,10 @@ fn scenario_a2_over(
     let first = lap_wired(&one, "A2", (&host, &states.0), &["land", "verify"]);
     assert!(
         first.status.success(),
-        "{}{}",
+        "{}{}{}",
         common::stdout(&first),
-        stderr(&first)
+        stderr(&first),
+        verdict_lines(&stderr(&first))
     );
     let published = lap_wired(&one, "A2", (&host, &states.0), &["receipt", "publish"]);
     assert!(published.status.code().is_some(), "{}", stderr(&published));
@@ -6120,10 +6120,47 @@ fn scenario_a2_over(
     before_measure(&two, &state_git);
     let from = ran(&ledger, 0).len();
     let held = objects_in(&two);
+    // `compiles` AND `pushed` AS A1 MEASURES THEM (F5 is "as A2", A2 "as A1"):
+    // a rustc shim's ledger on PATH, and the rows the store gained.
+    let compiles = ledger.with_file_name("compiles-a2");
+    let shim = rustc_shim(&ledger.with_file_name("shim-root-a2"), &compiles);
+    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        [shim, bin]
+            .into_iter()
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .expect("join PATH");
+    let path = path.to_string_lossy().into_owned();
+    let mut with_path = vec![("PATH", path.as_str())];
+    with_path.extend_from_slice(envs);
+    let compiled_before = shim_lines(&compiles);
+    let rows_before = store_rows(&state_git);
     let mut outcome = measure(
-        &lap_wired_env(&two, "A2", (&host, &states.1), &["land", "verify"], envs),
+        &lap_wired_env(
+            &two,
+            "A2",
+            (&host, &states.1),
+            &["land", "verify"],
+            &with_path,
+        ),
         &ledger,
         from,
+    );
+    outcome.counters.insert(
+        String::from("compiles"),
+        (shim_lines(&compiles) - compiled_before).to_string(),
+    );
+    outcome.counters.insert(
+        String::from("pushed"),
+        store_rows(&state_git)
+            .difference(&rows_before)
+            .count()
+            .to_string(),
     );
     // OBJECTS THE MEASURED LAP BROUGHT INTO THE CLONE (E11): a partial clone
     // fetches what it lacks on demand, so its lap must stay within a bound.
@@ -6132,6 +6169,32 @@ fn scenario_a2_over(
         objects_in(&two).saturating_sub(held).to_string(),
     );
     outcome
+}
+
+/// The refusal and error lines of the captured view a lap's stderr points
+/// at (`read <path>`), inlined while the fixture's scratch still stands: a
+/// failure message that only names a file in reaped scratch says nothing.
+fn verdict_lines(stderr: &str) -> String {
+    stderr
+        .split_whitespace()
+        .filter(|word| word.ends_with(".md"))
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .flat_map(|view| {
+            view.lines()
+                .filter(|line| {
+                    ["deny", "error", "unexported", "red ", "refus", "below"]
+                        .iter()
+                        .any(|mark| line.contains(mark))
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .take(40)
+        .fold(String::new(), |mut all, line| {
+            all.push('\n');
+            all.push_str(&line);
+            all
+        })
 }
 
 /// The objects `dir`'s repository holds, loose and packed.
@@ -9060,7 +9123,6 @@ fn partial_clones(case: &Case) -> Outcome {
         }
     }
     e3_partial(&compared, &mut outcome);
-    outcome.broken.insert(String::from("scenario"));
     outcome
 }
 
