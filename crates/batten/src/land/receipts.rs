@@ -1119,10 +1119,21 @@ fn publish_slot(
     // touches (F3 read one more ref's line per round; F4's store holds
     // 10,000 branches). A rejection or a transport failure here falls through
     // to the observed path, whose answer is the authoritative one.
-    if let Ok(Some(cached)) = crate::git::resolve_ref(repo, &cache_ref(name))
-        && let Ok(Ok(moved)) = publish_over((remote, repo, name), entries, seconds, &cached)
-    {
-        return Ok(Ok(moved));
+    match crate::git::resolve_ref(repo, &cache_ref(name)) {
+        Ok(Some(cached)) => {
+            if let Ok(Ok(moved)) = publish_over((remote, repo, name), entries, seconds, &cached) {
+                return Ok(Ok(moved));
+            }
+        }
+        // A SLOT THIS PROCESS'S PULL LISTED AS ABSENT IS OBSERVED ABSENT (F3):
+        // that listing is the observation, as the one below would be, so the
+        // push swaps over zero at once. A slot made since is rejected and
+        // the caller takes the next slot (conformance P4), as it would after
+        // a fresh listing; the absence is spent, so the next push lists.
+        Ok(None) if take_listed_absent(remote, name) => {
+            return publish_over((remote, repo, name), entries, seconds, ZERO);
+        }
+        _ => {}
     }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
@@ -1133,6 +1144,21 @@ fn publish_slot(
         seconds,
         advertised.head_of(name),
     )
+}
+
+/// The slots the last pull in this process listed as absent, and the remote
+/// it listed: [`publish_slot`]'s observation for a slot it holds no tip of.
+static LISTED_ABSENT: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// Whether the last pull from `remote` listed slot `name` as absent; the
+/// absence is spent, so it answers once.
+fn take_listed_absent(remote: &str, name: &str) -> bool {
+    LISTED_ABSENT.lock().is_ok_and(|mut listed| {
+        listed
+            .as_mut()
+            .is_some_and(|(from, absent)| from == remote && absent.remove(name))
+    })
 }
 
 /// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
@@ -1621,6 +1647,15 @@ pub fn pull_rows(
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
+    if let Ok(mut listed) = LISTED_ABSENT.lock() {
+        *listed = Some((
+            remote.to_owned(),
+            (0..SLOTS)
+                .map(slot_ref)
+                .filter(|name| advertised.head_of(name) == ZERO)
+                .collect(),
+        ));
+    }
     let mut count = 0;
     for n in 0..SLOTS {
         let name = slot_ref(n);
