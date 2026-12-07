@@ -393,8 +393,6 @@ id = "B20"
 section = "B. A branch moving forward"
 given = "change: a file's mode bit, a symlink's target, a submodule pointer, a `.gitattributes` filter"
 expect = "the units reading it run, as B3"
-owed_by = "CLOUD-3044"
-owed_for = "behaviour"
 
 [[case]]
 id = "B21"
