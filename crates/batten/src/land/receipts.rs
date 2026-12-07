@@ -1149,7 +1149,7 @@ fn publish_over(
     // copy is the slot's. Fetching it cost a second advertisement and a pack
     // per push, which is what made a lap's traffic follow its push count.
     let local_root = (observed != ZERO)
-        .then(|| body_of(&BTreeMap::new(), repo, &observed, lease::ObjectKind::Commit).ok())
+        .then(|| body_of(&BTreeMap::new(), repo, observed, lease::ObjectKind::Commit).ok())
         .flatten()
         .and_then(|commit| lease::commit_tree(&commit).ok())
         .filter(|root| body_of(&BTreeMap::new(), repo, root, lease::ObjectKind::Tree).is_ok());
