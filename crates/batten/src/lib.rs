@@ -2993,7 +2993,14 @@ fn engine_gate(
     let tag = match engine::declared(&text).map(crate::config_model::Pin::kind) {
         None => return Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => tag,
-        Some(engine::PinKind::Source(_)) => return source_never_lands(&config_path, out),
+        // A SOURCE PIN NEVER LANDS, AND LAPS STILL RUN ON IT (8 Dec, G3), as
+        // a dev pin's do (CLOUD-2903): refused on every lap, it ended each lap
+        // red at `ci`, so no lap under a source pin ever reached `suite`. The
+        // lap that lands (`engine-pin-land-check`, `--landing`) refuses it.
+        Some(engine::PinKind::Source(_)) if landing => {
+            return source_never_lands(&config_path, out);
+        }
+        Some(engine::PinKind::Source(_)) => return Ok(ExitCode::Success),
         Some(engine::PinKind::Malformed) => {
             writeln!(out, "{} {}", config_path.display(), engine::MALFORMED_PIN)?;
             return Ok(ExitCode::Violation);
