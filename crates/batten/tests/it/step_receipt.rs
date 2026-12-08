@@ -1953,6 +1953,11 @@ fn another_engines_red_runs_the_step_again() {
     let again = red_run(&repo, "0", &[]);
     assert_eq!(again.status.code(), Some(0), "{}", common::stderr(&again));
     assert_eq!(red_runs(&repo), 2, "another engine's red is a miss");
+    // THE PASS IT WROTE IS THE KEY'S VERDICT: the other engine's red beside it
+    // makes no flaky unit (A7), so the next run is a green hit.
+    let hit = red_run(&repo, "7", &[]);
+    assert_eq!(hit.status.code(), Some(0), "{}", common::stderr(&hit));
+    assert_eq!(red_runs(&repo), 2, "the pass answers; nothing runs");
 }
 
 /// Fails by: the bypass answered from a failure receipt, or a bypassed run

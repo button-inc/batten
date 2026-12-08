@@ -154,7 +154,11 @@ fn receipt_read(step: &str, key: &str) -> Option<String> {
         String::from_utf8(row.value).ok()
     };
     let pass = read(&crate::record::receipt_key_verdict(step, key, "pass"));
-    let fail = read(&crate::record::receipt_key_verdict(step, key, "fail"));
+    // ANOTHER ENGINE'S FAILURE IS NOT THIS KEY'S VERDICT (CLOUD-3050), so it
+    // makes no unit flaky: measured 8 Dec, the `a466fdb` engine's red beside
+    // the pass the `b5c5d427` engine wrote held `engine-pin-check` red as A7.
+    let fail = read(&crate::record::receipt_key_verdict(step, key, "fail"))
+        .filter(|body| !red_from_another_engine(body, &crate::engine::release()));
     match (pass, fail) {
         // BOTH VERDICTS AT ONE KEY IS A FLAKY UNIT (conformance A7): the failure
         // answers as flaky-suspect, so the unit runs, and the step is held not
@@ -215,6 +219,8 @@ fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
                 body.lines()
                     .next()
                     .is_some_and(|first| first.ends_with(" flaky"))
+                    // NOR WAS ANOTHER ENGINE'S FAILURE (CLOUD-3050).
+                    || red_from_another_engine(&body, &crate::engine::release())
             });
         if suspect {
             let _ = units.delete(table, &fail);
