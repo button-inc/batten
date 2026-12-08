@@ -1611,7 +1611,9 @@ static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
-    if DRAIN.get().is_some() {
+    if DRAIN.get().is_some()
+        || !arms_here(in_lap(), EXPORTS.load(std::sync::atomic::Ordering::SeqCst))
+    {
         return;
     }
     let value = std::env::var(crate::session::STATE_REPO_ENV).ok();
@@ -1638,6 +1640,38 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // store holds unexported.
     LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
     wake();
+}
+
+/// Set in the one process of a lap that exports: the step graph, between its
+/// groups ([`export_now`]).
+static EXPORTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process runs under a lap.
+fn in_lap() -> bool {
+    std::env::var_os(super::LAP_PID).is_some()
+}
+
+/// Whether a process arms the drainer: everywhere outside a lap, and inside
+/// one only in the process that exports for it.
+///
+/// A LAP EXPORTS A HANDFUL OF TIMES, NEVER ONCE PER RECEIPT (8 Dec). Every
+/// step process armed its own drainer, and each write and each nextest pass
+/// woke a push: one lap on #1276 made 428 `push receipts` and 192 `read
+/// receipts` round trips to the state store. A row is durable in the local
+/// store the moment it is written, so a step inside a lap writes there only,
+/// and the graph exports everything unexported after each group
+/// ([`export_now`]), as `land` does once more at the lap's end.
+fn arms_here(in_lap: bool, exports: bool) -> bool {
+    !in_lap || exports
+}
+
+/// Push every row the local store holds unexported, in one pass, and wait for
+/// it: the step graph's export after each group, inside a lap.
+pub fn export_now(root: &Path) {
+    EXPORTS.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(crate::record::open_units(root));
+    wake_leftovers();
+    join();
 }
 
 /// Set once this process has put a row (CLOUD-1544 A6b): arming alone wakes
@@ -3316,6 +3350,17 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a step inside a lap arming its own drainer (428 pushes in
+    /// one lap, 8 Dec), the lap's exporting graph not arming, or a step
+    /// outside any lap left unexported.
+    #[test]
+    fn inside_a_lap_only_the_exporting_process_arms() {
+        use super::arms_here;
+        assert!(arms_here(false, false), "outside a lap every process arms");
+        assert!(!arms_here(true, false), "a lap's step writes locally only");
+        assert!(arms_here(true, true), "the lap's graph exports");
+    }
+
     /// Fails by: an archive merged whole unpacked again on every pull (58.1 s
     /// of a 91.4 s pull, 8 Dec), a new archive skipped, or no mark read as
     /// merged.
