@@ -17343,6 +17343,7 @@ fn run_land_verify_seen(
             wall.elapsed(),
             &ledger,
             counts.map_or(0, |counts| counts.red),
+            crate::low_water::read(),
         ));
         for row in &rows {
             let _ = writeln!(out, "{row}");
