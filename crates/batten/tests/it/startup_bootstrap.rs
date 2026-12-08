@@ -307,7 +307,7 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
 /// This test binary, placed where a release build of the checkout at `dir`
 /// would sit, so it reads as an in-tree engine.
 fn in_tree_engine(dir: &Path) -> std::path::PathBuf {
-    let built = Path::new(env!("CARGO_BIN_EXE_batten"));
+    let built = Path::new(common::batten_exe());
     common::place_build(
         &dir.join("target")
             .join("release")

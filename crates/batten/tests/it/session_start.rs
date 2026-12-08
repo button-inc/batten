@@ -432,7 +432,7 @@ fn no_compile_runs_without_a_source_pin() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("the stub is runnable");
     }
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_batten"), bin.join("batten"))
+    std::os::unix::fs::symlink(common::batten_exe(), bin.join("batten"))
         .expect("the engine under test is the `batten` on PATH");
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&common::ambient_path())),

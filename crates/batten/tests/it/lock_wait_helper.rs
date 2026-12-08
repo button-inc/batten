@@ -24,7 +24,7 @@ use batten_facts::lock_wait::{Mode, Stop, wait_with_helper};
 /// The helper spawner, run as the real batten binary: `exec`'s placed spawn,
 /// the one the binary itself installs.
 fn helper(path: &Path, mode: Mode) -> std::io::Result<std::process::Child> {
-    batten::exec::spawn_lock_helper_as(Path::new(env!("CARGO_BIN_EXE_batten")), path, mode)
+    batten::exec::spawn_lock_helper_as(Path::new(common::batten_exe()), path, mode)
 }
 
 /// A fresh lock file under a case's own scratch directory, and a handle on it.

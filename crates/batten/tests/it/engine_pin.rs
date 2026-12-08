@@ -76,12 +76,12 @@ fn text(output: &Output) -> String {
 fn private_binary(dir: &Path) -> PathBuf {
     let copy = dir.join("bin").join("batten");
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_batten"), &copy).unwrap();
+    std::fs::copy(common::batten_exe(), &copy).unwrap();
     copy
 }
 
 fn shared() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_batten"))
+    PathBuf::from(common::batten_exe())
 }
 
 #[test]

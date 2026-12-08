@@ -1945,7 +1945,7 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
         &gate,
         format!(
             "#!/bin/sh\nexec {} step run probe -- true\n",
-            env!("CARGO_BIN_EXE_batten")
+            common::batten_exe()
         ),
     )
     .unwrap();

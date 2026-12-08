@@ -1431,7 +1431,7 @@ fn nested_run_passes(repo: &Repo, strace: &str) {
         &repo.dir,
         &format!(
             "exec {strace} -f -qq -o /dev/null {} step run traced -- readb",
-            env!("CARGO_BIN_EXE_batten")
+            common::batten_exe()
         ),
     )
     .env_remove("CI")

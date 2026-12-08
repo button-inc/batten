@@ -536,7 +536,7 @@ printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batt
 chmod +x "$target/$profile/batten"
 "#,
         log = log.display(),
-        batten = env!("CARGO_BIN_EXE_batten"),
+        batten = common::batten_exe(),
     );
     let hyperfine = format!(
         r#"#!/bin/sh

@@ -718,7 +718,7 @@ fn a_session_leader_declines_even_with_the_opt_in_on() {
     let mut command = Command::new("setsid");
     command
         .arg("--wait")
-        .arg(env!("CARGO_BIN_EXE_batten"))
+        .arg(common::batten_exe())
         .args(["exec", "--", child.to_str().expect("utf-8")])
         .current_dir(&dir)
         .stdout(Stdio::null())

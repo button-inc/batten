@@ -414,7 +414,7 @@ fn a_declared_repair_takes_the_siblings_at_session_start() {
              gloss = \"no non-batten registration survives\"\n\
              check = [{bin}, \"wiring\", \"reclaim\", \"--check\"]\n\
              repair = [{bin}, \"wiring\", \"reclaim\", \"-y\"]\n",
-            bin = serde_json::to_string(env!("CARGO_BIN_EXE_batten")).unwrap()
+            bin = serde_json::to_string(common::batten_exe()).unwrap()
         ),
     );
     let outcome = session_start(&bench);
@@ -458,7 +458,7 @@ fn a_declared_repair_takes_nothing_on_an_undeclared_machine() {
              gloss = \"no non-batten registration survives\"\n\
              check = [{bin}, \"wiring\", \"reclaim\", \"--check\"]\n\
              repair = [{bin}, \"wiring\", \"reclaim\", \"-y\"]\n",
-            bin = serde_json::to_string(env!("CARGO_BIN_EXE_batten")).unwrap()
+            bin = serde_json::to_string(common::batten_exe()).unwrap()
         ),
     );
     let outcome = session_start_in(&bench, "");

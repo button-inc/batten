@@ -40,7 +40,7 @@ use std::process::Output;
 /// This binary, as a gate's argv spells it — a TOML literal string, so a path
 /// carrying a backslash reads as written.
 fn bin() -> String {
-    format!("'{}'", env!("CARGO_BIN_EXE_batten"))
+    format!("'{}'", common::batten_exe())
 }
 
 /// A gate answering with `findings` and `unjudgeable`: `0/0` is exit 0, a

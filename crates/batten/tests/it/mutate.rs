@@ -712,7 +712,7 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
         std::env::consts::EXE_SUFFIX
     ));
     fs::create_dir_all(binary.parent().expect("a parent")).expect("the binary's directory");
-    fs::copy(env!("CARGO_BIN_EXE_batten"), &binary).expect("copy the binary into the checkout");
+    fs::copy(common::batten_exe(), &binary).expect("copy the binary into the checkout");
     let in_tree = |args: &[&str]| {
         common::batten_as(&binary)
             .args(args)
@@ -845,7 +845,7 @@ fn a_signalled_sweep_takes_its_suite_with_it() {
 #[test]
 fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
     let (root, hung) = hung_toy("orphaned");
-    let body = format!("{} mutate sweep; :", env!("CARGO_BIN_EXE_batten"));
+    let body = format!("{} mutate sweep; :", common::batten_exe());
     let said = common::scratch("mutate-orphaned-said").join("stderr");
     let mut shell = common::task_bash(&root, &body)
         .env("MUTANT_GATES", "toy")

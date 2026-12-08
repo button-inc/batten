@@ -191,7 +191,7 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     // install currency rather than this tree: it passed while the installed copy
     // happened to carry the verb, and went red the moment the verb was renamed
     // here. Which is CLOUD-1650's own subject, arriving inside CLOUD-1398's suite.
-    let bin = json(env!("CARGO_BIN_EXE_batten"));
+    let bin = json(common::batten_exe());
     let rows = row(
         "commit-gate-installed",
         &format!("[{bin}, \"doctor\", \"gate\"]"),
@@ -533,9 +533,7 @@ fn wiring_gate(dir: &Path, args: &[&str]) -> Output {
 
 /// The hooks in `dir` that are symlinks to the built binary, by name.
 fn linked_to_batten(dir: &Path) -> Vec<String> {
-    let exe = Path::new(env!("CARGO_BIN_EXE_batten"))
-        .canonicalize()
-        .unwrap();
+    let exe = Path::new(common::batten_exe()).canonicalize().unwrap();
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .flatten()

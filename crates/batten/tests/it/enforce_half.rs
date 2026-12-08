@@ -276,7 +276,7 @@ fn stepped(dir: &Path) -> bool {
             "run",
             "enforce-tree",
             "--",
-            env!("CARGO_BIN_EXE_batten"),
+            common::batten_exe(),
             "enforce",
             "--half",
             "tree",
@@ -372,7 +372,7 @@ fn baselined() -> String {
          id = \"enforce-tree\"\n\
          inputs = [\".\"]\n\
          tools = [[{exe:?}, \"enforce\", \"--half\", \"tree\", \"--inputs-digest\"], [\"batten\", \"step\", \"config\"]]\n",
-        exe = env!("CARGO_BIN_EXE_batten")
+        exe = common::batten_exe()
     )
 }
 
@@ -386,7 +386,7 @@ fn stepped_in(dir: &Path, home: &Path) -> (bool, Option<i32>) {
             "run",
             "enforce-tree",
             "--",
-            env!("CARGO_BIN_EXE_batten"),
+            common::batten_exe(),
             "enforce",
             "--half",
             "tree",
@@ -571,7 +571,7 @@ id = "enforce-tree"
 inputs = ["."]
 tools = [[{exe:?}, "enforce", "--half", "tree", "--inputs-digest"], ["batten", "step", "config"]]
 "#,
-        exe = env!("CARGO_BIN_EXE_batten")
+        exe = common::batten_exe()
     )
 }
 
@@ -608,7 +608,7 @@ fn an_admission_covers_a_tree_half_finding_and_its_removal_is_a_miss() {
                 "run",
                 "enforce-tree",
                 "--",
-                env!("CARGO_BIN_EXE_batten"),
+                common::batten_exe(),
                 "enforce",
                 "--half",
                 "tree",

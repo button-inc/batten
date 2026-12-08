@@ -82,7 +82,7 @@ impl Store {
             &format!(
                 "version = 1\n{}\n[[board.sweep]]\nname = \"drain\"\nrun = ['{}', 'landed', 'abandoned', '--merged-prs', 'merged.tsv', '--refs', 'refs.txt', '--instant', '2026-08-20']\n",
                 common::declared_board(),
-                env!("CARGO_BIN_EXE_batten")
+                common::batten_exe()
             ),
         );
         common::write(&store.dir, "merged.tsv", "");

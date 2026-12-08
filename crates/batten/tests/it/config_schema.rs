@@ -348,7 +348,7 @@ fn every_verb_that_reads_config_reports_a_too_old_build() {
                 panic!(
                     "run batten {args:?}: {error}; working directory present: {}, program present: {}",
                     dir.is_dir(),
-                    std::path::Path::new(env!("CARGO_BIN_EXE_batten")).is_file()
+                    std::path::Path::new(common::batten_exe()).is_file()
                 )
             });
         assert_ne!(
