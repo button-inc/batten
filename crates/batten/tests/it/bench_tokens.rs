@@ -187,7 +187,7 @@ fn bench_copy(name: &str) -> std::path::PathBuf {
     // Linked under the name the verb looks for: `batten.exe` on Windows, where a
     // bare `batten` is absent.
     std::fs::hard_link(
-        env!("CARGO_BIN_EXE_batten"),
+        common::batten_exe(),
         copy.join(format!(
             "target/debug/batten{}",
             std::env::consts::EXE_SUFFIX

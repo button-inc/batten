@@ -214,7 +214,7 @@ fn the_mutant_switch_reaches_every_engine_spawn() {
     let switch = std::ffi::OsStr::new(batten::mutate::schema::ACTIVE);
     for command in [
         common::batten(),
-        common::batten_as(std::path::Path::new(env!("CARGO_BIN_EXE_batten"))),
+        common::batten_as(std::path::Path::new(common::batten_exe())),
     ] {
         assert!(
             !command.get_envs().any(|(name, _)| name == switch),

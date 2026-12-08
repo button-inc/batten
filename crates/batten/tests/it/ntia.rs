@@ -430,7 +430,7 @@ fn check_sequence() -> Vec<String> {
 /// So the stub dispatches on its first word: `run` drops the five words and hands
 /// the rest to the real binary, and `fetch`/`metadata` answer as `CARGO` does.
 fn wrapper(dir: &Path, knobs: &[(&str, &str)]) -> Output {
-    let real = env!("CARGO_BIN_EXE_batten");
+    let real = common::batten_exe();
     executable(
         dir,
         "bin/cargo",

@@ -268,7 +268,7 @@ fn lock_helper(
     path: &Path,
     mode: batten_facts::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
-    batten::exec::spawn_lock_helper_as(Path::new(env!("CARGO_BIN_EXE_batten")), path, mode)
+    batten::exec::spawn_lock_helper_as(Path::new(batten_exe()), path, mode)
 }
 
 /// Lock the file at `path` in `mode` — waiting on its holder's release when
@@ -949,7 +949,7 @@ fn declared_env_vars() -> Vec<&'static str> {
 /// reads back.
 #[must_use]
 pub(crate) fn batten() -> Batten {
-    batten_as(Path::new(env!("CARGO_BIN_EXE_batten")))
+    batten_as(Path::new(batten_exe()))
 }
 
 /// [`batten`], running the engine at `program` instead: the same scrubbed and
@@ -1074,7 +1074,7 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
     for name in case_scrubbed() {
         command.env_remove(name);
     }
-    command.env("BATTEN_BIN", env!("CARGO_BIN_EXE_batten"));
+    command.env("BATTEN_BIN", batten_exe());
     // THE SUITE'S TEMP ROOT AND ENGINE, ON THE CHILD'S OWN ENVIRONMENT
     // (CLOUD-2334): the nextest setup script used to publish both to every case
     // process; now the helper that spawns the engine sets them, so a case run
@@ -1132,7 +1132,7 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
 /// copy fallback would open it truncating and empty the test binary itself.
 pub(crate) fn place_build(at: &Path) -> PathBuf {
     fs::create_dir_all(at.parent().expect("a parent directory")).expect("create the parent");
-    let built = Path::new(env!("CARGO_BIN_EXE_batten"));
+    let built = Path::new(batten_exe());
     let _ = fs::remove_file(at);
     fs::hard_link(built, at)
         .or_else(|_| fs::copy(built, at).map(|_| ()))
@@ -1888,9 +1888,7 @@ fn scrub(command: &mut std::process::Command, dir: &Path) {
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
     // The engine under test follows the stubs, ahead of any installed release.
-    let engine = Path::new(env!("CARGO_BIN_EXE_batten"))
-        .parent()
-        .map(Path::to_path_buf);
+    let engine = Path::new(batten_exe()).parent().map(Path::to_path_buf);
     let path = std::env::join_paths(
         std::iter::once(dir.join("bin"))
             .chain(engine)
@@ -4334,4 +4332,21 @@ pub(crate) fn policy_module(name: &str) -> String {
         .join("../../policy")
         .join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The engine binary this run executes, resolved at run time.
+///
+/// NEXTEST NAMES IT FOR AN ARCHIVED RUN (8 Dec): `env!("CARGO_BIN_EXE_batten")`
+/// is fixed at compile time to the shared `target/debug/batten`, which any
+/// build in the checkout rewrites, so a lap's archived suite ran a binary from
+/// a later commit and six engine-pin cases saw two versions. An archive's run
+/// sets `NEXTEST_BIN_EXE_batten` to its own extracted copy.
+pub(crate) fn batten_exe() -> &'static str {
+    static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        std::env::var("NEXTEST_BIN_EXE_batten")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_batten").to_owned())
+    })
 }

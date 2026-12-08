@@ -948,7 +948,7 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, heartbeat: &str) {
         std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))
             .expect("make the step executable");
     }
-    let engine = env!("CARGO_BIN_EXE_batten");
+    let engine = common::batten_exe();
     let step = format!("{engine} step run red -- {}", failing.display());
     let seeded = batten()
         .args(["step", "run", "red", "--", &failing.display().to_string()])

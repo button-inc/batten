@@ -786,7 +786,7 @@ fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
 
 /// [`lap_with`] with `vars` set in the lap's environment.
 fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) -> Output {
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
@@ -806,7 +806,7 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
         .env(MARK, case)
         .env(
             "LAND_VERIFY",
-            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+            format!("{} step graph run lap", common::batten_exe()),
         )
         .env_remove("LAND_VERIFY_RECEIPT")
         .env_remove("BATTEN_TASK_PID")
@@ -857,13 +857,13 @@ pub(crate) fn lap_wired_command(
         .iter()
         .find(|(name, _)| *name == "LAND_VERIFY")
         .map_or_else(
-            || format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+            || format!("{} step graph run lap", common::batten_exe()),
             |(_, value)| (*value).to_owned(),
         );
     // THE BINARY UNDER TEST RUNS THE STEPS TOO (X15): without its directory
     // first on `PATH`, a step child is whatever `batten` the host installed,
     // a release build in which no stop or fail point exists.
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
@@ -5681,7 +5681,7 @@ fn rebuilt_engine(root: &Path) -> PathBuf {
     let dir = root.join("rebuilt");
     std::fs::create_dir_all(&dir).expect("make the rebuilt engine's directory");
     let to = dir.join("batten");
-    std::fs::copy(env!("CARGO_BIN_EXE_batten"), &to).expect("copy the engine");
+    std::fs::copy(common::batten_exe(), &to).expect("copy the engine");
     std::fs::OpenOptions::new()
         .append(true)
         .open(&to)
@@ -5824,7 +5824,7 @@ fn killed_then_fresh(case: &Case) -> Outcome {
         .env(MARK, &mark)
         .env(
             "LAND_VERIFY",
-            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+            format!("{} step graph run lap", common::batten_exe()),
         )
         .env(batten::session::STATE_REPO_ENV, STATE_PATH)
         .env("SSL_CERT_FILE", &host.ca)
@@ -6313,7 +6313,7 @@ fn scenario_a2_over(
     // a rustc shim's ledger on PATH, and the rows the store gained.
     let compiles = ledger.with_file_name("compiles-a2");
     let shim = rustc_shim(&ledger.with_file_name("shim-root-a2"), &compiles);
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
@@ -7103,7 +7103,7 @@ fn lap_held_command(
     envs: &[(&str, &str)],
 ) -> common::Batten {
     use crate::common::StateHome as _;
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
@@ -7128,7 +7128,7 @@ fn lap_held_command(
         .env("CONFORMANCE_GO", go)
         .env(
             "LAND_VERIFY",
-            format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten")),
+            format!("{} step graph run lap", common::batten_exe()),
         )
         .env_remove("LAND_VERIFY_RECEIPT")
         .env_remove("BATTEN_TASK_PID")
@@ -9087,7 +9087,7 @@ fn operations_fail(case: &Case) -> Outcome {
     // namespace of its own (disk full). The same command again, unwrapped,
     // is green with nothing unpushed. A local I/O error is the engine's stop
     // seam in its fail mode: the unit store's `put` (K3) returns one.
-    let bin = env!("CARGO_BIN_EXE_batten");
+    let bin = common::batten_exe();
     let mut unbitten = Vec::new();
     for label in ["handles", "full", "io"] {
         let name = own(case, &format!("-{label}"));
@@ -9192,7 +9192,7 @@ fn wired_again(
         &pool.ledger.with_file_name(format!("shim-root-{name}")),
         &compiles,
     );
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
