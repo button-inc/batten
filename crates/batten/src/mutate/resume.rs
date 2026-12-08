@@ -686,6 +686,9 @@ pub struct Census {
     pub held: usize,
     /// Dropped: their format cannot be read.
     pub unreadable: usize,
+    /// Removed before reading: unreadable, and over another tree, so never
+    /// readable again ([`schema::prune_unreadable`]).
+    pub pruned: usize,
     /// Dropped: their suite was built under other flags.
     pub flags: usize,
     /// Dropped: their tested digest moved.
@@ -703,8 +706,8 @@ impl Census {
                 .to_owned();
         }
         format!(
-            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved\n",
-            self.held, self.sealed, self.unreadable, self.flags, self.moved
+            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved; pruned {} dead\n",
+            self.held, self.sealed, self.unreadable, self.flags, self.moved, self.pruned
         )
     }
 }
@@ -751,8 +754,10 @@ pub fn held_census(
         .join("mutate")
         .join("schema")
         .join("reach");
+    let pruned = schema::prune_unreadable(&base)?;
     let sealed = schema::sealed_cases(&base);
     let mut census = Census {
+        pruned,
         sealed: sealed.len(),
         ..Census::default()
     };

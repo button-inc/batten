@@ -15515,6 +15515,44 @@ pub struct Sealed {
     pub tested: String,
 }
 
+/// Remove every record under `base` that can never be read again: its
+/// selection digest names a [`Format`] no store holds, and it was recorded
+/// over another tree than the one `base` now names ([`TREE`]), so
+/// [`seal_tested`] cannot take it again. How many it removed.
+///
+/// DEAD RECORDS ARE PRUNED, NOT COUNTED FOREVER (8 Dec): 16,540 records pulled
+/// before their formats travelled with them (CLOUD-2959) were recorded over
+/// two older trees, so every lap read `held 0 of 19704; dropped 16540
+/// unreadable format` and reran the whole suite. A record over this tree is
+/// kept: the run's seal takes it again.
+///
+/// # Errors
+///
+/// A record that cannot be removed.
+pub fn prune_unreadable(base: &std::path::Path) -> anyhow::Result<usize> {
+    let over = crate::fsio::read_to_string(base.join(TREE)).ok();
+    let mut pruned = 0;
+    for dir in case_dirs(base) {
+        let record = CaseRecord::at(&dir);
+        let Some(format) = record
+            .read(TESTED)
+            .as_deref()
+            .and_then(read_tested)
+            .map(|(format, _, _)| format.to_owned())
+        else {
+            continue;
+        };
+        if Format::load(base, &format).is_some()
+            || over.is_some() && record.read(OVER).as_deref() == over.as_deref()
+        {
+            continue;
+        }
+        std::fs::remove_dir_all(&dir)?;
+        pruned += 1;
+    }
+    Ok(pruned)
+}
+
 /// Every record under `base` that finished passing and carries a selection
 /// digest ([`TESTED`]): what a run's selection may stand on. A record that
 /// reads short anywhere (a sweep clearing it mid-read) is left out, which
@@ -16492,6 +16530,21 @@ mod tests {
             Format::load(&base, &sealed_cases(&base)[0].format),
             Some(format.clone())
         );
+        // A RECORD THE SEAL CAN STILL TAKE IS KEPT, ONE IT NEVER CAN IS PRUNED
+        // (8 Dec): format missing over this tree, the seal retakes it; format
+        // missing over another tree, nothing ever reads it again.
+        let key = sealed_cases(&base)[0].format.clone();
+        std::fs::remove_file(base.join(format!("format-{key}.json"))).unwrap();
+        assert_eq!(prune_unreadable(&base).unwrap(), 0, "over this tree");
+        assert!(base.join("made").is_dir());
+        std::fs::write(base.join("made").join(OVER), "another tree").unwrap();
+        assert_eq!(prune_unreadable(&base).unwrap(), 1, "over another tree");
+        assert!(!base.join("made").exists());
+        assert!(
+            base.join("carried").is_dir(),
+            "a record with no digest stays"
+        );
+        assert_eq!(prune_unreadable(&base).unwrap(), 0, "converges");
     }
 
     /// EVERY STORED KEY CARRIES ITS PROVENANCE (CLOUD-2904, owner ruling
