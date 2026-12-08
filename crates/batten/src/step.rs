@@ -391,6 +391,49 @@ fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
 /// in the step's verdict. No source override reaches this read — see the module
 /// doc — so the default [`Overrides`] is passed deliberately, not for want of
 /// the run's own.
+/// The variable patterns a step's units run with: what the row declares on its
+/// `batten step env` line (else [`DEFAULT_ENV`](crate::mutate::resume::DEFAULT_ENV)),
+/// plus [`PASSED_UNKEYED`].
+fn env_kept(row: Option<&Step>) -> Vec<String> {
+    let declared = row
+        .and_then(|row| crate::mutate::resume::declared_env(row.tools()))
+        .unwrap_or_else(crate::mutate::resume::DeclaredEnv::fallback);
+    let mut kept: Vec<String> = PASSED_UNKEYED.map(String::from).to_vec();
+    kept.extend(declared.env);
+    kept
+}
+
+/// Variables every unit gets but no key holds: the process basics a program
+/// needs to start, and the host's proxy, CA bundle and toolchain location.
+/// Standard names, no consumer's fact (rule 1). Unkeyed on purpose: they
+/// describe the container, and a key holding a proxy address would differ
+/// between containers that share receipts (CLOUD-1544). A unit's result must
+/// not depend on them; a variable that decides a result is declared instead.
+const PASSED_UNKEYED: [&str; 22] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "TERM",
+    "SHELL",
+    "LANG",
+    "USER",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "RUSTUP_*",
+];
+
 fn declared(step: &str) -> Option<Step> {
     let config = crate::resolve::committed_here(Path::new(".")).ok()?;
     config.steps().iter().find(|row| row.id == step).cloned()
@@ -2692,6 +2735,10 @@ fn run_step_once(
     // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
     // economy, and the step's verdict is its command's alone.
     let held = step_lock(step);
+    // ONLY DECLARED VARIABLES REACH THE UNIT (C6, C6b): a read of any other is
+    // a read the key never held, so it sees the variable unset and fails
+    // rather than minting a receipt blind to it.
+    crate::exec::keep_env_only(env_kept(declared(step).as_ref()));
     // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
     // child's bytes and prints none of them, which is right for `batten exec` and
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
