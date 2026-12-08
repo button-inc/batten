@@ -13979,7 +13979,18 @@ fn built_engine(root: &Path) -> Option<PathBuf> {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let (0, stdout) = exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])? else {
+    // INTO THE LAP'S OWN TARGET, WHICH OUTLIVES THE WORKTREE (plan step 8,
+    // 8 Dec): with no target named, cargo built into `<lap tree>/target`, which
+    // is deleted with every reprovisioned lap tree, so lap 3 recompiled all 353
+    // dependency rlibs (04:46-04:51) that lap 1 had already built. The stages
+    // build into `lap_tree::lap_target`; the engine now shares it.
+    let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root));
+    let published = [(
+        String::from("CARGO_TARGET_DIR"),
+        Some(target.display().to_string()),
+    )];
+    let (0, stdout) = exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &published)?
+    else {
         return None;
     };
     engine_executable(&stdout)
