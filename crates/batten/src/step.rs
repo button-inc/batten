@@ -5654,6 +5654,13 @@ fn run_graph_over(
             bound.map_or_else(|| String::from("unbounded"), |jobs| jobs.to_string())
         )?;
         worst = worst.max(outcome.worst);
+        // A LAP'S RECEIPTS LEAVE ONCE A GROUP (8 Dec): its steps write the
+        // local store only (`receipts::arms_here`), so this is the push.
+        if std::env::var_os(crate::exec::LAP_PID).is_some()
+            && let Ok(root) = crate::git::repo_root(Path::new("."))
+        {
+            crate::land::receipts::export_now(&root);
+        }
     }
     // THE LAP'S ONE LIST OF REDS (CLOUD-2789): every row that ran and failed, in
     // run order, after every group has finished — the pointer each needs is its
