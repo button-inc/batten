@@ -28954,7 +28954,10 @@ fn ladder_rungs(
     // ITS POINTER ON EVERY STOP IT APPLIES TO (CLOUD-2078): the full text is
     // bounded once per context per window by the projection, which is what the
     // per-row store used to approximate by withholding the pointer too.
-    let filed = filed_here_rows(overrides, root);
+    // OPT-IN (owner, 8 Dec; CLOUD-3104): `[hook.stop] filed`.
+    let filed = stop_gate_on(root, |gates| gates.filed)
+        .then(|| filed_here_rows(overrides, root))
+        .flatten();
     if let Some((flagged, _)) = &filed
         && !flagged.is_empty()
     {
