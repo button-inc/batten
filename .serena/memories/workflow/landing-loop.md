@@ -43,8 +43,11 @@ time; batching laps removes no refusal and only makes each one bigger. An agent
 that infers "a race I keep losing" and wraps the loop in bespoke retry is
 optimising against the design — measured, CLOUD-238.
 
-`LAND_MAX_LAPS` is a **count** of laps and `LAND_LOCK_MAX_WAITS` a count of lease
-turns lost. None is a clock. The CI wait and the fast-forward answer poll carry
+**There is no lap count (CLOUD-3082, 8 Dec).** A lap repeats only because the
+trunk or this branch moved, which is progress; the lease serialises landings, so
+nothing is ever lost to a race. A red step exits nonzero: fix it, start `land`
+again, and the receipts make the restart run only what changed. Never add a lap
+budget, a refund or a bound on laps or lease turns. Nothing is a clock either. The CI wait and the fast-forward answer poll carry
 no count at all (CLOUD-2253 A2): each ends on an event — a terminal reading, the
 trunk or the pull request moving, the pull request closing, the bot's answer —
 or on a forge fault, named. A hang is fixed by an exit condition that can fire; a wall-clock cap

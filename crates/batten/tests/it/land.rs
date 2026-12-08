@@ -731,7 +731,6 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
         .args(["land", "lap", "refs/heads/main"])
         .env_remove("MISE_TASK_PGID_MANAGED")
         .env_remove("LAND_ENTRY_GATES")
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", &wedged)
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .current_dir(&clone)
@@ -753,7 +752,7 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
         alive(&pid),
         "THE PREMISE: the escaped child outlives the kill"
     );
-    let (_, out, err) = land_lap(&clone, "1", "/bin/false");
+    let (_, out, err) = land_lap(&clone, "/bin/false");
     let said = format!("{out}{err}");
     if said.contains("land: boundary cgroup") {
         common::await_gone_fd(&pidfd);
@@ -1065,49 +1064,13 @@ fn a_receipt_for_an_earlier_head_runs_the_gate() {
     );
 }
 
-/// **A lap lost to the landing lease spends none of the lap budget** (CLOUD-1700).
-///
-/// Through the ledger the loop now reads, because this tier cannot drive a whole
-/// lap without a live git server (see the case below). Measured before the fix:
-/// a two-lap budget, two passes lost to another branch's lease, every one green,
-/// and the landing ended telling the agent to run it again.
-///
-/// MUTANT: counting lease waits against the budget
-/// exhausts it after the second loss, so the first assertion goes red.
-#[test]
-fn a_lap_lost_to_the_lease_leaves_the_lap_budget_unchanged() {
-    let mut ledger = batten::land::Ledger::default();
-    for loss in 1..=5 {
-        assert!(
-            ledger.may_open_a_lap(2),
-            "after {loss} lease loss(es) a two-lap budget must still open a lap"
-        );
-        ledger.attempt();
-        assert_eq!(ledger.waited(60), batten::land::Charge::Lap);
-    }
-    assert_eq!(
-        ledger.lease_waits, 5,
-        "the losses are charged to their own bound"
-    );
-    assert_eq!(ledger.paid, 0, "and none of them bought a matrix");
-
-    // THE MIRROR: charged laps still exhaust it, so the backstop is intact.
-    ledger.attempt();
-    ledger.attempt();
-    assert!(
-        !ledger.may_open_a_lap(2),
-        "two charged laps spend a two-lap budget"
-    );
-}
-
-/// `batten land lap`, with the lap bound named in the environment.
+/// `batten land lap` under the gate `gate`.
 ///
 /// `$LAND_VERIFY` is a gate that always REFUSES, which is what makes the stop
 /// arm reachable without a real gate; the mirror below passes one that succeeds.
-fn land_lap(repo: &Path, laps: &str, gate: &str) -> (i32, String, String) {
+fn land_lap(repo: &Path, gate: &str) -> (i32, String, String) {
     let output = batten()
         .args(["land", "lap", "refs/heads/main"])
-        .env("LAND_MAX_LAPS", laps)
         .env("LAND_VERIFY", gate)
         .env("LAND_WORKFLOW", "fast-forward.yml")
         // NO ENTRY GATES. `mise.toml`'s `[env]` declares this repository's own,
@@ -1190,7 +1153,7 @@ fn a_full_clone_reaches_the_replay_disk_admission() {
 #[test]
 fn a_shallow_lap_is_refused_before_its_first_lap() {
     let clone = feature_clone_asserted("land-lap-shallow", true);
-    let (code, out, err) = land_lap(&clone, "3", "/bin/true");
+    let (code, out, err) = land_lap(&clone, "/bin/true");
     assert_eq!(code, batten::exit::ExitCode::Internal.code(), "{out}{err}");
     assert!(err.contains("land lap: this clone is shallow"), "{err}");
     assert!(err.contains("git fetch --unshallow"), "{err}");
@@ -1201,7 +1164,7 @@ fn a_shallow_lap_is_refused_before_its_first_lap() {
 #[test]
 fn a_full_clone_opens_its_first_lap() {
     let clone = feature_clone_asserted("land-lap-full", false);
-    let (code, out, err) = land_lap(&clone, "3", "/bin/true");
+    let (code, out, err) = land_lap(&clone, "/bin/true");
     assert!(out.contains("land: lap 1"), "{out}{err}");
     assert!(!err.contains("--unshallow"), "{err}");
     assert_ne!(code, batten::exit::ExitCode::Internal.code(), "{out}{err}");
@@ -1227,7 +1190,7 @@ fn a_full_clone_opens_its_first_lap() {
 fn a_lap_over_a_clone_with_no_remote_stops_rather_than_lapping_toward_nothing() {
     let repo = repo("land-lap-no-remote");
 
-    let (code, out, err) = land_lap(&repo, "3", "true");
+    let (code, out, err) = land_lap(&repo, "true");
     assert_eq!(
         code, 3,
         "a clone with no remote is could-not-look: {out} {err}"
@@ -1255,7 +1218,7 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
     std::fs::write(repo.join("lib.rs"), "edited\n").unwrap();
-    let (code, out, err) = land_lap(&repo, "3", "true");
+    let (code, out, err) = land_lap(&repo, "true");
     assert!(out.contains("land: lap 1"), "the lap opens: {out} {err}");
     assert!(
         !err.contains("differs from HEAD"),
@@ -1299,7 +1262,6 @@ fn a_refused_second_land_does_not_move_the_live_laps_tree() {
 
     let output = batten()
         .args(["land", "lap", "refs/heads/main"])
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .current_dir(&repo)
@@ -1341,7 +1303,6 @@ fn a_held_landing_lock_refuses_before_any_entry_work() {
 
     let output = batten()
         .args(["land", "lap", "refs/heads/main"])
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env("LAND_ENTRY_GATES", "true")
@@ -1855,7 +1816,6 @@ fn staged_clone(name: &str, stages: &str) -> (std::path::PathBuf, String) {
 fn held_lap(clone: &Path) -> (i32, String, String) {
     let output = batten()
         .args(["land", "lap", "refs/heads/main", "--hold"])
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", clone.join("pass").display().to_string())
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env_remove("LAND_ENTRY_GATES")

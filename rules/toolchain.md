@@ -256,8 +256,9 @@ Every lap re-verifies and re-waits because a rebase mints a new SHA and the
 receipts keyed to the old one are gone. Expect several; a lap costs one CI run
 and that is the price of the design, not waste. **The only stop is a rebase that
 conflicts** — the one step needing a decision, and exactly the step frequent laps
-keep small. `LAND_MAX_LAPS` (2) is a runaway backstop on the lap COUNT, never a
-wall clock on a wait; the `verify`/`verified`/`ci-wait` calls are per-lap in the
+keep small. A red step exits nonzero; fix it and start `land` again, and the
+receipts make that restart run only what changed. No lap is counted and no wait
+is timed; the `verify`/`verified`/`ci-wait` calls are per-lap in the
 body rather than `#MISE depends`, because a dependency runs once and a loop needs
 them every time round.
 

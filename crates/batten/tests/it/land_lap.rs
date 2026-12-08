@@ -1956,7 +1956,6 @@ fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten 
     }
     let mut lap = common::batten();
     lap.args(["land", "lap", "refs/heads/main"])
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", &gate)
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env("GH_REPO", "acme/widgets")

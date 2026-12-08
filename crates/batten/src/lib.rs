@@ -13407,138 +13407,6 @@ fn base_moved(
     Ok(false)
 }
 
-/// Charge a lap that is about to go round again, refunding the ones that spent
-/// nothing. `Some(bound)` means stop.
-///
-/// **`Ledger`'s refund had no production caller at all** (review of #848), so a
-/// lap lost to another branch holding the lease consumed one of the two the
-/// runaway backstop allows — and a contended fleet exhausted the budget and then
-/// announced "a conflict, a failed gate or red CI will lose again". That is
-/// precisely the mis-diagnosis `Bound::LeaseWaits` exists to prevent, and the one
-/// CLOUD-413 measured being wrong twice across 24 laps.
-///
-/// **Only the lease arm is wired, and the other two are deliberately not.** The
-/// bot's unreadable answer no longer reaches the lap — `run_land_fast_forward`'s
-/// poll absorbs it now — and the transient re-run has no producer in this engine
-/// yet. A call site for a condition nothing raises is the dead code this finding
-/// was about, one layer over.
-fn charge_the_lap(
-    step: pipeline::Step,
-    code: ExitCode,
-    basis: land::Basis,
-    ledger: &mut land::Ledger,
-) -> Option<land::Bound> {
-    // THE GATE REFUSED OVER SOMEBODY ELSE'S BASE (CLOUD-1306). Charged to its own
-    // bound for `reclaimed`'s reason and one of its own: the pass bought no matrix
-    // — `verify` refuses before the ready — and the refusal is not yet attributed
-    // to anybody, so spending this branch's runaway backstop on it would let a
-    // neighbour's poisoned base exhaust an innocent branch and report the
-    // exhaustion against it.
-    //
-    // The pair identifies it without a second channel, exactly as the reclaim arm
-    // below does: `Violation` is the gate's own refusal, and `Basis::Borrowed` is
-    // the only reason `progress_of` turned that refusal into a lap at all.
-    if step == pipeline::Step::Verify
-        && code == ExitCode::Violation
-        && basis == land::Basis::Borrowed
-    {
-        return match ledger.speculative_refusal(speculative_refusal_bound()) {
-            land::Charge::Lap => None,
-            land::Charge::Stop(bound) => Some(bound),
-        };
-    }
-    // THE RECLAIMED GATE, and it is charged to its own bound for `waited`'s
-    // reason (CLOUD-1586). `verify_raced` aborts the gate when the base moves,
-    // so this lap bought nothing — no matrix, no completed gate, no push — and
-    // charging it against a runaway backstop that defaults to TWO exhausts the
-    // loop on a busy trunk. `Refusal::Moved` is the one verify refusal that
-    // codes `Internal` rather than `Violation`, which is what makes it a lap
-    // rather than a stop, so the pair identifies it without a second channel.
-    if step == pipeline::Step::Verify && code == ExitCode::Internal {
-        return match ledger.reclaimed(gate_reclaim_bound()) {
-            land::Charge::Lap => None,
-            land::Charge::Stop(bound) => Some(bound),
-        };
-    }
-    if step != pipeline::Step::Lease {
-        return None;
-    }
-    match ledger.waited(lease_wait_bound()) {
-        land::Charge::Lap => None,
-        land::Charge::Stop(bound) => Some(bound),
-    }
-}
-
-/// How many gate refusals over a borrowed base a landing absorbs before it stops.
-///
-/// **DELIBERATELY SMALL, and the two neighbours above are not the precedent.**
-/// `lease_wait_bound` and `gate_reclaim_bound` default to 60 because what they
-/// wait out is other branches landing, and the thing they are counting carries no
-/// information. This one does: the very next lap replays onto trunk instead of
-/// onto the holder, so the same gate re-runs with the borrowed base gone and
-/// answers with [`land::Basis::Own`] — which either stops the loop with real
-/// evidence or clears it outright.
-///
-/// One lap is therefore the experiment, and the default buys a second in case the
-/// first also drew a holder. Past that the laps are re-proving somebody else's
-/// defect on this agent's clock, which is the token burn CLOUD-1306 is about.
-fn speculative_refusal_bound() -> u32 {
-    std::env::var("LAND_MAX_SPECULATIVE_REFUSALS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .filter(|refusals| *refusals > 0)
-        .unwrap_or(2)
-}
-
-/// How many reclaimed gates a landing absorbs before it stops.
-///
-/// **`lease_wait_bound`'s default, on `lease_wait_bound`'s reasoning.** A lap
-/// whose gate was reclaimed has spent nothing, and what it is waiting out is
-/// other branches landing — so too few gives up on a trunk that was moving,
-/// which is the queue working rather than a fault.
-fn gate_reclaim_bound() -> u32 {
-    std::env::var("LAND_MAX_GATE_RECLAIMS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .filter(|reclaims| *reclaims > 0)
-        .unwrap_or(60)
-}
-
-/// How many lease waits a landing absorbs before it stops.
-///
-/// **Separate from `$LAND_MAX_LAPS`, which is the point.** A lap lost to another
-/// branch holding the lease has spent nothing — no matrix, no gate, no push — so
-/// charging it against a budget that exists to catch "main moves faster than a
-/// lap takes" reports the wrong diagnosis at exhaustion. `Ledger::waited`
-/// refunds the lap and charges here instead.
-///
-/// Generous, because waiting is free and the thing being waited for is another
-/// branch finishing: the cost of too many is conditional requests, and the cost
-/// of too few is giving up on a queue that was moving.
-fn lease_wait_bound() -> u32 {
-    std::env::var("LAND_MAX_LEASE_WAITS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .filter(|waits| *waits > 0)
-        .unwrap_or(LEASE_WAIT_DEFAULT)
-}
-
-/// The lease waits a landing absorbs when `LAND_MAX_LEASE_WAITS` is unset
-/// (CLOUD-2132).
-///
-/// **A PACING BOUND, AND ONLY THAT.** Each wait is one lease TTL
-/// (`lease_wait_pause`), so this count times the shipped TTL is the free
-/// waiting one run may do: twenty keeps it to an hour.
-///
-/// IT IS NOT WHAT KEEPS A LANDING INSIDE THE HOST'S BACKGROUND LIMIT, and this
-/// doc once said it was (CLOUD-2368). CLOUD-2132's own record of #1128: `land`
-/// "ran four laps in two hours: two gates passed, two lease losses", then the
-/// host stopped it with SIGTERM mid-wait. Two of sixty waits were spent, so the
-/// paid laps used up the two hours, and twenty waits could not have changed
-/// that. What does is the pinned host maximum (CLOUD-2365) and a crash-only
-/// relaunch: a kill writes no lap record and prints no "run this again" line.
-const LEASE_WAIT_DEFAULT: u32 = 20;
-
 /// Pause a pass lost to the landing lease before the next one (CLOUD-1700).
 ///
 /// A LEASE WAIT IS PACED, every other refund is not: a reclaimed gate or a
@@ -13580,19 +13448,12 @@ fn lease_wait_pause(root: &Path) -> u32 {
     u32::try_from(ttl.max(0)).unwrap_or(u32::MAX)
 }
 
-/// How many laps before the loop gives up, when the caller names none.
-///
-/// TWO, matching the predecessor. It is a RUNAWAY BACKSTOP rather than a budget:
-/// a lap that keeps losing to contention converges, and one losing to a conflict,
-/// a failed gate or red CI will lose again — so the useful number is small enough
-/// that a broken branch stops rather than grinding.
-const LAPS: u32 = 2;
-
 /// Drive the whole lap and lap again on any refusal a rebase would clear.
 ///
-/// # Every bound here is a COUNT, and that is load-bearing
+/// # No lap is counted, and nothing here keeps time
 ///
-/// `$LAND_MAX_LAPS` counts laps. Nothing in this loop consults a clock, and the
+/// A lap repeats only because the trunk or the branch moved, which is progress;
+/// a red step exits. So there is no lap budget. Nothing in this loop consults a clock, and the
 /// mechanism refusing one is not this doc comment: `clippy.toml` denies both
 /// `std::thread::sleep` and `tokio::time::sleep`, and `tests/sleep_ban.rs` holds
 /// each ban's stated reason to a bound whose name resolves. A deadline would
@@ -14220,16 +14081,6 @@ fn run_land_lap(
     // THE LANDING'S FIRST INSTANT, so a held lap can say what its entry cost
     // before the first step (CLOUD-2783).
     let hold = land::Hold::new(hold);
-    let laps = std::env::var("LAND_MAX_LAPS")
-        .ok()
-        .and_then(|declared| declared.parse::<u32>().ok())
-        // ZERO IS NOT A BOUND, IT IS A LOOP THAT NEVER RUNS. `1..=0` iterates
-        // never, so the lap loop fell straight through to the exhausted-laps
-        // message and reported "0 lap(s) bought no landing" at exit 3 — a
-        // could-not-look about a branch nothing looked at. The same positive
-        // filter every declared count here takes.
-        .filter(|laps| *laps > 0)
-        .unwrap_or(LAPS);
     // ARMED ONCE, BEFORE THE ENGINE IS BUILT (CLOUD-2991), so the build runs
     // inside the leaf; on the resolved root, never the dispatch's `.`.
     let resolved =
@@ -14351,7 +14202,6 @@ fn run_land_lap(
         url,
         reference,
         branch,
-        budget: laps,
         pipeline,
         guard: &guard,
         hold,
@@ -14453,8 +14303,6 @@ struct Laps<'run> {
     url: &'run str,
     reference: &'run str,
     branch: &'run str,
-    /// How many laps the landing may spend.
-    budget: u32,
     pipeline: pipeline::Pipeline,
     /// Held by the caller for the whole landing; each step publishes its phase.
     guard: &'run LandSingleton,
@@ -14746,7 +14594,6 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         url,
         reference,
         branch,
-        budget: laps,
         pipeline,
         guard,
         mut hold,
@@ -14792,11 +14639,8 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     // What a refund still must not become is a busy-poll of the lease, so a pass
     // lost to the lease waits one lease TTL before the next (`lease_wait_pause`):
     // the holder renews every beat, so a TTL is the longest a re-observation can
-    // usefully wait, and the default twenty waits then span about forty minutes
-    // (`LEASE_WAIT_DEFAULT`), as pacing (CLOUD-2132, CLOUD-2368).
-    // `LAND_MAX_LEASE_WAITS`, `LAND_MAX_GATE_RECLAIMS` and
-    // `LAND_MAX_SPECULATIVE_REFUSALS` bound the refunded passes; `budget` bounds
-    // the charged ones.
+    // usefully wait, as pacing (CLOUD-2132, CLOUD-2368). Nothing counts the
+    // waits: the lease serialises landings, so a wait is a turn, never a loss.
     // WHAT HAS BEEN ENTERED AND NOT YET UNDONE, which is what an undo is owed
     // for. A lap that stopped at `verify` never readied, so it owes no re-draft
     // — computing the owed set from the composition alone would compensate
@@ -14820,14 +14664,16 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     let mut stood_down: Option<String> = None;
     // Passes opened, refunded or not: what the log numbers, never what bounds.
     let mut lap: u32 = 0;
-    'laps: while ledger.may_open_a_lap(laps) {
+    // NO LAP MATH: a lap repeats only because the trunk or this branch moved,
+    // which is progress the next lap rebases onto, never a loss to count. A red
+    // step exits nonzero, the agent fixes it and starts `land` again, and the
+    // receipts make that restart run only what changed.
+    'laps: loop {
         lap = lap.saturating_add(1);
-        // Checked BEFORE `attempt`, so a lap that will not run is not charged.
         if let Some(from) = stood_down.take() {
             return honour_the_notice(&from, root, branch, &pipeline, &mut last, out, err);
         }
-        ledger.attempt();
-        writeln!(out, "land: lap {lap} — {} of {laps} charged", ledger.laps)?;
+        writeln!(out, "land: lap {lap}")?;
         hold.lap();
         // THE LAP'S WORKTREE, AT A COMMIT FROZEN NOW (CLOUD-2971). Every step
         // runs there; the guard abandons it on every exit but a confirmed
@@ -14932,19 +14778,12 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
                     }
                 },
                 land::Progress::Lap => {
-                    // `refusal` rather than shadowing `code`: the STEP's code is
-                    // what tells a reclaimed gate from a lease wait, so the
-                    // charge needs it and a shadow would hide it (CLOUD-1586).
-                    let refused =
-                        lap_or_refuse(step, code, basis, &mut ledger, this_lap, out, err)?;
+                    announce_the_lap(step, this_lap, out)?;
                     // A LAP COMPENSATES TOO, and missing this is what a
                     // `Progress::Compensate` variant would have done: a lap that
                     // readied, spent and then laps has a ready pull request and a
                     // live matrix for a SHA about to be replaced.
                     run_on_stop(root, branch, &pipeline, &mut last, seen, out, err)?;
-                    if let Some(refusal) = refused {
-                        return Ok(refusal);
-                    }
                     continue 'laps;
                 }
                 // CARRYING THE STEP'S OWN CODE rather than a code of the loop's.
@@ -14959,237 +14798,6 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
             }
         }
     }
-    // **THE DEFERRED UNDOS COME DUE HERE, because there is no next lap to defer
-    // them to** (review of #848). `Landing::Unconfirmed` is the one arm that laps
-    // WITHOUT compensating, on the argument that the next lap re-reads the merge
-    // state — and on the LAST lap there is no next lap, so the loop fell out of
-    // the range and returned with `entered` still populated. The lease was held
-    // to its TTL and the in-flight runs kept spending, which is exactly what the
-    // compensation cluster exists to prevent.
-    //
-    // Unconditional rather than guarded on that arm: every other exit already
-    // drained `entered`, so this is a no-op for them and the guard would be a
-    // second statement of which paths compensate.
-    run_on_stop(root, branch, &pipeline, &mut last, None, out, err)?;
-    // AND THE BORROWED RANGE COMES OFF THE BRANCH (CLOUD-2076). A bet is settled
-    // by the NEXT lap's precheck, and on the last lap there is none — so a run
-    // that spent its budget over a holder left this branch carrying the holder's
-    // commits, measured on #1094 as `ahead 30, behind 3` against its own pushed
-    // head. A stop here leaves the branch as it found it.
-    if bet.live()
-        && let Some(code) = unwind_the_bet(root, url, branch, &mut bet, reference, out, err)?
-    {
-        return Ok(code);
-    }
-    // NOT A VERDICT ABOUT THE BRANCH. Exhausting the count says the loop stopped
-    // asking, never that the head is unlandable — so `3`, and the caller runs it
-    // again if the laps were lost to contention rather than to a defect.
-    // WHAT THE ACCOUNTING SUPPORTS, never the lap counter. The two look
-    // interchangeable and are not: a lap that stopped before the ready bought
-    // nothing, so reporting laps as spend states a cost that was never paid.
-    say_the_laps_are_spent(laps, &ledger, err)?;
-    Ok(ExitCode::Internal)
-}
-
-/// The exhaustion refusal, which has two readings and used to have one.
-///
-/// # A CONTENDED FLEET IS NOT A FAILING BRANCH
-///
-/// `Ledger::lease_waits` was charged by `charge_the_lap` and read by nothing
-/// here (review of #848), so on a contended fleet — where every lap exits
-/// `Lease → Violation → Lap` having spent no CI at all — this named only `laps`
-/// and `paid` and then asserted *"a conflict, a failed gate or red CI will lose
-/// again"* over a landing that bought nothing and failed nothing. That is the
-/// CLOUD-413 mis-diagnosis [`land::Bound::LeaseWaits`] exists to prevent,
-/// arriving through the ordinary exit rather than through the bound.
-///
-/// **CONDITIONAL RATHER THAN APPENDED**, because the two cases want opposite
-/// advice — run it again, versus go and read the failure — and printing both
-/// would be the hedge that leaves a reader no better off.
-/// What a step that SUCCEEDED leaves on the lap: THE MARKER NAMES THE REPLAYED
-/// COMMIT, the one this lap judges; and THE NEXT LAP FREEZES FROM WHAT THIS ONE
-/// PUBLISHED (CLOUD-2971). Returns the start the next lap provisions from.
-fn settle_the_step(
-    done: Option<pipeline::Step>,
-    abandon: &lap_tree::Abandon,
-    owner: &Path,
-    branch: &str,
-    from: &str,
-    start: Option<String>,
-    out: &mut dyn Write,
-) -> Result<Option<String>> {
-    let root: &Path = &abandon.tree().dir;
-    match done {
-        Some(pipeline::Step::Replay) => {
-            abandon
-                .tree()
-                .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
-            Ok(start)
-        }
-        Some(pipeline::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
-        _ => Ok(start),
-    }
-}
-
-/// A lap the step asked for: charged, or refused when the budget says so.
-/// `refusal` rather than shadowing `code`: the STEP's code is what tells a
-/// reclaimed gate from a lease wait, so the charge needs it and a shadow would
-/// hide it (CLOUD-1586). `None` means the lap is charged and the next may open.
-fn lap_or_refuse(
-    step: pipeline::Step,
-    code: ExitCode,
-    basis: land::Basis,
-    ledger: &mut land::Ledger,
-    this_lap: Asked<'_>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<Option<ExitCode>> {
-    if let Some(refusal) = charge_or_refuse(step, code, basis, ledger, err)? {
-        return Ok(Some(refusal));
-    }
-    writeln!(
-        out,
-        "land: lap {} — {step:?} says lap; rebasing and retrying",
-        this_lap.lap
-    )?;
-    if step == pipeline::Step::Lease {
-        wait_out_the_lease(this_lap.root, out)?;
-    }
-    Ok(None)
-}
-
-/// Refuse a lap the disk cannot hold, before it starts (CLOUD-3018).
-///
-/// A LAP THAT FILLS ITS DISK DIES MID-STAGE AS EXIT 3, after its build has
-/// spent the time: measured, 40 minutes and `No space left on device` writing a
-/// capture watermark. Below the `[prune]` band's minimum (the default band where
-/// none is declared) one collection runs first; if the disk is still below it,
-/// the lap does not start, and the refusal names both numbers.
-fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
-    use crate::prune::PruneExt as _;
-    let prune = resolve::resolve(owner, &Overrides::default())
-        .ok()
-        .and_then(|resolved| resolved.prune);
-    let (min, _) = prune
-        .as_ref()
-        .and_then(crate::config_model::Prune::free_band)
-        .unwrap_or(crate::prune::DEFAULT_FREE_BAND);
-    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf()) else {
-        return Ok(());
-    };
-    let Ok(before) = free() else {
-        return Ok(());
-    };
-    if before >= min {
-        return Ok(());
-    }
-    if let Some(prune) = prune.as_ref()
-        && let Some(done) =
-            collect::collect_if_pressed(owner, prune, collect::engine_kept, &mut free, None, true)
-    {
-        writeln!(
-            out,
-            "land: collected before the lap, {} MB free",
-            done.free_after_mb
-        )?;
-    }
-    let after = free().unwrap_or(before);
-    match lap_room_refusal(after, min) {
-        Some(refusal) => anyhow::bail!(refusal),
-        None => Ok(()),
-    }
-}
-
-/// The refusal [`room_for_a_lap`] raises at `free` MiB against a minimum of
-/// `min` MiB, or `None` where the lap has room.
-fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
-    (free < min).then(|| {
-        format!(
-            "land: {free} MB free, below the {min} MB a lap's build needs (`[prune] min_free_mb`); a lap started here fills the disk and dies mid-stage, so it does not start: free space, then run it again"
-        )
-    })
-}
-
-/// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
-/// when a push moved it, else the checkout's own head.
-fn provision_the_lap(
-    owner: &Path,
-    start: Option<&str>,
-    out: &mut dyn Write,
-) -> Result<(String, lap_tree::Abandon)> {
-    let from = match start {
-        Some(head) => head.to_owned(),
-        None => git::head_commit(owner)?,
-    };
-    room_for_a_lap(owner, out)?;
-    // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
-    // that never returns leaves `wait worktree` as the record's last line.
-    crate::recorder::record_wait_entry(owner, "worktree");
-    batten_facts::stop::at("WT1");
-    let (tree, _) = lap_tree::provision(owner, &from)?;
-    writeln!(
-        out,
-        "land: lap tree {} at {}",
-        short(&from),
-        tree.dir.display()
-    )?;
-    Ok((from, lap_tree::Abandon::new(tree)))
-}
-
-/// After a successful push the next lap starts from what was pushed, and THE
-/// CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so its index is never
-/// left at the commit the branch moved off.
-fn follow_the_push(
-    owner: &Path,
-    root: &Path,
-    branch: &str,
-    from: &str,
-    start: Option<String>,
-    out: &mut dyn Write,
-) -> Result<Option<String>> {
-    let start = git::head_commit(root).ok().or(start);
-    if let Some(pushed) = start.as_deref()
-        && gitwrite::follow_branch(owner, branch, from, pushed).unwrap_or(false)
-    {
-        writeln!(
-            out,
-            "land: the checkout follows {branch} to {}",
-            short(pushed)
-        )?;
-    }
-    Ok(start)
-}
-
-/// A confirmed retirement: spend the carries, then mark the lap tree GREEN —
-/// only here, after the retirement returned `Ok` (CLOUD-2971): every other exit
-/// leaves it running.
-fn retire_the_lap(
-    root: &Path,
-    branch: &str,
-    abandon: &lap_tree::Abandon,
-    out: &mut dyn Write,
-) -> Result<()> {
-    spend_the_carries(root, branch, &land::carries(root, branch))?;
-    abandon.green(&git::head_commit(root)?)?;
-    writeln!(
-        out,
-        "land: the checkout is left as it was; `git pull --rebase origin {branch}` brings it up to date"
-    )?;
-    Ok(())
-}
-
-fn say_the_laps_are_spent(laps: u32, ledger: &land::Ledger, err: &mut dyn Write) -> Result<()> {
-    // ONE CLASSED LINE (CLOUD-2078): `lane run spent`, its readings decided in
-    // `land::spent_refusal`.
-    let spent = land_spent_refusal(laps, ledger);
-    output::verdict(
-        err,
-        &format!(
-            "::error:: land: {}",
-            spent.render_finding(refusal::Arm::Full)
-        ),
-    )?;
-    Ok(())
 }
 
 /// The carried stops this stop runs: none when the pull request merged (they
@@ -15562,80 +15170,6 @@ fn bet_liveness(root: &Path, branch: &str, base: &str) -> speculation::Live {
         Ok(_) => speculation::Live::No,
         Err(_) => speculation::Live::Unreadable,
     }
-}
-
-/// Drop the borrowed range, and say which unwind it took.
-///
-/// **TWO UNWINDS, because an adopted bet has no undo point** (CLOUD-862). The
-/// reset is exact and is the path whenever this process placed the bet; the
-/// replay is for one inherited from a dead run, which has only the base — and
-/// `origin/main..HEAD` minus the borrowed range is precisely this branch's own
-/// commits.
-/// Charge this lap against the budget it spent, or refuse having said which one
-/// is exhausted.
-///
-/// **A LAP THAT SPENT NOTHING IS REFUNDED, and nothing called this** (review of
-/// #848). `Ledger::waited` and its siblings had no production caller at all, so
-/// a lap lost to a lease another branch holds consumed one of the two — and a
-/// contended fleet exhausted the budget and then reported "a conflict, a failed
-/// gate or red CI will lose again", which is exactly the mis-diagnosis
-/// [`land::Bound::LeaseWaits`] exists to prevent and which CLOUD-413 measured
-/// being wrong twice across 24 laps.
-///
-/// Two arms are wired now — the lease wait and the reclaimed gate (CLOUD-1586).
-/// The bot's unreadable answer no longer reaches this point — the poll absorbs
-/// it — and the transient re-run has no producer yet, so wiring either would be a
-/// call site for a condition nothing raises.
-///
-/// **THE MESSAGE IS PER BOUND, and it was one sentence for all of them.** This
-/// function's own header names the mis-diagnosis class it exists to prevent, and
-/// a hardcoded "the fleet is saturated" printed over a `GateReclaims` bound would
-/// BE that class: nothing about the fleet is saturated, the trunk is simply
-/// moving faster than this gate takes. Both arms have spent no CI, which is the
-/// half they share and the half worth repeating in either sentence.
-///
-/// `Some(code)` is the refusal and the caller still owes its unwind: the undos
-/// are the driver's, and performing them here would put the compensation cluster
-/// behind two call sites instead of one.
-fn charge_or_refuse(
-    step: pipeline::Step,
-    code: ExitCode,
-    basis: land::Basis,
-    ledger: &mut land::Ledger,
-    err: &mut dyn Write,
-) -> Result<Option<ExitCode>> {
-    let Some(bound) = charge_the_lap(step, code, basis, ledger) else {
-        return Ok(None);
-    };
-    // NO CATCH-ALL, and clippy is what insisted: the match is total inside this
-    // crate, so a new `Bound` breaks the build here rather than falling into a
-    // generic sentence. That coupling is the whole point — an exhaustion whose
-    // diagnosis nobody wrote is the mis-diagnosis class this function's header
-    // names, arriving by omission instead of by a hardcoded sentence.
-    let diagnosis = match bound {
-        land::Bound::GateReclaims => {
-            "the base kept moving out from under the gate, so every lap's gate was reclaimed before it finished — the trunk is moving faster than this gate takes, and a re-run will not change that"
-        }
-        land::Bound::LeaseWaits => {
-            "the fleet is saturated: this branch never won the landing lease"
-        }
-        land::Bound::Unknowns => "the fast-forward bot never gave a readable answer",
-        land::Bound::Transients => {
-            "CI kept failing before reaching a verdict, so the provisioning path is broken rather than flaky"
-        }
-        // NAMES THE BORROWED BASE AS THE SUSPECT, and says what to do about it.
-        // The whole point of lapping here was to stop attributing a neighbour's
-        // refusal to this author; a diagnosis that said "the gate refused" would
-        // give the attribution back in the last sentence.
-        land::Bound::SpeculativeRefusals => {
-            "the gate kept refusing over a base borrowed from the branch ahead, and never over this branch on trunk — so the evidence points at that base rather than at this tree; re-run once the holder has landed or been evicted"
-        }
-    };
-    writeln!(
-        err,
-        "::error:: land: gave up after {bound:?} — {diagnosis}; this branch has spent no CI at all"
-    )?;
-    Ok(Some(ExitCode::Internal))
 }
 
 /// Run one step of the lap, and hand back what only the wait produces — and
@@ -18447,8 +17981,8 @@ fn fired(
     // failed `markPullRequestReadyForReview` through it made a permanent failure
     // lap instead of stop. A credential without pull-request write scope answers
     // a GraphQL `errors` array on every attempt, so the driver would re-run the
-    // replay and the whole `verify` gate once per lap, spend `LAND_MAX_LAPS`,
-    // and exit `3` on the same unanswerable state.
+    // replay and the whole `verify` gate once per lap, on the same unanswerable
+    // state, for as long as it ran.
     //
     // `land::mark_ready`'s own doc states the contract this restores: a failed
     // ready "is NOT swallowed by its caller … stops before the push".
@@ -37393,35 +36927,6 @@ pub fn land_red_refusal_running(
     )
 }
 
-/// The spent lap budget as `lane run spent` (CLOUD-2078), with the advice its
-/// two readings want: run again on a contended fleet, read the laps otherwise.
-/// CONDITIONAL RATHER THAN APPENDED, because printing both would be the hedge
-/// that leaves a reader no better off.
-#[must_use]
-pub fn land_spent_refusal(laps: u32, ledger: &land::Ledger) -> crate::refusal::Refusal {
-    let advice = if ledger.lease_waits > 0 {
-        String::from(
-            "every lease wait lost only to another branch holding the landing lease and spent \
-             nothing: a saturated fleet is not a failing branch, so run this again",
-        )
-    } else {
-        format!(
-            "a conflict, a failed gate or red CI will lose again: read the lap lines above for \
-             how each ended; if every lap lost only to contention, running this again commits \
-             up to {laps} more"
-        )
-    };
-    crate::refusal::Refusal::engine(
-        crate::error::Native::LaneCountSpent,
-        &[
-            crate::verdict::artifact(&format!("{laps} lap(s)")),
-            crate::verdict::artifact(&format!("{} CI matri(ces)", ledger.spent())),
-            crate::verdict::artifact(&format!("{} lease wait(s)", ledger.lease_waits)),
-        ],
-        crate::refusal::Fix::Run(advice),
-    )
-}
-
 /// What the lap's Push row does about this branch's pull request (CLOUD-1564):
 /// **A PUSH NEVER LANDS A NEW HEAD ON A READY PULL REQUEST.**
 ///
@@ -39721,10 +39226,10 @@ mod tests {
         assert_eq!(owned, 1, "Claude Code's alone today");
     }
 
-    /// RED CI AND A SPENT BUDGET ARE CLASSED FINDINGS (CLOUD-2078), each
-    /// naming its counts as subjects and its advice as the remedy.
+    /// RED CI IS A CLASSED FINDING (CLOUD-2078), naming the failing checks as
+    /// subjects and its advice as the remedy.
     #[test]
-    fn red_and_spent_render_their_classes_with_their_counts() {
+    fn red_ci_renders_its_class_with_the_failing_checks() {
         use crate::refusal::Arm;
         let red = land_red_refusal("deadbeef", &["test (ubuntu) failure".to_owned()]);
         assert_eq!(red.verdict(), Some(crate::error::Native::JobRunRed.id()));
@@ -39737,35 +39242,6 @@ mod tests {
             line.contains("reproduce each named check locally"),
             "{line}"
         );
-
-        let mut ledger = land::Ledger::default();
-        ledger.attempt();
-        let spent = land_spent_refusal(3, &ledger);
-        assert_eq!(
-            spent.verdict(),
-            Some(crate::error::Native::LaneCountSpent.id())
-        );
-        let line = spent.render_finding(Arm::Full);
-        assert!(
-            line.contains("3 lap(s)") && line.contains("0 lease wait(s)"),
-            "{line}"
-        );
-        assert!(line.contains("will lose again"), "{line}");
-
-        // ONE LEASE WAIT IS THE OTHER READING: the fleet was saturated, so the
-        // advice is to run again rather than to read the laps.
-        ledger.lease_waits = 1;
-        let waited = land_spent_refusal(3, &ledger).render_finding(Arm::Full);
-        assert!(waited.contains("run this again"), "{waited}");
-        assert!(!waited.contains("will lose again"), "{waited}");
-    }
-
-    /// The default lease waits, at the shipped TTL, fit inside an hour: the free
-    /// waiting is bounded to an hour per run (CLOUD-2132, CLOUD-2368).
-    #[test]
-    fn the_default_lease_waits_fit_inside_an_hour() {
-        let waited = i64::from(LEASE_WAIT_DEFAULT) * lease::Terms::default().ttl;
-        assert!(waited <= 3600, "{waited}s of free lease waiting by default");
     }
 
     /// CLOUD-311 §2(3): a lost key reaches the EXIT CODE, not just a log line.
