@@ -7840,15 +7840,18 @@ fn task_wake() -> Result<ExitCode> {
 /// The variable a wake names its plan with, on its own command line.
 const WAKE_PLAN: &str = "BATTEN_PLAN";
 
-/// The plan's next step in order: its first `### ` heading marked `[open]`,
-/// up to and including the mark.
+/// The plan's next step in order: its first `### ` heading whose STATUS, its
+/// first bracketed mark, is `[open]`, up to and including the mark. A heading
+/// marked `[done; …]` that quotes `[open]` in its note is done (8 Dec: the
+/// wake named G4, done, because its note spelled the mark).
 fn plan_next_step(text: &str) -> Option<String> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### "))
         .find_map(|heading| {
-            heading
-                .find("[open]")
-                .map(|at| heading[..at + "[open]".len()].trim().to_owned())
+            let at = heading.find('[')?;
+            heading[at..]
+                .starts_with("[open]")
+                .then(|| heading[..at + "[open]".len()].trim().to_owned())
         })
 }
 
@@ -40785,6 +40788,8 @@ mod stale_lap_tests {
             Some("1. `test:cargo` reuse [open]")
         );
         assert_eq!(plan_next_step("### all [done]\n"), None);
+        let quoting = "### G4. Turn [done; prints the first `[open]` step]\n### 1. reuse [open]\n";
+        assert_eq!(plan_next_step(quoting).as_deref(), Some("1. reuse [open]"));
     }
 
     #[test]

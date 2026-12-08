@@ -890,6 +890,37 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
     }
 }
 
+/// Under a SOURCE pin, the binary that is the pinned engine: this running one,
+/// when its stamp is the pinned digest (8 Dec, G3: "the pin decides the
+/// engine"; a source pin builds source). `None` under any other pin, or when
+/// the running binary does not prove itself by its stamp.
+///
+/// A judge row's `batten-pin` (CLOUD-2983) launches "the pinned engine, never
+/// the tree's"; it was written for release pins alone, so under a source pin
+/// it named no binary and refused every push with a remedy (`batten engine
+/// path`) a source pin cannot answer.
+#[must_use]
+pub fn source_pinned_running(root: &Path) -> Option<PathBuf> {
+    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let text = pin_text(&authority, &crate::resolve::Overrides::default())?;
+    source_pinned_binary(&text, running_stamp().as_deref(), || {
+        std::env::current_exe().ok()
+    })
+}
+
+/// [`source_pinned_running`] over the config `text`, the running binary's
+/// `stamp` and its path.
+fn source_pinned_binary(
+    text: &str,
+    stamp: Option<&str>,
+    exe: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    match declared(text)?.kind() {
+        PinKind::Source(digest) if stamp == Some(digest.as_str()) => exe(),
+        _ => None,
+    }
+}
+
 /// This running binary's stamp, or `None` when it carries none.
 #[must_use]
 pub fn running_stamp() -> Option<String> {
@@ -2010,6 +2041,23 @@ pub(crate) fn make_executable(path: &Path) -> Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Fails by: a source pin's judge row naming no binary (every push
+    /// refused, 8 Dec), or naming a binary whose stamp is another digest, none
+    /// or one under a release pin, so a branch's unproven build judges it.
+    #[test]
+    fn a_source_pin_judges_with_the_running_engine_only_when_its_stamp_is_the_pin() {
+        let exe = || Some(PathBuf::from("/bin/batten"));
+        let source = "engine = { source = \"ab\" }\n";
+        assert_eq!(
+            source_pinned_binary(source, Some("ab"), exe),
+            Some(PathBuf::from("/bin/batten"))
+        );
+        assert_eq!(source_pinned_binary(source, Some("cd"), exe), None);
+        assert_eq!(source_pinned_binary(source, None, exe), None);
+        let release = "engine = { release = \"v0.0.1\" }\n";
+        assert_eq!(source_pinned_binary(release, Some("ab"), exe), None);
+    }
     #[cfg(test)]
     #[test]
     fn a_pin_is_rewritten_in_place_or_inserted_above_every_table() {
