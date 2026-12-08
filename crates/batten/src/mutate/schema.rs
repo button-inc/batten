@@ -14913,13 +14913,24 @@ pub fn build_flags() -> std::collections::BTreeMap<String, String> {
     build_flags_in(std::env::vars_os())
 }
 
+/// The `CARGO_BUILD_*` variables that say WHERE a build lands, never what it
+/// generates (8 Dec, step 1 (c)): a lap's own `lap-target` set them apart from
+/// the checkout's, and all 12,081 sealed records read as built "under other
+/// flags".
+const BUILD_LOCATIONS: [&str; 2] = ["CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR"];
+
 /// [`build_flags`] over `vars`.
+///
+/// A wrapper is keyed by its FILE NAME (8 Dec, step 1 (c)): which wrapper runs
+/// can change the build (CLOUD-2959), where it is installed cannot. Keyed by
+/// path, the engine wrapping rustc moved every record on a re-pin and between
+/// a lap and its checkout, the engine identity CLOUD-3033 takes out of keys.
 fn build_flags_in(
     vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> std::collections::BTreeMap<String, String> {
     vars.filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(key, _)| {
-            matches!(
+            (matches!(
                 key.as_str(),
                 "RUSTC"
                     | "RUSTFLAGS"
@@ -14927,7 +14938,20 @@ fn build_flags_in(
                     | "RUSTC_WRAPPER"
                     | "RUSTC_WORKSPACE_WRAPPER"
             ) || key.starts_with("CARGO_PROFILE_")
-                || key.starts_with("CARGO_BUILD_")
+                || key.starts_with("CARGO_BUILD_"))
+                && !BUILD_LOCATIONS.contains(&key.as_str())
+        })
+        .map(|(key, value)| {
+            let value = if matches!(key.as_str(), "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER") {
+                std::path::Path::new(&value)
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .map(str::to_owned)
+                    .unwrap_or(value)
+            } else {
+                value
+            };
+            (key, value)
         })
         .collect()
 }
@@ -29800,6 +29824,31 @@ pub fn repo() -> u8 {{ scratch() }}
                 "RUSTC_WRAPPER"
             ]
         );
+    }
+
+    /// Fails by: a wrapper's install path or a build location in the build
+    /// key, so a lap's `lap-target` or a re-pinned engine reads every sealed
+    /// record as built "under other flags" (8 Dec, step 1 (c)); or another
+    /// wrapper keyed alike.
+    #[test]
+    fn a_wrappers_location_and_the_build_dirs_leave_the_build_key() {
+        let flags = |wrapper: &str, dir: &str| {
+            let vars = [
+                ("RUSTC_WRAPPER", wrapper),
+                ("CARGO_BUILD_BUILD_DIR", dir),
+                ("CARGO_BUILD_TARGET_DIR", dir),
+            ]
+            .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)));
+            build_flags_in(vars.into_iter())
+        };
+        let checkout = flags(
+            "/home/user/batten/target/release/batten",
+            "/home/user/batten/target",
+        );
+        let lap = flags("/root/.local/share/engine/bin/batten", "/root/lap-target");
+        assert_eq!(checkout, lap);
+        assert_eq!(checkout.keys().collect::<Vec<_>>(), ["RUSTC_WRAPPER"]);
+        assert_ne!(checkout, flags("/usr/bin/sccache", "/t"));
     }
 
     /// A leftover is sealed only over the snapshot its context was written
