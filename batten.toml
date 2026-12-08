@@ -14996,10 +14996,12 @@ target = "policy/agent-spawn.rego"
 # CLOUD-2847. Refusing the worktree with no route pushed a subagent onto
 # `commit-tree`/`update-ref`, and 18 commits reached pushed branches unjudged.
 # The refusal names the sanctioned route, so the next one is never improvised.
+# 8 Dec: the route named a scratchpad clone, which put a second copy of this
+# repository on a fixed disk; the route is the one checkout (CLOUD-3089).
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "to build a branch without switching this checkout: `git clone` the repository into the scratchpad, run `batten wiring gate` there, and commit with `git commit` or `git cherry-pick` — never `git commit-tree` or `git update-ref`"
+target = "do the work in this checkout, one branch at a time: commit or stash, `git switch <branch>`, build and commit there with `git commit` or `git cherry-pick`, then switch back; a lap builds in land's own lap tree and another commit's engine comes from a pre-release pin — never clone a repository this session already holds (CLOUD-3089), and never `git commit-tree` or `git update-ref`"
 
 # CLOUD-2949: a dispatch outside the owner's model and effort.
 [[verdict]]
