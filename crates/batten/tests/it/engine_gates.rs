@@ -102,7 +102,11 @@ fn a_source_pin_is_refused_on_the_landing_path() {
             "0".repeat(64)
         ),
     );
-    let output = run(&dir, &["engine", "gate"]);
+    // LAPS RUN ON IT (8 Dec, G3), as on a dev pin (CLOUD-2903): only the lap
+    // that lands refuses it.
+    let lap = run(&dir, &["engine", "gate"]);
+    assert!(lap.status.success(), "{}", text(&lap));
+    let output = run(&dir, &["engine", "gate", "--landing"]);
     assert!(!output.status.success(), "{}", text(&output));
     assert!(
         text(&output).contains("engine pin source never lands"),
@@ -422,7 +426,15 @@ fn a_release_pin_naming_a_dev_prerelease_passes_and_a_source_pin_still_does_not(
             "0".repeat(64)
         ),
     );
-    let source = gate(&dir);
+    // A LAP RUNS ON A SOURCE PIN (G3); THE LAP THAT LANDS REFUSES IT.
+    assert!(gate(&dir).status.success(), "a lap runs on a source pin");
+    let source = common::batten()
+        .state_dir(&data_dir(&dir))
+        .args(["engine", "gate", "--landing", "--lane", "lane.yml"])
+        .envs(served.iter().map(|(name, value)| (name, value)))
+        .current_dir(&dir)
+        .streamed_output()
+        .expect("run batten");
     assert!(!source.status.success(), "{}", text(&source));
     assert!(
         text(&source).contains("engine pin source never lands"),
