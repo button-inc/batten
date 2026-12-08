@@ -2929,7 +2929,7 @@ pub fn verify_raced(
         drop(scope.spawn(move || {
             let elapsed = || started.elapsed();
             let tracking = format!("refs/remotes/origin/{branch}");
-            let started_tip = lap_start_tip(owner, &tracking);
+            let started_tip = lap_start_tip(root, owner, &tracking);
             // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
             // restarted on a push, and nothing said whether the arm had a tip
             // to compare or returned at once.
@@ -3346,11 +3346,17 @@ const BRANCH_POLL_SECS: f64 = 30.0;
 /// push creates one (8 Dec: a restarted container's lap read `None`, so the
 /// watcher returned at once and a push mid-lap never ended it). The checkout's
 /// own head is then the tip it laps.
-fn lap_start_tip(owner: &Path, tracking: &str) -> Option<String> {
-    crate::git::resolve_ref(owner, tracking)
+///
+/// THE COMMIT THE LAP VERIFIES COMES FIRST (8 Dec): read from the tracking ref
+/// when the arm starts, a push landing between the lap tree's checkout and the
+/// arm became the start tip, so a lap on the older commit never ended. The lap
+/// tree's own `HEAD` is that commit; the tracking ref answers only where it
+/// cannot be read.
+fn lap_start_tip(lap: &Path, owner: &Path, tracking: &str) -> Option<String> {
+    crate::git::resolve_ref(lap, "HEAD")
         .ok()
         .flatten()
-        .or_else(|| crate::git::resolve_ref(owner, "HEAD").ok().flatten())
+        .or_else(|| crate::git::resolve_ref(owner, tracking).ok().flatten())
 }
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
@@ -5870,17 +5876,17 @@ mod forge_tests {
         );
     }
 
-    /// A clone that never fetched its branch still arms the watcher: with no
-    /// tracking ref the lap starts from the checkout's head, and a tracking ref
-    /// once present is preferred.
+    /// A lap starts from the commit it verifies: with no tracking ref, and
+    /// with one a push already moved past it before the arm started.
     ///
-    /// Fails by: `None` with no tracking ref, which disarms the watcher.
+    /// Fails by: `None` with no tracking ref, which disarms the watcher, or the
+    /// newer tracking tip, which leaves a lap on the older commit running.
     #[test]
     #[expect(
         clippy::disallowed_types,
         reason = "stays: a test fixture's own git history, built in scratch (CLOUD-2973)"
     )]
-    fn a_clone_without_a_tracking_ref_starts_from_its_head() {
+    fn a_lap_starts_from_the_commit_it_verifies() {
         let dir = crate::scratch::scratch("land-start-tip");
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -5901,17 +5907,21 @@ mod forge_tests {
         };
         git(&["init", "-q", "-b", "b"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let head = git(&["rev-parse", "HEAD"]);
+        let lapped = git(&["rev-parse", "HEAD"]);
         let tracking = "refs/remotes/origin/b";
         assert_eq!(
-            lap_start_tip(&dir, tracking).as_deref(),
-            Some(head.as_str())
+            lap_start_tip(&dir, &dir, tracking).as_deref(),
+            Some(lapped.as_str()),
+            "no tracking ref"
         );
         git(&["commit", "-q", "--allow-empty", "-m", "two"]);
-        git(&["update-ref", tracking, &head]);
+        let pushed = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", tracking, &pushed]);
+        git(&["checkout", "-q", "--detach", &lapped]);
         assert_eq!(
-            lap_start_tip(&dir, tracking).as_deref(),
-            Some(head.as_str())
+            lap_start_tip(&dir, &dir, tracking).as_deref(),
+            Some(lapped.as_str()),
+            "a push already past the lapped commit"
         );
     }
 
