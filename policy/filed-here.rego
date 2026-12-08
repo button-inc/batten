@@ -169,6 +169,33 @@ changed contains path if {
 # kept exempting a row an older body closed and the latest dropped: the PR no
 # longer lands it, and the exemption is the fail-open direction.
 closes contains key if {
+	streamed_closes
+	some key in streamed_closing_keys
+}
+
+# THE STREAMED READING FIRST (8 Dec). `land` pipes the PR body whole on stdin to
+# `record derive closing-key`, whose `closing` reading is what the body closes.
+# The `pr-closes` scrape below reads a tool call's stdout, which the host cuts
+# near 30 KB: #1276's 30,531-byte body recorded one key of 75, and this rule
+# refused CLOUD-3056, which the body closes. The scrape stands only where no
+# streamed reading exists.
+streamed_closing_keys := {key |
+	some line in input.tree.records["closing-key"]
+	columns := split(line, "\t")
+	count(columns) == 2
+	columns[0] == "closing"
+	columns[1] != "-"
+	some key in split(columns[1], " ")
+	key != ""
+}
+
+streamed_closes if {
+	some line in input.tree.records["closing-key"]
+	startswith(line, "closing\t")
+}
+
+closes contains key if {
+	not streamed_closes
 	raw = measured_closes[count(measured_closes) - 1]
 
 	# THE SAME TRIMMED SPLIT `measured_closes` decided on, so a line it counts
@@ -471,6 +498,28 @@ with_diff(record, closes_record, changed_paths, base) := {"tree": {
 	"records": {"board-writes": record, "pr-closes": closes_record},
 	"base-delta": {"added": changed_paths, "edited": [], "deleted": [], "code-changed": [], "base-date": base},
 }}
+
+test_the_streamed_closing_reading_outranks_a_cut_scrape if {
+	count([v | some v in violation; v.verdict == "issue file same"]) == 0 with input as {"tree": {
+		"records": {
+			"board-writes": ["issue CLOUD-1 2026-02-01T00:00:00Z ready 1,src/a.rs - 1,src/a.rs"],
+			"pr-closes": ["closes 1:CLOUD-9"],
+			"closing-key": ["named\tCLOUD-1 CLOUD-9", "closing\tCLOUD-9 CLOUD-1", "served\tCLOUD-1", "hold\tnone"],
+		},
+		"base-delta": {"added": ["src/a.rs"], "edited": [], "deleted": [], "code-changed": [], "base-date": "2026-01-01T00:00:00Z"},
+	}}
+}
+
+test_without_a_streamed_reading_the_scrape_still_decides if {
+	some v in violation with input as {"tree": {
+		"records": {
+			"board-writes": ["issue CLOUD-1 2026-02-01T00:00:00Z ready 1,src/a.rs - 1,src/a.rs"],
+			"pr-closes": ["closes 1:CLOUD-9"],
+		},
+		"base-delta": {"added": ["src/a.rs"], "edited": [], "deleted": [], "code-changed": [], "base-date": "2026-01-01T00:00:00Z"},
+	}}
+	v.verdict == "issue file same"
+}
 
 # The class's first route: a row closed after it was filed carries the tracker's
 # own closed status as its latest verdict, which is not `unready`.
