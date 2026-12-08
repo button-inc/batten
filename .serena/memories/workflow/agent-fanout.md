@@ -291,9 +291,8 @@ shortening the lap, a 403 argues for waiting out the reset.
 
 That second shape is what makes the ceiling bite sooner than the N ≈ 2.9 model
 predicts: the model prices a lap at verify + CI, and the bot's silence is a third
-term nobody measured. Raising `LAND_MAX_LAPS` (the task's own documented bound)
-buys more attempts within one invocation but does not change the per-lap odds —
-it spends CI minutes against a losing bet.
+term nobody measured. (`LAND_MAX_LAPS`, the lap bound this passage once weighed,
+was deleted by CLOUD-3082: there is no lap count to raise.)
 
 **Then the bot was measured, and it is not the term. Superseded 2026-08-11
 22:01Z (CLOUD-399).** Over `fast-forward.yml`'s full available history — **400
@@ -323,8 +322,8 @@ window (CLOUD-68): **the lap gets cheaper as it goes.** Cargo caches warm across
 laps, so `verify` fell from ~240s on lap 1 to **86s** by lap 8 — a lap of ~10
 minutes becoming ~7.5 against the same 7.3-minute gap. So the odds a re-invoked
 `land` faces are not the odds its first lap faced, and re-invoking it as written
-is not the same bet as raising `LAND_MAX_LAPS`. Neither is a substitute for the
-lever; both beat engineering around the loop.
+is not the same bet as its first. Neither is a substitute for the lever; both
+beat engineering around the loop.
 
 **What the backstop is asking when it stops you.** `still not linear after 8
 laps; main is moving faster than a lap takes. Look before lapping again` — the

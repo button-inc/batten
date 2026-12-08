@@ -7622,7 +7622,7 @@ pub const SURFACE: &[CommandDecl] = &[
     // IT TAKES THE REFERENCE AND NOTHING ELSE. Every other input the lap needs is
     // already resolved somewhere: the branch from HEAD, the remote from
     // `$LAND_LOCK_REMOTE`, the gate from `$LAND_VERIFY`, the workflow from
-    // `$LAND_WORKFLOW`, the bound from `$LAND_MAX_LAPS`. Adding a flag for any of
+    // `$LAND_WORKFLOW`. Adding a flag for any of
     // them would put a second spelling on the surface beside the one the
     // individual sub-verbs already read, and the two would drift — which is
     // `land verify`'s argument, made once per input rather than once.
