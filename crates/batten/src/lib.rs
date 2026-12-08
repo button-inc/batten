@@ -14155,11 +14155,9 @@ fn run_land_lap(
     // THE COMMITTED AUTHORITY, NEVER THE WORKING TREE'S (task #31): read from
     // the checkout's file, an uncommitted edit to `batten.toml` changed which
     // stages a lap ran, so the lap's verdict depended on bytes outside the
-    // commit it judges (traced 8 Dec). `HEAD`'s blob is the lapped commit's
-    // unless land carried a pushed start and this checkout committed past it;
-    // then the rows are `HEAD`'s, still committed bytes but not the lapped
-    // commit's (open on task #31).
-    let stages = match committed_stages(&resolved) {
+    // commit it judges (traced 8 Dec). This read validates before a lap
+    // spends anything; each lap recomposes from its own frozen commit.
+    let stages = match committed_stages(&resolved, "HEAD") {
         Ok(stages) => stages,
         Err(error) => {
             writeln!(
@@ -14646,7 +14644,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         url,
         reference,
         branch,
-        pipeline,
+        mut pipeline,
         guard,
         mut hold,
         boundary,
@@ -14731,6 +14729,25 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         // runs there; the guard abandons it on every exit but a confirmed
         // retirement, and a kill is answered by the next lap's provision.
         let (from, abandon) = provision_the_lap(owner, start.as_deref(), out)?;
+        // THE LAPPED COMMIT'S COMPOSITION (task #31): the startup read was
+        // `HEAD`'s, and a carried pushed start the checkout has committed past
+        // composes from its own committed authority, never `HEAD`'s.
+        let lapped = pipeline::Pipeline::load(
+            &committed_stages(owner, &from)?,
+            preset_catalog::LANDING_COMPOSITION,
+        );
+        let faults = lapped.validate();
+        if !faults.is_empty() {
+            for fault in &faults {
+                writeln!(
+                    err,
+                    "::error:: land: the landing composition will not load at {}: {fault:?}",
+                    short(&from)
+                )?;
+            }
+            return Ok(ExitCode::Usage);
+        }
+        pipeline = lapped;
         let root: &Path = &abandon.tree().dir;
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
         // refuses to draft on `None` deliberately — see `land::closes_the_tap`.
@@ -14935,15 +14952,18 @@ fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
 
 /// The refusal [`room_for_a_lap`] raises at `free` MiB against a minimum of
 /// The landing composition's `[[stage]]` rows from the authority COMMITTED at
-/// `root`'s `HEAD`, never its working tree's (task #31): an uncommitted edit
+/// `revision` of `root`, never its working tree's (task #31): an uncommitted edit
 /// to `batten.toml` must not change which stages a lap runs. No committed
 /// authority is no rows, and the preset composes.
 ///
 /// # Errors
 ///
 /// The committed authority does not parse.
-pub(crate) fn committed_stages(root: &Path) -> Result<Vec<crate::pipeline::StepRow>> {
-    let Ok(text) = git::show(root, "HEAD", crate::config_model::CONFIG_FILE) else {
+pub(crate) fn committed_stages(
+    root: &Path,
+    revision: &str,
+) -> Result<Vec<crate::pipeline::StepRow>> {
+    let Ok(text) = git::show(root, revision, crate::config_model::CONFIG_FILE) else {
         return Ok(Vec::new());
     };
     Ok(config::parse(&text, crate::config_model::CONFIG_FILE)?
