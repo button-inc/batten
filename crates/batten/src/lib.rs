@@ -13999,24 +13999,37 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
 /// again.
 const LAP_FOLLOWED: &str = "BATTEN_LAP_FOLLOWED";
 
-/// Whether a lap should follow into the branch's engine: the pin names source,
-/// not already followed, not already that engine (`cargo run` built it), and a
-/// clean checkout, whose build is the committed head and nothing unpushed.
+/// Whether a lap should follow into the branch's engine: the pin names this
+/// tree's engine source, not already followed, not already that engine
+/// (`cargo run` built it), and a clean checkout, whose build is the committed
+/// head and nothing unpushed.
 ///
-/// THE PIN DECIDES THE ENGINE (8 Dec, owner): a source pin builds source; a
-/// pre-release or release pin runs that binary, and a local build is never
-/// used in its place. Following the tree under a pre-release pin judged laps
-/// with an engine nothing pinned.
-fn should_follow(source_pin: bool, followed: bool, built_here: bool, clean: bool) -> bool {
-    source_pin && !followed && !built_here && clean
+/// THE PIN DECIDES THE ENGINE (8 Dec, owner): a release or pre-release pin
+/// runs that binary, and a source pin names one engine-source digest. The tree
+/// is followed only while its digest IS the pinned one; to run newer source,
+/// the pin moves.
+fn should_follow(pinned_here: bool, followed: bool, built_here: bool, clean: bool) -> bool {
+    pinned_here && !followed && !built_here && clean
 }
 
-/// Whether the checkout at `root` pins its engine to source.
-fn pins_source(root: &Path) -> bool {
-    std::fs::read_to_string(root.join(config_model::CONFIG_FILE))
-        .ok()
-        .and_then(|text| engine::declared(&text))
-        .is_some_and(|pin| matches!(engine::PinExt::kind(pin), engine::PinKind::Source(_)))
+/// What the checkout at `root` pins its engine to, against its own engine
+/// source: `None` for a release, pre-release or no pin; `Some(true)` for a
+/// source pin naming this tree's engine digest; `Some(false)` for a source pin
+/// naming another digest, a stale pin.
+fn source_pin_here(root: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(root.join(config_model::CONFIG_FILE)).ok()?;
+    let engine::PinKind::Source(pinned) = engine::PinExt::kind(engine::declared(&text)?) else {
+        return None;
+    };
+    Some(source_pin_matches(
+        &pinned,
+        engine::digest(root).ok().as_deref(),
+    ))
+}
+
+/// Whether a source pin's digest names the tree's engine source.
+fn source_pin_matches(pinned: &str, tree: Option<&str>) -> bool {
+    tree.is_some_and(|tree| tree == pinned)
 }
 
 /// Run this `land lap` under the checkout's own engine (plan G3), or `None`
@@ -14037,7 +14050,15 @@ fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitC
     }
     let built_here = lap_engine_at_start(root).is_some();
     let clean = git::status_fact(root).is_ok_and(|status| status.uncommitted == 0);
-    if !should_follow(pins_source(root), followed, built_here, clean) {
+    let pinned = source_pin_here(root);
+    if pinned == Some(false) && !followed {
+        writeln!(
+            err,
+            "land: the source pin names another engine digest than this tree's; move the pin to run this source"
+        )?;
+        return Ok(Some(ExitCode::Violation));
+    }
+    if !should_follow(pinned == Some(true), followed, built_here, clean) {
         return Ok(None);
     }
     // THE FOLLOW'S BUILD IS TIMED (plan step 8, 8 Dec): a lap's start took
@@ -17148,7 +17169,7 @@ fn run_land_verify_gate(
     // BUILT ONCE PER LAP, NEVER PER STEP (CLOUD-2783): the record says which.
     // ONLY UNDER A SOURCE PIN (8 Dec, owner): a release or pre-release pin's
     // steps run that binary, never a local build.
-    if pins_source(root)
+    if source_pin_here(root) == Some(true)
         && let Some((engine, used)) = lap_engine(root)
     {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
@@ -37982,6 +38003,14 @@ mod tests {
             !super::should_follow(true, false, false, false),
             "a dirty checkout"
         );
+        // A source pin names one digest: the tree is its engine only while
+        // the digests are equal, and an unread tree digest matches nothing.
+        assert!(super::source_pin_matches("abc", Some("abc")));
+        assert!(
+            !super::source_pin_matches("abc", Some("def")),
+            "a stale pin"
+        );
+        assert!(!super::source_pin_matches("abc", None));
     }
 
     /// THE OWNER ASK STATES WHAT COUNTS (8 Dec): rule, verdict, path, and the
