@@ -97,13 +97,40 @@ const COUNTED: &str = "#!/bin/sh\necho x >>bin/tool.log\necho counted-1\n";
 /// A committed authority that will not parse.
 const UNLOADABLE: &str = "version = [\n";
 
+/// The declaration that passes the fixture's own variables to a unit unkeyed
+/// (C6b): matched by a pattern, so the unit receives them; excluded, so no key
+/// holds them. The stubs' exit code must not key (a red replays across a
+/// changed code), and the marker paths are scratch, not inputs. The rows in
+/// [`TABLE`] spell the same line.
+const STUB_CODE_PASSED: [&str; 19] = [
+    "batten",
+    "step",
+    "env",
+    "--exclude",
+    "STUB_CODE",
+    "--exclude",
+    "MARK",
+    "--exclude",
+    "TICK",
+    "--exclude",
+    "FIRST",
+    "--exclude",
+    "SEEN",
+    "--",
+    "STUB_CODE",
+    "MARK",
+    "TICK",
+    "FIRST",
+    "SEEN",
+];
+
 /// The fixture's committed step table.
 const TABLE: &str = r#"version = 1
 
 [[step]]
 id = "mystep"
 inputs = ["input.txt"]
-tools = [["toolv"]]
+tools = [["toolv"], ["batten", "step", "env", "--exclude", "STUB_CODE", "--exclude", "MARK", "--exclude", "TICK", "--exclude", "FIRST", "--exclude", "SEEN", "--", "STUB_CODE", "MARK", "TICK", "FIRST", "SEEN"]]
 
 [[step]]
 id = "whole"
@@ -123,7 +150,7 @@ tools = [["toolv"], ["decl", "bin/taskfile"]]
 [[step]]
 id = "traced"
 inputs = ["input.txt"]
-tools = [["toolv"]]
+tools = [["toolv"], ["batten", "step", "env", "--exclude", "STUB_CODE", "--exclude", "MARK", "--exclude", "TICK", "--exclude", "FIRST", "--exclude", "SEEN", "--", "STUB_CODE", "MARK", "TICK", "FIRST", "SEEN"]]
 
 [[step]]
 id = "based"
@@ -167,7 +194,7 @@ run = ["sh", "-c", "echo \"$@\" >>bin/files.log", "sh", "${FILES}"]
 [[step]]
 id = "atcommit"
 inputs = ["input.txt"]
-tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "at-commit"]]
+tools = [["counted"], ["batten", "step", "untraced"], ["batten", "step", "at-commit"], ["batten", "step", "env", "--exclude", "STUB_CODE", "--exclude", "MARK", "--exclude", "TICK", "--exclude", "FIRST", "--exclude", "SEEN", "--", "STUB_CODE", "MARK", "TICK", "FIRST", "SEEN"]]
 
 [[step]]
 id = "atread"
@@ -988,7 +1015,7 @@ fn step_names_in(manifest: &str) -> Vec<String> {
 /// No integration test names the engine by its compile-time path outside
 /// `common::batten_exe`.
 ///
-/// `env!("CARGO_BIN_EXE_batten")` is the shared `target/debug/batten` fixed at
+/// The `env!` of `CARGO_BIN_EXE_batten` is the shared `target/debug/batten` fixed at
 /// compile time; any build in the checkout rewrites it, so an archived lap
 /// suite ran a later commit's binary and six engine-pin cases went red (8 Dec).
 #[test]
@@ -1606,6 +1633,17 @@ fn declared_step_table(id: &str) -> String {
         .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
         .unwrap_or_else(|| panic!("a [[step]] row `{id}`"))
         .clone();
+    // THE STUB'S EXIT CODE IS PASSED, NEVER KEYED: a unit sees only declared
+    // variables (C6b), and a red replayed across a changed code is the case.
+    let mut row = row;
+    if let Some(tools) = row.get_mut("tools").and_then(toml::Value::as_array_mut) {
+        tools.push(toml::Value::Array(
+            STUB_CODE_PASSED
+                .iter()
+                .map(|word| toml::Value::String((*word).to_owned()))
+                .collect(),
+        ));
+    }
     let mut table = toml::Table::new();
     table.insert(String::from("version"), toml::Value::Integer(1));
     table.insert(String::from("step"), toml::Value::Array(vec![row]));
