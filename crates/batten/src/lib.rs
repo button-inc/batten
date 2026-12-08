@@ -14800,6 +14800,165 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
     }
 }
 
+/// What a step that SUCCEEDED leaves on the lap: THE MARKER NAMES THE REPLAYED
+/// COMMIT, the one this lap judges; and THE NEXT LAP FREEZES FROM WHAT THIS ONE
+/// PUBLISHED (CLOUD-2971). Returns the start the next lap provisions from.
+fn settle_the_step(
+    done: Option<pipeline::Step>,
+    abandon: &lap_tree::Abandon,
+    owner: &Path,
+    branch: &str,
+    from: &str,
+    start: Option<String>,
+    out: &mut dyn Write,
+) -> Result<Option<String>> {
+    let root: &Path = &abandon.tree().dir;
+    match done {
+        Some(pipeline::Step::Replay) => {
+            abandon
+                .tree()
+                .mark(lap_tree::RUNNING, &git::head_commit(root)?)?;
+            Ok(start)
+        }
+        Some(pipeline::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
+        _ => Ok(start),
+    }
+}
+
+/// A lap the step asked for: say so, and wait out a lease another branch holds
+/// before the next one (the lease serialises landings; nothing is counted).
+fn announce_the_lap(step: pipeline::Step, this_lap: Asked<'_>, out: &mut dyn Write) -> Result<()> {
+    writeln!(
+        out,
+        "land: lap {} — {step:?} says lap; rebasing and retrying",
+        this_lap.lap
+    )?;
+    if step == pipeline::Step::Lease {
+        wait_out_the_lease(this_lap.root, out)?;
+    }
+    Ok(())
+}
+
+/// Refuse a lap the disk cannot hold, before it starts (CLOUD-3018).
+///
+/// A LAP THAT FILLS ITS DISK DIES MID-STAGE AS EXIT 3, after its build has
+/// spent the time: measured, 40 minutes and `No space left on device` writing a
+/// capture watermark. Below the `[prune]` band's minimum (the default band where
+/// none is declared) one collection runs first; if the disk is still below it,
+/// the lap does not start, and the refusal names both numbers.
+fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
+    use crate::prune::PruneExt as _;
+    let prune = resolve::resolve(owner, &Overrides::default())
+        .ok()
+        .and_then(|resolved| resolved.prune);
+    let (min, _) = prune
+        .as_ref()
+        .and_then(crate::config_model::Prune::free_band)
+        .unwrap_or(crate::prune::DEFAULT_FREE_BAND);
+    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf()) else {
+        return Ok(());
+    };
+    let Ok(before) = free() else {
+        return Ok(());
+    };
+    if before >= min {
+        return Ok(());
+    }
+    if let Some(prune) = prune.as_ref()
+        && let Some(done) =
+            collect::collect_if_pressed(owner, prune, collect::engine_kept, &mut free, None, true)
+    {
+        writeln!(
+            out,
+            "land: collected before the lap, {} MB free",
+            done.free_after_mb
+        )?;
+    }
+    let after = free().unwrap_or(before);
+    match lap_room_refusal(after, min) {
+        Some(refusal) => anyhow::bail!(refusal),
+        None => Ok(()),
+    }
+}
+
+/// The refusal [`room_for_a_lap`] raises at `free` MiB against a minimum of
+/// `min` MiB, or `None` where the lap has room.
+fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
+    (free < min).then(|| {
+        format!(
+            "land: {free} MB free, below the {min} MB a lap's build needs (`[prune] min_free_mb`); a lap started here fills the disk and dies mid-stage, so it does not start: free space, then run it again"
+        )
+    })
+}
+
+/// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
+/// when a push moved it, else the checkout's own head.
+fn provision_the_lap(
+    owner: &Path,
+    start: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(String, lap_tree::Abandon)> {
+    let from = match start {
+        Some(head) => head.to_owned(),
+        None => git::head_commit(owner)?,
+    };
+    room_for_a_lap(owner, out)?;
+    // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
+    // that never returns leaves `wait worktree` as the record's last line.
+    crate::recorder::record_wait_entry(owner, "worktree");
+    batten_facts::stop::at("WT1");
+    let (tree, _) = lap_tree::provision(owner, &from)?;
+    writeln!(
+        out,
+        "land: lap tree {} at {}",
+        short(&from),
+        tree.dir.display()
+    )?;
+    Ok((from, lap_tree::Abandon::new(tree)))
+}
+
+/// After a successful push the next lap starts from what was pushed, and THE
+/// CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so its index is never
+/// left at the commit the branch moved off.
+fn follow_the_push(
+    owner: &Path,
+    root: &Path,
+    branch: &str,
+    from: &str,
+    start: Option<String>,
+    out: &mut dyn Write,
+) -> Result<Option<String>> {
+    let start = git::head_commit(root).ok().or(start);
+    if let Some(pushed) = start.as_deref()
+        && gitwrite::follow_branch(owner, branch, from, pushed).unwrap_or(false)
+    {
+        writeln!(
+            out,
+            "land: the checkout follows {branch} to {}",
+            short(pushed)
+        )?;
+    }
+    Ok(start)
+}
+
+/// A confirmed retirement: spend the carries, then mark the lap tree GREEN —
+/// only here, after the retirement returned `Ok` (CLOUD-2971): every other exit
+/// leaves it running.
+fn retire_the_lap(
+    root: &Path,
+    branch: &str,
+    abandon: &lap_tree::Abandon,
+    out: &mut dyn Write,
+) -> Result<()> {
+    spend_the_carries(root, branch, &land::carries(root, branch))?;
+    abandon.green(&git::head_commit(root)?)?;
+    writeln!(
+        out,
+        "land: the checkout is left as it was; `git pull --rebase origin {branch}` brings it up to date"
+    )?;
+    Ok(())
+}
+
 /// The carried stops this stop runs: none when the pull request merged (they
 /// are spent) or when its merge state would not read (they stay carried).
 fn carries_to_run(
