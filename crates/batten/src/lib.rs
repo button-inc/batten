@@ -14151,9 +14151,17 @@ fn run_land_lap(
     //
     // FROM DATA (CLOUD-2998): this repository's `[[stage]]` rows when it
     // declares any, and the `landing-loop` preset's document otherwise.
-    let authority = resolved.join(crate::config_model::CONFIG_FILE);
-    let stages = if authority.exists() {
-        match config::load(&authority) {
+    //
+    // THE COMMITTED AUTHORITY, NEVER THE WORKING TREE'S (task #31): read from
+    // the checkout's file, an uncommitted edit to `batten.toml` changed which
+    // stages a lap ran, so the lap's verdict depended on bytes outside the
+    // commit it judges (traced 8 Dec). `HEAD`'s blob is the lapped commit's
+    // unless land carried a pushed start and this checkout committed past it;
+    // then the rows are `HEAD`'s, still committed bytes but not the lapped
+    // commit's (open on task #31).
+    let committed = git::show(&resolved, "HEAD", crate::config_model::CONFIG_FILE).ok();
+    let stages = if let Some(text) = committed {
+        match config::parse(&text, crate::config_model::CONFIG_FILE) {
             Ok(loaded) => loaded.stages().clone(),
             Err(error) => {
                 writeln!(
@@ -20530,7 +20538,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         threads: None,
     };
     let swept = mutate::schema::sweep(
-        root,
+        &git::WorktreeRoot::at(root)?,
         &listed,
         &listed_over,
         (one, scope),
@@ -20541,7 +20549,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         out,
     )?;
     if swept.code == 0 {
-        let keyed = mutate::resume::seed_passes(root)?;
+        let keyed = mutate::resume::seed_passes(&git::WorktreeRoot::at(root)?)?;
         writeln!(
             out,
             "mutate cargo: reach seed keyed {keyed} journaled pass(es) for the next head"
@@ -20750,7 +20758,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         disk: Some((mutate::JobCost::declared_disk_mb()?, floor)),
     };
     let swept = mutate::schema::sweep(
-        root,
+        &git::WorktreeRoot::at(root)?,
         &listed,
         &listed_over,
         (judges, scope),
@@ -20948,7 +20956,9 @@ fn mutate_store(root: &Path) -> Result<PathBuf> {
 /// Whatever the mutants' verdict: a sealed record is a pass of the case, never
 /// of the mutant. An economy; a key that cannot be written reruns.
 fn key_the_laps_passes(root: &Path, out: &mut dyn Write) -> Result<()> {
-    if let Ok(keyed) = mutate::resume::seed_passes(root) {
+    if let Ok(keyed) =
+        git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree))
+    {
         writeln!(
             out,
             "mutate cargo: keyed {keyed} journaled pass(es) for the next head"

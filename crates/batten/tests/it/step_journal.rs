@@ -279,7 +279,9 @@ fn selected_repo_with(name: &str, source: &str) -> std::path::PathBuf {
         depends.push_str("Pfrom fixture engine seed 1@1\n");
         common::write(&dir, "depends", &depends);
     }
-    let resources = schema::resource_ids(&repo).expect("the fixture's content ids");
+    let resources =
+        schema::resource_ids(&batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"))
+            .expect("the fixture's content ids");
     assert_eq!(
         schema::seal_tested(&base, &repo, &resources, &format).expect("seal"),
         (3, 3),

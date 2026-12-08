@@ -761,7 +761,8 @@ pub fn run(
     // two trees alone, so the lap judges it in its first, seconds-long tier, and
     // only a modified test's run waits for the build.
     if !structural && !splices.is_empty() {
-        findings.extend(replay(root, &base_lines(&before), &after, &splices)?);
+        let worktree = crate::git::WorktreeRoot::at(root)?;
+        findings.extend(replay(&worktree, &base_lines(&before), &after, &splices)?);
     }
 
     admit(root, base, &findings, (json, structural), out)
@@ -872,18 +873,19 @@ fn published(
 /// nothing is built. `base` is the merge base's content ([`base_lines`]) and
 /// `after` HEAD's Rust by path.
 fn replay(
-    root: &Path,
+    worktree: &crate::git::WorktreeRoot,
     base: &str,
     after: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
 ) -> Result<Vec<Finding>> {
+    let root = worktree.path();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("replay");
     let tree = state.join("tree");
     let head =
         crate::git::resolve_ref(root, "HEAD^{tree}")?.context("test replay: HEAD names no tree")?;
     // THE BASE BY CONTENT (CLOUD-2787), never by a name that can move under the
     // journal nor by a commit id that moves with an unrelated trunk commit.
-    let journal = Journal::open(root, &state, base, &head, splices);
+    let journal = Journal::open(worktree, &state, base, &head, splices);
     if !journal.lacks_any(splices) {
         return resume(&tree, splices, &journal, &|_| None, &|_| None);
     }
@@ -1178,13 +1180,14 @@ impl Journal {
     /// The journal under `state` for the base content `base` and HEAD's tree id
     /// `tree`, with each test of `splices` whose dependency key is known.
     fn open(
-        root: &Path,
+        worktree: &crate::git::WorktreeRoot,
         state: &Path,
         base: &str,
         tree: &str,
         splices: &BTreeMap<String, (String, Vec<Modified>)>,
     ) -> Self {
-        let resources = crate::mutate::schema::resource_ids(root).ok();
+        let root = worktree.path();
+        let resources = crate::mutate::schema::resource_ids(worktree).ok();
         let build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::build_digest(root, ids));
@@ -3589,7 +3592,8 @@ mod dependency_key_tests {
             "head",
         )
         .unwrap();
-        let resources = schema::resource_ids(&root).unwrap();
+        let resources =
+            schema::resource_ids(&crate::git::WorktreeRoot::at(&root).unwrap()).unwrap();
         let format = schema::Format {
             dirs: [(String::from("fix"), String::new())].into(),
             probed: [String::from("src/lib.rs")].into(),
@@ -3663,7 +3667,8 @@ mod dependency_key_tests {
     #[test]
     fn a_held_cases_test_keys_on_its_dependencies() {
         let root = sealed("replay-dependency-keys");
-        let resources = schema::resource_ids(&root).unwrap();
+        let resources =
+            schema::resource_ids(&crate::git::WorktreeRoot::at(&root).unwrap()).unwrap();
         let keys = dependency_keys(&root, &resources, &splices(BASE));
         assert_eq!(
             keys.keys().map(String::as_str).collect::<Vec<_>>(),
