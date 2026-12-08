@@ -726,25 +726,18 @@ fn held_on(dir: &std::path::Path, path: &str, lap: Option<&str>, event: &str) ->
     format!("{}{}", common::stdout(&answer), common::stderr(&answer)).contains("path write held")
 }
 
-/// **A WRITE INTO A LIVE LAP'S CHECKOUT IS REFUSED BEFORE IT RUNS** (CLOUD-2781).
+/// **A LIVE LAP HOLDS NO WRITE INTO THE CHECKOUT THAT STARTED IT** (8 Dec).
 ///
 /// The live lap is this test process itself, holding the checkout's `land`
-/// singleton with its own pid: the reading `land` uses to refuse a second lap.
-/// Inside the checkout is refused while it holds; outside is admitted; and the
-/// same write is admitted once nothing holds the lock.
+/// singleton with its own pid, before any lap tree exists: the start of every
+/// lap (pull, build), when nothing reads the checkout.
+///
+/// Fails by: the owner checkout held while no lap tree is running, so the
+/// agent's writes and `git` calls are refused for minutes protecting nothing.
 #[test]
-fn a_write_into_the_checkout_is_held_while_a_lap_is_live() {
+fn a_write_into_the_checkout_is_not_held_before_the_lap_tree_runs() {
     let dir = lap_tree_bench("land-lap-tree-held");
     let inside = dir.join("src/a.rs").to_string_lossy().into_owned();
-    let outside = crate::common::outside_tmp()
-        .join("land-lap-tree-held-outside.md")
-        .to_string_lossy()
-        .into_owned();
-    assert!(
-        !held(&dir, &inside),
-        "no lap is live yet, so nothing is held"
-    );
-
     let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
@@ -752,33 +745,14 @@ fn a_write_into_the_checkout_is_held_while_a_lap_is_live() {
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
     assert!(
-        held(&dir, &inside),
-        "a write inside the checkout is held while the lap is live"
-    );
-    // ONLY BEFORE IT RUNS (CLOUD-2789): a `PostToolUse` reports a write already
-    // made, so liveness is never read for it and nothing is held.
-    assert!(
-        !held_on(&dir, &inside, None, "PostToolUse"),
-        "a write already made is reported, never held"
-    );
-    assert!(
-        !held(&dir, &outside),
-        "a write outside the checkout is admitted"
-    );
-    assert!(
-        !held_as(&dir, &inside, Some(&pid)),
-        "a call from inside the holder's own gate is the lap, never held by it"
-    );
-    assert!(
-        held_as(&dir, &inside, Some("1")),
-        "another lap's gate is held like any other caller"
-    );
-
-    batten::task::singleton_release(&git_dir, "land");
-    assert!(
         !held(&dir, &inside),
-        "the same write is admitted once the lap has ended"
+        "a write inside the checkout is admitted while the lap starts"
     );
+    assert!(
+        !bash_held(&dir, "git apply x.patch"),
+        "an index-moving git call in the checkout is admitted while the lap starts"
+    );
+    batten::task::singleton_release(&git_dir, "land");
 }
 
 /// **A LAP IN ITS OWN WORKTREE HOLDS THAT TREE, NEVER THE CHECKOUT THAT
@@ -819,7 +793,25 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
         held(&dir, &in_lap),
         "a write into the lap's own tree is still held"
     );
+    // ONLY BEFORE IT RUNS (CLOUD-2789): a `PostToolUse` reports a write already
+    // made, so liveness is never read for it and nothing is held.
+    assert!(
+        !held_on(&dir, &in_lap, None, "PostToolUse"),
+        "a write already made is reported, never held"
+    );
+    assert!(
+        !held_as(&dir, &in_lap, Some(&pid)),
+        "a call from inside the holder's own gate is the lap, never held by it"
+    );
+    assert!(
+        held_as(&dir, &in_lap, Some("1")),
+        "another lap's gate is held like any other caller"
+    );
     batten::task::singleton_release(&git_dir, "land");
+    assert!(
+        !held(&dir, &in_lap),
+        "the same write is admitted once the lap has ended"
+    );
 }
 
 /// A `cd` through a variable the same command assigned literally is placed

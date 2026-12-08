@@ -277,19 +277,17 @@ pub fn is_lap_tree(root: &Path) -> bool {
 /// Whether a live lap holds the checkout `root` itself (CLOUD-2971), given that
 /// `root`'s store has a live `land` lock.
 ///
-/// THE LAP HOLDS THE TREE ITS STAGES READ, AND NOTHING ELSE. Since the lap
-/// moved into its own worktree, the lock in the shared store says a lap is live
-/// but not where: a lap whose worktree reads [`RUNNING`] is reading that tree,
-/// so the owner checkout is free to write and the lap tree is not. A lap with
-/// no running worktree is the in-place lap, which reads `root`.
+/// THE LAP HOLDS THE TREE ITS STAGES READ, AND NOTHING ELSE: its own worktree.
+/// The owner checkout is never held. No lap runs in place — provisioning fails
+/// rather than falling back (`provision_the_lap`), and the entry push replays
+/// in the lap tree — so before the lap tree is marked [`RUNNING`] nothing reads
+/// the checkout either. Holding it then (8 Dec) refused the agent's `git` calls
+/// for the whole start of every lap, minutes of pull and build, protecting
+/// nothing. `land`'s one write into the owner, following its push
+/// (`gitwrite::follow_branch`), moves only a fast-forward that loses no edit.
 #[must_use]
 pub fn holds(root: &Path) -> bool {
-    if is_lap_tree(root) {
-        return true;
-    }
-    !of(root).is_ok_and(|tree| {
-        tree.dir.is_dir() && tree.marker().is_some_and(|marker| marker.state == RUNNING)
-    })
+    is_lap_tree(root)
 }
 
 /// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap

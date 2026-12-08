@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/land_lap.rs
-#MUTANT live-lap-edit-admitted|s@^\tis_string(input.facts\["land-live"\])$@\tfalse@|a_write_into_the_checkout_is_held_while_a_lap_is_live
+#MUTANT live-lap-edit-admitted|s@^\tis_string(input.facts\["land-live"\])$@\tfalse@|a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout
 #
 # CLOUD-2781. A lap's gate dispatches every stage against the WORKING TREE, so a
 # write made while it runs reaches the stages still to come, and the verdict the
