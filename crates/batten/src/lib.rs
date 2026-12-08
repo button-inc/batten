@@ -28817,6 +28817,11 @@ fn ladder_rungs(
     if block.is_none() {
         *block = stale_lap_block(envelope, root);
     }
+    // COMMITS ONLY THIS CONTAINER HOLDS (8 Dec), before the idle check: a
+    // reclaim takes them, and holding one to spare a lap spares nothing.
+    if block.is_none() {
+        *block = unpushed_block(envelope, root);
+    }
     // A SELF-DRIVEN TURN ENDING UNDER A LIVE LAP (CLOUD-3031), the fifth.
     if block.is_none() {
         *block = idle_under_lap_block(policy, envelope, root);
@@ -29701,6 +29706,64 @@ fn stale_lap_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Re
     crate::durable::append(&receipt, &key).ok()?;
     Some(refusal::Refusal::engine(
         crate::error::Native::LapRunStale,
+        &[verdict::artifact(&key)],
+        refusal::Fix::None,
+    ))
+}
+
+/// The receipt family recording that a Stop was refused over unpushed
+/// commits, one `<session> <head>` line per refusal.
+const UNPUSHED_REFUSED: &str = "unpushed-refused";
+
+/// Whether `head` holds work its pushed `tip` does not: both known, different,
+/// and `head` not already reachable from `tip`. Unknown is never unpushed.
+fn holds_unpushed(root: &Path, head: Option<&str>, tip: Option<&str>) -> bool {
+    match (head, tip) {
+        (Some(head), Some(tip)) if head != tip => !crate::git::is_ancestor(root, head, tip)
+            .ok()
+            .flatten()
+            .unwrap_or(true),
+        _ => false,
+    }
+}
+
+/// Refuse a Stop while `HEAD` holds commits the branch's pushed tracking ref
+/// does not (8 Dec).
+///
+/// # Why
+///
+/// 8 Dec: a commit was held back "until the lap reaches `test:cargo`", left
+/// only in a container a reclaim takes whole, against AGENTS.md's "push the
+/// imperfect draft". A restarted lap reuses every receipt it earned, so the
+/// hold spared nothing; nothing but intent stood between the commit and the
+/// push.
+///
+/// # The bound
+///
+/// One refusal per session and head; a second Stop over the same head passes
+/// (CLOUD-889).
+fn unpushed_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
+    let branch = crate::git::current_branch(root).ok().flatten()?;
+    let head = crate::git::resolve_ref(root, "HEAD").ok().flatten();
+    let tip = crate::git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
+        .ok()
+        .flatten();
+    if !holds_unpushed(root, head.as_deref(), tip.as_deref()) {
+        return None;
+    }
+    let git_dir = crate::git::found_store_git_dir(root)?;
+    let session = envelope.session.as_deref().unwrap_or("-");
+    let receipt = recorder::record_path(&git_dir, UNPUSHED_REFUSED, session, None);
+    let key = format!("{session} {}", head.as_deref().unwrap_or("-"));
+    if already_marked(Some(&receipt), &key) {
+        return None;
+    }
+    if let Some(parent) = receipt.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    crate::durable::append(&receipt, &key).ok()?;
+    Some(refusal::Refusal::engine(
+        crate::error::Native::CommitPushMissing,
         &[verdict::artifact(&key)],
         refusal::Fix::None,
     ))
@@ -40334,7 +40397,7 @@ mod tests {
 /// The stale-lap Stop gate's decision (CLOUD-2904).
 #[cfg(test)]
 mod stale_lap_tests {
-    use super::lap_is_stale;
+    use super::{holds_unpushed, lap_is_stale};
 
     /// Fails by: a lap behind the pushed tip read as fresh, or an unread side
     /// read as stale.
@@ -40344,6 +40407,43 @@ mod stale_lap_tests {
         assert!(!lap_is_stale(Some("a"), Some("a")));
         assert!(!lap_is_stale(None, Some("b")));
         assert!(!lap_is_stale(Some("a"), None));
+    }
+
+    /// Fails by: a head the pushed tip lacks read as pushed, a tip ahead of a
+    /// head (already pushed past it) read as unpushed, or an unread side read
+    /// as unpushed.
+    #[test]
+    fn a_head_is_unpushed_only_when_the_tip_lacks_it() {
+        let repo = crate::scratch::scratch("unpushed-head");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap_or_else(|err| panic!("{err}"));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let one = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        let two = git(&["rev-parse", "HEAD"]);
+        assert!(
+            holds_unpushed(&repo, Some(&two), Some(&one)),
+            "a local commit"
+        );
+        assert!(!holds_unpushed(&repo, Some(&one), Some(&two)), "tip ahead");
+        assert!(!holds_unpushed(&repo, Some(&two), Some(&two)), "in step");
+        assert!(!holds_unpushed(&repo, None, Some(&two)));
+        assert!(!holds_unpushed(&repo, Some(&two), None));
     }
 }
 
