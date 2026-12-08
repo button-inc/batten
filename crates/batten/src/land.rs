@@ -665,6 +665,18 @@ pub fn record_line(root: &Path, branch: &str, line: &str) -> Result<()> {
     append(root, branch, &[line.to_owned()])
 }
 
+/// Append `lines` (a lap's ledger rows) to this branch's lap record in one write.
+///
+/// # Errors
+///
+/// A record that cannot be written.
+pub fn record_lines(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    append(root, branch, lines)
+}
+
 /// Append `lines` to this branch's lap record, through [`crate::recorder::append_lap`].
 fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
     crate::recorder::append_lap(root, branch, lines)
@@ -693,7 +705,7 @@ fn pre_replay_head(root: &Path, branch: &str) -> String {
 /// clone's own head. Whatever it reads, admission still requires containment or
 /// an exact sha this clone pushed, so an older partition can only admit this
 /// clone's own work.
-fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
+pub(crate) fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Vec::new();
     };

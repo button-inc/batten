@@ -2600,7 +2600,18 @@ pub fn run_step(
     watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let code = run_step_once(step, (args, shards), command, watched, err)?;
+    // THE LEDGER'S SECONDS ARE THE STAGE'S OWN WALL (plan G1): `stage … hit`
+    // reports the run a hit stands for (CLOUD-2776), so what a hit itself cost,
+    // its key and any build ahead of the check, was never measured. Every exit
+    // path of the one call is timed here, hit, ran or red.
+    let wall = std::time::Instant::now();
+    let code = run_step_once(step, (args, shards), command, watched, err);
+    crate::lap_counts::to_supervisor(
+        Some(step),
+        crate::lap_counts::Field::Millis,
+        u64::try_from(wall.elapsed().as_millis()).unwrap_or(u64::MAX),
+    );
+    let code = code?;
     // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
     // it ran, it is said flaky, and the step is not green whatever it returned.
     if CONFLICTED.load(std::sync::atomic::Ordering::Relaxed) && code == ExitCode::Success {
@@ -2686,18 +2697,10 @@ fn run_step_once(
     // THE BUILD IS TIMED APART FROM THE RUN (CLOUD-2789): `stage … ran` times
     // the command alone, so a step that waited minutes on its suite's build
     // showed a 9 s run inside a 594 s wall, and nothing named where it went.
-    let building = std::time::Instant::now();
-    let archived = match archive_suite(command, (&settings, &published, &mut report), err) {
+    let archived = match archive_timed(step, command, (&settings, &published, &mut report), err) {
         Ok(archived) => archived,
         Err(code) => return code,
     };
-    if archived.is_some() {
-        let _ = writeln!(
-            err,
-            "{}",
-            stage_line(step, "built", Some(millis_of(building.elapsed())))
-        );
-    }
     let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
     let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
@@ -3286,6 +3289,29 @@ type Archived = (std::path::PathBuf, Artifacts);
 /// into the test-run state, and digest each binary it packs. `Ok(None)` for
 /// any other command; `Err` holds the step's answer without a run: the archive
 /// build's own failure, or could-not-look where it cannot be archived or read.
+/// [`archive_suite`], timed: a suite that built says `stage <step> built <s>`.
+fn archive_timed(
+    step: &str,
+    command: &[String],
+    exec: (
+        &crate::config_model::ExecConfig,
+        &[(String, String)],
+        &mut Vec<u8>,
+    ),
+    err: &mut dyn Write,
+) -> Result<Option<Archived>, Result<ExitCode>> {
+    let building = std::time::Instant::now();
+    let archived = archive_suite(command, exec, err)?;
+    if archived.is_some() {
+        let _ = writeln!(
+            err,
+            "{}",
+            stage_line(step, "built", Some(millis_of(building.elapsed())))
+        );
+    }
+    Ok(archived)
+}
+
 fn archive_suite(
     command: &[String],
     (settings, published, report): (

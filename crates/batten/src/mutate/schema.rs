@@ -11844,6 +11844,20 @@ pub(crate) const PROGRESS_EVERY: usize = 100;
 /// key still holds. NO BARRIER: each run owns its scratch (`run_cases`) and
 /// removes it when it ends, so no worker ever waits for another's slow run.
 /// Progress is printed from this thread as verdicts arrive.
+/// The sweep's counts to a supervising lap (CLOUD-2982): the mutants it ran,
+/// handed less reused, and its ledger row (plan G1), every handed mutant a
+/// receipt and the reused ones replayed.
+fn mutants_to_supervisor(handed: usize, reused: usize) {
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    crate::lap_counts::to_supervisor(
+        None,
+        crate::lap_counts::Field::Mutants,
+        count(handed.saturating_sub(reused)),
+    );
+    crate::lap_counts::to_supervisor(None, crate::lap_counts::Field::Reused, count(reused));
+    crate::lap_counts::to_supervisor(None, crate::lap_counts::Field::Receipts, count(handed));
+}
+
 fn judge_all(
     judging: &Judging<'_>,
     todo: &[u32],
@@ -11940,11 +11954,7 @@ fn judge_all(
     // before `line`, which takes the tally.
     let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
     let _ = crate::mutate::progress!(out, "{}", tally.line(todo.len()));
-    crate::lap_counts::to_supervisor(
-        None,
-        crate::lap_counts::Field::Mutants,
-        u64::try_from(todo.len().saturating_sub(reused)).unwrap_or(u64::MAX),
-    );
+    mutants_to_supervisor(todo.len(), reused);
     let journal = journal
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

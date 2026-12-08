@@ -40,6 +40,13 @@ pub enum Field {
     Records,
     /// Unit-store rows a step's process published.
     Pushed,
+    /// Milliseconds a stage took, hit, ran or red (the ledger's `secs`).
+    Millis,
+    /// Receipts a stage holds: 1 for a whole-step stage, its units for a
+    /// unit stage (the ledger's baseline `N_s`).
+    Receipts,
+    /// Of those, the receipts it reused rather than ran.
+    Reused,
 }
 
 impl Field {
@@ -56,6 +63,9 @@ impl Field {
             Self::Pushed => "pushed",
             Self::Cases => "cases",
             Self::Mutants => "mutants",
+            Self::Millis => "millis",
+            Self::Receipts => "receipts",
+            Self::Reused => "reused",
         }
     }
 
@@ -70,6 +80,9 @@ impl Field {
             "keys" => Self::Keys,
             "records" => Self::Records,
             "pushed" => Self::Pushed,
+            "millis" => Self::Millis,
+            "receipts" => Self::Receipts,
+            "reused" => Self::Reused,
             _ => return None,
         })
     }
@@ -148,12 +161,202 @@ impl Counts {
                 Field::Keys => &mut counts.keys,
                 Field::Records => &mut counts.records,
                 Field::Pushed => &mut counts.pushed,
+                // PER STAGE ONLY: the lap total is the critical path, never a
+                // sum ([`ledger`]), and a lap-wide receipt count mixes kinds.
+                Field::Millis | Field::Receipts | Field::Reused => continue,
             };
             *slot += n;
             seen = true;
         }
         seen.then_some(counts)
     }
+}
+
+/// One stage's ledger row: what it held, reused, ran and cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stage {
+    /// Receipts the stage holds (`N_s`); 1 when it reported none (whole step).
+    pub receipts: u64,
+    /// Receipts reused: a whole-step hit or red answer reuses its one.
+    pub reused: u64,
+    /// Units run.
+    pub run: u64,
+    /// Milliseconds, over every shard.
+    pub millis: u64,
+}
+
+impl Stage {
+    /// `ledger <stage> receipts= reused= run= secs= target=`, integers only
+    /// (rule 4); `target=unset` where no earlier row priced it.
+    #[must_use]
+    pub fn line(&self, stage: &str, target: Option<u64>) -> String {
+        format!(
+            "ledger {stage} receipts={} reused={} run={} secs={} target={}",
+            self.receipts,
+            self.reused,
+            self.run,
+            self.millis.div_ceil(1000),
+            target.map_or_else(|| "unset".to_owned(), |t| t.to_string())
+        )
+    }
+}
+
+/// Every stage's row from self-describing values, by stage id. A value that
+/// does not parse is skipped here, not fatal: one bad row must not blank the
+/// ledger the way it blanks [`Counts::sum`]'s lap total.
+#[must_use]
+pub fn ledger<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, Stage> {
+    #[derive(Default)]
+    struct Raw {
+        answered: u64,
+        ran: u64,
+        units_run: u64,
+        receipts: Option<u64>,
+        reused: u64,
+        millis: u64,
+    }
+    let mut raw: std::collections::BTreeMap<String, Raw> = std::collections::BTreeMap::new();
+    for value in values {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        let [step, _shard, field, n] = words[..] else {
+            continue;
+        };
+        let (Some(field), Ok(n)) = (Field::parse(field), n.parse::<u64>()) else {
+            continue;
+        };
+        if step == "-" {
+            continue;
+        }
+        let row = raw.entry(step.to_owned()).or_default();
+        match field {
+            Field::Millis => row.millis += n,
+            Field::Receipts => *row.receipts.get_or_insert(0) += n,
+            Field::Reused => row.reused += n,
+            Field::Hit | Field::Red => row.answered += n,
+            Field::Ran => row.ran += n,
+            Field::Cases | Field::Mutants => row.units_run += n,
+            Field::Diffs | Field::Keys | Field::Records | Field::Pushed => {}
+        }
+    }
+    raw.into_iter()
+        .map(|(step, row)| {
+            let stage = match row.receipts {
+                // A UNIT STAGE names its units: reuse and runs are per unit.
+                Some(receipts) => Stage {
+                    receipts,
+                    reused: row.reused,
+                    run: row.units_run,
+                    millis: row.millis,
+                },
+                // A STAGE THAT NAMED NO UNITS IS ONE WHOLE-STEP RECEIPT: an
+                // answer (hit or red) reused it, a run did not.
+                None => Stage {
+                    receipts: 1,
+                    reused: u64::from(row.answered > 0),
+                    run: u64::from(row.answered == 0 && row.ran > 0),
+                    millis: row.millis,
+                },
+            };
+            (step, stage)
+        })
+        .collect()
+}
+
+/// The fastest rates earlier ledger rows showed, in milliseconds: per stage,
+/// per reused receipt (`rho`, from rows that only reused) and per unit run
+/// (`u`, from rows that only ran); plus `rho*`, the fastest reuse anywhere.
+/// Rates are in thousandths of a millisecond, so no float is needed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Best {
+    rho: std::collections::BTreeMap<String, u64>,
+    u: std::collections::BTreeMap<String, u64>,
+    rho_star: Option<u64>,
+}
+
+impl Best {
+    /// Read every `ledger` row in `lines` (a lap record).
+    #[must_use]
+    pub fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut best = Self::default();
+        for line in lines {
+            let Some(rest) = line.strip_prefix("ledger ") else {
+                continue;
+            };
+            let mut words = rest.split_whitespace();
+            let Some(stage) = words.next() else {
+                continue;
+            };
+            let field = |name: &str| -> Option<u64> {
+                rest.split_whitespace()
+                    .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+                    .and_then(|n| n.parse::<u64>().ok())
+            };
+            let (Some(reused), Some(run), Some(secs)) =
+                (field("reused"), field("run"), field("secs"))
+            else {
+                continue;
+            };
+            let micros = secs.saturating_mul(1_000_000);
+            let lower = |slot: &mut std::collections::BTreeMap<String, u64>, rate: u64| {
+                let held = slot.entry(stage.to_owned()).or_insert(rate);
+                *held = (*held).min(rate);
+            };
+            if reused > 0 && run == 0 {
+                let rate = micros / reused;
+                lower(&mut best.rho, rate);
+                best.rho_star = Some(best.rho_star.map_or(rate, |star| star.min(rate)));
+            } else if run > 0 && reused == 0 {
+                lower(&mut best.u, micros / run);
+            }
+        }
+        best
+    }
+
+    /// `T_s = ⌈0.85 · (ρ·reused + u·run)⌉` seconds, 15 % under the best seen;
+    /// `None` (`unset`) where a rate the row needs was never observed.
+    #[must_use]
+    pub fn target(&self, stage_id: &str, stage: &Stage) -> Option<u64> {
+        let rho = self.rho.get(stage_id).copied().or(self.rho_star);
+        let reuse = if stage.reused == 0 {
+            Some(0)
+        } else {
+            rho.map(|r| r.saturating_mul(stage.reused))
+        };
+        let run = if stage.run == 0 {
+            Some(0)
+        } else {
+            self.u.get(stage_id).map(|u| u.saturating_mul(stage.run))
+        };
+        let micros = reuse?.saturating_add(run?).saturating_mul(85) / 100;
+        Some(micros.div_ceil(1_000_000))
+    }
+}
+
+/// `lap head= secs= stages= receipts= reused= red=`: the lap's wall seconds
+/// and its reuse over every stage, integers only.
+#[must_use]
+pub fn lap_line(
+    head: &str,
+    wall: std::time::Duration,
+    ledger: &std::collections::BTreeMap<String, Stage>,
+    red: u64,
+) -> String {
+    let receipts: u64 = ledger.values().map(|stage| stage.receipts).sum();
+    let reused: u64 = ledger.values().map(|stage| stage.reused).sum();
+    format!(
+        "lap head={head} secs={} stages={} receipts={receipts} reused={reused} red={red}",
+        wall.as_millis().div_ceil(1000),
+        ledger.len()
+    )
+}
+
+/// Every stage's row under task `pid`.
+#[must_use]
+pub fn read_ledger(git_dir: &Path, pid: u32) -> std::collections::BTreeMap<String, Stage> {
+    let entries = crate::record::keyed_group_entries(git_dir, FAMILY, &pid.to_string());
+    ledger(entries.iter().map(|(_, value)| value.as_str()))
 }
 
 /// The key, and the value, one writer's entry carries.
@@ -249,6 +452,92 @@ mod tests {
         assert_eq!(Counts::sum(["fmt - nope 1"]), None);
         assert_eq!(Counts::sum(["fmt - ran x"]), None);
         assert_eq!(Counts::sum(["fmt - ran 1 extra"]), None);
+    }
+
+    /// THE LEDGER IS PER STAGE (plan G1): a whole-step hit reuses its one
+    /// receipt, a whole-step run runs it, a unit stage reports its own units,
+    /// shards sum, and the order values arrive in changes nothing.
+    ///
+    /// Fails by: a unit stage read as one receipt, an answer counted as a run,
+    /// shards not summed, or a result that depends on value order.
+    #[test]
+    fn the_ledger_reads_each_stage_whole_or_by_unit_in_any_order() {
+        let values = [
+            "fmt - hit 1",
+            "fmt - millis 120",
+            "clippy - ran 1",
+            "clippy - millis 195825",
+            "test:cargo 0/2 ran 1",
+            "test:cargo 0/2 cases 3",
+            "test:cargo 1/2 cases 2",
+            "test:cargo 0/2 millis 1500",
+            "test:cargo 1/2 millis 2500",
+            "test:cargo 0/2 reused 9000",
+            "test:cargo 1/2 reused 10699",
+            "test:cargo 0/2 receipts 9003",
+            "test:cargo 1/2 receipts 10701",
+        ];
+        let forward = super::ledger(values);
+        let backward = super::ledger(values.iter().rev().copied());
+        assert_eq!(forward, backward, "order changes nothing");
+        assert_eq!(
+            forward["fmt"].line("fmt", None),
+            "ledger fmt receipts=1 reused=1 run=0 secs=1 target=unset"
+        );
+        assert_eq!(
+            forward["clippy"].line("clippy", Some(3)),
+            "ledger clippy receipts=1 reused=0 run=1 secs=196 target=3"
+        );
+        assert_eq!(
+            forward["test:cargo"].line("test:cargo", None),
+            "ledger test:cargo receipts=19704 reused=19699 run=5 secs=4 target=unset"
+        );
+        assert_eq!(
+            Counts::sum(values).map(|c| c.steps),
+            Some(2),
+            "lap total unchanged"
+        );
+        assert_eq!(
+            super::lap_line("abc", std::time::Duration::from_millis(61_001), &forward, 0),
+            "lap head=abc secs=62 stages=3 receipts=19706 reused=19700 red=0"
+        );
+    }
+
+    /// TARGETS ARE 15 % UNDER THE BEST EVER SEEN (plan, operator 8 Dec): ρ
+    /// from rows that only reused, u from rows that only ran, ρ* where a stage
+    /// never reused, and `unset` where a rate it needs was never observed.
+    ///
+    /// Fails by: a mixed row taken as a rate, the worst row kept instead of
+    /// the best, ρ* not used, or a target with an unobserved rate.
+    #[test]
+    fn targets_are_fifteen_percent_under_the_best_rates_seen() {
+        let best = super::Best::of([
+            "ledger fmt receipts=1 reused=1 run=0 secs=2 target=unset",
+            "ledger fmt receipts=1 reused=1 run=0 secs=1 target=unset",
+            "ledger t receipts=100 reused=0 run=100 secs=200 target=unset",
+            "ledger t receipts=100 reused=50 run=50 secs=1 target=unset",
+            "lap head=x secs=9",
+        ]);
+        let whole = |reused, run| super::Stage {
+            receipts: 1,
+            reused,
+            run,
+            millis: 0,
+        };
+        // fmt: best ρ 1000 ms → ⌈0.85 s⌉ = 1.
+        assert_eq!(best.target("fmt", &whole(1, 0)), Some(1));
+        // t never only-reused: ρ* (1000 ms/receipt) prices its 90 reused,
+        // u = 2000 ms/unit its 10 run: ⌈0.85·(90+20)⌉ = 94.
+        let t = super::Stage {
+            receipts: 100,
+            reused: 90,
+            run: 10,
+            millis: 0,
+        };
+        assert_eq!(best.target("t", &t), Some(94));
+        // A stage that ran with no observed u is unset.
+        assert_eq!(best.target("fmt", &whole(0, 1)), None);
+        assert_eq!(super::Best::of([]).target("fmt", &whole(1, 0)), None);
     }
 
     #[test]

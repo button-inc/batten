@@ -4263,6 +4263,30 @@ fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u3
 /// head pulls and laps. Each pass left as its case passed, so the fresh lap
 /// keys and runs the one unit left open.
 #[cfg(target_os = "linux")]
+/// A GREEN, SEEDED BASE (F6's "base record"): the first lap passes every unit
+/// and the seed publishes each unit's reach, so the next lap's cases are keyed.
+fn seeded_base(
+    one: &std::path::Path,
+    id: &str,
+    (host, state): (&crate::common::state_host::Host, &std::path::Path),
+) {
+    let green = lap_wired_env(
+        one,
+        id,
+        (host, state),
+        &["land", "verify"],
+        &[(batten::mutate::resume::SEED_ENV, "1")],
+    );
+    assert!(green.status.success(), "{}", stderr(&green));
+    let seeded = crate::receipt_conformance_traced::seed_reach(one, id, (host, state));
+    assert!(
+        seeded.status.success(),
+        "{}{}",
+        stdout(&seeded),
+        stderr(&seeded)
+    );
+}
+
 fn case_f6(case: &Case) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
@@ -4283,24 +4307,7 @@ fn case_f6(case: &Case) -> Outcome {
         common::scratch(&format!("{name}-state-1")).join("state"),
         common::scratch(&format!("{name}-state-2")).join("state"),
     );
-    // A GREEN, SEEDED BASE (F6's "base record"): the first lap passes every
-    // unit and the seed publishes each unit's reach, so the next lap's cases
-    // are keyed. Then every unit's own file changes, so all 300 run again.
-    let green = lap_wired_env(
-        &one,
-        &case.id,
-        (&host, &states.0),
-        &["land", "verify"],
-        &[(batten::mutate::resume::SEED_ENV, "1")],
-    );
-    assert!(green.status.success(), "{}", stderr(&green));
-    let seeded = crate::receipt_conformance_traced::seed_reach(&one, &case.id, (&host, &states.0));
-    assert!(
-        seeded.status.success(),
-        "{}{}",
-        stdout(&seeded),
-        stderr(&seeded)
-    );
+    seeded_base(&one, &case.id, (&host, &states.0));
     // EVERY UNIT'S OWN FILE CHANGES IN ONE COMMIT: each case's reach is the
     // same sites, so each is keyed by what they read now, and all 300 run.
     // (An edit to the code every case reaches moves the sites themselves, and
@@ -6359,7 +6366,11 @@ fn scenario_a2_over(
 fn verdict_lines(stderr: &str) -> String {
     stderr
         .split_whitespace()
-        .filter(|word| word.ends_with(".md"))
+        .filter(|word| {
+            std::path::Path::new(word)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
         .filter_map(|path| std::fs::read_to_string(path).ok())
         .flat_map(|view| {
             view.lines()
@@ -9258,6 +9269,34 @@ fn e3_partial(compared: &[&str], outcome: &mut Outcome) {
 /// E11's E1, E2, A2, E3 and D4: each run as a full, a depth-1 and a blobless second
 /// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
 /// must agree across the three.
+/// D4 the same way: the whole rebase flow inside a partial clone, run as D4
+/// itself (its flow branches on its id), under E11's own labels.
+fn d4_partial(compared: &[&str], outcome: &mut Outcome) {
+    let cases = cases();
+    let d4 = cases
+        .case
+        .iter()
+        .find(|row| row.id == "D4")
+        .expect("the D4 case");
+    let full = rebased_onto_lapped_target_as(d4, ("-e11-full", &[]));
+    for (label, how) in [
+        ("-e11-depth", &["--depth", "1"][..]),
+        ("-e11-blobless", &["--filter=blob:none"][..]),
+    ] {
+        let other = rebased_onto_lapped_target_as(d4, (label, how));
+        if compared
+            .iter()
+            .any(|name| full.counters.get(*name) != other.counters.get(*name))
+            || other.broken != full.broken
+        {
+            outcome.broken.insert(String::from("behaviour"));
+            outcome
+                .counters
+                .insert(format!("d4{label}"), differing(compared, &full, &other));
+        }
+    }
+}
+
 fn partial_clones(case: &Case) -> Outcome {
     let compared = ["ran", "keys", "diffs", "diff_base", "records"];
     let mut outcome = measured(&[]);
@@ -9323,31 +9362,7 @@ fn partial_clones(case: &Case) -> Outcome {
             }
         }
     }
-    // D4 the same way: the whole rebase flow inside a partial clone, run as
-    // D4 itself (its flow branches on its id), under E11's own labels.
-    let cases = cases();
-    let d4 = cases
-        .case
-        .iter()
-        .find(|row| row.id == "D4")
-        .expect("the D4 case");
-    let full = rebased_onto_lapped_target_as(d4, ("-e11-full", &[]));
-    for (label, how) in [
-        ("-e11-depth", &["--depth", "1"][..]),
-        ("-e11-blobless", &["--filter=blob:none"][..]),
-    ] {
-        let other = rebased_onto_lapped_target_as(d4, (label, how));
-        if compared
-            .iter()
-            .any(|name| full.counters.get(*name) != other.counters.get(*name))
-            || other.broken != full.broken
-        {
-            outcome.broken.insert(String::from("behaviour"));
-            outcome
-                .counters
-                .insert(format!("d4{label}"), differing(&compared, &full, &other));
-        }
-    }
+    d4_partial(&compared, &mut outcome);
     e3_partial(&compared, &mut outcome);
     // OBJECTS FETCHED ARE THE ROW'S CONSTANT PLUS `Δ`: A2 and F5 sit at H
     // after a pull (`Δ` = 0), so a partial clone of the 2,000-commit branch

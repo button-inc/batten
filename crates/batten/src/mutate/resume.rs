@@ -443,6 +443,15 @@ pub fn settle(step: &str, root: &Path, err: &mut dyn std::io::Write) -> Option<c
         crate::lap_counts::Field::Cases,
         u64::try_from(ran).unwrap_or(u64::MAX),
     );
+    // AND ITS LEDGER ROW (plan G1): the cases it held are receipts reused, and
+    // held plus ran is the stage's receipt count `N_s`.
+    let held = u64::try_from(held).unwrap_or(u64::MAX);
+    crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Reused, held);
+    crate::lap_counts::to_supervisor(
+        Some(step),
+        crate::lap_counts::Field::Receipts,
+        held.saturating_add(u64::try_from(ran).unwrap_or(u64::MAX)),
+    );
     key_moved(step, &moved_since_start(root).unwrap_or_default(), err)
 }
 
