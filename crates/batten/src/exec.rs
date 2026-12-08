@@ -2077,6 +2077,36 @@ pub(crate) fn kill_group(pgid: u32) {
     let _ = pgid;
 }
 
+/// The variable patterns a step's child keeps (C6b, CLOUD-3044): set once by
+/// the step path in its own process, so every other verb spawns with the
+/// whole environment as before.
+static ENV_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Spawn this process's children with only the variables `patterns` name
+/// (`NAME` or `PREFIX*`), plus what the call publishes. A unit then cannot
+/// read a variable its row never declared, so a receipt is never minted over a
+/// read its key did not hold (conformance C6, C6b).
+pub(crate) fn keep_env_only(patterns: Vec<String>) {
+    let _ = ENV_ONLY.set(patterns);
+}
+
+/// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
+fn keep_only_declared(builder: &mut Command) {
+    let Some(patterns) = ENV_ONLY.get() else {
+        return;
+    };
+    builder.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            patterns
+                .iter()
+                .any(|pattern| crate::mutate::resume::env_matches(name, pattern))
+        }) {
+            builder.env(name, value);
+        }
+    }
+}
+
 /// The variable a `land` exports its own pid in (`land::LAP_PID`, which
 /// `lap_markers` publishes to the gate), so every step under its gate ends with
 /// it even where a task runner between them survives (CLOUD-2955). Linux only,
@@ -3459,8 +3489,9 @@ fn run_one(
             .args(extra.iter().map(OsString::from))
             .args(args.iter().map(OsString::from))
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .envs(published.iter().map(|(name, value)| (name, value)));
+            .stderr(Stdio::piped());
+        keep_only_declared(&mut builder);
+        builder.envs(published.iter().map(|(name, value)| (name, value)));
         // Every other run inherits the caller's working directory.
         if let Some(dir) = &lap_tree {
             builder.current_dir(dir);
