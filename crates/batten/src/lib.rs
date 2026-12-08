@@ -14118,6 +14118,62 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
         .map_or_default(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
 }
 
+/// Set on a lap that already follows the branch's engine, so it never follows
+/// again.
+const LAP_FOLLOWED: &str = "BATTEN_LAP_FOLLOWED";
+
+/// Whether a lap should follow into the branch's engine: not already followed,
+/// not already that engine (`cargo run` built it), and a clean checkout, whose
+/// build is the committed head and nothing unpushed.
+fn should_follow(followed: bool, built_here: bool, clean: bool) -> bool {
+    !followed && !built_here && clean
+}
+
+/// Run this `land lap` under the checkout's own engine (plan G3), or `None`
+/// to carry on as is: already followed, already that engine, a dirty
+/// checkout, or a build that failed.
+///
+/// # Errors
+///
+/// The followed run could not be started.
+fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitCode>> {
+    let followed = std::env::var_os(LAP_FOLLOWED).is_some();
+    let built_here = lap_engine_at_start(root).is_some();
+    let clean = git::status_fact(root).is_ok_and(|status| status.uncommitted == 0);
+    if !should_follow(followed, built_here, clean) {
+        return Ok(None);
+    }
+    let Some(engine) = built_engine(root) else {
+        writeln!(
+            err,
+            "land: the branch's engine did not build; the lap runs as started"
+        )?;
+        return Ok(None);
+    };
+    writeln!(
+        err,
+        "land: following the branch's engine {}",
+        engine.display()
+    )?;
+    let mut argv = vec![engine.display().to_string()];
+    argv.extend(std::env::args().skip(1));
+    // SAFETY OF THE GUARD: published to the child only, never to this process.
+    let published = [(String::from(LAP_FOLLOWED), String::from("1"))];
+    let passthrough = crate::config_model::ExecConfig {
+        tee: true,
+        ..crate::config_model::ExecConfig::DEFAULT
+    };
+    exec::run_in_with_env(
+        root,
+        &argv,
+        &[],
+        &passthrough,
+        &published,
+        &mut std::io::sink(),
+    )
+    .map(Some)
+}
+
 fn run_land_lap(
     root: &Path,
     url: &str,
@@ -14146,6 +14202,12 @@ fn run_land_lap(
         anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
     let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
     clear_leftovers(&resolved, err)?;
+    // THE LAP RUNS AS THE BRANCH'S OWN ENGINE (plan G3): started by the pin,
+    // it builds the clean checkout's engine once and runs the rest of itself
+    // under it, so an engine fix reaches the next lap with no pin.
+    if let Some(code) = follow_branch_engine(&resolved, err)? {
+        return Ok(code);
+    }
     if let Ok(mut cell) = LAP_ENGINE.lock() {
         *cell = lap_engine_at_start(root);
     }
@@ -38033,6 +38095,27 @@ mod tests {
     }
 
     /// Fails by: only empty advice lines written at a permission answer.
+    /// A LAP FOLLOWS THE BRANCH'S ENGINE ONCE (plan G3): only from the pin,
+    /// only over a clean checkout, never again once followed.
+    ///
+    /// Fails by: a follow loop, a follow over unpushed edits, or none at all.
+    #[test]
+    fn a_lap_follows_the_branch_engine_once_and_only_when_clean() {
+        assert!(
+            super::should_follow(false, false, true),
+            "the pin, clean: follow"
+        );
+        assert!(!super::should_follow(true, false, true), "already followed");
+        assert!(
+            !super::should_follow(false, true, true),
+            "already the engine"
+        );
+        assert!(
+            !super::should_follow(false, false, false),
+            "a dirty checkout"
+        );
+    }
+
     #[test]
     fn a_grant_never_rewrites_the_plan_or_rewrites_nothing() {
         let harness = crate::config_model::Harness::ClaudeCode;
