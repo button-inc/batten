@@ -550,6 +550,7 @@ mod tests {
         let tree = || crate::git::WorktreeRoot::at(&lap).unwrap_or_else(|err| panic!("{err}"));
         let clean =
             crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}"));
+        let composed = crate::committed_stages(&top).unwrap_or_else(|err| panic!("{err}"));
 
         // THE OWNER, POISONED: an edited tracked file, a file the commit never
         // had, a toolchain that will not parse and an authority with a stage.
@@ -572,9 +573,16 @@ mod tests {
             "the lap's content ids do not see the owner's edits"
         );
         assert_eq!(
-            crate::git::show(&lap, "HEAD", "batten.toml").unwrap_or_else(|err| panic!("{err}")),
-            "# the committed authority\n",
-            "the lap composes from the committed authority"
+            crate::committed_stages(&top).unwrap_or_else(|err| panic!("{err}")),
+            composed,
+            "land composes the lap from the committed authority, not the owner's edit"
+        );
+        let handed = stage_env(&lap, "main");
+        let lap_tree = crate::exec::lap_tree_of(&handed);
+        assert_eq!(
+            crate::exec::tools_root(lap_tree.as_deref(), &top),
+            lap.as_path(),
+            "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
         );
         assert_eq!(
             crate::git::StateRoot::at(&lap)

@@ -3438,6 +3438,22 @@ fn dispatch_decided(
 /// The split is what `--jobs` forces: with several children in flight nothing may
 /// write to a shared stream on the completion path, or the bundle's own output
 /// would be ordered by the machine.
+/// The lap tree a stage runs in, as the lap names it in the environment it
+/// hands its stages (CLOUD-2971); `None` outside a lap.
+pub(crate) fn lap_tree_of(published: &[(String, String)]) -> Option<std::path::PathBuf> {
+    published
+        .iter()
+        .find(|(name, _)| name == crate::lap_tree::TREE_VAR)
+        .map(|(_, dir)| std::path::PathBuf::from(dir))
+}
+
+/// Where a spawn resolves its tools (task #31): the lap's tree when it runs
+/// in one, so the owner checkout's `mise.toml` and `mise.lock` never reach
+/// it; else the root the run was handed.
+pub(crate) fn tools_root<'a>(lap_tree: Option<&'a Path>, repo_root: &'a Path) -> &'a Path {
+    lap_tree.unwrap_or(repo_root)
+}
+
 fn run_one(
     repo_root: &Path,
     run: u64,
@@ -3473,10 +3489,7 @@ fn run_one(
     // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.
-    let lap_tree = published
-        .iter()
-        .find(|(name, _)| name == crate::lap_tree::TREE_VAR)
-        .map(|(_, dir)| std::path::PathBuf::from(dir));
+    let lap_tree = lap_tree_of(published);
     #[expect(
         clippy::disallowed_types,
         reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
@@ -3487,7 +3500,7 @@ fn run_one(
     // at `repo_root`, the owner checkout, a lap read that checkout's
     // `mise.toml` and `mise.lock` (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
-    let tools_root = lap_tree.as_deref().unwrap_or(repo_root);
+    let tools_root = tools_root(lap_tree.as_deref(), repo_root);
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
         let mut builder = Command::new(OsString::from(program));
         builder

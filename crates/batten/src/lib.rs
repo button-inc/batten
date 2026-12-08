@@ -14159,20 +14159,15 @@ fn run_land_lap(
     // unless land carried a pushed start and this checkout committed past it;
     // then the rows are `HEAD`'s, still committed bytes but not the lapped
     // commit's (open on task #31).
-    let committed = git::show(&resolved, "HEAD", crate::config_model::CONFIG_FILE).ok();
-    let stages = if let Some(text) = committed {
-        match config::parse(&text, crate::config_model::CONFIG_FILE) {
-            Ok(loaded) => loaded.stages().clone(),
-            Err(error) => {
-                writeln!(
-                    err,
-                    "::error:: land: the landing composition will not load: {error:#}"
-                )?;
-                return Ok(ExitCode::Usage);
-            }
+    let stages = match committed_stages(&resolved) {
+        Ok(stages) => stages,
+        Err(error) => {
+            writeln!(
+                err,
+                "::error:: land: the landing composition will not load: {error:#}"
+            )?;
+            return Ok(ExitCode::Usage);
         }
-    } else {
-        Vec::new()
     };
     let pipeline = pipeline::Pipeline::load(&stages, preset_catalog::LANDING_COMPOSITION);
     let faults = pipeline.validate();
@@ -14939,6 +14934,23 @@ fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
 }
 
 /// The refusal [`room_for_a_lap`] raises at `free` MiB against a minimum of
+/// The landing composition's `[[stage]]` rows from the authority COMMITTED at
+/// `root`'s `HEAD`, never its working tree's (task #31): an uncommitted edit
+/// to `batten.toml` must not change which stages a lap runs. No committed
+/// authority is no rows, and the preset composes.
+///
+/// # Errors
+///
+/// The committed authority does not parse.
+pub(crate) fn committed_stages(root: &Path) -> Result<Vec<crate::pipeline::StepRow>> {
+    let Ok(text) = git::show(root, "HEAD", crate::config_model::CONFIG_FILE) else {
+        return Ok(Vec::new());
+    };
+    Ok(config::parse(&text, crate::config_model::CONFIG_FILE)?
+        .stages()
+        .clone())
+}
+
 /// `min` MiB, or `None` where the lap has room.
 fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
     (free < min).then(|| {
