@@ -453,9 +453,14 @@ fn unit_program(unit: &Unit) {
             "the flaky unit fails while its sentinel stands"
         );
     } else if let Some(variable) = unit.file.strip_prefix('$') {
-        // AN ENVIRONMENT-READING UNIT: it reads a variable no row declares,
-        // then the file every unit reads.
-        let _ = std::env::var_os(variable);
+        // AN ENVIRONMENT-READING UNIT: its result depends on a variable no row
+        // declares, then it reads the file every unit reads. A read whose
+        // value is ignored could not tell an undeclared variable reaching the
+        // unit from one kept out (C6, C6b): this one fails when it is kept out.
+        assert!(
+            std::env::var_os(variable).is_some(),
+            "the unit depends on {variable}, which its row never declared"
+        );
         std::fs::read(UNITS[0].file).expect("the unit reads its file");
     } else if let Some(pointer) = unit.file.strip_prefix('@') {
         // A POINTING UNIT: what it reads next is named by what it reads first,
