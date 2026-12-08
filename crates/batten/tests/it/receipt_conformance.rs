@@ -361,9 +361,19 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
         String::from("--quiet"),
         String::from("--test-threads=1"),
     ];
+    // THE HOLDS REACH THE UNIT UNKEYED (C6b): a unit runs with its declared
+    // variables alone, so undeclared the `CONFORMANCE_*` hold never fired and
+    // A6b's test waited forever on a report no unit wrote. The default
+    // patterns stay keyed as they were.
     format!(
         "[[step]]\nid = \"{}\"\ngroup = \"lap\"\nrun = [{}]\n\
-         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]\n\
+         inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"], \
+         [\"batten\", \"step\", \"env\", \"--exclude\", \"CONFORMANCE_HOLD\", \
+         \"--exclude\", \"CONFORMANCE_HOLD_AFTER\", \"--exclude\", \"CONFORMANCE_HOLD_UNIT\", \
+         \"--exclude\", \"CONFORMANCE_REPORT\", \"--exclude\", \"CONFORMANCE_GO\", \"--\", \
+         \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"CONFORMANCE_HOLD\", \
+         \"CONFORMANCE_HOLD_AFTER\", \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \
+         \"CONFORMANCE_GO\"]]\n\
          depends_on = [{}]\n\n",
         unit.step,
         argv.iter()
