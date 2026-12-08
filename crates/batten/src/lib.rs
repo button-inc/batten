@@ -24192,7 +24192,10 @@ fn answer_decision(
     emit_channel(harness, envelope, out, err, advice, ceiling, &decision)?;
     let rendering = Rendering {
         context: context.as_deref(),
-        updated_input: through_pin.or_else(|| grant_rewrite(&decision, policy, envelope, facts)),
+        updated_input: carried_rewrite(
+            envelope,
+            through_pin.or_else(|| grant_rewrite(&decision, policy, envelope, facts)),
+        ),
     };
     let deny = match &decision {
         hook::Decision::Deny(refusal) => Some(refusal.rule().to_owned()),
@@ -24397,6 +24400,17 @@ fn through_pin(command: &str) -> String {
 /// decision. A rewrite rides the grant and nothing else, and it is resolved at
 /// the boundary for `settle_repair`'s reason: the policy is still in hand there,
 /// and `render` cannot see it.
+/// The rewrite a grant may carry: none for `ExitPlanMode`, whose input IS the
+/// plan (the host refuses a hook editing it and says so: "A hook tried to change
+/// the plan", 8 Dec), and none that equals the call's own input, which changes
+/// nothing and still reads as an edit.
+fn carried_rewrite(
+    envelope: &hook::Envelope,
+    rewrite: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    rewrite.filter(|input| envelope.raw_tool != hook::PLAN_EXIT_TOOL && *input != envelope.input)
+}
+
 fn grant_rewrite(
     decision: &hook::Decision,
     policy: &hook::Policy,
@@ -38019,6 +38033,37 @@ mod tests {
     }
 
     /// Fails by: only empty advice lines written at a permission answer.
+    #[test]
+    fn a_grant_never_rewrites_the_plan_or_rewrites_nothing() {
+        let harness = crate::config_model::Harness::ClaudeCode;
+        let decode = |tool: &str| {
+            super::hook::decode(
+                harness,
+                &format!(
+                    r#"{{"hook_event_name":"PreToolUse","tool_name":"{tool}","tool_input":{{"plan":"p"}}}}"#
+                ),
+            )
+            .unwrap()
+        };
+        let changed = serde_json::json!({"plan": "q"});
+        let same = serde_json::json!({"plan": "p"});
+        assert_eq!(
+            super::carried_rewrite(&decode("ExitPlanMode"), Some(changed.clone())),
+            None,
+            "the plan is never rewritten"
+        );
+        assert_eq!(
+            super::carried_rewrite(&decode("Bash"), Some(same)),
+            None,
+            "no-op dropped"
+        );
+        assert_eq!(
+            super::carried_rewrite(&decode("Bash"), Some(changed.clone())),
+            Some(changed),
+            "a real rewrite of another tool still carries"
+        );
+    }
+
     #[test]
     fn a_permission_answers_advice_reaches_stderr() {
         let harness = crate::config_model::Harness::ClaudeCode;
