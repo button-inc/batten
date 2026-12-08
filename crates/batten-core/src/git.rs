@@ -1465,6 +1465,20 @@ pub fn walker(root: &Path) -> ignore::WalkBuilder {
 ///
 /// An I/O failure while walking propagates as an internal error (→ exit `3`).
 pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
+    // IN A LAP TREE THE INDEX IS THE TREE (8 Dec): a lap checks out one
+    // commit and writes nothing tracked, so its index lists exactly the files
+    // the walk would, without probing `<dir>/.git`, `.gitignore` and
+    // `.editorconfig` in every directory. Those probes, read under the lap's
+    // root once #31 made `check` judge the lap tree, refused 16 rows whose
+    // inputs are narrow. Measured on this tree: the walk's 1,561 files are all
+    // in git's listing; the 7 more it holds are symlinks, which this drops as
+    // the walk does. Prior art: Bazel and Shake key a listing explicitly; hk
+    // and pre-commit take their file sets from git.
+    if lap_owner(root).is_some()
+        && let Some(files) = index_files(root)
+    {
+        return Ok(files);
+    }
     let root = root.to_path_buf();
     let mut walker = walker(&root);
     walker
@@ -8201,6 +8215,33 @@ mod tests {
         }
     }
 
+    /// A committed checkout's index lists the files the walk selects (8 Dec):
+    /// no symlink, no nested repository, no ignored file.
+    ///
+    /// Fails by: the index listing admitting a symlink or a gitlink the walk
+    /// skips, or dropping a dotfile the walk keeps, so a lap's rules judge
+    /// another file set than the checkout's.
+    #[cfg(unix)]
+    #[test]
+    fn a_committed_index_lists_what_the_walk_selects() {
+        let root = crate::scratch::scratch("git-index-files");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        fs::write(root.join(".gitignore"), "*.log\n").expect("ignore");
+        fs::create_dir_all(root.join(".github")).expect("dotdir");
+        fs::write(root.join(".github/ci.yml"), "x").expect("dotfile");
+        fs::write(root.join("kept.txt"), "x").expect("a file");
+        fs::write(root.join("noise.log"), "x").expect("an ignored file");
+        std::os::unix::fs::symlink("kept.txt", root.join("link.txt")).expect("symlink");
+        let paths: Vec<String> = [".gitignore", ".github/ci.yml", "kept.txt", "link.txt"]
+            .map(String::from)
+            .to_vec();
+        crate::gitwrite::commit_paths(&root, &paths, "fixture").expect("commit");
+        assert_eq!(
+            index_files(&root).expect("the index"),
+            tree_files(&root).expect("walk")
+        );
+    }
+
     /// A linked worktree's marker FILE is no tree file, as the directory form
     /// is not.
     ///
@@ -11678,6 +11719,29 @@ pub fn marker_in(git_dir: &Path) -> Option<Marker> {
     crate::fsio::read_to_string(git_dir.join(MARKER))
         .ok()
         .and_then(|line| Marker::parse(&line))
+}
+
+/// The files the git index of the checkout at `root` lists, as
+/// [`tree_files`] selects them: stage-0 entries, no gitlink (a nested
+/// repository is a boundary, CLOUD-328) and no symlink (the walk does not
+/// follow one), sorted. `None` where the index cannot be read.
+#[must_use]
+pub fn index_files(root: &Path) -> Option<Vec<String>> {
+    let repo = open(root).ok()?;
+    let index = repo.index_or_empty().ok()?;
+    let mut files: Vec<String> = index
+        .entries()
+        .iter()
+        .filter(|entry| entry.stage_raw() == 0)
+        .filter(|entry| !matches!(entry.mode.bits() & 0o170_000, 0o160_000 | 0o120_000))
+        .filter_map(|entry| {
+            std::str::from_utf8(entry.path(&index))
+                .ok()
+                .map(str::to_owned)
+        })
+        .collect();
+    files.sort();
+    Some(files)
 }
 
 /// The lap marker of the worktree holding `dir`, if `dir` is in a lap worktree.
