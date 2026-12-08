@@ -972,7 +972,7 @@ fn flatten_test(
     let mut nested = Vec::new();
     let redirects = match &node.kind {
         rable::NodeKind::ConditionalExpr { body, redirects } => {
-            descend_test(body, defined, &mut nested);
+            descend_conditional(body, defined, &mut nested);
             redirects
         }
         rable::NodeKind::ArithmeticCommand {
@@ -1893,17 +1893,19 @@ fn bare_segment(
 }
 
 /// Every command the terms of a `[[ … ]]` run, through its operators.
-fn descend_test(node: &rable::Node, defined: &[Definition], out: &mut Vec<Segment>) {
+fn descend_conditional(node: &rable::Node, defined: &[Definition], out: &mut Vec<Segment>) {
     match &node.kind {
         rable::NodeKind::CondTerm { value, .. } => descend_text(value, false, defined, out),
         rable::NodeKind::UnaryTest { operand, .. }
         | rable::NodeKind::CondNot { operand }
-        | rable::NodeKind::CondParen { inner: operand } => descend_test(operand, defined, out),
+        | rable::NodeKind::CondParen { inner: operand } => {
+            descend_conditional(operand, defined, out)
+        }
         rable::NodeKind::BinaryTest { left, right, .. }
         | rable::NodeKind::CondAnd { left, right }
         | rable::NodeKind::CondOr { left, right } => {
-            descend_test(left, defined, out);
-            descend_test(right, defined, out);
+            descend_conditional(left, defined, out);
+            descend_conditional(right, defined, out);
         }
         _ => {}
     }
