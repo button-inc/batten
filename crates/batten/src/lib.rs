@@ -2714,6 +2714,13 @@ fn writable_dir(dir: &Path) -> bool {
 /// Exits 1 naming `batten.toml` where it pins no release.
 fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let Some((tag, _)) = engine::pinned_path(root, &Overrides::default())? else {
+        // A SOURCE PIN HAS NOTHING TO FETCH (8 Dec, G3): its judge engine is
+        // the stamped running binary (`engine::source_pinned_running`), so
+        // `verify`'s pre-fan fill answers with it rather than refusing the lap.
+        if let Some(path) = engine::source_pinned_running(root) {
+            writeln!(out, "{}", path.display())?;
+            return Ok(ExitCode::Success);
+        }
         writeln!(out, "engine path: batten.toml pins no release")?;
         return Ok(ExitCode::Usage);
     };
