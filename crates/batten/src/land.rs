@@ -2937,10 +2937,21 @@ pub fn verify_raced(
         }
         drop(scope.spawn(move || {
             let elapsed = || started.elapsed();
+            let tracking = format!("refs/remotes/origin/{branch}");
+            let started_tip = crate::git::resolve_ref(owner, &tracking).ok().flatten();
+            let branch_moved = || {
+                let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
+                started_tip
+                    .as_ref()
+                    .is_some_and(|was| *was != tip)
+                    .then_some(tip)
+            };
             let seam = Watcher {
                 read: &crate::main_watch::read,
                 elapsed: &elapsed,
                 pause: &crate::pr_watch::pause_until,
+                branch_moved: &branch_moved,
+                watch_branch: started_tip.is_some(),
             };
             watch_arm(owner, watched.as_ref(), &seam, &arms);
         }));
@@ -3314,7 +3325,17 @@ struct Watcher<'a> {
     elapsed: &'a dyn Fn() -> std::time::Duration,
     /// The wait before the next read, abandoned when the flag is raised.
     pause: &'a dyn Fn(f64, &std::sync::atomic::AtomicBool),
+    /// The branch's newer pushed tip, once one replaced the tip this lap
+    /// started from (plan G3): the lap stops and the loop laps the new head.
+    branch_moved: &'a dyn Fn() -> Option<String>,
+    /// Whether the branch tip is polled at all: a lap with no tip to compare
+    /// against keeps the arm's old exit when no trunk is watched.
+    watch_branch: bool,
 }
+
+/// How often the watcher looks for a newer pushed branch tip, in seconds: a
+/// local ref read, so it costs nothing to ask.
+const BRANCH_POLL_SECS: f64 = 30.0;
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
 ///
@@ -3331,7 +3352,17 @@ fn watch_arm(
     // interval — served by the crate's one sanctioned delay.
     let mut next_poll = std::time::Duration::ZERO;
     while !arms.stop.load(std::sync::atomic::Ordering::Relaxed) {
-        let mut pause = f64::INFINITY;
+        // A NEWER PUSHED HEAD ENDS THIS LAP (plan G3): its finished stages are
+        // published, so the next lap on the new head reuses them.
+        if let Some(tip) = (seam.branch_moved)() {
+            win(root, arms, Raced::Moved(tip));
+            return;
+        }
+        let mut pause = if seam.watch_branch {
+            BRANCH_POLL_SECS
+        } else {
+            f64::INFINITY
+        };
         if let Some((trunk, replayed_onto)) = watched {
             if (seam.elapsed)() >= next_poll {
                 let answer = (seam.read)(trunk, poll.etag());
@@ -3358,7 +3389,7 @@ fn watch_arm(
                 };
                 next_poll = (seam.elapsed)() + std::time::Duration::from_secs_f64(interval);
             }
-            pause = next_poll.saturating_sub((seam.elapsed)()).as_secs_f64();
+            pause = pause.min(next_poll.saturating_sub((seam.elapsed)()).as_secs_f64());
         }
         if !pause.is_finite() {
             return;
@@ -5760,6 +5791,8 @@ mod forge_tests {
                 read: &read,
                 elapsed: &elapsed,
                 pause: &pause,
+                branch_moved: &|| None,
+                watch_branch: false,
             },
             &arms,
         );
@@ -5769,6 +5802,56 @@ mod forge_tests {
             Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) | Raced::Disk(..) => None,
         });
         (moved, paused.into_inner())
+    }
+
+    /// A NEWER PUSHED HEAD ENDS THE LAP (plan G3): with no trunk watched, the
+    /// arm polls the branch tip on its own interval, and the first tip that
+    /// replaced the lap's start wins the race as `Moved`.
+    ///
+    /// Fails by: the tip never polled, or a lap left running on the old head.
+    #[test]
+    fn a_newer_pushed_head_ends_the_lap() {
+        let polls = std::cell::Cell::new(0_u32);
+        let branch_moved = || {
+            polls.set(polls.get() + 1);
+            (polls.get() >= 3).then(|| String::from("feedface"))
+        };
+        let read = |_: &crate::main_watch::Config, _: Option<&str>| None;
+        let elapsed = || std::time::Duration::ZERO;
+        let paused = std::cell::RefCell::new(Vec::new());
+        let pause = |seconds: f64, _: &std::sync::atomic::AtomicBool| {
+            paused.borrow_mut().push(seconds);
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (raced, won) = std::sync::mpsc::channel();
+        let (cancelled, _reclaimed) = std::sync::mpsc::channel();
+        let arms = Arms {
+            raced,
+            cancelled,
+            stop: &stop,
+        };
+        watch_arm(
+            &crate::scratch::scratch("land-watch-branch"),
+            None,
+            &Watcher {
+                read: &read,
+                elapsed: &elapsed,
+                pause: &pause,
+                branch_moved: &branch_moved,
+                watch_branch: true,
+            },
+            &arms,
+        );
+        drop(arms);
+        let moved = won.try_iter().find_map(|answer| match answer {
+            Raced::Moved(tip) => Some(tip),
+            Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) | Raced::Disk(..) => None,
+        });
+        assert_eq!(moved.as_deref(), Some("feedface"));
+        assert_eq!(
+            paused.into_inner(),
+            vec![BRANCH_POLL_SECS, BRANCH_POLL_SECS]
+        );
     }
 
     #[test]
