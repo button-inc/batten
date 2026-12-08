@@ -3098,6 +3098,15 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
         .and_then(|first| first.split_whitespace().next())
     {
         let _ = writeln!(err, "step hit: {step} receipt minted {stamp}");
+        // IN THE LAP RECORD TOO (CLOUD-3083): a lap's graph answers a hit in
+        // process and its stderr reaches no capture, so the stamp is kept
+        // where every lap line is, beside the stage's ledger row.
+        if std::env::var_os(crate::exec::LAP_PID).is_some() {
+            crate::recorder::record_lap_line(
+                Path::new("."),
+                &format!("hit {step} {} minted {stamp}", &key[..key.len().min(12)]),
+            );
+        }
     }
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
