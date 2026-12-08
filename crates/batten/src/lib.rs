@@ -7823,7 +7823,64 @@ fn task_wake() -> Result<ExitCode> {
     // current reactor where it is called, and outside `block_on` there is none
     // (measured: it panicked "there is no reactor running").
     runtime.block_on(async { tokio::time::sleep(WAKE_AFTER).await });
+    // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
+    // you of the next step in your plan"): the first `[open]` step of the plan
+    // `BATTEN_PLAN` names, printed where the woken turn reads it.
+    let step = std::env::var_os(WAKE_PLAN)
+        .and_then(|plan| std::fs::read_to_string(plan).ok())
+        .and_then(|text| plan_next_step(&text));
+    println!(
+        "next plan step: {}",
+        step.as_deref()
+            .unwrap_or("none open, or no BATTEN_PLAN named")
+    );
     Ok(ExitCode::Success)
+}
+
+/// The variable a wake names its plan with, on its own command line.
+const WAKE_PLAN: &str = "BATTEN_PLAN";
+
+/// The plan's next step in order: its first `### ` heading marked `[open]`,
+/// up to and including the mark.
+fn plan_next_step(text: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .find_map(|heading| {
+            heading
+                .find("[open]")
+                .map(|at| heading[..at + "[open]".len()].trim().to_owned())
+        })
+}
+
+/// What a wake was taken over: the plan's next step, `HEAD`, and a digest of
+/// the working tree's change against it. The doom-loop breaker compares this,
+/// never the caller's words, so a turn that moved nothing cannot pass by
+/// rephrasing (operator, 8 Dec: "so you don't run the exact same shit twice in
+/// a row"; 60 reworded wakes passed the description check).
+fn wake_state(root: &Path, plan: Option<&str>) -> String {
+    let git = |args: &[&str]| {
+        let argv: Vec<String> = std::iter::once("git")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])
+            .map(|(_, out)| out)
+            .unwrap_or_default()
+    };
+    let step = plan
+        .and_then(|plan| std::fs::read_to_string(plan).ok())
+        .and_then(|text| plan_next_step(&text))
+        .unwrap_or_default();
+    let head = git(&["rev-parse", "HEAD"]);
+    let tree = blake3::hash(
+        format!(
+            "{}\0{}",
+            git(&["diff", "HEAD", "--binary"]),
+            git(&["ls-files", "--others", "--exclude-standard"])
+        )
+        .as_bytes(),
+    );
+    format!("{step}\t{}\t{}", head.trim(), &tree.to_hex()[..16])
 }
 
 /// The task registry's reader (CLOUD-425), ported off `mise-tasks/alive.sh`.
@@ -30056,16 +30113,18 @@ fn note_turn_wake(envelope: &hook::Envelope) {
         }
         return;
     }
-    let description = envelope
-        .input
-        .get("description")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .replace('\n', " ");
+    // THE STATE THE WAKE WAS TAKEN OVER, NOT ITS DESCRIPTION: the plan its
+    // command names, `HEAD` and the tree. Two wakes over one state are the
+    // doom loop however they are worded.
+    let plan = command
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix(&format!("{WAKE_PLAN}=")))
+        .map(|plan| plan.trim_matches(['\'', '"']).to_owned());
+    let state = wake_state(Path::new("."), plan.as_deref());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = crate::durable::append(&path, &format!("pending {description}"));
+    let _ = crate::durable::append(&path, &format!("pending {state}"));
 }
 
 /// Whether `command` runs `batten task wake`, by its words.
@@ -40717,6 +40776,17 @@ mod stale_lap_tests {
 
     /// Fails by: a wake spelled through `mise exec` or a full path missed, or
     /// another `task` verb read as a wake.
+    #[test]
+    fn the_wake_reminds_of_the_plans_first_open_step() {
+        use super::plan_next_step;
+        let plan = "# Plan\n### G4. Turn [done]\n### 1. `test:cargo` reuse [open] #15: input\n### 3. replay [open]\n";
+        assert_eq!(
+            plan_next_step(plan).as_deref(),
+            Some("1. `test:cargo` reuse [open]")
+        );
+        assert_eq!(plan_next_step("### all [done]\n"), None);
+    }
+
     #[test]
     fn a_wake_is_read_from_the_command_words() {
         assert!(is_wake_command("batten task wake"));
