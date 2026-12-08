@@ -13788,31 +13788,11 @@ fn rebuilt_at(used: EngineUse, now: &str) -> Option<&str> {
     (used == EngineUse::Built).then_some(now)
 }
 
-/// Build the tree's engine once, where `cargo run` would have built it per
-/// step. The output path is the running lap binary's: Linux and macOS keep the
-/// running image, and later spawns get the tree's engine. Windows cannot
-/// replace a running `.exe`, so the build fails there and the lap falls back.
-fn build_engine(root: &Path) -> bool {
-    let argv: Vec<String> = ["cargo", "build", "--quiet", "-p", "batten"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    matches!(
-        exec::piped_argv(
-            root,
-            &argv,
-            "",
-            exec::Diagnostics::Drop,
-            &engine_target(root)
-        ),
-        Some((0, _))
-    )
-}
-
 /// `CARGO_TARGET_DIR` for every engine build a lap makes: the lap's own target,
-/// which outlives the worktree (plan step 8). Both builders take it; when only
-/// `built_engine` did, a moved digest's `build_engine` compiled every dependency
-/// into `<lap tree>/target` again (8 Dec, lap 2: `syn`, `gix_*` rebuilt).
+/// which outlives the worktree (plan step 8). ONE BUILDER, [`built_engine`]
+/// (8 Dec): a second, one letter apart, built with no target named, so a moved
+/// digest compiled every dependency into `<lap tree>/target` again (lap 2:
+/// `syn`, `gix_*` rebuilt).
 fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
     let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root));
     [(
@@ -13878,7 +13858,7 @@ fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
         return lap_engine(root).map(|(engine, _)| (engine, EngineUse::Built));
     }
     let (exe, built_from) = cell.as_ref()?.clone();
-    let built = (built_from != now).then(|| build_engine(root));
+    let built = (built_from != now).then(|| built_engine(root).is_some());
     let used = engine_use(&built_from, &now, built);
     if let Some(now) = rebuilt_at(used, &now) {
         *cell = Some((exe.clone(), now.to_owned()));
@@ -37858,13 +37838,16 @@ mod tests {
             "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
         )
         .unwrap();
-        assert!(!super::build_engine(&root), "no package `batten` here");
+        assert!(
+            !super::built_engine(&root).is_some(),
+            "no package `batten` here"
+        );
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"batten\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
         )
         .unwrap();
-        assert!(super::build_engine(&root));
+        assert!(super::built_engine(&root).is_some());
     }
 
     /// Fails by: only empty advice lines written at a permission answer.
@@ -38609,7 +38592,7 @@ mod tests {
     #[test]
     fn a_build_with_no_workspace_is_no_engine() {
         let root = crate::scratch::scratch("lap-engine-no-workspace");
-        assert!(!super::build_engine(&root));
+        assert!(!super::built_engine(&root).is_some());
     }
 
     /// Fails by: the comparison inverted, so the head no gate passed is readied
@@ -40106,7 +40089,7 @@ mod tests {
             "the premise: no manifest above {}",
             dir.display()
         );
-        assert!(!super::build_engine(&dir));
+        assert!(!super::built_engine(&dir).is_some());
     }
 
     /// Fails by: the process directory answered as an empty path.
