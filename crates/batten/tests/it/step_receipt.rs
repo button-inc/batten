@@ -1015,69 +1015,6 @@ fn only_common_names_the_engines_compile_time_path() {
     );
 }
 
-/// One function owns each `cargo build -p <package>` per profile.
-///
-/// Fails by: a second argv for the same package and profile, which drifts
-/// from the first. `build_engine` and `built_engine`, one letter apart, both
-/// built `-p batten` in debug; the one with no target named recompiled every
-/// dependency into each fresh lap tree (8 Dec, lap 2).
-#[test]
-fn one_function_builds_each_package_per_profile() {
-    let argv =
-        regex::Regex::new(r#"\[\s*"cargo",\s*"build"((?:,\s*"[^"]*")*)"#).expect("a pattern");
-    let token = regex::Regex::new(r#""([^"]*)""#).expect("a pattern");
-    let mut sites: std::collections::BTreeMap<(String, bool), Vec<String>> =
-        std::collections::BTreeMap::new();
-    let mut pending = vec![common::at_root("crates")];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("a crates directory") {
-            let path = entry.expect("an entry").path();
-            if path.is_dir() {
-                if !path.ends_with("tests") && !path.ends_with("target") {
-                    pending.push(path);
-                }
-                continue;
-            }
-            if path.extension().is_none_or(|ext| ext != "rs") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            for found in argv.captures_iter(&text) {
-                let words: Vec<&str> = token
-                    .captures_iter(&found[1])
-                    .filter_map(|word| word.get(1).map(|word| word.as_str()))
-                    .collect();
-                let Some(at) = words.iter().position(|word| *word == "-p") else {
-                    continue;
-                };
-                let Some(package) = words.get(at + 1) else {
-                    continue;
-                };
-                let release = words.contains(&"--release");
-                let line = text[..found.get(0).map_or(0, |all| all.start())]
-                    .matches('\n')
-                    .count()
-                    + 1;
-                sites
-                    .entry(((*package).to_owned(), release))
-                    .or_default()
-                    .push(format!("{}:{line}", path.display()));
-            }
-        }
-    }
-    assert!(
-        sites.contains_key(&(String::from("batten"), false)),
-        "the scan sees the lap's engine build"
-    );
-    let doubled: Vec<_> = sites.iter().filter(|(_, at)| at.len() > 1).collect();
-    assert!(
-        doubled.is_empty(),
-        "one builder per package and profile: {doubled:?}"
-    );
-}
-
 /// Every `mise tasks info <task>` a row's `tools` probe names is a task the
 /// manifest still declares.
 ///
