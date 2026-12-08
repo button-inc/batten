@@ -2875,20 +2875,11 @@ pub fn verify_raced(
     // THE DISK IS NOT THIS RACE'S ARM ANY MORE (CLOUD-2197): one watcher spans
     // the whole landing (`disk_watch::around`), and a volume that cannot hold
     // the gate is refused before it starts by the step's own pre-check.
-    if watched.is_none() && stall.is_none() {
-        // No trunk to read, so a gate's "main moved" cannot be confirmed — and
-        // an unconfirmed `2` is a refusal of the tree (see [`confirmed`]).
-        return verify(
-            root,
-            branch,
-            command,
-            published,
-            environment,
-            boundary,
-            ceiling,
-        )
-        .map(|verified| confirmed(verified, None));
-    }
+    // NO EARLY RETURN WITHOUT A TRUNK OR A STALL (8 Dec): the race always runs,
+    // because the branch watcher is an arm of it, and a lap that skipped the
+    // race never ended on a newer pushed head. With nothing watched the gate's
+    // answer is confirmed against `None`, as the early return did.
+    //
     // The race below MOVES `watched` into the watcher arm; the gate's own answer
     // is confirmed against the same base afterwards, so it keeps a copy.
     let confirm_against = watched.clone();
@@ -2939,6 +2930,18 @@ pub fn verify_raced(
             let elapsed = || started.elapsed();
             let tracking = format!("refs/remotes/origin/{branch}");
             let started_tip = lap_start_tip(owner, &tracking);
+            // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
+            // restarted on a push, and nothing said whether the arm had a tip
+            // to compare or returned at once.
+            drop(record_line(
+                owner,
+                branch,
+                &format!(
+                    "{LAP_RECORD} watch {} {}",
+                    owner.display(),
+                    started_tip.as_deref().unwrap_or("none")
+                ),
+            ));
             let branch_moved = || {
                 let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
                 started_tip
