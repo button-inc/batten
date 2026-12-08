@@ -13978,11 +13978,24 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
 /// again.
 const LAP_FOLLOWED: &str = "BATTEN_LAP_FOLLOWED";
 
-/// Whether a lap should follow into the branch's engine: not already followed,
-/// not already that engine (`cargo run` built it), and a clean checkout, whose
-/// build is the committed head and nothing unpushed.
-fn should_follow(followed: bool, built_here: bool, clean: bool) -> bool {
-    !followed && !built_here && clean
+/// Whether a lap should follow into the branch's engine: the pin names source,
+/// not already followed, not already that engine (`cargo run` built it), and a
+/// clean checkout, whose build is the committed head and nothing unpushed.
+///
+/// THE PIN DECIDES THE ENGINE (8 Dec, owner): a source pin builds source; a
+/// pre-release or release pin runs that binary, and a local build is never
+/// used in its place. Following the tree under a pre-release pin judged laps
+/// with an engine nothing pinned.
+fn should_follow(source_pin: bool, followed: bool, built_here: bool, clean: bool) -> bool {
+    source_pin && !followed && !built_here && clean
+}
+
+/// Whether the checkout at `root` pins its engine to source.
+fn pins_source(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(config_model::CONFIG_FILE))
+        .ok()
+        .and_then(|text| engine::declared(&text))
+        .is_some_and(|pin| matches!(engine::PinExt::kind(pin), engine::PinKind::Source(_)))
 }
 
 /// Run this `land lap` under the checkout's own engine (plan G3), or `None`
@@ -14003,22 +14016,21 @@ fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitC
     }
     let built_here = lap_engine_at_start(root).is_some();
     let clean = git::status_fact(root).is_ok_and(|status| status.uncommitted == 0);
-    if !should_follow(followed, built_here, clean) {
+    if !should_follow(pins_source(root), followed, built_here, clean) {
         return Ok(None);
     }
     // THE FOLLOW'S BUILD IS TIMED (plan step 8, 8 Dec): a lap's start took
     // minutes before its watcher armed and nothing said which phase spent them.
     let building = std::time::Instant::now();
     let Some(engine) = built_engine(root) else {
-        // THE PIN JUDGES A HEAD THAT DOES NOT BUILD (8 Dec): the build stages
-        // run under it and name the compile error, so the pin must be a
-        // current pre-release, never hours behind the branch.
+        // A SOURCE PIN THAT DOES NOT BUILD IS RED (8 Dec, owner): the pin
+        // names this source, so no other engine stands in for it.
         writeln!(
             err,
-            "land: the branch's engine did not build in {} s; the lap runs on the pinned engine",
+            "land: the source the pin names did not build in {} s; fix the build and run the lap again",
             building.elapsed().as_secs()
         )?;
-        return Ok(None);
+        return Ok(Some(ExitCode::Violation));
     };
     writeln!(
         err,
@@ -17113,7 +17125,11 @@ fn run_land_verify_gate(
     // every row a step writes is stamped with it, and retention groups by it.
     published.push((record::LAP_BRANCH.to_owned(), branch.to_owned()));
     // BUILT ONCE PER LAP, NEVER PER STEP (CLOUD-2783): the record says which.
-    if let Some((engine, used)) = lap_engine(root) {
+    // ONLY UNDER A SOURCE PIN (8 Dec, owner): a release or pre-release pin's
+    // steps run that binary, never a local build.
+    if pins_source(root)
+        && let Some((engine, used)) = lap_engine(root)
+    {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
         land::record_line(root, branch, &format!("engine {digest} {}", used.as_str()))?;
         if let Some(engine) = engine {
@@ -37920,20 +37936,29 @@ mod tests {
     /// A LAP FOLLOWS THE BRANCH'S ENGINE ONCE (plan G3): only from the pin,
     /// only over a clean checkout, never again once followed.
     ///
-    /// Fails by: a follow loop, a follow over unpushed edits, or none at all.
+    /// Fails by: a follow loop, a follow over unpushed edits, none at all under
+    /// a source pin, or a local build followed under a release or pre-release
+    /// pin (8 Dec: the pin decides the engine).
     #[test]
     fn a_lap_follows_the_branch_engine_once_and_only_when_clean() {
         assert!(
-            super::should_follow(false, false, true),
-            "the pin, clean: follow"
+            super::should_follow(true, false, false, true),
+            "a source pin, clean: follow"
         );
-        assert!(!super::should_follow(true, false, true), "already followed");
         assert!(
-            !super::should_follow(false, true, true),
+            !super::should_follow(false, false, false, true),
+            "a release or pre-release pin runs that binary"
+        );
+        assert!(
+            !super::should_follow(true, true, false, true),
+            "already followed"
+        );
+        assert!(
+            !super::should_follow(true, false, true, true),
             "already the engine"
         );
         assert!(
-            !super::should_follow(false, false, false),
+            !super::should_follow(true, false, false, false),
             "a dirty checkout"
         );
     }
