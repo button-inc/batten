@@ -794,6 +794,31 @@ fn a_backgrounded_wait_polling_a_task_output_file_is_refused() {
 }
 
 #[test]
+fn a_task_output_loop_without_a_sleep_is_refused() {
+    // CLOUD-3091: the duplicate arm asked for a `sleep`, so a loop whose body
+    // blocks some other way, or not at all, walked through. Measured 8 Dec: the
+    // first command below was admitted, `inotifywait` was not installed, and
+    // the loop spun until it was stopped by hand.
+    let root = fixture("polls-a-task-output-without-sleep");
+    for (command, background) in [
+        (
+            "until grep -q Finished /tmp/claude-0/x/tasks/b2abnw7a8.output; do inotifywait -qq /tmp/claude-0/x/tasks/b2abnw7a8.output; done",
+            true,
+        ),
+        (
+            "until grep -q Finished /tmp/claude-0/x/tasks/b2abnw7a8.output; do true; done",
+            false,
+        ),
+    ] {
+        let (deny, text) = hook_background(&root, command, background);
+        assert!(
+            deny && text.contains("task watch duplicate"),
+            "`{command}` should be refused as a duplicate watch: {text}"
+        );
+    }
+}
+
+#[test]
 fn the_probing_program_is_not_what_decides_a_task_output_poll() {
     // The arm asks about the TARGET, never the program, and this is the case
     // that pins it: `grep` is one of several ways to read the same file, and an
