@@ -13798,9 +13798,27 @@ fn build_engine(root: &Path) -> bool {
         .map(str::to_owned)
         .collect();
     matches!(
-        exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[]),
+        exec::piped_argv(
+            root,
+            &argv,
+            "",
+            exec::Diagnostics::Drop,
+            &engine_target(root)
+        ),
         Some((0, _))
     )
+}
+
+/// `CARGO_TARGET_DIR` for every engine build a lap makes: the lap's own target,
+/// which outlives the worktree (plan step 8). Both builders take it; when only
+/// `built_engine` did, a moved digest's `build_engine` compiled every dependency
+/// into `<lap tree>/target` again (8 Dec, lap 2: `syn`, `gix_*` rebuilt).
+fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
+    let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root));
+    [(
+        String::from("CARGO_TARGET_DIR"),
+        Some(target.display().to_string()),
+    )]
 }
 
 /// The `batten` executable `cargo build` makes from `root`, as cargo names it
@@ -13824,11 +13842,7 @@ fn built_engine(root: &Path) -> Option<PathBuf> {
     // is deleted with every reprovisioned lap tree, so lap 3 recompiled all 353
     // dependency rlibs (04:46-04:51) that lap 1 had already built. The stages
     // build into `lap_tree::lap_target`; the engine now shares it.
-    let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root));
-    let published = [(
-        String::from("CARGO_TARGET_DIR"),
-        Some(target.display().to_string()),
-    )];
+    let published = engine_target(root);
     let (0, stdout) = exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &published)?
     else {
         return None;
@@ -38566,6 +38580,28 @@ mod tests {
         assert_eq!(EngineUse::Built.as_str(), "built");
         assert_eq!(EngineUse::Reused.as_str(), "reused");
         assert_eq!(EngineUse::Fallback.as_str(), "fallback");
+    }
+
+    /// Every engine build a lap makes names the lap's own target.
+    ///
+    /// Fails by: a builder left to cargo's default `<lap tree>/target`, deleted
+    /// with each reprovisioned lap tree, so every lap recompiles every
+    /// dependency (8 Dec, lap 2).
+    #[test]
+    fn every_engine_build_names_the_laps_target() {
+        let root = std::path::Path::new("/nowhere/checkout");
+        let [(name, value)] = super::engine_target(root);
+        assert_eq!(name, "CARGO_TARGET_DIR");
+        let owner = crate::lap_tree::owner_of(root);
+        assert_eq!(
+            value.as_deref(),
+            Some(
+                crate::lap_tree::lap_target(&owner)
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
     }
 
     /// Fails by: a build that failed reported as built, so the lap hands its
