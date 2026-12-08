@@ -937,6 +937,15 @@ pub fn record_wait_entry(root: &Path, line: &str) {
     }
 }
 
+/// Append one `line` to the lap record of the branch `root` laps, a lap
+/// worktree's detached `HEAD` included ([`crate::lap_tree::keyed_branch`]).
+/// Best effort: a record that cannot be written loses the line, never the run.
+pub fn record_lap_line(root: &Path, line: &str) {
+    if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(root) {
+        let _ = append_lap(root, &branch, &[line.to_owned()]);
+    }
+}
+
 /// Append `lines` to this branch's lap record.
 ///
 /// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
