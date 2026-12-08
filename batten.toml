@@ -22424,6 +22424,13 @@ inputs = [
   "crates/batten/src/doctor.rs",
   "crates/batten/src/surface.rs",
   ".claude/settings.json",
+  # EVERY HARNESS'S WIRING, PRESENT OR NOT (8 Dec, step 1): the doctor reads
+  # each one it checks; the lap traced these six outside the list.
+  ".claude/launcher-settings.json",
+  ".codex/hooks.json",
+  ".cursor/hooks.json",
+  ".gemini",
+  ".github/hooks/batten.json",
   "batten.toml",
   "policy/harness-wiring.rego",
 ]
