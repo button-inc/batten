@@ -3224,8 +3224,17 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
             .put_many(batten_facts::unit_store::VERDICT, &rows, "-")
             .map_err(|error| anyhow::anyhow!("mutate pull: {error}"))?;
     }
-    count += unpack_reach(&theirs.set, mutate)?;
-    count += since_pull(mutate, &theirs.set);
+    let verdicts = count;
+    let reach = unpack_reach(&theirs.set, mutate)?;
+    let since = since_pull(mutate, &theirs.set);
+    count += reach + since;
+    // EACH PART COUNTED APART (8 Dec): one tip, `6a2d001`, reported 26,733
+    // on every pull, before and after verdicts were judged per key, and the
+    // single sum could not say which part repeated.
+    let _ = writeln!(
+        std::io::stderr(),
+        "mutate pull: verdicts {verdicts} reach {reach} since {since}"
+    );
     Ok(Moved {
         reference: name.to_owned(),
         commit: theirs.head,
