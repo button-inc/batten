@@ -540,6 +540,7 @@ mod traversal_chain;
 mod truncate_handle;
 mod trunk_name;
 mod trunk_watch;
+mod turn_wake;
 mod unit_store;
 mod use_graph;
 mod vendored_skew;
