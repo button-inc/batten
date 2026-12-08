@@ -1294,16 +1294,6 @@ refusal per lap head and tip, so a second Stop passes.",
         applicability: Applicability::Advice,
     },
     VendoredVerdict {
-        id: "commit push missing",
-        gloss: "the turn is ending with commits only this container holds",
-        class: "A container is reclaimed with everything unpushed, and a commit held back to \
-spare a running lap spares nothing: a restarted lap reuses every receipt it already earned. \
-Push before the turn ends (AGENTS.md: push the imperfect draft); one refusal per session and \
-head, so a second Stop passes.",
-        routes: &[read("rule read first", "AGENTS.md")],
-        applicability: Applicability::Advice,
-    },
-    VendoredVerdict {
         id: "setup run missing",
         gloss: "session setup was not dispatched, so every call but a read is held",
         class: "A session's setup installs what its gates run, and it is dispatched once, by the agent: as a background task with the harness's own facility where it has one (Claude Code: the Bash tool with run_in_background), inline where it has none, and never with `&`, `nohup` or a redirect, which lose its exit (CLOUD-2633). Until it is dispatched every call but a read is held, and until it records `ok` a program it installs is held.",

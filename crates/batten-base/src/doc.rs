@@ -890,12 +890,6 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["let it run on", "time a push around it"],
     },
     VendoredDoc {
-        id: "commit push missing",
-        why: Some("A reclaimed container takes every unpushed commit with it"),
-        act: &["push the branch now; the lap restarts on it and reuses what it earned"],
-        dont: &["hold a commit to spare a running lap"],
-    },
-    VendoredDoc {
         id: "setup run missing",
         why: Some("A gate whose tools were never installed refuses for the wrong reason"),
         act: &[
