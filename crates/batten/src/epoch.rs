@@ -859,7 +859,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::config;
+    use crate::loader::config;
 
     fn parse(text: &str) -> Config {
         config::parse(text, "test").unwrap()

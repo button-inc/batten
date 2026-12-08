@@ -3269,7 +3269,7 @@ fn laps_at_once(case: &Case) -> Outcome {
     use std::io::Write as _;
     let pool = Pool::new("a8");
     let mark = format!("{}-{}", case.id, std::process::id());
-    let root = common::scratch("scenario-a8-fifos");
+    let root = common::scratch(&own(case, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
     common::fifo(&report);
     common::fifo(&go);
@@ -3370,7 +3370,7 @@ fn reads_turn(case: &Case) -> Outcome {
     );
     pushed(&pool, &pool.one, "HEAD:refs/heads/work");
     let mark = format!("{}-{}", case.id, std::process::id());
-    let root = common::scratch("scenario-a10-fifos");
+    let root = common::scratch(&own(case, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
     common::fifo(&report);
     common::fifo(&go);
@@ -7200,7 +7200,6 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let started = std::time::Instant::now();
     let cells: Vec<(&str, Option<Vec<String>>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = batten_facts::stop::POINTS
             .iter()
@@ -7218,16 +7217,11 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     // A SEAM THAT NEVER FIRES MEASURED NOTHING: K3 is a store write every
     // cold lap makes, so an unwired lap that reaches no point is a broken
     // seam, not a recovered one. THE MATRIX RUNS IN SECONDS (dispatcher,
-    // 5 Dec): one cell is one fixture and two laps, cells in parallel.
+    // 5 Dec) BY ITS SHAPE, not by a clock assertion (`wall_clock`): one cell
+    // is one fixture and two laps, every cell on its own thread above.
     assert!(
         reached.contains(&"K3"),
         "the seam fired nowhere: {reached:?}"
-    );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(60),
-        "{} cells took {:?}",
-        cells.len(),
-        started.elapsed()
     );
 }
 
@@ -9827,7 +9821,7 @@ fn case_b17(case: &Case) -> Outcome {
     // change already swept.
     #[expect(
         clippy::disallowed_types,
-        reason = "B17's test step: the toy crate's own `cargo test`, run as the lap's test row would, its output only asserted green"
+        reason = "stays: B17's test step, the toy crate's own `cargo test` run as the lap's test row would, its output only asserted green"
     )]
     let tested = std::process::Command::new("cargo")
         .args(["test", "--quiet"])

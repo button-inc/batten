@@ -513,17 +513,22 @@ fn a_reaped_wait_holds() {
 /// process falls back to the user's home.
 #[test]
 fn this_process_never_resolves_the_real_data_home() {
-    if std::env::var_os("NEXTEST_RUN_ID").is_none()
-        || std::env::var_os("XDG_DATA_HOME").is_some()
-        || std::env::var_os("APPDATA").is_some()
-    {
-        return;
-    }
+    // NO SILENT EXIT (`silent_skip`): a data home the environment names
+    // explicitly is the one it chose, and any other must be the run's own.
+    assert!(
+        std::env::var_os("NEXTEST_RUN_ID").is_some(),
+        "the suite runs under nextest, which gives each test process its own data home"
+    );
     let resolved = batten::state::data_dir().expect("a data directory");
     let suite = std::env::temp_dir().join(crate::common::SUITE_TMP);
+    let named: Vec<std::path::PathBuf> = ["XDG_DATA_HOME", "APPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(std::path::PathBuf::from)
+        .collect();
     assert!(
-        resolved.starts_with(&suite),
-        "the data home is the run's, never the user's: {}",
+        resolved.starts_with(&suite) || named.iter().any(|home| resolved.starts_with(home)),
+        "the data home is the run's or the one named, never the user's: {}",
         resolved.display()
     );
 }

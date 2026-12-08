@@ -61,11 +61,11 @@ use anyhow::Result;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::config;
 use crate::config_model::Config;
 use crate::findings::line_of;
+use crate::loader::config;
+use crate::loader::trust;
 use crate::severity::RuleSeverity;
-use crate::trust;
 use crate::trust_pin;
 
 /// Where in `batten.toml` a smell sits.

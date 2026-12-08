@@ -385,18 +385,39 @@ fn the_binary_task_produces_and_its_check_task_decides() {
             .unwrap_or_else(|| panic!("[tasks.{task}] is one argv"))
             .to_owned()
     };
-    let produce = run("sbom-binary");
-    assert!(
-        produce.ends_with("sbom --binary {{usage.binary}} --target {{usage.target}}"),
-        "{produce}"
+    // ONE DEFINITION, THE ROW (CLOUD-2974): each task is the exact hand-off to
+    // the row verify runs, and the row carries the command.
+    assert_eq!(run("sbom-binary"), "{{vars.batten}} step run dist:lap:sbom");
+    assert_eq!(
+        run("sbom-binary-check"),
+        "{{vars.batten}} step run dist:lap"
     );
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(at_root("batten.toml")).expect("the authority"))
+            .expect("batten.toml parses as TOML");
+    let row = |id: &str| -> String {
+        config["step"]
+            .as_array()
+            .expect("step rows")
+            .iter()
+            .find(|row| row["id"].as_str() == Some(id))
+            .and_then(|row| row["run"].as_array())
+            .unwrap_or_else(|| panic!("the {id} row runs an argv"))
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let produce = row("dist:lap:sbom");
+    assert!(produce.starts_with("batten sbom --binary "), "{produce}");
+    assert!(produce.contains(" --target "), "{produce}");
     assert!(!produce.contains(" check "), "{produce}");
     // The committed row enabling `supply-chain` is `commit grade unsafe`: one row
     // per preset and scope (`policy::load`), so the SBOM half is decided there and
     // `cargo list other` is the module's own rule, not a config row.
-    let decide = run("sbom-binary-check");
-    assert!(
-        decide.ends_with("check --rule 'commit grade unsafe'"),
+    let decide = row("dist:lap");
+    assert_eq!(
+        decide, "batten check --rule commit grade unsafe",
         "{decide}"
     );
 }
@@ -418,10 +439,10 @@ fn the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes() {
         let Some(steps) = job["steps"].as_vec() else {
             continue;
         };
-        let Some(at) = steps
-            .iter()
-            .position(|step| field(step, "run").contains("mise run sbom-binary "))
-        else {
+        let Some(at) = steps.iter().position(|step| {
+            let run = field(step, "run");
+            run.contains("mise run sbom-binary") && !run.contains("sbom-binary-check")
+        }) else {
             continue;
         };
         let produce = &steps[at];

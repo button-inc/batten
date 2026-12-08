@@ -43,8 +43,9 @@ use anyhow::Result;
 use crate::config_model::Rule;
 use crate::exit::ExitCode;
 use crate::fsio::same_file;
+use crate::loader::{config, resolve};
 use crate::wiring::{committed_events, entries_under};
-use crate::{config, git, hook, resolve, wiring};
+use crate::{git, hook, wiring};
 
 /// One diagnostic's outcome.
 ///

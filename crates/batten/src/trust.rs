@@ -4092,7 +4092,7 @@ fn strictness_token(strictness: Strictness) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::config;
+    use crate::loader::config;
 
     fn parse(text: &str) -> Config {
         config::parse(text, "test").unwrap()

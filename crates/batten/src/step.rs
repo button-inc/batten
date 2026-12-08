@@ -3207,29 +3207,38 @@ fn journal_for(
 fn running_argv(declared_run: &[String], archive: Option<&Path>) -> Vec<String> {
     archive.map_or_else(
         || declared_run.to_vec(),
-        |archive| archive_run_argv(declared_run, archive),
+        |archive| archive_run_argv(declared_run, archive, extract_dir(archive).as_deref()),
     )
 }
 
 /// The journaled run over `archive` (CLOUD-2995): its build scope dropped and
 /// `--archive-file` added ahead of any `--`, so it runs the archived binaries
 /// and builds none.
-fn archive_run_argv(journaled: &[String], archive: &Path) -> Vec<String> {
-    over_archive(journaled, archive, &[])
+fn archive_run_argv(journaled: &[String], archive: &Path, extract: Option<&Path>) -> Vec<String> {
+    over_archive(journaled, (archive, extract), &[])
 }
 
 /// Shard `k` of `n` (CLOUD-2843): [`archive_run_argv`] with its `hash:k/n`
 /// partition added ahead of any `--`.
-fn shard_argv(journaled: &[String], archive: &Path, k: u32, n: u32) -> Vec<String> {
+fn shard_argv(
+    journaled: &[String],
+    (archive, extract): (&Path, Option<&Path>),
+    k: u32,
+    n: u32,
+) -> Vec<String> {
     over_archive(
         journaled,
-        archive,
+        (archive, extract),
         &[String::from("--partition"), format!("hash:{k}/{n}")],
     )
 }
 
 /// `journaled` over `archive`, with `extra` options ahead of any `--`.
-fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<String> {
+fn over_archive(
+    journaled: &[String],
+    (archive, extract): (&Path, Option<&Path>),
+    extra: &[String],
+) -> Vec<String> {
     let (env, journaled) = env_prefix(journaled);
     let (head, tail) = split_tail(journaled);
     let (program, options) = head.split_at(head.len().min(3));
@@ -3240,9 +3249,33 @@ fn over_archive(journaled: &[String], archive: &Path, extra: &[String]) -> Vec<S
         String::from("--archive-file"),
         archive.to_string_lossy().into_owned(),
     ]);
+    // EXTRACTED INTO THE OWNER'S `target/`, NEVER A TEMP DIR (#1276, lap 22):
+    // a case that loads the authority in process asks whether its own binary
+    // is the tree's build (`engine::built_in_at`), and nextest's default
+    // extraction under `$TMPDIR` is no tree's, so every such case was refused
+    // the branch's dev pin. 34 cases of `test:cargo` failed that way.
+    if let Some(extract) = extract {
+        argv.extend([
+            String::from("--extract-to"),
+            extract.to_string_lossy().into_owned(),
+            String::from("--extract-overwrite"),
+        ]);
+    }
     argv.extend(extra.iter().cloned());
     argv.extend(tail.iter().cloned());
     argv
+}
+
+/// Where the archive at `archive` is extracted: the owner's lap target, under
+/// the archive's own directory name, so two suites never share one.
+fn extract_dir(archive: &Path) -> Option<std::path::PathBuf> {
+    let name = archive.parent()?.file_name()?;
+    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    let dir = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&root))
+        .join("nextest-extract")
+        .join(name);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// An archived suite: the archive, and each binary in it by file name with
@@ -3634,7 +3667,12 @@ fn run_sharded(
     };
     let mut ran = Vec::new();
     for k in 1..=shards {
-        let argv = shard_argv(journaled, archive, k, shards);
+        let argv = shard_argv(
+            journaled,
+            (archive, extract_dir(archive).as_deref()),
+            k,
+            shards,
+        );
         let spawned: Vec<String> = match (traced, argv.split_first()) {
             (Some((strace, file)), Some((program, rest))) => {
                 let file = file.with_extension(format!("shard{k}"));
@@ -6849,7 +6887,8 @@ mod tests {
                     "--",
                     "x"
                 ]),
-                Path::new("a.tar.zst")
+                Path::new("a.tar.zst"),
+                None
             ),
             argv(&[
                 "cargo",
@@ -7002,7 +7041,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            super::archive_run_argv(&command, archive),
+            super::archive_run_argv(&command, archive, None),
             words(
                 "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run \
                  --archive-file /s/suite.tar.zst"
@@ -7012,6 +7051,25 @@ mod tests {
             super::archive_argv(&words("env A=1 cargo test --workspace"), archive),
             None,
             "only a nextest run archives"
+        );
+    }
+
+    /// Fails by: an archived run extracting under `$TMPDIR`, where a case that
+    /// loads the authority in process is no tree's build and is refused the
+    /// branch's dev pin (#1276, lap 22).
+    #[test]
+    fn an_archived_run_extracts_where_it_is_told() {
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        assert_eq!(
+            super::archive_run_argv(
+                &words("cargo nextest run -p x -- --nocapture"),
+                Path::new("/s/suite.tar.zst"),
+                Some(Path::new("/t/nextest-extract/s")),
+            ),
+            words(
+                "cargo nextest run --archive-file /s/suite.tar.zst --extract-to \
+                 /t/nextest-extract/s --extract-overwrite -- --nocapture"
+            )
         );
     }
 
@@ -7032,7 +7090,7 @@ mod tests {
             "cargo nextest run --workspace -p x --no-fail-fast --config-file /s/n.toml -- --nocapture",
         );
         assert_eq!(
-            super::shard_argv(&journaled, archive, 2, 4),
+            super::shard_argv(&journaled, (archive, None), 2, 4),
             words(
                 "cargo nextest run --no-fail-fast --config-file /s/n.toml --archive-file \
                  /s/suite.tar.zst --partition hash:2/4 -- --nocapture"

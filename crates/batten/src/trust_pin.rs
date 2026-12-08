@@ -453,7 +453,7 @@ pub fn pinned_note(evidence: &PinEvidence) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::config;
+    use crate::loader::config;
 
     fn config(extra: &str) -> Config {
         config::parse(&format!("version = 1\n{extra}"), "test").unwrap()
