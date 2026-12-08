@@ -3270,6 +3270,67 @@ struct Decided {
     drain: Duration,
 }
 
+/// The grouping decision under the lap's `boundary` (plan G3, 8 Dec).
+///
+/// UNDER A LAP CGROUP THE ANCESTOR'S MARKER DOES NOT DECLINE: `mise run land`
+/// sets `MISE_TASK_PGID_MANAGED`, so the gate's group was never owned, no
+/// `group.<pid>` note was written, and a watcher that saw a newer pushed head
+/// could not stop the gate (`lap moved` recorded, the lap ran on). The marker
+/// guards a group no one else reaps; the lap's cgroup reaps every descendant
+/// whatever group it is in, so owning one inside it leaks nothing.
+const fn decision_under(
+    cgroup: bool,
+    opt_in: bool,
+    marker_present: bool,
+    session_leader: bool,
+) -> GroupDecision {
+    GroupDecision::decide(opt_in, marker_present && !cgroup, session_leader)
+}
+
+/// [`classify_in_env`] under the lap's `boundary`: the gate's group is owned
+/// inside a lap cgroup whatever an ancestor's marker says ([`decision_under`]).
+///
+/// # Errors
+///
+/// As [`classify_in_env`].
+pub(crate) fn classify_bounded(
+    repo_root: &Path,
+    command: &[String],
+    patterns: &[OutputPattern],
+    settings: &ExecConfig,
+    published: &[(String, String)],
+    boundary: &Boundary,
+) -> Result<(i32, Vec<Hit>, Vec<String>)> {
+    let bundle = split_bundle(command)?;
+    #[cfg(unix)]
+    let group = decision_under(
+        matches!(boundary, Boundary::Cgroup(_)),
+        wants_group(settings),
+        std::env::var_os(TASK_PGID_MANAGED_ENV).is_some(),
+        is_session_leader(),
+    );
+    #[cfg(not(unix))]
+    let group = {
+        let _ = boundary;
+        GroupDecision::observe(wants_group(settings))
+    };
+    let decided = Decided {
+        group,
+        drain: PIPE_DRAIN_TIMEOUT,
+    };
+    let outcomes = dispatch_decided(repo_root, &bundle, settings, published, next_run(), decided)?;
+    reraise(&outcomes)?;
+    let code = bundle_code(&outcomes);
+    let mut found: Vec<Hit> = Vec::new();
+    let mut handles = Vec::new();
+    for outcome in &outcomes {
+        found.extend(outputs::hits(patterns, Stream::Stdout, &outcome.out_bytes));
+        found.extend(outputs::hits(patterns, Stream::Stderr, &outcome.err_bytes));
+        handles.extend(outcome.captures.iter().map(capture::Capture::handle));
+    }
+    Ok((code, found, handles))
+}
+
 /// Whether a run asks Batten to own its group: declared, and one job at a time.
 const fn wants_group(settings: &ExecConfig) -> bool {
     settings.manage_process_group && settings.jobs <= 1
@@ -4037,6 +4098,17 @@ mod tests {
         const { assert!(!ExecConfig::DEFAULT.manage_process_group) };
         assert_eq!(ExecConfig::default(), ExecConfig::DEFAULT);
         assert!(!GroupDecision::decide(false, false, false).groups());
+    }
+
+    /// Fails by: an ancestor's mise marker declining the gate's group inside a
+    /// lap cgroup, which left the race's cancel nothing to stop (8 Dec), or the
+    /// marker ignored outside one.
+    #[test]
+    fn inside_a_lap_cgroup_the_marker_does_not_decline() {
+        assert!(super::decision_under(true, true, true, false).groups());
+        assert!(!super::decision_under(false, true, true, false).groups());
+        assert!(!super::decision_under(true, false, true, false).groups());
+        assert!(!super::decision_under(true, true, false, true).groups());
     }
 
     #[test]
