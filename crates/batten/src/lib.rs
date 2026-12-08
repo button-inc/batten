@@ -896,8 +896,20 @@ pub fn run(
                 step,
                 args,
                 shards,
+                select,
                 command,
             } => {
+                if let Some(filterset) = select {
+                    let command = match crate::step::resolve_command(&step, &command)? {
+                        crate::step::Resolved::Run(command) => command,
+                        crate::step::Resolved::NoFiles => {
+                            return Ok(crate::step::answer_no_files(&step, err));
+                        }
+                    };
+                    let ran = crate::step::run_selected(&step, &filterset, &command, err);
+                    land::receipts::join_if_written();
+                    return ran;
+                }
                 let shards = match shards.as_deref().map(str::parse::<u32>) {
                     None => None,
                     Some(Ok(count)) if count > 0 => Some(count),
@@ -12966,6 +12978,10 @@ fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
         for name in git::clear_dead_leftovers(&git_dir) {
             writeln!(err, "land: cleared {name}")?;
         }
+    }
+    // A KILLED RUN'S EXTRACTION, OUTSIDE EVERY COLLECTED ROOT (plan G2/D3).
+    for path in collect::reap_orphan_extractions(&std::env::temp_dir()) {
+        writeln!(err, "land: cleared {}", path.display())?;
     }
     Ok(())
 }

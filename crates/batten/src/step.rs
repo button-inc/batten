@@ -3190,6 +3190,63 @@ fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
 /// The journaled argv of `step`'s `command` and the checkout it runs in, where
 /// its row journals a nextest run and no CI runner is asking; `None` otherwise,
 /// or where the journal cannot be set up.
+/// `step run <step> --select <filterset>` (plan step 1): only the selected
+/// cases of a journaled nextest row, run through the row's own case journal,
+/// so each one that passes is sealed into the store the lap's run of the
+/// whole row holds it from. A hand-run `cargo nextest run -E …` is admitted
+/// as development (`land-stage-direct.rego`) but keeps nothing, and the lap
+/// ran those cases again.
+///
+/// NO STEP RECEIPT: the row did not run whole, so neither its receipt nor its
+/// pass is written; only its cases' passes are kept.
+///
+/// # Errors
+///
+/// The run itself could not be started.
+pub fn run_selected(
+    step: &str,
+    filterset: &str,
+    command: &[String],
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let held = step_lock(step);
+    let Some((mut argv, root)) = journal_for(step, command, None) else {
+        writeln!(
+            err,
+            "step run: --select needs a journaled nextest row; `{step}` is not one"
+        )?;
+        return Ok(ExitCode::Usage);
+    };
+    select_argv(&mut argv, filterset);
+    let settings = crate::config_model::ExecConfig {
+        tee: true,
+        ..crate::config_model::ExecConfig::DEFAULT
+    };
+    let mut report = Vec::new();
+    let published = published_to(step, None, None);
+    let journaled = (argv.clone(), root.clone());
+    let (ran, _) = run_miss(
+        (step, &argv),
+        (Some(&journaled), None, None),
+        None,
+        (&settings, &published, &mut report, held.as_ref()),
+        err,
+    );
+    crate::mutate::resume::join_promoter();
+    let _ = crate::mutate::resume::promote(&root);
+    crate::mutate::resume::settle(step, &root, err).map_or(ran, Ok)
+}
+
+/// `-E <filterset>` into a nextest argv ahead of any `--`, past which nextest
+/// hands the words to the test binaries, where a filter would select nothing.
+fn select_argv(argv: &mut Vec<String>, filterset: &str) {
+    let at = argv
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(argv.len());
+    argv.splice(at..at, [String::from("-E"), filterset.to_owned()]);
+}
+
 fn journal_for(
     step: &str,
     command: &[String],
@@ -6725,6 +6782,36 @@ mod tests {
             "b passed at another tree, c is unmapped"
         );
         assert_eq!(stale, ["z"]);
+    }
+
+    #[test]
+    fn a_selection_goes_ahead_of_the_binaries_operands() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let mut argv = words(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "--",
+            "--nocapture",
+        ]);
+        select_argv(&mut argv, "test(x)");
+        assert_eq!(
+            argv,
+            words(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--workspace",
+                "-E",
+                "test(x)",
+                "--",
+                "--nocapture"
+            ])
+        );
+        let mut bare = words(&["cargo", "nextest", "run"]);
+        select_argv(&mut bare, "test(y)");
+        assert_eq!(bare, words(&["cargo", "nextest", "run", "-E", "test(y)"]));
     }
 
     #[test]

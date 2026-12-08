@@ -726,6 +726,9 @@ pub enum StepCommand {
         /// How many partitions a journaled nextest miss runs in (CLOUD-2843),
         /// as written; the verb parses it, so a bad value is its usage error.
         shards: Option<String>,
+        /// A nextest filterset: run only these cases of a journaled row,
+        /// sealing their passes and minting no step receipt (plan step 1).
+        select: Option<String>,
         /// What follows `--`, verbatim: the command for a row with no `run`,
         /// the paths for a `${FILES}` row, or empty to run the row's `run`.
         command: Vec<String>,
@@ -3820,6 +3823,7 @@ fn step_of(matches: &ArgMatches) -> Option<StepCommand> {
             step: matches.get_one::<String>("step").cloned()?,
             args: step_args(matches),
             shards: matches.get_one::<String>("shards").cloned(),
+            select: matches.get_one::<String>("select").cloned(),
             command: matches
                 .get_many::<String>("command")
                 .map_or_default(|values| values.cloned().collect()),
