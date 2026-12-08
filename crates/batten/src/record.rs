@@ -2103,7 +2103,7 @@ fn macos_link_reading(
 pub(crate) fn stored_derived(family: &str) -> Option<String> {
     let root = Path::new(".");
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let branch = git::record_key(root).ok()?;
+    let branch = crate::lap_tree::record_key(root).ok()?;
     let claim = claim_of(&git_dir, &branch);
     std::fs::read_to_string(crate::recorder::record_path(
         &git_dir,
@@ -2138,7 +2138,7 @@ fn store_derived(family: &str, derived: &str) -> Result<()> {
             "record derive: not a git repository, so there is nothing to key on".to_owned(),
         )
     })?;
-    let Ok(branch) = git::record_key(root) else {
+    let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(
             "record derive: HEAD resolves to no commit, so there is nothing to key the record on"
                 .to_owned(),
@@ -2228,7 +2228,7 @@ fn named_path(verb: &str, family: &str) -> Result<PathBuf> {
             "{verb}: not a git repository, so there is nothing to key on"
         ))
     })?;
-    let Ok(branch) = git::record_key(root) else {
+    let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(format!(
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));
