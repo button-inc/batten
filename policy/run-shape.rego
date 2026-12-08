@@ -298,6 +298,17 @@ sleeps if {
 	basename(segment.words[words_program_index(segment.words)]) == "sleep"
 }
 
+# `read -t N` IS A SLEEP UNDER ANOTHER NAME (CLOUD-3080): reading a source that
+# never yields a line (`</dev/zero`) blocks for exactly its timeout, and an
+# agent ran a dozen foreground poll loops of that shape that `sleep` never caught.
+#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|test_a_foreground_read_with_a_timeout_is_a_sleep
+sleeps if {
+	some segment in input.call.segments
+	basename(segment.words[words_program_index(segment.words)]) == "read"
+	some word in segment.words
+	startswith(word, "-t")
+}
+
 # Every reader of the LOCAL process table in this call.
 #
 # The set is the programs whose whole purpose is answering "is this process still
@@ -754,6 +765,35 @@ test_a_foreground_sleep_is_refused if {
 		"segments": [seg(["sleep", "90"], null, false)],
 	}}
 	v.rule == "sleep run blocked"
+}
+
+test_a_foreground_read_with_a_timeout_is_a_sleep if {
+	some v in violation with input as {"call": {
+		"command": "read -t 3 </dev/zero",
+		"run-in-background": null,
+		"segments": [seg(["read", "-t", "3"], null, true)],
+	}}
+	v.rule == "sleep run blocked"
+}
+
+test_a_poll_loop_reading_with_a_timeout_is_a_sleep if {
+	some v in violation with input as {"call": {
+		"command": "while pgrep -f x >/dev/null; do read -t3 </dev/zero; done",
+		"run-in-background": false,
+		"segments": [
+			seg(["pgrep", "-f", "x"], ";", true),
+			seg(["read", "-t3"], ";", true),
+		],
+	}}
+	v.rule == "sleep run blocked"
+}
+
+test_a_read_without_a_timeout_is_not_a_sleep if {
+	not sleeps with input as {"call": {
+		"command": "read -r line",
+		"run-in-background": null,
+		"segments": [seg(["read", "-r", "line"], null, false)],
+	}}
 }
 
 test_a_sleep_in_a_later_segment_is_refused_too if {
