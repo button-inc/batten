@@ -14996,12 +14996,13 @@ target = "policy/agent-spawn.rego"
 # CLOUD-2847. Refusing the worktree with no route pushed a subagent onto
 # `commit-tree`/`update-ref`, and 18 commits reached pushed branches unjudged.
 # The refusal names the sanctioned route, so the next one is never improvised.
-# 8 Dec: the route had named a scratchpad clone, contradicting this verdict's own
-# class (one checkout, serial); a clone is the worktree copy with a new name.
+# The ban's reason: parallel implementers in one container clobber each other.
+# Parallel work is a sibling session in its own container. 8 Dec: the route had
+# named a scratchpad clone, which is the same clobbering copy by another name.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "implement it yourself, serially, in this checkout: no implementing subagent, no worktree, no second clone; commit with `git commit` so the hooks judge every commit — never `git commit-tree` or `git update-ref`"
+target = "to parallelize, start a sibling session in its own container (`create_session`) and hand it the work; in this container implement serially yourself, because implementing subagents share one checkout and clobber each other — no worktree, no second clone, and commit with `git commit`, never `git commit-tree` or `git update-ref`"
 
 # CLOUD-2949: a dispatch outside the owner's model and effort.
 [[verdict]]
