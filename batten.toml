@@ -21508,6 +21508,33 @@ tools = [
     "fuzz",
     ".batten/asked.jsonl",
   ],
+  # THE DEFAULT PATTERNS, LESS LOCATIONS AND THE CONTAINER (8 Dec, step 3):
+  # undeclared, the row keyed `DEFAULT_ENV` whole, so the lap's own
+  # `lap-target` moved its key against the checkout's. As test:cargo's says.
+  [
+    "batten",
+    "step",
+    "env",
+    "--exclude",
+    "RUSTC_WRAPPER",
+    "--exclude",
+    "CARGO_TARGET_DIR",
+    "--exclude",
+    "CARGO_BUILD_BUILD_DIR",
+    "--exclude",
+    "CARGO_HTTP_CAINFO",
+    "--exclude",
+    "CARGO_TERM_COLOR",
+    "--exclude",
+    "CARGO_HOME",
+    "--exclude",
+    "RUSTUP_HOME",
+    "--",
+    "RUST*",
+    "CARGO_*",
+    "CI",
+    "HOME",
+  ],
 ]
 
 # THE STRUCTURAL HALF OF THE REPLAY (CLOUD-2789): no build, the two trees alone,
