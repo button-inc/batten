@@ -22,6 +22,7 @@
 //! it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use crate::common;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

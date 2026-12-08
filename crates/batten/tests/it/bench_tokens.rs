@@ -69,7 +69,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{Fixture, batten, stderr, stdout};
+use crate::common::{self, Fixture, batten, stderr, stdout};
 
 use std::path::Path;
 use std::process::Output;
