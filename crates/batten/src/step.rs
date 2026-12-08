@@ -2335,7 +2335,10 @@ fn check(
     if ready
         && failed.is_none()
         && let (Some(git_dir), Some(material)) = (&git_dir, &material)
-        && let Ok(root) = crate::git::repo_root(Path::new("."))
+        // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
+        // `repo_root` is the operator's checkout, so a hit was judged on files
+        // the lap never tests.
+        && let Ok(root) = crate::git::worktree_root(Path::new("."))
         && observed_holds(git_dir, &crate::git::canonical(&root), material)
     {
         // A READ-SET HIT NAMES ITSELF (8 Dec): it holds no receipt at `key`,
@@ -3347,7 +3350,12 @@ fn journal_for(
     if row.journal != Some(crate::step_table::Journal::Nextest) {
         return None;
     }
-    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    // THE TREE UNDER TEST, NEVER THE REPOSITORY'S ROOT (task #31): `journaled`
+    // keys every case on `resource_ids(root)`, the index and dirty files at
+    // `root`, and in a lap's linked worktree `repo_root` is the operator's
+    // checkout. State still lands in the shared store: `state_checkout` maps a
+    // lap tree to its owner.
+    let root = crate::git::worktree_root(Path::new(".")).ok()?;
     let wrapped =
         crate::mutate::resume::journaled(&root, command, artifacts, &row.whole_tree).ok()?;
     Some((wrapped, root))
@@ -5165,7 +5173,11 @@ fn observed_at(
     artifacts: Option<&Artifacts>,
 ) -> Option<ObservedAt> {
     let row = declared(step)?;
-    let root = crate::git::canonical(&crate::git::repo_root(Path::new(".")).ok()?);
+    // THE WORKTREE, AS `observed_holds` SAYS (task #31): its reads are
+    // compared against files at `root`, and in a lap `repo_root` is the
+    // operator's checkout. `store_git_dir` maps a lap tree to its owner's
+    // store.
+    let root = crate::git::canonical(&crate::git::worktree_root(Path::new(".")).ok()?);
     let git_dir = crate::git::store_git_dir(&root).ok()?;
     let material = material_with(&root, &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
