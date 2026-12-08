@@ -7297,7 +7297,7 @@ pub fn metadata_facts(
             // 2,447-commit branch spin for minutes, its cost growing with each
             // commit. A held entry answers; only a new commit is diffed.
             let key = batten_facts::cache::key(COMMIT_META_FORMAT, &[subject.commit.as_bytes()]);
-            let held = cache.as_ref().and_then(|path| {
+            let cached = cache.as_ref().and_then(|path| {
                 serde_json::from_slice::<CommitMeta>(
                     &batten_facts::cache::read(path, &key)?.into_vec(),
                 )
@@ -7307,7 +7307,7 @@ pub fn metadata_facts(
             // commit whose object cannot be peeled contributes nothing, where an
             // entry with empty identity fields would read to a module as a commit
             // authored by nobody.
-            let meta = held.or_else(|| {
+            let meta = cached.or_else(|| {
                 let meta = commit_meta(&repo, &subject.commit)?;
                 if let (Some(path), Ok(body)) = (cache.as_ref(), serde_json::to_vec(&meta)) {
                     batten_facts::cache::write(path, &key, &body);
