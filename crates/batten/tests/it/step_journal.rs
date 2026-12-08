@@ -50,7 +50,7 @@ fn journal_fixture(name: &str) -> std::path::PathBuf {
         &repo,
         "batten.toml",
         "version = 1\n\n[[step]]\nid = \"suite\"\ninputs = [\".\"]\n\
-         tools = [[\"cargo\", \"--version\"]]\njournal = \"nextest\"\n",
+         tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"FIXTURE_LOG\", \"--exclude\", \"FIXTURE_FAIL\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"FIXTURE_LOG\", \"FIXTURE_FAIL\"]]\njournal = \"nextest\"\n",
     );
     common::git_in(&repo, &["add", "-A"]);
     common::git_in(&repo, &["commit", "-qm", "seed"]);
@@ -236,7 +236,7 @@ fn selected_repo_with(name: &str, source: &str) -> std::path::PathBuf {
         &repo,
         "batten.toml",
         "version = 1\n\n[[step]]\nid = \"suite\"\ninputs = [\".\"]\n\
-         tools = [[\"cargo\", \"--version\"]]\njournal = \"nextest\"\n",
+         tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"FIXTURE_LOG\", \"--exclude\", \"FIXTURE_FAIL\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"FIXTURE_LOG\", \"FIXTURE_FAIL\"]]\njournal = \"nextest\"\n",
     );
     common::git_in(&repo, &["add", "-A"]);
     common::git_in(&repo, &["commit", "-qm", "seed"]);
@@ -425,7 +425,7 @@ fn the_named_whole_tree_case_reruns_on_any_byte() {
         &repo,
         "batten.toml",
         "version = 1\n\n[[step]]\nid = \"suite\"\ninputs = [\".\"]\n\
-         tools = [[\"cargo\", \"--version\"]]\njournal = \"nextest\"\n\
+         tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"FIXTURE_LOG\", \"--exclude\", \"FIXTURE_FAIL\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"FIXTURE_LOG\", \"FIXTURE_FAIL\"]]\njournal = \"nextest\"\n\
          whole_tree = [\"uses_beta\"]\n",
     );
     let log = common::scratch("step-select-named-log");
@@ -595,15 +595,15 @@ fn suite_step(repo: &std::path::Path, log: &std::path::Path, fail: bool) -> (boo
     (output.status.success(), common::stderr(&output))
 }
 
-/// A failure whose every failing case is a flaky suspect (its recorded reach
-/// misses the change) is re-run over the same inputs, and a pass at that key
-/// replaces the failure receipt (CLOUD-2253, CLOUD-2786).
+/// A flaky-suspect failure (its recorded reach misses the change) replays red
+/// at the same binary without running the case: the operator's ruling of
+/// 8 Dec, "if it can't have changed the receipt gets used. Red or green",
+/// supersedes CLOUD-2253's re-run. Only a change the case reaches runs it.
 ///
-/// Fails by: a flaky-suspect failure answered from its receipt (red reused
-/// where the change cannot have caused it), or a later pass leaving the
-/// failure in place so the next run re-runs or reports red.
+/// Fails by: the case re-run where the same binary already failed it (red
+/// not reused), or the replay reported green.
 #[test]
-fn a_flaky_suspect_failure_re_runs_and_a_pass_replaces_it() {
+fn a_flaky_suspect_failure_replays_red_at_the_same_binary() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo_with("step-red-flaky", &flaky_source());
     let log = common::scratch("step-red-flaky-log");
@@ -611,15 +611,13 @@ fn a_flaky_suspect_failure_re_runs_and_a_pass_replaces_it() {
     assert!(!passed, "{err}");
     assert_eq!(flaky_line(&err).0, "1 of 1", "{err}");
     let (passed, err) = suite_step(&repo, &log, true);
-    assert!(!passed, "{err}");
-    assert_eq!(counts(&log)[0], 2, "a flaky-suspect failure re-runs\n{err}");
-    let (passed, err) = suite_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log)[0], 3, "{err}");
-    let (passed, err) = suite_step(&repo, &log, true);
-    assert!(passed, "the pass replaced the failure receipt\n{err}");
-    assert_eq!(answer(&err), Some("hit"), "{err}");
-    assert_eq!(counts(&log)[0], 3, "a hit runs nothing\n{err}");
+    assert!(!passed, "the replay stays red\n{err}");
+    assert!(err.contains("replayed red"), "answered from its red\n{err}");
+    assert_eq!(
+        counts(&log)[0],
+        1,
+        "the same binary is not run again\n{err}"
+    );
 }
 
 /// A failing suite names exactly its failing cases and the focused command

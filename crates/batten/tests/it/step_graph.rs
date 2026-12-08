@@ -136,7 +136,7 @@ fn node_in(group: &str, id: &str, code: u8, after: &[&str]) -> String {
 #[test]
 fn a_grouped_keyed_row_is_answered_from_its_receipt() {
     let rows = "[[step]]\nid = \"k\"\ngroup = \"g\"\ninputs = [\".gitignore\"]\n\
-                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"untraced\"]]\n\
+                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"], [\"batten\", \"step\", \"untraced\"]]\n\
                 run = [\"bin/node\", \"k\"]\n\n";
     let graph = Graph::new("keyed", rows);
     for _ in 0..2 {
@@ -152,7 +152,7 @@ fn a_grouped_keyed_row_is_answered_from_its_receipt() {
 #[test]
 fn a_files_row_whose_inputs_match_nothing_passes_without_running() {
     let rows = "[[step]]\nid = \"a\"\ngroup = \"g\"\ninputs = [\"*.zzz\"]\n\
-                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"untraced\"]]\n\
+                tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"], [\"batten\", \"step\", \"untraced\"]]\n\
                 run = [\"sh\", \"-c\", \"touch marker\", \"sh\", \"${FILES}\"]\n\n";
     let graph = Graph::new("nofiles", rows);
     let out = graph.run(&["g"]);
@@ -611,7 +611,7 @@ fn the_index_commit_holds_the_tree_git_would_write() {
 #[test]
 fn a_staged_files_row_is_handed_only_the_changed_paths() {
     let rows = "[[step]]\nid = \"files\"\ngroup = \"hook\"\ninputs = [\"*.txt\"]\n\
-        tools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+        tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"]]\n\
         run = [\"sh\", \"-c\", \"printf 'file %s\\\\n' \\\"$@\\\" >>\\\"$GRAPH_LOG\\\"\", \"files\", \"${FILES}\"]\n\n";
     let graph = Graph::new("staged-files", rows);
     common::write(&graph.dir, "a.txt", "a\n");
@@ -639,7 +639,7 @@ fn a_staged_files_row_is_handed_only_the_changed_paths() {
 #[test]
 fn a_staged_run_reads_the_index_git_names() {
     let rows = "[[step]]\nid = \"files\"\ngroup = \"hook\"\ninputs = [\"*.txt\"]\n\
-        tools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+        tools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"]]\n\
         run = [\"sh\", \"-c\", \"printf 'file %s\\\\n' \\\"$@\\\" >>\\\"$GRAPH_LOG\\\"\", \"files\", \"${FILES}\"]\n\n";
     let graph = Graph::new("staged-index-file", rows);
     common::write(&graph.dir, "a.txt", "a\n");
@@ -778,9 +778,9 @@ const HOLD: &str = "#!/bin/sh\nexec 3>\"$TICK\"\n\
 /// The killed-lap table: `fast` and `hold` (after `fast`) in group `g`, each
 /// keyed on `input.txt` and one tool, so the graph runs each through `step run`
 /// (CLOUD-2974); group `outer` runs `g`.
-const LAP: &str = "[[step]]\nid = \"fast\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+const LAP: &str = "[[step]]\nid = \"fast\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"]]\n\
     run = [\"bin/node\", \"fast\"]\n\n\
-    [[step]]\nid = \"hold\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\ndepends_on = [\"fast\"]\n\
+    [[step]]\nid = \"hold\"\ngroup = \"g\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"]]\ndepends_on = [\"fast\"]\n\
     run = [\"bin/hold\"]\n\n\
     [[step]]\nid = \"lap\"\ngroup = \"outer\"\n\
     run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step graph run g; :\"]\n\n";
@@ -934,7 +934,7 @@ fn a_lap_after_a_killed_one_hits_what_the_killed_one_recorded() {
 
 /// The held body under a bare `step run`, no inner graph: the shape of a lap
 /// stage `verify:gated`'s fan runs (`dist:lap`, the suite, the mutant tier).
-const STAGE: &str = "[[step]]\nid = \"hold\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"]]\n\
+const STAGE: &str = "[[step]]\nid = \"hold\"\ninputs = [\"input.txt\"]\ntools = [[\"sh\", \"-c\", \"echo v1\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"GRAPH_LOG\", \"--exclude\", \"TICK\", \"--exclude\", \"FIRST\", \"--exclude\", \"HOLD_TICKS\", \"--\", \"GRAPH_LOG\", \"TICK\", \"FIRST\", \"HOLD_TICKS\"]]\n\
     run = [\"bin/hold\"]\n\n\
     [[step]]\nid = \"lap\"\ngroup = \"outer\"\n\
     run = [\"sh\", \"-c\", \"\\\"$BATTEN_BIN\\\" step run hold; :\"]\n\n";

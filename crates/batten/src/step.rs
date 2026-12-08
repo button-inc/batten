@@ -399,9 +399,27 @@ fn env_kept(row: Option<&Step>) -> Vec<String> {
         .and_then(|row| crate::mutate::resume::declared_env(row.tools()))
         .unwrap_or_else(crate::mutate::resume::DeclaredEnv::fallback);
     let mut kept: Vec<String> = PASSED_UNKEYED.map(String::from).to_vec();
+    kept.extend(LAP_PLUMBING.map(String::from));
     kept.extend(declared.env);
     kept
 }
+
+/// The engine's own lap plumbing, passed to every unit unkeyed: where the lap
+/// is, which process runs it, and the state store it exports to. They describe
+/// the lap, not a unit's input, as [`PASSED_UNKEYED`] describes the container.
+///
+/// DROPPED BY THE C6b SCRUB, they cost a lap 8,459 receipt pushes (8 Dec,
+/// lap on `64cc5d9`; the gate is one per group): every `batten` a unit ran
+/// (the per-case wrapper above all) lost `BATTEN_LAND_LAP`, judged itself
+/// outside a lap, and armed its own push on every write.
+const LAP_PLUMBING: [&str; 6] = [
+    crate::land::LAP_PID,
+    crate::lap_tree::TREE_VAR,
+    crate::record::LAP_BRANCH,
+    crate::mutate::schema::TEST_TMPDIR,
+    crate::lap_tree::MISE_TRUSTED,
+    crate::session::STATE_REPO_ENV,
+];
 
 /// Variables every unit gets but no key holds: the process basics a program
 /// needs to start, and the host's proxy, CA bundle and toolchain location.
@@ -409,9 +427,18 @@ fn env_kept(row: Option<&Step>) -> Vec<String> {
 /// describe the container, and a key holding a proxy address would differ
 /// between containers that share receipts (CLOUD-1544). A unit's result must
 /// not depend on them; a variable that decides a result is declared instead.
-const PASSED_UNKEYED: [&str; 22] = [
+const PASSED_UNKEYED: [&str; 28] = [
     "PATH",
     "HOME",
+    // WHERE STATE LIVES, as `HOME` is: a unit's own `batten` (the per-case
+    // wrapper) reads its store from these, and dropped by the C6b scrub it
+    // wrote reach records to another store than its caller's (8 Dec).
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
     "TMPDIR",
     "TMP",
     "TEMP",
@@ -8166,6 +8193,17 @@ mod keyed_command_tests {
             format!("{refused:#}").contains("batten engine path"),
             "{refused:#}"
         );
+    }
+
+    /// Fails by: the C6b scrub dropping the lap's own variables, so every
+    /// `batten` a unit runs judges itself outside the lap and pushes on each
+    /// write (8,459 pushes on one lap, 8 Dec).
+    #[test]
+    fn every_unit_keeps_the_laps_plumbing_whatever_it_declares() {
+        let kept = env_kept(None);
+        for name in LAP_PLUMBING {
+            assert!(kept.iter().any(|kept| kept == name), "{name} kept");
+        }
     }
 
     #[test]

@@ -393,8 +393,7 @@ fn the_binary_task_produces_and_its_check_task_decides() {
         "{{vars.batten}} step run dist:lap"
     );
     let config: toml::Value =
-        toml::from_str(&fs::read_to_string(at_root("batten.toml")).expect("the authority"))
-            .expect("batten.toml parses as TOML");
+        toml::from_str(&common::committed_config()).expect("batten.toml parses as TOML");
     let row = |id: &str| -> String {
         config["step"]
             .as_array()
