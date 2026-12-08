@@ -3143,7 +3143,7 @@ regex = '^[1-9][0-9]*$'
 # repos/<o>/<r>/pulls/<n> --jq .body` prints the same raw body from the same forge.
 [[pattern]]
 id = "gh-pr-body-fetch"
-regex = 'gh[[:space:]]+(pr[[:space:]]+view|api[[:space:]]+repos/[^[:space:]|;&]+/pulls/[0-9]+)\b[^|;&]*--jq[[:space:]]+\.body\b'
+regex = '''gh[[:space:]]+(pr[[:space:]]+view|api[[:space:]]+repos/[^[:space:]|;&]+/pulls/[0-9]+)\b[^|;&]*--jq[[:space:]]+['"]?\.body\b'''
 
 # A shell program resolves a sibling at RUN TIME, so the repo-relative path a
 # retirement deletes never appears in the caller's text and both of
@@ -3601,6 +3601,13 @@ tool = "Bash"
 key = "branch"
 requires = ["stdout"]
 requires-input-matching = { command = "gh-pr-body-fetch" }
+# A CUT STDOUT IS NO READING (8 Dec): #1276's body is 30,531 bytes, past the
+# host's output limit, so every fetch handed this row a fragment and the newest
+# line (CLOUD-2282) shrank the closing set to it — `closes 1:CLOUD-2825` against
+# 75 `Closes` lines — and `issue file same` refused CLOUD-3056, which the body
+# closes. A result the host persisted elsewhere records nothing; a fetch narrowed
+# by its jq filter to the closing lines fits and records them all.
+refused-when-result = ["persistedOutputPath"]
 
 [[recorder.columns]]
 name = "kind"
