@@ -13907,13 +13907,56 @@ fn build_engine(root: &Path) -> bool {
     )
 }
 
-/// The gate's `BATTEN_BIN`, and how it was had. `None` when the lap was not
-/// started by `cargo run`: nothing is built, and the gate keeps whatever
-/// `BATTEN_BIN` it inherits, as before.
+/// The `batten` executable `cargo build` makes from `root`, as cargo names it
+/// (`executable` in its JSON messages), or `None` when the build fails.
+fn built_engine(root: &Path) -> Option<PathBuf> {
+    let argv: Vec<String> = [
+        "cargo",
+        "build",
+        "--quiet",
+        "-p",
+        "batten",
+        "--bin",
+        "batten",
+        "--message-format=json-render-diagnostics",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let (0, stdout) = exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])? else {
+        return None;
+    };
+    engine_executable(&stdout)
+}
+
+/// The last `batten` executable a cargo JSON message stream names.
+fn engine_executable(stdout: &str) -> Option<PathBuf> {
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["target"]["name"] == "batten")
+        .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .last()
+}
+
+/// The gate's `BATTEN_BIN`, and how it was had. A lap nothing seeded builds
+/// its tree's engine once ([`built_engine`]); `None` only when that fails, and
+/// the gate keeps whatever `BATTEN_BIN` it inherits.
 fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     let mut cell = LAP_ENGINE.lock().ok()?;
-    let (exe, built_from) = cell.as_ref()?.clone();
     let now = engine::digest(root).ok()?;
+    // A LAP STARTED BY THE PINNED ENGINE JUDGES ITS TREE WITH THE TREE'S OWN
+    // (CLOUD-2904): with no `cargo run` seed, every gate step ran the pin, so
+    // no engine fix reached a lap until a pre-release was dispatched and
+    // pinned by hand — #1276's laps 14–23 judged with an engine days behind
+    // the branch. The tree's engine is built once, here, and seeds the cell.
+    if cell.is_none() {
+        let exe = built_engine(root)?;
+        *cell = Some((exe, now.clone()));
+        drop(cell);
+        return lap_engine(root).map(|(engine, _)| (engine, EngineUse::Built));
+    }
+    let (exe, built_from) = cell.as_ref()?.clone();
     let built = (built_from != now).then(|| build_engine(root));
     let used = engine_use(&built_from, &now, built);
     if let Some(now) = rebuilt_at(used, &now) {
@@ -38664,11 +38707,31 @@ mod tests {
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = None;
         }
-        assert!(
-            super::gate_engine(root).is_empty(),
-            "no lap engine publishes nothing, so an inherited one stands"
-        );
         super::ATTESTED_FOR_TEST.with(|cell| cell.set(false));
+    }
+
+    /// A LAP NOTHING SEEDED RUNS THE ENGINE ITS TREE BUILDS (CLOUD-2904): the
+    /// executable is the one cargo names for the `batten` target, never a
+    /// dependency's or a build script's.
+    ///
+    /// Fails by: taking the first executable cargo names, or none.
+    #[test]
+    fn a_lap_takes_the_batten_executable_cargo_names() {
+        let stream = [
+            r#"{"reason":"compiler-artifact","target":{"name":"build-script-build"},"executable":null}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"helper"},"executable":"/t/debug/helper"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"batten"},"executable":"/t/debug/batten"}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            super::engine_executable(&stream),
+            Some(std::path::PathBuf::from("/t/debug/batten"))
+        );
+        assert_eq!(
+            super::engine_executable(r#"{"reason":"build-finished"}"#),
+            None
+        );
     }
 
     /// THE BOT'S ANSWER ENDS THE POLL, NEVER A COUNT (CLOUD-2253 A2): a bot
