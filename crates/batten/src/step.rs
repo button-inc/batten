@@ -5505,7 +5505,11 @@ fn undeclared(
             continue;
         }
         let probe = *access == crate::mutate::trace::Access::Probe;
-        if relative == CONFIG_FILE && !probe {
+        // A ROW THAT READS THE CONFIG MAY ALSO PROBE IT (8 Dec): the engine's
+        // own resolve checks the file before reading it, and a `step config`
+        // row (`renovate-config-validator`) was refused for that probe once a
+        // config edit made it miss.
+        if relative == CONFIG_FILE && (config || !probe) {
             if !config {
                 out.insert(relative);
             }
@@ -6601,6 +6605,22 @@ mod tests {
             Linted::Undeclared(1, listing.clone())
         );
         assert_eq!(crate::fsio::read_to_string(&listing).unwrap(), "other\n");
+    }
+
+    // Fails by: a `step config` row refused for probing the config it reads
+    // (renovate-config-validator, 8 Dec), or a row that declares no config
+    // read let probe it undeclared.
+    #[test]
+    fn a_config_reading_row_may_probe_the_config() {
+        use crate::mutate::trace::Access;
+        let root = std::path::Path::new("/r");
+        let probe = [(root.join(CONFIG_FILE), Access::Probe)];
+        let none = |_: &str| false;
+        assert!(undeclared(root, &[], &[], true, &[], &probe, &mut { none }).is_empty());
+        assert_eq!(
+            undeclared(root, &[], &[], false, &[], &probe, &mut { none }),
+            vec![CONFIG_FILE.to_owned()]
+        );
     }
 
     // Fails by: a lap worktree's stage refused for its mise shim re-reading
