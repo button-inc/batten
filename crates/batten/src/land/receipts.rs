@@ -3143,6 +3143,43 @@ fn journal_rows(mutate: &Path) -> String {
         .collect()
 }
 
+/// The verdict lines of `theirs` (a journal, appended in order, the last line
+/// for a key winning) that are NEWER than what `local` (one row per key, the
+/// `verdict` table's) holds: per key, theirs' last line when the key is not
+/// held, or when the held line occurs in theirs before a later one. A held line
+/// theirs never names is this checkout's own, unpublished, and is kept.
+///
+/// KEYED, NOT BY LINE (8 Dec): the table keeps one line per key, the journal
+/// every line ever appended, so each superseded journal line was "missing"
+/// locally on every pull. Measured: one tip, `6a2d001`, imported all 26,733
+/// lines on 24 laps, and the stale ones, written in journal order over held
+/// keys, could put an older verdict back over a newer one.
+fn newer_verdicts(local: &str, theirs: &str) -> String {
+    use batten_facts::unit_store::verdict_key;
+    let held: BTreeMap<String, &str> = lines(local).map(|line| (verdict_key(line), line)).collect();
+    let mut by_key: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for line in lines(theirs) {
+        by_key.entry(verdict_key(line)).or_default().push(line);
+    }
+    let mut fresh = String::new();
+    for (key, journal) in &by_key {
+        let Some(last) = journal.last() else {
+            continue;
+        };
+        let newer = match held.get(key) {
+            None => true,
+            Some(mine) => journal
+                .iter()
+                .rposition(|line| line == mine)
+                .is_some_and(|at| at + 1 < journal.len() && last != mine),
+        };
+        if newer {
+            fresh.push_str(last);
+        }
+    }
+    fresh
+}
+
 /// Pull `name`'s mutate state from `remote` into the schema state `mutate`.
 ///
 /// The journal gains every line a chunk holds that it does not: appended, never
@@ -3160,22 +3197,15 @@ fn journal_rows(mutate: &Path) -> String {
 /// written.
 pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Result<Moved> {
     let theirs = held_mutate(remote, repo, name)?;
-    let mut count = 0;
     let local = journal_rows(mutate);
-    let mut have: std::collections::BTreeSet<String> = lines(&local).map(str::to_owned).collect();
-    let mut fresh = String::new();
-    for (path, bytes) in &theirs.set {
-        if !path.starts_with("verdicts/") {
-            continue;
-        }
-        let text = String::from_utf8_lossy(bytes);
-        for line in lines(&text) {
-            if have.insert(line.to_owned()) {
-                fresh.push_str(line);
-                count += 1;
-            }
-        }
-    }
+    let text: String = theirs
+        .set
+        .iter()
+        .filter(|(path, _)| path.starts_with("verdicts/"))
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+        .collect();
+    let fresh = newer_verdicts(&local, &text);
+    let mut count = lines(&fresh).count();
     if !fresh.is_empty() {
         let units = batten_facts::unit_store::open_shared(
             &mutate.join(batten_facts::unit_store::REACH_FILE),
@@ -3206,6 +3236,36 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a superseded journal line imported on every pull (26,733 a
+    /// lap, 8 Dec), an older verdict written back over a newer held one, a
+    /// newer published verdict skipped, or this checkout's unpublished one
+    /// overwritten.
+    #[test]
+    fn a_pull_imports_only_verdicts_newer_than_the_held_row() {
+        use super::newer_verdicts;
+        let journal = "k1\tsurvived\tm1\nk1\tcaught\tm1\nk2\tcaught\tm2\n";
+        // Held at the journal's last line: nothing to import, ever.
+        assert_eq!(
+            newer_verdicts("k1\tcaught\tm1\nk2\tcaught\tm2\n", journal),
+            ""
+        );
+        // Held at a superseded line: the last line comes in, once.
+        assert_eq!(
+            newer_verdicts("k1\tsurvived\tm1\nk2\tcaught\tm2\n", journal),
+            "k1\tcaught\tm1\n"
+        );
+        // Not held: the last line only, never the superseded one.
+        assert_eq!(
+            newer_verdicts("k2\tcaught\tm2\n", journal),
+            "k1\tcaught\tm1\n"
+        );
+        // Held, unpublished (theirs never names it): kept.
+        assert_eq!(
+            newer_verdicts("k1\tunviable\tm1\nk2\tcaught\tm2\n", journal),
+            ""
+        );
+    }
+
     /// Fails by: a closed record kept over by a held owed one, an owed one
     /// taken over a held closed one, or the rule reaching another table.
     #[test]
