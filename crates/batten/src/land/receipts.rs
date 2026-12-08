@@ -1251,7 +1251,7 @@ fn publish_over(
                     .ok()
                     .flatten();
                 let caught_up = match pulled {
-                    Some(held) => held == update.old,
+                    Some(tip) => tip == update.old,
                     None => update.old == ZERO,
                 };
                 if caught_up {
