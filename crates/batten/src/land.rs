@@ -2938,7 +2938,7 @@ pub fn verify_raced(
         drop(scope.spawn(move || {
             let elapsed = || started.elapsed();
             let tracking = format!("refs/remotes/origin/{branch}");
-            let started_tip = crate::git::resolve_ref(owner, &tracking).ok().flatten();
+            let started_tip = lap_start_tip(owner, &tracking);
             let branch_moved = || {
                 let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
                 started_tip
@@ -3336,6 +3336,19 @@ struct Watcher<'a> {
 /// How often the watcher looks for a newer pushed branch tip, in seconds: a
 /// local ref read, so it costs nothing to ask.
 const BRANCH_POLL_SECS: f64 = 30.0;
+
+/// The tip a lap starts from, which a newer pushed tip replaces.
+///
+/// A CLONE THAT NEVER FETCHED THE BRANCH HAS NO TRACKING REF until its first
+/// push creates one (8 Dec: a restarted container's lap read `None`, so the
+/// watcher returned at once and a push mid-lap never ended it). The checkout's
+/// own head is then the tip it laps.
+fn lap_start_tip(owner: &Path, tracking: &str) -> Option<String> {
+    crate::git::resolve_ref(owner, tracking)
+        .ok()
+        .flatten()
+        .or_else(|| crate::git::resolve_ref(owner, "HEAD").ok().flatten())
+}
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
 ///
@@ -5851,6 +5864,51 @@ mod forge_tests {
         assert_eq!(
             paused.into_inner(),
             vec![BRANCH_POLL_SECS, BRANCH_POLL_SECS]
+        );
+    }
+
+    /// A clone that never fetched its branch still arms the watcher: with no
+    /// tracking ref the lap starts from the checkout's head, and a tracking ref
+    /// once present is preferred.
+    ///
+    /// Fails by: `None` with no tracking ref, which disarms the watcher.
+    #[test]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays: a test fixture's own git history, built in scratch (CLOUD-2973)"
+    )]
+    fn a_clone_without_a_tracking_ref_starts_from_its_head() {
+        let dir = crate::scratch::scratch("land-start-tip");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "b"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let tracking = "refs/remotes/origin/b";
+        assert_eq!(
+            lap_start_tip(&dir, tracking).as_deref(),
+            Some(head.as_str())
+        );
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&["update-ref", tracking, &head]);
+        assert_eq!(
+            lap_start_tip(&dir, tracking).as_deref(),
+            Some(head.as_str())
         );
     }
 
