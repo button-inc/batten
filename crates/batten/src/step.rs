@@ -3073,6 +3073,16 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
         );
     }
     let _ = writeln!(err, "{}", stage_line(step, "hit", recorded));
+    // A HIT NAMES WHEN ITS RECEIPT WAS MINTED (CLOUD-3083): `lint:clippy` hit
+    // on every new commit of 8 Dec with no run in any capture, and nothing
+    // said whether the receipt predated the commit it answered.
+    if let Some(stamp) = body
+        .as_deref()
+        .and_then(|body| body.lines().next())
+        .and_then(|first| first.split_whitespace().next())
+    {
+        let _ = writeln!(err, "step hit: {step} receipt minted {stamp}");
+    }
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
     counters(err, "step counters diffs=0 keys=0 minted=0");
