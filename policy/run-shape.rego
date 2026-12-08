@@ -210,6 +210,30 @@ violation contains {
 	count(process_probes) > 0
 }
 
+# A LOOP OVER A TASK'S OUTPUT FILE NEEDS NO SLEEP TO BE THE DUPLICATE (CLOUD-3091).
+# The arm above asks for `sleeps`, so `until grep … <task>.output; do inotifywait
+# …; done` was admitted on 8 Dec; with `inotifywait` not installed its body failed
+# at once and the loop spun a core until stopped by hand. The exit notice arrives
+# whatever the body is, and a body that never blocks is a busy-poll. Foreground
+# too: a foreground busy-poll is worse, not better.
+#MUTANT task-output-loop-needs-sleep|s@^\tcount(task_output_loops) > 0$@\tfalse@|a_task_output_loop_without_a_sleep_is_refused
+violation contains {
+	"rule": "task watch duplicate",
+	"verdict": "task watch duplicate",
+	"subjects": [{"count": count(task_output_loops)}],
+} if {
+	not sleeps
+	count(task_output_loops) > 0
+}
+
+# Every loop segment in this call that names a harness task-output path.
+task_output_loops contains i if {
+	some i, segment in input.call.segments
+	segment.construct.kind in {"until", "while"}
+	some word in segment.words
+	regex.match(data.batten.patterns["harness-task-output"], word)
+}
+
 # EVERY `mise` CALL IS BACKGROUNDED, WITH NO EXEMPTION LIST.
 #
 # AGENTS.md has carried the rule as a duration — "any command that can exceed ~2
