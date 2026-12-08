@@ -606,8 +606,8 @@ mod tests {
         let handed = stage_env(&lap, "main");
         let lap_tree = crate::exec::lap_tree_of(&handed);
         assert_eq!(
-            crate::exec::tools_root(lap_tree.as_deref(), &top),
-            lap.as_path(),
+            crate::exec::tools_root(lap_tree.as_ref(), &top),
+            crate::git::canonical(&lap).as_path(),
             "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
         );
         let cache = cache_root(&lap);
