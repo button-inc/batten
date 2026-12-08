@@ -749,6 +749,10 @@ const STATED_RESIDUE: &[(&str, &str)] = &[
     // Moved with the config model out of `provision.rs` (3e0ea8b9): a doc
     // comment comparing a declared lock to `mise.lock`, never a path read.
     ("crates/batten/src/config_model.rs", "mise.lock"),
+    // A `#[cfg(test)]` fixture (task #31): it writes a broken toolchain file
+    // into the owner checkout to prove a lap resolves its tools from its own
+    // commit, so the file must carry the name the resolver reads.
+    ("crates/batten/src/lap_tree.rs", "mise.toml"),
 ];
 
 #[test]
