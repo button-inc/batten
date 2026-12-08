@@ -743,6 +743,23 @@ struct GraphNode {
 }
 
 /// [`GraphNode`] for `dir`, or `None` where no document parses.
+/// `path`'s text, with its access time put back as it was.
+///
+/// THE COLLECTOR'S OWN READ IS NOT A USE (#1276, 8 Dec): a unit's last use is
+/// its fingerprint files' newest access ([`crate::collect`]'s `last_use`), and
+/// reading the graph moved every one to now, so under the disk floor no unit
+/// was ever old enough to go (`disk-collected 0 0`, free space to 0 MB).
+fn read_keeping_atime(path: &Path) -> std::io::Result<String> {
+    let accessed = std::fs::metadata(path)?.accessed().ok();
+    let text = crate::fsio::read_to_string(path)?;
+    if let Some(accessed) = accessed
+        && let Ok(handle) = crate::durable::open_handle(path)
+    {
+        let _ = handle.set_times(std::fs::FileTimes::new().set_accessed(accessed));
+    }
+    Ok(text)
+}
+
 fn graph_node(dir: &Path) -> Option<GraphNode> {
     let mut documents: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -764,7 +781,7 @@ fn graph_node(dir: &Path) -> Option<GraphNode> {
         written: std::time::UNIX_EPOCH,
     };
     for path in documents {
-        let Ok(text) = crate::fsio::read_to_string(&path) else {
+        let Ok(text) = read_keeping_atime(&path) else {
             continue;
         };
         let Ok(document) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -774,7 +791,7 @@ fn graph_node(dir: &Path) -> Option<GraphNode> {
         // its hex is the value a dependent's document names this unit by, and
         // its mtime is when cargo last built the unit.
         let value_file = path.with_extension("");
-        if let Ok(hex) = crate::fsio::read_to_string(&value_file)
+        if let Ok(hex) = read_keeping_atime(&value_file)
             && let Ok(value) = u64::from_str_radix(hex.trim(), 16)
         {
             node.values.push(value.swap_bytes());

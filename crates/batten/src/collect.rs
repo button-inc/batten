@@ -822,10 +822,22 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
         // `deps/` for each unit was thousands of units times ~7,000 entries,
         // which spent the hook's whole deadline before the first removal, so the
         // collector freed nothing at 6MB free while every call waited on it.
+        // EVERY UNIT'S LAST USE IS TAKEN BEFORE THIS PASS READS ANYTHING
+        // (#1276, 8 Dec): the pass's own reads below (the graph, the index)
+        // moved access times to now, so every unit read as just used and no
+        // unit was ever old enough to go under the floor.
+        let dated: Vec<(String, String, PathBuf, SystemTime)> =
+            crate::prune::fingerprint_dirs(&fingerprints)
+                .into_iter()
+                .map(|(package, hash, fingerprint)| {
+                    let used = last_use(&fingerprint);
+                    (package, hash, fingerprint, used)
+                })
+                .collect();
         let index = artifact_index(&profile);
         let live = crate::prune::live_units(&fingerprints);
         units.extend(caches_in(tree, &profile));
-        for (package, hash, fingerprint) in crate::prune::fingerprint_dirs(&fingerprints) {
+        for (package, hash, fingerprint, used) in dated {
             let hash = hash.as_str();
             // A UNIT UNDER `build/<package>/<hash>/` IS ITS OWN DIRECTORY
             // (CLOUD-3018): its artifacts are in its `out/`, so the directory is
@@ -843,7 +855,7 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
                 tree: tree.to_path_buf(),
                 artifacts,
                 in_graph: live.contains(hash),
-                last_use: last_use(&fingerprint),
+                last_use: used,
                 profile: profile.clone(),
                 fingerprint,
                 whole: false,
