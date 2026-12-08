@@ -1284,6 +1284,16 @@ owed work; one refusal per turn, so a second Stop passes.",
         applicability: Applicability::Advice,
     },
     VendoredVerdict {
+        id: "lap run stale",
+        gloss: "a land lap is verifying a commit the branch's pushed tip has moved past",
+        class: "A lap that verifies a commit behind the pushed tip can never land it, so every \
+minute it runs is spent on a verdict nobody can use. Until `land` restarts itself on a newer \
+pushed head, the agent stops the lap and starts it again in the turn that pushed (CLOUD-2904); one \
+refusal per lap head and tip, so a second Stop passes.",
+        routes: &[read("rule read first", "AGENTS.md")],
+        applicability: Applicability::Advice,
+    },
+    VendoredVerdict {
         id: "setup run missing",
         gloss: "session setup was not dispatched, so every call but a read is held",
         class: "A session's setup installs what its gates run, and it is dispatched once, by the agent: as a background task with the harness's own facility where it has one (Claude Code: the Bash tool with run_in_background), inline where it has none, and never with `&`, `nohup` or a redirect, which lose its exit (CLOUD-2633). Until it is dispatched every call but a read is held, and until it records `ok` a program it installs is held.",
