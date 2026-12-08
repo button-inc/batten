@@ -28932,7 +28932,7 @@ fn ladder_rungs(
     // `batten task wake` naming the plan's next step, and never the same one
     // twice in a row.
     if block.is_none() {
-        *block = turn_wake_block(policy, envelope, root);
+        *block = turn_wake_block(envelope, root);
     }
     // RULE 2 — the consumer's declared `[[hook.handler]] on = "stop"` rows, in
     // declaration order, the first that speaks. This is where a program reading
@@ -30091,11 +30091,7 @@ fn wake_verdict(lines: &[&str]) -> WakeVerdict {
 /// or one naming the same next step as the last (operator ruling, 8 Dec).
 /// A ready wake is marked used. One refusal per session and turn, so a
 /// second Stop passes.
-fn turn_wake_block(
-    policy: &hook::Policy,
-    envelope: &hook::Envelope,
-    root: &Path,
-) -> Option<refusal::Refusal> {
+fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
     let git_dir = crate::git::found_store_git_dir(root)?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
@@ -30117,13 +30113,13 @@ fn turn_wake_block(
         WakeVerdict::Missing => crate::error::Native::WakeCallMissing,
         WakeVerdict::Repeated => crate::error::Native::WakeStepRepeated,
     };
-    let source = envelope.transcript.as_deref()?;
-    let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
-        return None;
-    };
-    let stream = transcript::tally_appended(Path::new(source), shape)?.0;
+    // ONCE PER STATE OF THE WAKE RECORD, NEVER PER TRANSCRIPT TURN (8 Dec):
+    // keyed on the transcript's tally, a Stop whose tally could not be read
+    // passed with no wake running (observed under the 518c338 pin). The
+    // record's own length needs no transcript: a refused Stop leaves it as it
+    // was, so the next Stop passes, and a new wake line re-arms the gate.
     let refused = recorder::record_path(&git_dir, WAKE_REFUSED, session, None);
-    let key = format!("{session} {}", stream.turns_ended());
+    let key = format!("{session} {}", lines.len());
     if already_marked(Some(&refused), &key) {
         return None;
     }
