@@ -14075,7 +14075,18 @@ fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
     if ATTESTED_FOR_TEST.with(std::cell::Cell::get) {
         return true;
     }
-    exec::piped(root, binary, &[String::from("--version")], "")
+    // THE BINARY ANSWERS AS ITSELF (CLOUD-2232, `BATTEN_ENGINE=local`): run in
+    // the lap tree, which `binary` (the checkout's build) is not inside, a
+    // source pin followed it to the lap tree's own release build, found none,
+    // and `install_source` ran `cargo build --release` (8 Dec: lap 2 on
+    // `a89453b` spent `secs=1405 stages=0` in that build). A probe of what
+    // this binary is must never become a build of another.
+    let argv = [
+        binary.to_string_lossy().into_owned(),
+        String::from("--version"),
+    ];
+    let local = [(String::from(engine::LOCAL_ENV), Some(String::from("local")))];
+    exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &local)
         .filter(|(code, _)| *code == 0)
         .is_some_and(|(_, out)| version_attests(&out, digest))
 }
