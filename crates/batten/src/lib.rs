@@ -40558,13 +40558,13 @@ mod tests {
     fn the_protected_digest_cache_sits_beside_the_snapshots() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let cache = super::protected_digest_cache(root).expect("the crate is in a repository");
-        let dir = crate::git::git_dir(root).expect("the crate is in a repository");
-        assert_eq!(
-            cache,
-            dir.join("batten-facts")
-                .join("protected-watch")
-                .join("digests")
-        );
+        // BESIDE THE SNAPSHOTS, wherever the store's git dir is: in a lap's
+        // linked worktree that is the owner's, never the worktree's own
+        // `git_dir`, which made this red on every lap (8 Dec).
+        let snapshot =
+            super::protected_snapshot_path(root, "call").expect("the crate is in a repository");
+        assert_eq!(cache.parent(), snapshot.parent());
+        assert_eq!(cache.file_name(), Some(std::ffi::OsStr::new("digests")));
     }
 }
 
