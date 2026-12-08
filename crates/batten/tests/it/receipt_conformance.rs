@@ -10052,3 +10052,59 @@ fn a_step_outside_a_lap_never_waits_on_the_state_store() {
         .expect("run batten");
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+/// A receipt pull fetches every moved slot in one request (8 Dec).
+///
+/// A pull fetched the store's slots one by one, an advertisement and a
+/// request each: up to 33 round trips, so a lap's start spent minutes on
+/// `read receipts`. A fresh container pulling a store the first container
+/// laps into makes one advertisement per ref it reads (three) and one
+/// upload-pack request each, plus one only for a blob gap.
+///
+/// Fails by: a request per slot, or an advertisement per slot.
+#[test]
+fn a_pull_fetches_every_moved_slot_in_one_request() {
+    let pool = Pool::new("pull-one-request");
+    let tag = format!("pull-one-{}", std::process::id());
+    let (first, first_state) = pool.container();
+    let minted = lap_wired(
+        &first,
+        &tag,
+        (&pool.host, &first_state),
+        &["land", "verify"],
+    );
+    assert!(minted.status.success(), "{}", stderr(&minted));
+    let state = crate::receipt_publish::STATE_PATH;
+    let count = |host: &crate::common::state_host::Host, suffix: &str| {
+        host.requests()
+            .iter()
+            .filter(|target| target.contains(state) && target.ends_with(suffix))
+            .count()
+    };
+    let (posts, ads) = (
+        count(&pool.host, "/git-upload-pack"),
+        count(&pool.host, "service=git-upload-pack"),
+    );
+    let (second, second_state) = pool.container();
+    let pulled = lap_wired(
+        &second,
+        &tag,
+        (&pool.host, &second_state),
+        &["receipt", "pull"],
+    );
+    assert!(pulled.status.success(), "{}", stderr(&pulled));
+    let made = count(&pool.host, "/git-upload-pack") - posts;
+    let advertised = count(&pool.host, "service=git-upload-pack") - ads;
+    assert!(made >= 1, "the pull fetched the minted slots");
+    // THREE REFS A PULL READS: the branch's receipts, the shared mutate ref,
+    // and the row store's slots, which are one request however many moved,
+    // plus one more for a blob gap.
+    assert!(
+        made <= 4,
+        "{made} upload-pack requests: the slots must share one"
+    );
+    assert!(
+        advertised <= 3,
+        "{advertised} advertisements: one per ref, never per slot"
+    );
+}

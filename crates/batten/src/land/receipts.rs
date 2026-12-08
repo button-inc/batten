@@ -1858,34 +1858,44 @@ pub fn pull_rows(
         ));
     }
     let mut count = 0;
-    for n in 0..SLOTS {
-        let name = slot_ref(n);
-        let tip = advertised.head_of(&name);
-        if tip == ZERO {
+    let moved: Vec<(String, String)> = (0..SLOTS)
+        .map(slot_ref)
+        .filter_map(|name| {
+            let tip = advertised.head_of(&name).to_owned();
+            let held = crate::git::resolve_ref(repo, &pulled_ref(&name))
+                .ok()
+                .flatten();
+            (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
+        })
+        .collect();
+    // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
+    // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
+    // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
+    // drew a 408 after 10 s, because the forge checks each wanted blob's
+    // reachability. A `want` per slot TIP is sixteen commits at most. Keys this
+    // store already holds cost bytes in that pack, never a round trip.
+    let (mut listings, mut blobs) = slot_listings(remote, repo, &advertised, &moved, false)?;
+    // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
+    // leaves out blobs its `have` commits reach, so every slot with a row whose
+    // blob is in neither the answer nor the odb goes round once more, whole,
+    // all in one request. Measured before this: `store/09` imported 5 of 3,378.
+    let gapped: Vec<(String, String)> = moved
+        .iter()
+        .filter(|(name, _)| {
+            listings
+                .get(name)
+                .is_some_and(|listing| blob_gap(listing, &blobs, repo, units))
+        })
+        .cloned()
+        .collect();
+    let (whole, more) = slot_listings(remote, repo, &advertised, &gapped, true)?;
+    listings.extend(whole);
+    blobs.extend(more);
+    for (name, tip) in &moved {
+        let tip = tip.as_str();
+        let Some(listing) = listings.remove(name) else {
             continue;
-        }
-        if crate::git::resolve_ref(repo, &pulled_ref(&name))
-            .ok()
-            .flatten()
-            .is_some_and(|held| held == tip)
-        {
-            continue;
-        }
-        // THE WHOLE SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050). Measured on
-        // the 16-slot store (37,207 blobs): a request per blob ran 2.2 a second,
-        // hours for a fresh clone; 1,472 `want` lines in one request drew a 408
-        // after 10 s, because the forge checks each wanted blob's reachability.
-        // One ordinary fetch of every slot's tip took 1.17 s for 5.4 MiB, and
-        // its `have` window makes every later pull a delta. Keys this store
-        // already holds cost bytes in that pack, never a round trip.
-        let (mut listing, mut blobs) = slot_listing(remote, repo, &name, false)?;
-        // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
-        // leaves out blobs its `have` commits reach, so a row whose blob is in
-        // neither the answer nor the odb sends the slot round once more,
-        // whole. Measured before this: `store/09` imported 5 of 3,378.
-        if blob_gap(&listing, &blobs, repo, units) {
-            (listing, blobs) = slot_listing(remote, repo, &name, true)?;
-        }
+        };
         let mut missing = 0_usize;
         let mut unread = 0_usize;
         // ONE IMPORT PER TABLE, NOT PER ROW (CLOUD-3050): each `import` is a
@@ -1952,7 +1962,7 @@ pub fn pull_rows(
         // not read or import leaves the ref where it was, so the next pull
         // lists the slot again rather than skipping a row it never took.
         if unread == 0 && imported == missing {
-            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(&name), tip);
+            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(name), tip);
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
@@ -2048,36 +2058,64 @@ fn row_of(path: &str) -> Option<(&str, Vec<u8>)> {
     Some((table, key))
 }
 
-/// A slot's blob paths with their object ids, and the objects its fetch
+/// Each slot's blob paths with their object ids, and every object the fetch
 /// answered with, keyed by id.
-type SlotListing = (BTreeMap<String, String>, BTreeMap<String, Object>);
+type SlotListings = (
+    BTreeMap<String, BTreeMap<String, String>>,
+    BTreeMap<String, Object>,
+);
 
-/// Every blob path under slot `name` with its object id, and the objects the
-/// fetch answered with, blobs included. The fetched objects are kept, so the
-/// next exchange is a delta.
-fn slot_listing(remote: &str, repo: &Path, name: &str, complete: bool) -> Result<SlotListing> {
-    let fetched = if complete {
-        lease::fetch_complete(remote, repo, name)?
-    } else {
-        lease::fetch_filtered(remote, repo, name, true)?
-    };
-    if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
-    {
-        let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
+/// Every `(slot, tip)` in `slots` fetched in ONE upload-pack request over the
+/// held `advertised`, then each slot listed. The fetched objects are kept, so
+/// the next exchange is a delta. `complete` asks for whole closures, as
+/// [`lease::fetch_complete`] does.
+///
+/// ONE REQUEST FOR EVERY SLOT (8 Dec): the sixteen slots were fetched one by
+/// one, each with its own advertisement and its own request, so a pull was up
+/// to 33 round trips at 0.37–0.62 s an advertisement.
+fn slot_listings(
+    remote: &str,
+    repo: &Path,
+    advertised: &lease::Advertisement,
+    slots: &[(String, String)],
+    complete: bool,
+) -> Result<SlotListings> {
+    if slots.is_empty() {
+        return Ok((BTreeMap::new(), BTreeMap::new()));
+    }
+    let wants: Vec<String> = slots.iter().map(|(_, tip)| tip.clone()).collect();
+    let fetched = lease::fetch_heads(remote, repo, advertised, &wants, true, !complete)?;
+    if fetched.is_empty() || crate::gitwrite::write_objects(repo, &fetched).is_ok() {
+        for (name, tip) in slots {
+            let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), tip);
+        }
     }
     let objects: BTreeMap<String, Object> = fetched
-        .objects
         .into_iter()
         .map(|object| (object.id.clone(), object))
         .collect();
-    let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
+    let listings = slots
+        .iter()
+        .map(|(name, tip)| Ok((name.clone(), slot_walk(&objects, repo, tip)?)))
+        .collect::<Result<_>>()?;
+    Ok((listings, objects))
+}
+
+/// Every blob path under the slot commit `head` with its object id, read from
+/// `objects` first and the local odb after.
+fn slot_walk(
+    objects: &BTreeMap<String, Object>,
+    repo: &Path,
+    head: &str,
+) -> Result<BTreeMap<String, String>> {
+    let commit = body_of(objects, repo, head, lease::ObjectKind::Commit)?;
     let root = lease::commit_tree(&commit)
         .map_err(|err| anyhow::anyhow!("receipt: the slot commit will not parse: {err}"))?;
     let mut listing = BTreeMap::new();
     let mut pending = vec![(String::new(), root)];
     while let Some((prefix, id)) = pending.pop() {
         for (name, child, nested) in
-            entries(&body_of(&objects, repo, &id, lease::ObjectKind::Tree)?)?
+            entries(&body_of(objects, repo, &id, lease::ObjectKind::Tree)?)?
         {
             let path = if prefix.is_empty() {
                 name
@@ -2091,7 +2129,7 @@ fn slot_listing(remote: &str, repo: &Path, name: &str, complete: bool) -> Result
             }
         }
     }
-    Ok((listing, objects))
+    Ok(listing)
 }
 
 /// The most passes [`retain_shared`] makes: each removes one group or reads a
