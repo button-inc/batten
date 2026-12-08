@@ -5930,7 +5930,7 @@ fn keep_error(judging: &Judging<'_>, id: u32, said: &str) {
 
 /// The variable that moves an integration suite's fixture root off the path
 /// cargo compiled in (`tests/it/common`'s `target_tmp`).
-const TEST_TMPDIR: &str = "BATTEN_TEST_TMPDIR";
+pub(crate) const TEST_TMPDIR: &str = "BATTEN_TEST_TMPDIR";
 
 /// The function a mutant sits in, which its siblings share.
 type Sibling = (String, String, Option<usize>);

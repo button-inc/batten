@@ -1899,7 +1899,7 @@ fn descend_conditional(node: &rable::Node, defined: &[Definition], out: &mut Vec
         rable::NodeKind::UnaryTest { operand, .. }
         | rable::NodeKind::CondNot { operand }
         | rable::NodeKind::CondParen { inner: operand } => {
-            descend_conditional(operand, defined, out)
+            descend_conditional(operand, defined, out);
         }
         rable::NodeKind::BinaryTest { left, right, .. }
         | rable::NodeKind::CondAnd { left, right }
