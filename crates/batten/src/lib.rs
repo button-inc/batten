@@ -14140,17 +14140,22 @@ fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitC
     if !should_follow(followed, built_here, clean) {
         return Ok(None);
     }
+    // THE FOLLOW'S BUILD IS TIMED (plan step 8, 8 Dec): a lap's start took
+    // minutes before its watcher armed and nothing said which phase spent them.
+    let building = std::time::Instant::now();
     let Some(engine) = built_engine(root) else {
         writeln!(
             err,
-            "land: the branch's engine did not build; the lap runs as started"
+            "land: the branch's engine did not build in {} s; the lap runs as started",
+            building.elapsed().as_secs()
         )?;
         return Ok(None);
     };
     writeln!(
         err,
-        "land: following the branch's engine {}",
-        engine.display()
+        "land: following the branch's engine {} (built in {} s)",
+        engine.display(),
+        building.elapsed().as_secs()
     )?;
     let mut argv = vec![engine.display().to_string()];
     argv.extend(std::env::args().skip(1));
