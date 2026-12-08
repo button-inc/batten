@@ -88,7 +88,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
         )
     };
     pass_store(state, false).is_some_and(|units| held(&units))
-        || shared_passes(state).is_some_and(|units| held(&units))
+        || shared_passes().is_some_and(|units| held(&units))
 }
 
 /// The checkout's own unit store, the one its receipts are published from
@@ -100,7 +100,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn shared_passes(_state: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+fn shared_passes() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     if !SHARED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
@@ -142,7 +142,7 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
     // case under the key it already passed under, and a put of the same row
     // still marked it unexported, so each lap re-pushed one row per case of
     // the suite (300 for one changed unit). Store traffic follows what changed.
-    if let Some(shared) = shared_passes(state)
+    if let Some(shared) = shared_passes()
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(_))
