@@ -69,10 +69,10 @@ use anyhow::Result;
 use clap::ValueEnum;
 use serde::{Serialize, Serializer};
 
-use crate::config;
 use crate::config_model::Strictness;
 use crate::config_model::{Rule, RuleKind};
 use crate::error::UsageError;
+use crate::loader::config;
 
 /// The git-ignored local override file, read from the same directory as the
 /// committed authority. Optional: absent simply means "no local override".

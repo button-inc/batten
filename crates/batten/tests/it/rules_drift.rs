@@ -1070,13 +1070,27 @@ fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
         }
     }
     let quoted = &quoted;
+    // A MODULE'S OWN FIXTURE ROWS ARE DECLARED FOR IT: a rego test builds a
+    // `batten.toml` with `{"id": "inv", …}` and names `step run inv` against
+    // it; that names a row its own input declares, never a stale one.
+    let fixture_row = regex::Regex::new(r#""id":\s*"([a-z][a-z0-9:_-]*)""#).unwrap();
     let unknown: Vec<String> = sources
         .iter()
         .flat_map(|(name, text)| {
+            let own: std::collections::BTreeSet<String> = if name.ends_with(".rego") {
+                fixture_row
+                    .captures_iter(text)
+                    .map(|found| found[1].to_owned())
+                    .collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
             text.lines().enumerate().flat_map(move |(index, line)| {
                 quoted
                     .captures_iter(line)
-                    .map(move |found| (format!("{name}:{}", index + 1), found[1].to_owned()))
+                    .map(|found| found[1].to_owned())
+                    .filter(|id| !own.contains(id))
+                    .map(move |id| (format!("{name}:{}", index + 1), id))
                     .collect::<Vec<_>>()
             })
         })

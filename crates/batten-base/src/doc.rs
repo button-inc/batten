@@ -887,7 +887,7 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         id: "setup run missing",
         why: Some("A gate whose tools were never installed refuses for the wrong reason"),
         act: &[
-            "run `batten startup --repair` once, as a background task where the harness has one",
+            "run `batten startup --repair` once, as a background task where the harness has one (Claude Code: the Bash tool's `run_in_background`)",
         ],
         dont: &["start it with `&`, `nohup` or a redirect, which lose its exit"],
     },
