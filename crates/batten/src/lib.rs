@@ -28816,6 +28816,16 @@ fn stop_nudges(
         ladder_rungs(policy, overrides, envelope, block, handler_said)
     };
     filed_rows_rung(policy, overrides, envelope, block, &mut rungs);
+    // NO WAKE, OR THE SAME WAKE AGAIN (operator ruling, 8 Dec): a turn ends on
+    // `batten task wake` naming the plan's next step, and never the same one
+    // twice in a row. ON EVERY STOP, CONTINUED OR NOT: inside the ladder it
+    // never ran on the Stop that follows another rung's refusal, which is
+    // where a turn actually ends (observed 8 Dec: the session stopped with no
+    // wake and `wake-refused` never written). Bounded by its own receipts —
+    // once per state of the wake record — as CLOUD-3003 requires.
+    if block.is_none() {
+        *block = turn_wake_block(envelope, &hook_session_home());
+    }
     rungs
 }
 
@@ -28947,12 +28957,6 @@ fn ladder_rungs(
     // A SELF-DRIVEN TURN ENDING UNDER A LIVE LAP (CLOUD-3031), the fifth.
     if block.is_none() {
         *block = idle_under_lap_block(policy, envelope, root);
-    }
-    // NO WAKE, OR THE SAME WAKE AGAIN (operator ruling, 8 Dec): a turn ends on
-    // `batten task wake` naming the plan's next step, and never the same one
-    // twice in a row.
-    if block.is_none() {
-        *block = turn_wake_block(envelope, root);
     }
     // RULE 2 — the consumer's declared `[[hook.handler]] on = "stop"` rows, in
     // declaration order, the first that speaks. This is where a program reading
