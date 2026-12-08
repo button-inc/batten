@@ -226,8 +226,42 @@ fn a_cold_lap_stores_a_result_for_every_unit() {
     let first = lap(&dir);
     green(&first);
     assert_eq!(closing(&first), COLD, "{}", stderr(&first));
+    // THE LEDGER (plan G1): the lap writes one row per stage and one lap line
+    // into its own record; a cold lap runs every receipt and has no rate yet.
+    let ledger = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("ledger "))
+            .cloned()
+            .collect()
+    };
+    let after_first = record(&dir);
+    let rows = ledger(&after_first);
+    assert_eq!(rows.len(), 4, "one row per stage: {after_first:?}");
+    assert!(
+        rows.iter().all(
+            |row| row.contains(" receipts=1 reused=0 run=1 ") && row.ends_with(" target=unset")
+        ),
+        "{rows:?}"
+    );
+    assert_eq!(
+        after_first
+            .iter()
+            .filter(|line| line.starts_with("lap head="))
+            .count(),
+        1,
+        "{after_first:?}"
+    );
     let second = lap(&dir);
     green(&second);
+    // A WARM LAP's answered stages reuse their one receipt, and a stage that
+    // ran again is priced from the first lap's run rate.
+    let warm = ledger(&record(&dir))[4..].to_vec();
+    assert_eq!(warm.len(), 4, "{warm:?}");
+    assert!(
+        warm.iter().any(|row| row.contains(" reused=1 run=0 ")),
+        "{warm:?}"
+    );
     let (steps, _, _, answered, _) = counts(&second);
     assert!(steps == CEILING_B, "{}", closing(&second));
     assert!(steps < 4 && answered > 0, "{}", closing(&second));

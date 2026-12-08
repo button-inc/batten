@@ -12991,6 +12991,48 @@ fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// `land verify`: the gate run by hand, its receipts drained before it answers.
+fn run_land_verify_verb(
+    root: &Path,
+    branch: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    // THE REF, NOT AN EMPTY BET. Run by hand, this verb has no lap
+    // holding one — but a bet is durable precisely because it outlives
+    // the process that placed it, so publishing nothing here would tell
+    // the gate this tree carries no borrowed range while it does.
+    let mut standing = speculation::Bet::default();
+    let _ = speculation::recover(root, &mut standing);
+    // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
+    // root: never the dispatch's `.`.
+    let resolved =
+        anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
+    let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+    clear_leftovers(&resolved, err)?;
+    // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
+    // a fresh container answers from what other containers published.
+    if land::receipts::pull_at_start(&resolved).is_some() {
+        writeln!(err, "step counters record_listings=1")?;
+    }
+    let verdict = run_land_verify(root, &standing, branch, None, &boundary, out, err);
+    // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
+    // no node process joins its drainer at exit, so a container whose
+    // last process is this verb kept every row its nodes' pushes had
+    // not finished. Open the store (arming the drainer here), wake it
+    // over whatever is unexported, and wait for that pass, once a lap.
+    drop(record::open_units(&resolved));
+    land::receipts::wake_leftovers();
+    land::receipts::join();
+    // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
+    // T4), as a lap's is: counted after that last pass.
+    if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count()) {
+        writeln!(err, "{line}")?;
+        return Ok(ExitCode::Violation);
+    }
+    verdict
+}
+
 /// `batten land` (CLOUD-1335).
 ///
 /// # The exit codes, which are the one table and not a lap's own dialect
@@ -13057,41 +13099,7 @@ fn run_land(
     // is a ref, so a clone with no remote still answers both. Only the three
     // ref-shaped arms resolve a remote, and each resolves it for itself.
     match command {
-        cli::LandCommand::Verify => {
-            // THE REF, NOT AN EMPTY BET. Run by hand, this verb has no lap
-            // holding one — but a bet is durable precisely because it outlives
-            // the process that placed it, so publishing nothing here would tell
-            // the gate this tree carries no borrowed range while it does.
-            let mut standing = speculation::Bet::default();
-            let _ = speculation::recover(root, &mut standing);
-            // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
-            // root: never the dispatch's `.`.
-            let resolved =
-                anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
-            let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
-            clear_leftovers(&resolved, err)?;
-            // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
-            // a fresh container answers from what other containers published.
-            if land::receipts::pull_at_start(&resolved).is_some() {
-                writeln!(err, "step counters record_listings=1")?;
-            }
-            let verdict = run_land_verify(root, &standing, &branch, None, &boundary, out, err);
-            // A LAP'S RECEIPTS LEAVE WITH IT (CLOUD-1544, conformance P1, P8b):
-            // no node process joins its drainer at exit, so a container whose
-            // last process is this verb kept every row its nodes' pushes had
-            // not finished. Open the store (arming the drainer here), wake it
-            // over whatever is unexported, and wait for that pass, once a lap.
-            drop(record::open_units(&resolved));
-            land::receipts::wake_leftovers();
-            land::receipts::join();
-            // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
-            // T4), as a lap's is: counted after that last pass.
-            if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count()) {
-                writeln!(err, "{line}")?;
-                return Ok(ExitCode::Violation);
-            }
-            verdict
-        }
+        cli::LandCommand::Verify => run_land_verify_verb(root, &branch, out, err),
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
         cli::LandCommand::HeadIs => run_land_head_is(
             &std::env::var("COMMENT_BODY").unwrap_or_default(),
@@ -13957,7 +13965,7 @@ fn engine_executable(stdout: &str) -> Option<PathBuf> {
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|message| message["target"]["name"] == "batten")
         .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
-        .last()
+        .next_back()
 }
 
 /// The gate's `BATTEN_BIN`, and how it was had. A lap nothing seeded builds
@@ -17207,6 +17215,7 @@ fn run_land_verify_seen(
     let receipt = std::env::var("LAND_VERIFY_RECEIPT").unwrap_or_default();
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
+    let wall = std::time::Instant::now();
     let result = run_land_verify_gate(
         gate,
         (last.as_deref(), pulled, &receipt),
@@ -17214,8 +17223,36 @@ fn run_land_verify_seen(
         out,
         err,
     );
-    let counts = counted.and_then(|(git_dir, pid)| lap_counts::read(&git_dir, pid));
+    let counts = counted
+        .as_ref()
+        .and_then(|(git_dir, pid)| lap_counts::read(git_dir, *pid));
     lap_counts::say(counts, out);
+    // THE LEDGER, IN THE LAP RECORD (plan G1): one row per stage, written by
+    // the lap itself, so every lap's reuse and seconds are read from the
+    // record, never reconstructed from a log.
+    if let Some((git_dir, pid)) = &counted {
+        let ledger = lap_counts::read_ledger(git_dir, *pid);
+        // TARGETS FROM EVERY EARLIER ROW (plan G1), read before this lap's
+        // rows are appended: 15 % under the fastest reuse and run ever seen.
+        let prior = land::branch_lap_lines(root, branch);
+        let best = lap_counts::Best::of(prior.iter().map(String::as_str));
+        let mut rows: Vec<String> = ledger
+            .iter()
+            .map(|(stage, row)| row.line(stage, best.target(stage, row)))
+            .collect();
+        // THE LAP'S OWN SECONDS ARE ITS WALL, the critical path as it ran,
+        // never a sum of stages that ran side by side.
+        rows.push(lap_counts::lap_line(
+            &git::head_commit(root).unwrap_or_else(|_| String::from("-")),
+            wall.elapsed(),
+            &ledger,
+            counts.map_or(0, |counts| counts.red),
+        ));
+        for row in &rows {
+            let _ = writeln!(out, "{row}");
+        }
+        let _ = land::record_lines(root, branch, &rows);
+    }
     result
 }
 

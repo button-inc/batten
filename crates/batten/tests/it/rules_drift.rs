@@ -1077,7 +1077,10 @@ fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
     let unknown: Vec<String> = sources
         .iter()
         .flat_map(|(name, text)| {
-            let own: std::collections::BTreeSet<String> = if name.ends_with(".rego") {
+            let rego = std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rego"));
+            let own: std::collections::BTreeSet<String> = if rego {
                 fixture_row
                     .captures_iter(text)
                     .map(|found| found[1].to_owned())

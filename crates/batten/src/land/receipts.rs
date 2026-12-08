@@ -1432,6 +1432,9 @@ pub fn publish_rows(
 /// One write's rows: (table, key) for each row it put.
 type Batch = std::collections::BTreeSet<(String, Vec<u8>)>;
 
+/// One row's key and value, borrowed, as a table's mark batch holds it.
+type KeyValue<'a> = (&'a [u8], &'a [u8]);
+
 /// [`publish_rows`] over the unexported rows of `only` (every unexported row
 /// for `None`).
 fn publish_batch(
@@ -1447,7 +1450,7 @@ fn publish_batch(
             // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction
             // costs a sync to the latest commit, and a push of N rows marked
             // row by row paid it N times.
-            let mut by_table: BTreeMap<&str, Vec<(&[u8], &[u8])>> = BTreeMap::new();
+            let mut by_table: BTreeMap<&str, Vec<KeyValue<'_>>> = BTreeMap::new();
             for (table, key, value) in &marks {
                 by_table
                     .entry(table)
