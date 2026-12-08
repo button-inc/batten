@@ -15571,7 +15571,16 @@ pub fn seal_tested(
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
     for dir in case_dirs(base) {
         let record_at = CaseRecord::at(&dir);
-        if record_at.has(TESTED)
+        // A DIGEST NAMING A FORMAT NO STORE HOLDS IS NO DIGEST (CLOUD-2784):
+        // its reader drops it as unreadable, so keeping it as sealed left
+        // 16,762 pulled records unreadable forever (lap 22: `held 0 of 19704
+        // sealed; dropped 19704 unreadable format`). It is taken again here.
+        let readable = record_at
+            .read(TESTED)
+            .as_deref()
+            .and_then(read_tested)
+            .is_some_and(|(read_in, _, _)| Format::load(base, read_in).is_some());
+        if readable
             || !finished_passing(&dir)
             || record_at.read(OVER).as_deref() != Some(over.as_str())
         {
@@ -16460,6 +16469,18 @@ mod tests {
             seal_tested(&base, &root, &none, &format).unwrap().0,
             0,
             "taken once"
+        );
+        // A PULLED RECORD WHOSE FORMAT NEVER CAME (CLOUD-2784): its digest is
+        // unreadable, so it is taken again, not kept as sealed.
+        std::fs::remove_file(base.join(format!("format-{}.json", sealed[0].format))).unwrap();
+        assert_eq!(
+            seal_tested(&base, &root, &none, &format).unwrap().0,
+            1,
+            "a digest naming a missing format is taken again"
+        );
+        assert_eq!(
+            Format::load(&base, &sealed_cases(&base)[0].format),
+            Some(format.clone())
         );
     }
 
