@@ -201,6 +201,26 @@ pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
     Ok(crate::git::current_branch(root)?.or_else(|| lap_branch(root)))
 }
 
+/// The key a branch-scoped record under `root` is filed under: the branch, a
+/// lap worktree's lapped branch, else [`crate::git::record_key`]'s
+/// `detached-<sha12>` (CI's detached checkout keeps its commit key).
+///
+/// A LAP TREE KEYS LIKE ITS OWNER (8 Dec): `git::record_key` named the lap's
+/// detached `HEAD` `detached-<sha12>`, so the lap read other record files than
+/// the owner at the same commit and `enforce-tree`'s key differed between the
+/// two (c68e6f56f189 against e3b760154d6b): a receipt one minted the other
+/// could never hit.
+///
+/// # Errors
+///
+/// As [`crate::git::record_key`].
+pub fn record_key(root: &Path) -> Result<String> {
+    match keyed_branch(root)? {
+        Some(branch) => Ok(branch),
+        None => crate::git::record_key(root),
+    }
+}
+
 fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
     let tree = of(owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
@@ -485,5 +505,14 @@ mod tests {
         // which a detached lap cannot answer (CLOUD-2971).
         assert_eq!(keyed_branch(&lap).ok().flatten().as_deref(), Some("main"));
         assert_eq!(keyed_branch(&top).ok().flatten().as_deref(), Some("main"));
+        // Fails by: a lap tree filing its records under `detached-<sha12>`
+        // while its owner files them under the branch, so a step key read
+        // in one never matches the other at the same commit (plan step 5).
+        assert_eq!(
+            record_key(&lap).ok(),
+            record_key(&top).ok(),
+            "a lap tree and its owner key records alike"
+        );
+        assert_eq!(record_key(&lap).ok().as_deref(), Some("main"));
     }
 }

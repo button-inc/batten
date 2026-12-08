@@ -188,7 +188,7 @@ pub(crate) fn recorded_stores(
 ) {
     match (
         crate::git::store_git_dir(root),
-        crate::git::record_key(root),
+        crate::lap_tree::record_key(root),
     ) {
         (Ok(git_dir), Ok(branch)) => (
             recorder_records(
