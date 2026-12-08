@@ -477,7 +477,7 @@ fn authority(spawning: bool) -> String {
          budget_seconds = 0\n\
          slack_seconds = 5\n\
          loose_factor = 1\n",
-        latency_bin = env!("CARGO_BIN_EXE_batten"),
+        latency_bin = common::batten_exe(),
         rulepat = canary("rulepat"),
         markertok = canary("markertok"),
         glossed = canary("glossed"),

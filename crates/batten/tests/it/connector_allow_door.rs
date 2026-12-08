@@ -69,7 +69,7 @@ owner = "CLOUD-312"
 /// installed release can stand in — over the `[mcp]` table `batten.toml`
 /// declares. Still no `[[rule]]`.
 fn verb_config() -> String {
-    let bin = env!("CARGO_BIN_EXE_batten");
+    let bin = common::batten_exe();
     format!(
         r#"version = 1
 

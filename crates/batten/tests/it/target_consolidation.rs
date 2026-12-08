@@ -65,7 +65,7 @@ fn a_sibling_in_the_same_target_does_not_see_that_state() {
 /// the assumption the other 145 modules are built on.
 #[test]
 fn the_binary_under_test_is_still_addressable_from_the_grouped_target() {
-    let path = std::path::Path::new(env!("CARGO_BIN_EXE_batten"));
+    let path = std::path::Path::new(common::batten_exe());
     assert!(
         path.is_file(),
         "CARGO_BIN_EXE_batten must resolve to the built binary from inside the \

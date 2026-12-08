@@ -130,7 +130,7 @@ fn edit(dir: &Path, path: &str, from: &str, to: &str) {
 /// Put the binary's directory first on `command`'s `PATH`, so the rows'
 /// `batten` tools resolve to the engine under test.
 fn batten_on_path(command: &mut common::Batten) {
-    let bin = Path::new(env!("CARGO_BIN_EXE_batten"))
+    let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
@@ -163,7 +163,7 @@ fn verify(dir: &Path, gate: Option<&str>) -> Output {
 /// The lap gate's command line: the engine under test running the fixture's
 /// `lap` group.
 fn lap_gate() -> String {
-    format!("{} step graph run lap", env!("CARGO_BIN_EXE_batten"))
+    format!("{} step graph run lap", common::batten_exe())
 }
 
 /// One lap's gate: the fixture's own step graph.
@@ -721,7 +721,7 @@ fn killed_in_or_after_each_step() {
                 format!(
                     "#!/bin/sh\n{} step graph run lap || exit $?\n\
                      if [ -n \"$LAP_K_END\" ]; then echo $$ > \"$LAP_K_FIFO\"; exec sleep 600; fi\n",
-                    env!("CARGO_BIN_EXE_batten")
+                    common::batten_exe()
                 ),
             )
             .unwrap();

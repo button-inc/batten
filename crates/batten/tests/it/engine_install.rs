@@ -618,7 +618,7 @@ fn the_bootstrap_places_a_running_pin() {
     );
     assert!(
         std::fs::read(named.join(binary())).unwrap()
-            == std::fs::read(env!("CARGO_BIN_EXE_batten")).unwrap(),
+            == std::fs::read(common::batten_exe()).unwrap(),
         "the running binary, which is the pin, was placed"
     );
 }
@@ -1557,7 +1557,7 @@ mod repair {
     fn private_binary(dir: &Path) -> PathBuf {
         let copy = dir.join("engine").join("batten");
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_batten"), &copy).unwrap();
+        std::fs::copy(common::batten_exe(), &copy).unwrap();
         copy
     }
 

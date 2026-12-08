@@ -379,7 +379,7 @@ fn a_unit_a_running_program_executes_is_never_collected() {
         "deps/runner-5555555555555555{}",
         std::env::consts::EXE_SUFFIX
     ));
-    std::fs::copy(env!("CARGO_BIN_EXE_batten"), &binary).unwrap();
+    std::fs::copy(common::batten_exe(), &binary).unwrap();
     #[expect(
         clippy::disallowed_types,
         reason = "stays, and test-only: the case needs a process executing the unit's own binary, which `common::batten` cannot be"

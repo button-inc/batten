@@ -110,7 +110,7 @@ impl Dispatch {
         fs::create_dir_all(&links).unwrap();
         let link = links.join(hook);
         let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_batten"), &link).unwrap();
+        std::os::unix::fs::symlink(common::batten_exe(), &link).unwrap();
         #[expect(
             clippy::disallowed_types,
             reason = "stays — CLOUD-2339: git runs a hook as a program named for it, so the dispatch is only observable through a spawn of the link"
