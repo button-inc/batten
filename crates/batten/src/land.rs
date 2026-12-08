@@ -2620,12 +2620,20 @@ pub fn verify(
     // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
     let mut published = published.to_vec();
     published.extend(crate::lap_tree::stage_env(root, branch));
-    let classified =
-        crate::exec::classify_in_env(&started, command, environment, &VERIFY_SETTINGS, &published)
-            .map(|(code, found, handles)| {
-                log = handles;
-                (code, found)
-            });
+    // UNDER THE LAP'S BOUNDARY (plan G3): inside a lap cgroup the gate's group
+    // is owned whatever mise's marker says, so the race's cancel has a group.
+    let classified = crate::exec::classify_bounded(
+        &started,
+        command,
+        environment,
+        &VERIFY_SETTINGS,
+        &published,
+        boundary,
+    )
+    .map(|(code, found, handles)| {
+        log = handles;
+        (code, found)
+    });
     let verified = match classified {
         Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
