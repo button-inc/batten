@@ -790,12 +790,20 @@ pub fn own_build(root: &Path) -> Option<PathBuf> {
 /// their own spawns, would have to pass it in.
 #[must_use]
 pub fn release_build(root: &Path) -> PathBuf {
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or_else(|| "target".into());
-    root.join(target)
-        .join("release")
-        .join(crate::surface::BINARY)
+    release_build_in(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
+}
+
+/// [`release_build`] over the target directory named outright, so a caller
+/// whose environment is not the build's can resolve without reading it.
+#[must_use]
+pub fn release_build_in(root: &Path, target: Option<&std::ffi::OsStr>) -> PathBuf {
+    root.join(
+        target
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or("target".as_ref()),
+    )
+    .join("release")
+    .join(crate::surface::BINARY)
 }
 
 /// Refuse a config whose pin this engine does not satisfy.

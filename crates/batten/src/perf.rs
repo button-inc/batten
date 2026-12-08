@@ -3597,8 +3597,26 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
     // just been written somewhere else: the exact drift this issue closed
     // between `install_source` and the follow's own lookup. An operator-supplied
     // override still wins, and stays repo-relative as it always was.
-    release_binary_at(std::env::var_os(BIN_VAR).map_or_else(
-        || crate::engine::release_build(repo),
+    release_binary_in(
+        repo,
+        std::env::var_os(BIN_VAR).as_deref(),
+        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+    )
+}
+
+/// [`release_binary`] over the two variables it reads, named outright.
+///
+/// PURE OVER ITS INPUTS (8 Dec): the lap's `mise` env sets an absolute
+/// `CARGO_TARGET_DIR` (`mise.toml`), and joined onto a scratch repository that
+/// names the checkout's real build, so a case asking "is a missing build
+/// refused" measured the real one and failed every `test:cargo`.
+fn release_binary_in(
+    repo: &Path,
+    named: Option<&std::ffi::OsStr>,
+    target: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf> {
+    release_binary_at(named.map_or_else(
+        || crate::engine::release_build_in(repo, target),
         |named| repo.join(named),
     ))
 }
@@ -4426,7 +4444,9 @@ mod tests {
     #[test]
     fn the_sweep_refuses_only_a_missing_build() -> Result<()> {
         let repo = crate::scratch::scratch("perf-acquire");
-        let refused = acquire(&repo).err().map_or_default(|err| err.to_string());
+        let refused = release_binary_in(&repo, None, None)
+            .err()
+            .map_or_default(|err| err.to_string());
         assert!(refused.contains("is missing"), "{refused}");
         // Inside the scratch repository by construction: a path the runner's
         // `BENCH_BIN` named could be a real build this case must never write.
