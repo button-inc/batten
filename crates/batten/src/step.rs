@@ -2732,7 +2732,7 @@ fn run_step_once(
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
     let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
-    let running = running_argv(declared_argv, archive);
+    let running = running_argv(declared_argv, archive, Path::new("."));
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -3264,10 +3264,10 @@ fn journal_for(
 
 /// What a miss spawns: `declared_run` over `archive` where the suite was
 /// archived ([`archive_run_argv`]), else `declared_run` as it is.
-fn running_argv(declared_run: &[String], archive: Option<&Path>) -> Vec<String> {
+fn running_argv(declared_run: &[String], archive: Option<&Path>, from: &Path) -> Vec<String> {
     archive.map_or_else(
         || declared_run.to_vec(),
-        |archive| archive_run_argv(declared_run, archive, extract_dir(archive).as_deref()),
+        |archive| archive_run_argv(declared_run, archive, extract_dir(from, archive).as_deref()),
     )
 }
 
@@ -3328,9 +3328,9 @@ fn over_archive(
 
 /// Where the archive at `archive` is extracted: the owner's lap target, under
 /// the archive's own directory name, so two suites never share one.
-fn extract_dir(archive: &Path) -> Option<std::path::PathBuf> {
+fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
     let name = archive.parent()?.file_name()?;
-    let root = crate::git::repo_root(Path::new(".")).ok()?;
+    let root = crate::git::repo_root(from).ok()?;
     let dir = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&root))
         .join("nextest-extract")
         .join(name);
@@ -3752,7 +3752,7 @@ fn run_sharded(
     for k in 1..=shards {
         let argv = shard_argv(
             journaled,
-            (archive, extract_dir(archive).as_deref()),
+            (archive, extract_dir(root, archive).as_deref()),
             k,
             shards,
         );

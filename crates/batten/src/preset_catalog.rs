@@ -989,9 +989,13 @@ than its producer, which writes whole or removes, and reads the same way.",
     // state-repository attach is admitted while the state repository is
     // unattached (CLOUD-3001). 1.1.0 refused it, and the state gate held
     // `ExitPlanMode`.
+    //
+    // VERSION 1.2.1, a patch bump (decides alike): the plan-mode helpers take
+    // the document as an argument so they decide alike on bytecode
+    // (`ffe374050`, `7ebec5f9e`); no call is admitted or refused differently.
     Manifest {
         name: "claude-code-cloud",
-        version: semver::Version::new(1, 2, 0),
+        version: semver::Version::new(1, 2, 1),
         composition: None,
         suggested: true,
         install: None,
