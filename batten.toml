@@ -22516,8 +22516,14 @@ run = [
   "--input",
   "resolve=aarch64-apple-darwin",
 ]
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
-tools = [["batten", "step", "config"]]
+# TRACED (8 Dec, step 1): cargo's resolve reads `.cargo` config and probes
+# each crate's `src/lib.rs`, `src/main.rs`, `build.rs` and target dirs to find
+# its targets: config by bytes, the rest by presence (CLOUD-2835).
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo"]
+tools = [
+  ["batten", "step", "config"],
+  ["batten", "step", "exists", "--", "crates"],
+]
 
 [[step]]
 id = "macos-link-check"
@@ -22625,8 +22631,15 @@ run = [
   "--check",
   "--prose-wrap=preserve",
 ]
-inputs = ["*.json", "*.jsonc", "*.yaml", "*.yml"]
-tools = [["deno", "--version"], ["batten", "step", "config"]]
+# TRACED (8 Dec, step 1): deno honours every directory's `.gitignore` and
+# `.editorconfig`, read by bytes, and probes for them where none is: by
+# presence, as semver's walk is (CLOUD-2835).
+inputs = ["*.json", "*.jsonc", "*.yaml", "*.yml", "*.gitignore", "*.editorconfig"]
+tools = [
+  ["deno", "--version"],
+  ["batten", "step", "config"],
+  ["batten", "step", "exists", "--", "."],
+]
 
 [[step]]
 id = "lint:rego:fmt"
