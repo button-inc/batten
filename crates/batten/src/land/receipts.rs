@@ -3127,6 +3127,14 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     if crate::tools::digest(&archive) != newest.id {
         return Ok(0);
     }
+    // AN ARCHIVE ALREADY MERGED IS NOT UNPACKED AGAIN (8 Dec): a pull of an
+    // unchanged store untarred all of it — 72,721 file operations, 58.1 s of
+    // a 91.4 s `receipt pull` — and merged none (`reach 0`).
+    let merged_mark = mutate.join(REACH_MERGED);
+    let held = std::fs::read_to_string(&merged_mark).ok();
+    if already_merged(held.as_deref(), &newest.id) {
+        return Ok(0);
+    }
     let staging = mutate.join(format!("{REACH_DIR}.pulling"));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
@@ -3138,7 +3146,18 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     std::fs::create_dir_all(&dir)?;
     let merged = merge_reach(&dir, &staging)?;
     let _ = std::fs::remove_dir_all(&staging);
+    // Written only after the merge returned whole, so a kill mid-merge leaves
+    // the mark unwritten and the next pull merges again.
+    let _ = crate::durable::replace(&merged_mark, &newest.id);
     Ok(merged)
+}
+
+/// The file naming the last reach archive merged whole, by its digest.
+const REACH_MERGED: &str = "reach.merged";
+
+/// Whether the reach archive `id` was already merged whole: the mark names it.
+fn already_merged(held: Option<&str>, id: &str) -> bool {
+    held.is_some_and(|held| held.trim() == id)
 }
 
 /// The verdict journal the schema state `mutate` holds, as the text its
@@ -3259,6 +3278,17 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: an archive merged whole unpacked again on every pull (58.1 s
+    /// of a 91.4 s pull, 8 Dec), a new archive skipped, or no mark read as
+    /// merged.
+    #[test]
+    fn a_merged_reach_archive_is_not_unpacked_again() {
+        use super::already_merged;
+        assert!(already_merged(Some("abc\n"), "abc"));
+        assert!(!already_merged(Some("abc"), "def"), "a new archive merges");
+        assert!(!already_merged(None, "abc"), "nothing merged yet");
+    }
+
     /// Fails by: a superseded journal line imported on every pull (26,733 a
     /// lap, 8 Dec), an older verdict written back over a newer held one, a
     /// newer published verdict skipped, or this checkout's unpublished one
