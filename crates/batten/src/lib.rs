@@ -7566,7 +7566,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
     );
     let moved = if publish {
         let producer =
-            attribution::producer(here, &attribution_policy(overrides)?)?.unwrap_or_default();
+            attribution::producer(here, &carry_attribution(overrides)?)?.unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let local =
             land::receipts::produced_by(&land::receipts::local_set(&stores, &branch), &producer)?;
@@ -7639,7 +7639,7 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
             return Ok(());
         }
         let name = land::receipts::MUTATE_SHARED;
-        let producer = attribution::producer(here, &attribution_policy(&Overrides::default())?)?
+        let producer = attribution::producer(here, &carry_attribution(&Overrides::default())?)?
             .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(reach);
@@ -12507,6 +12507,26 @@ fn run_policy_test(
 /// An absent table is exit `1`, never a clean pass: "this repository declares no
 /// attribution policy" and "these commits are clean" are different answers, and
 /// collapsing them would report green over a gate that never ran.
+/// The policy a carry names its producer by: the declared `[attribution]`, or,
+/// where a repository declares none, one that denies nothing, so the commit's
+/// committer is the producer. A CARRY IS NO VERDICT: refused for a missing
+/// policy, a `land lap`'s own receipt never left and the lap went red on
+/// `receipts unexported` (conformance X9, K16 and K17).
+fn carry_attribution(overrides: &Overrides) -> Result<crate::config_model::Attribution> {
+    let config = resolve::resolve(Path::new("."), overrides)?;
+    Ok(config
+        .attribution
+        .clone()
+        .unwrap_or(crate::config_model::Attribution {
+            identity_deny: Vec::new(),
+            trailer_deny: Vec::new(),
+            body_deny: Vec::new(),
+            trailer_allow: Vec::new(),
+            tag_identity_allow: Vec::new(),
+            identity: None,
+        }))
+}
+
 fn attribution_policy(overrides: &Overrides) -> Result<crate::config_model::Attribution> {
     let config = resolve::resolve(Path::new("."), overrides)?;
     config.attribution.clone().ok_or_else(|| {

@@ -693,6 +693,17 @@ impl Units {
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
+            // A ROW WRITTEN AS IT STANDS IS NO WRITE (conformance A1, A3b): it
+            // restamped its group, and the restamped `group` row was the one
+            // push every zero-change lap made. Nothing is inserted, stamped or
+            // published; the transaction is dropped.
+            let unchanged = handle
+                .get(key)
+                .map_err(fail)?
+                .is_some_and(|held| held.value() == stored.as_slice());
+            if unchanged {
+                return Ok(());
+            }
             handle.insert(key, stored.as_slice()).map_err(fail)?;
         }
         if let Some((step, branch)) = &origin {
