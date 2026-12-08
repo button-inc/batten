@@ -294,24 +294,24 @@ fn a_hit_skips_the_tree_half_and_each_keyed_input_is_a_miss() {
     assert!(stepped(&dir), "the first run is a miss and does the work");
     assert!(!stepped(&dir), "an unchanged tree is a hit and skips it");
 
-    // A CHANGED TOOL ANSWER AT AN UNCHANGED COMMIT is answered from the
-    // step's stored record, its tools not asked again (the dispatcher's
-    // ruling, 6 Dec: a zero-change lap exits in seconds); a tool swapped
-    // with no commit is caught when the commit moves.
+    // A CHANGED TOOL ANSWER AT AN UNCHANGED COMMIT IS A MISS (CLOUD-3044,
+    // C12b, 7 Dec, superseding the 6 Dec ruling this case first pinned): a
+    // tool reads outside the tree, so its answer can move at an unchanged
+    // commit, and the record's tools are asked again.
     git_in(&dir, &["config", "batten.knob", "2"]);
     assert!(
-        !stepped(&dir),
-        "a moved tool answer at an unchanged commit is answered from the record"
+        stepped(&dir),
+        "a moved tool answer at an unchanged commit is a miss"
     );
+    assert!(!stepped(&dir), "and is receipted again");
     git_in(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "the commit moves"],
     );
     assert!(
-        stepped(&dir),
-        "once the commit moves, the moved tool answer is a miss"
+        !stepped(&dir),
+        "a moved commit with the same tool answer reads the same tree"
     );
-    assert!(!stepped(&dir), "and is receipted again");
 
     // A TRACKED FILE EDITED IN THE WORKING TREE, NOT STAGED: the step runs
     // in the checkout, so its keyed input differs from the commit and must
