@@ -1906,6 +1906,55 @@ fn a_changed_input_re_runs_a_failed_step() {
     assert_eq!(red_runs(&repo), 2);
 }
 
+/// Fails by: a failure receipt another engine wrote replayed as this engine's
+/// verdict through the key lookup (CLOUD-3050). Measured 8 Dec: the
+/// `engine-pin-check` red the `a466fdb` engine wrote replayed under the
+/// `2ca4ed5d` engine, which passes the same command, so its fix never ran.
+#[test]
+fn another_engines_red_runs_the_step_again() {
+    let repo = Repo::new("red-engine");
+    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
+    let units = batten_facts::unit_store::open(&repo.dir.join(STORE).join("units.redb"))
+        .expect("open the unit store");
+    let receipts: Vec<_> = units
+        .scan(batten_facts::unit_store::STEP)
+        .unwrap()
+        .into_iter()
+        .filter(|row| crate::unit_store::is_receipt(&row.key))
+        .collect();
+    assert_eq!(receipts.len(), 1, "one failure receipt");
+    let body = String::from_utf8(receipts[0].value.clone()).unwrap();
+    assert!(
+        body.lines().any(|line| line.starts_with("engine ")),
+        "{body}"
+    );
+    let foreign: String = body
+        .lines()
+        .map(|line| {
+            if line.starts_with("engine ") {
+                "engine v0.0.0-another\n".to_owned()
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    units
+        .delete(batten_facts::unit_store::STEP, &receipts[0].key)
+        .unwrap();
+    units
+        .put(
+            batten_facts::unit_store::STEP,
+            &receipts[0].key,
+            foreign.as_bytes(),
+            "-",
+        )
+        .unwrap();
+    drop(units);
+    let again = red_run(&repo, "0", &[]);
+    assert_eq!(again.status.code(), Some(0), "{}", common::stderr(&again));
+    assert_eq!(red_runs(&repo), 2, "another engine's red is a miss");
+}
+
 /// Fails by: the bypass answered from a failure receipt, or a bypassed run
 /// writing a receipt over the failure.
 #[test]

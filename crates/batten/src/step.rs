@@ -2348,8 +2348,13 @@ fn check(
     }
     // A FAILURE AT THIS KEY (CLOUD-2253), read only where `run` wrote it: a
     // check's key carries no command, so it never meets one.
+    // ONLY THIS ENGINE'S RED (CLOUD-3050), as `answer_for` already holds for a
+    // base record: measured 8 Dec, `engine-pin-check`'s red from the `a466fdb`
+    // engine replayed through this lookup under the `2ca4ed5d` engine that
+    // passes the same command, so the fix that cleared it never ran.
     let failed = command
         .and(body.as_deref())
+        .filter(|body| !red_from_another_engine(body, &crate::engine::release()))
         .and_then(|body| failure_of(body, &key));
     if let Some((failure, false)) = failed {
         return Answer::Red(key, failure);
