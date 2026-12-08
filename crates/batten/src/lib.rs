@@ -13855,7 +13855,7 @@ fn rebuilt_at(used: EngineUse, now: &str) -> Option<&str> {
 /// digest compiled every dependency into `<lap tree>/target` again (lap 2:
 /// `syn`, `gix_*` rebuilt).
 fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
-    let target = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root));
+    let target = crate::lap_tree::cache_root(root);
     [(
         String::from("CARGO_TARGET_DIR"),
         Some(target.display().to_string()),
@@ -38924,11 +38924,10 @@ mod tests {
         let root = std::path::Path::new("/nowhere/checkout");
         let [(name, value)] = super::engine_target(root);
         assert_eq!(name, "CARGO_TARGET_DIR");
-        let owner = crate::lap_tree::owner_of(root);
         assert_eq!(
             value.as_deref(),
             Some(
-                crate::lap_tree::lap_target(&owner)
+                crate::lap_tree::cache_root(root)
                     .display()
                     .to_string()
                     .as_str()
@@ -40702,10 +40701,20 @@ mod stale_lap_tests {
         std::fs::create_dir_all(&dir).expect("scratch");
         let record = dir.join("record");
         let mut child = std::process::Command::new("sh")
-            .args(["-c", "read line", "batten", "task", "wake"])
+            .args(["-c", "echo ready; read line", "batten", "task", "wake"])
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("sh");
+        // EXEC'D BEFORE IT IS READ (measured: a check right after `spawn` saw
+        // the forked test binary's command line and failed by timing): the
+        // line arrives only once `sh` runs, so its command line is the wake's.
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().expect("stdout")),
+            &mut ready,
+        )
+        .expect("ready");
         std::fs::write(&record, format!("{}\n", child.id())).expect("record");
         assert!(wake_running(&record), "a live wake is counted");
         std::fs::write(&record, format!("{}\n", std::process::id())).expect("record");

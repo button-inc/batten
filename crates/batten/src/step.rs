@@ -3429,8 +3429,8 @@ fn over_archive(
 /// the archive's own directory name, so two suites never share one.
 fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
     let name = archive.parent()?.file_name()?;
-    let root = crate::git::repo_root(from).ok()?;
-    let dir = crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&root))
+    let root = crate::git::worktree_root(from).ok()?;
+    let dir = crate::lap_tree::cache_root(&root)
         .join("nextest-extract")
         .join(name);
     std::fs::create_dir_all(&dir).ok()?;
