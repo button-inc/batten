@@ -17553,7 +17553,7 @@ fn answer_the_gate(
         } => {
             writeln!(
                 out,
-                "land: main moved under {}, so this lap's gate raced it; replaying onto the new trunk",
+                "land: a newer commit moved under {} (the trunk or this branch's pushed tip), so this lap's gate raced it; lapping again on it",
                 short(&sha)
             )?;
             Ok((ExitCode::Internal, false))
