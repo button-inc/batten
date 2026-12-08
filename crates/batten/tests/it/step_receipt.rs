@@ -985,6 +985,36 @@ fn step_names_in(manifest: &str) -> Vec<String> {
 /// is exactly why nothing else would notice a name drifting between the two files:
 /// the step would silently stop caching. And a caller still spelling the retired
 /// task would fail at the task runner rather than at a gate.
+/// No integration test names the engine by its compile-time path outside
+/// `common::batten_exe`.
+///
+/// `env!("CARGO_BIN_EXE_batten")` is the shared `target/debug/batten` fixed at
+/// compile time; any build in the checkout rewrites it, so an archived lap
+/// suite ran a later commit's binary and six engine-pin cases went red (8 Dec).
+#[test]
+fn only_common_names_the_engines_compile_time_path() {
+    let needle = concat!("env!(\"CARGO_BIN_", "EXE_batten\")");
+    let mut offenders = Vec::new();
+    let mut pending = vec![common::at_root("crates/batten/tests")];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a tests directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path.ends_with("common/mod.rs")
+                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle))
+            {
+                offenders.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "name the engine through common::batten_exe, not its compile-time path: {offenders:?}"
+    );
+}
+
 /// Every `mise tasks info <task>` a row's `tools` probe names is a task the
 /// manifest still declares.
 ///
