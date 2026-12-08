@@ -2167,6 +2167,15 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // `step costs` (CLOUD-3044, A9b) names each receipted step whose recorded
+    // run cost is below its recorded key cost: step ids and a verdict, never
+    // a byte of a receipt.
+    Verb {
+        path: "step costs",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // `step env` (CLOUD-2786) prints the declared variables' values, which ARE
     // the key the step cache compares: a relay of the caller's own environment.
     Verb {
