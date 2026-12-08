@@ -90,28 +90,25 @@ fn a_journaled_step_runs_each_passed_case_once_per_input_state() {
         (1, 1),
         "{err}"
     );
+    // A RED REPLAYS AS RED (operator ruling, 8 Dec: "if it can't have changed
+    // the receipt gets used. Red or green"): the switch is outside every key,
+    // so the same binary answers its recorded failure without running.
     let (passed, err) = step();
-    assert!(!passed, "{err}");
+    assert!(!passed, "a recorded red still fails the step\n{err}");
     assert_eq!(
         (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 2),
-        "the passed case is kept, the failed one runs again\n{err}"
+        (1, 1),
+        "the passed case is kept and the failed one replays its red\n{err}"
     );
+    assert!(err.contains("replayed red"), "{err}");
     std::fs::remove_file(log.join("fail")).unwrap();
-    let (passed, err) = step();
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 3),
-        "{err}"
-    );
     common::write(&repo, "notes.txt", "the input moved\n");
     common::git_in(&repo, &["commit", "-qam", "move an input"]);
     let (passed, err) = step();
     assert!(passed, "{err}");
     assert_eq!(
         (runs(&log, "counted"), runs(&log, "flaky")),
-        (2, 4),
+        (2, 2),
         "a moved non-Rust input runs every case again\n{err}"
     );
 }
