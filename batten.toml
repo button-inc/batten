@@ -22584,15 +22584,9 @@ id = "ntia-check"
 group = "ci"
 depends_on = ["tree-clean", "ntia-cover"]
 run = ["batten", "receipt", "record", "sbom-ntia"]
-inputs = [
-  "Cargo.toml",
-  "Cargo.lock",
-  "crates/*/Cargo.toml",
-  "mise.toml",
-  "batten.toml",
-  "crates/batten/src/sbom.rs",
-  "policy/ntia.rego",
-]
+# KEEPS `.` AS ntia-sbom DOES (8 Dec, step 1): the SBOM inventories the shipped
+# tree; the 63a3d05 lap traced 1,552 reads outside the seven listed before.
+inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
