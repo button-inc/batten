@@ -799,7 +799,7 @@ pub fn held_census(
             census.unreadable += records.len();
             continue;
         };
-        if format.flags != flags {
+        if schema::stored_flags(&format.flags) != flags {
             census.flags += records.len();
             continue;
         }

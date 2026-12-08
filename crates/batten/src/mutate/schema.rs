@@ -14919,6 +14919,15 @@ pub fn build_flags() -> std::collections::BTreeMap<String, String> {
 /// flags".
 const BUILD_LOCATIONS: [&str; 2] = ["CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR"];
 
+/// Stored `flags` read as [`build_flags`] reads them now (8 Dec, step 1 (c)):
+/// a format sealed before `db29addc9` keyed `RUSTC_WRAPPER` by path, so the
+/// one wrapper read as "other flags" for all 12,081 sealed records.
+pub fn stored_flags(
+    flags: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    build_flags_in(flags.iter().map(|(key, value)| (key.into(), value.into())))
+}
+
 /// [`build_flags`] over `vars`.
 ///
 /// A wrapper is keyed by its FILE NAME (8 Dec, step 1 (c)): which wrapper runs
@@ -29854,6 +29863,18 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(checkout, lap);
         assert_eq!(checkout.keys().collect::<Vec<_>>(), ["RUSTC_WRAPPER"]);
         assert_ne!(checkout, flags("/usr/bin/sccache", "/t"));
+        // A FORMAT SEALED BEFORE THE FILE-NAME KEY reads as the same flags:
+        // `format-53adada07abab535.json` stores the wrapper by path.
+        let stored = std::collections::BTreeMap::from([(
+            String::from("RUSTC_WRAPPER"),
+            String::from("/root/.local/bin/batten"),
+        )]);
+        assert_eq!(stored_flags(&stored), checkout);
+        let other = std::collections::BTreeMap::from([(
+            String::from("RUSTC_WRAPPER"),
+            String::from("/usr/bin/sccache"),
+        )]);
+        assert_ne!(stored_flags(&other), checkout);
     }
 
     /// A leftover is sealed only over the snapshot its context was written
