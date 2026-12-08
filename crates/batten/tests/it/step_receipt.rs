@@ -985,6 +985,39 @@ fn step_names_in(manifest: &str) -> Vec<String> {
 /// is exactly why nothing else would notice a name drifting between the two files:
 /// the step would silently stop caching. And a caller still spelling the retired
 /// task would fail at the task runner rather than at a gate.
+/// Every `mise tasks info <task>` a row's `tools` probe names is a task the
+/// manifest still declares.
+///
+/// A probe that fails gives its row no key, and a row with no key never hits:
+/// `test-replay` probed `verify:test-replay` for six days after CLOUD-2974
+/// retired that wrapper, and missed on every lap (8 Dec).
+#[test]
+fn every_task_a_row_probes_is_declared() {
+    for row in common::committed_steps() {
+        let id = row.get("id").and_then(|id| id.as_str()).unwrap_or("?");
+        for tool in row
+            .get("tools")
+            .and_then(|tools| tools.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let words: Vec<&str> = tool
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|word| word.as_str())
+                .collect();
+            if let ["mise", "tasks", "info", task, ..] = words.as_slice() {
+                let file = common::at_root("mise-tasks").join(task.replace(':', "/"));
+                assert!(
+                    common::task_block(task).is_some() || file.is_file(),
+                    "row `{id}` probes `mise tasks info {task}`, which no task declares, so the row has no key and never hits"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
     // THE CALL SITES ARE THE MANIFEST, THE HOOKS AND THE WORKFLOWS (CLOUD-2974):
