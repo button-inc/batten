@@ -4755,6 +4755,15 @@ fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
     material.push(0);
     material.extend(crate::fsio::read(root.join(&row.source)).unwrap_or_default());
     material.push(0);
+    // AND THE CODE THE SUITE RUNS (#1276, lap 22): a verdict, caught or
+    // survived alike, is reused only while nothing it depends on can have
+    // changed, and the engine a case compiles is one of those. Left out, a
+    // `SURVIVED` recorded once was replayed `(recorded) 0s` after the engine
+    // changed, `mutant-sweep` stayed red, and `mutant-changed` (the reach run)
+    // never ran behind it. The tree's source digest until a case's own reach
+    // record can narrow it; a digest that cannot be taken keys nothing reused.
+    material.extend(engine_source(root).as_bytes());
+    material.push(0);
     if let Some(suite) = gate.suite_for(row).filter(|_| !judged_by_module(root, row)) {
         let path = suite.path();
         let text = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
@@ -4770,6 +4779,28 @@ fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
         }
     }
     crate::digest::sha256_hex(&material)
+}
+
+/// The source digest of the code at `root` ([`crate::engine::digest`]), taken
+/// once per root a process keys rows over. A tree that tracks no engine source
+/// has no code a verdict could depend on, so it keys as `-`.
+fn engine_source(root: &Path) -> String {
+    static TAKEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    > = std::sync::OnceLock::new();
+    let taken = TAKEN.get_or_init(Default::default);
+    if let Some(held) = taken.lock().ok().and_then(|held| held.get(root).cloned()) {
+        return held;
+    }
+    match crate::engine::digest(root) {
+        Ok(digest) => {
+            if let Ok(mut held) = taken.lock() {
+                held.insert(root.to_path_buf(), digest.clone());
+            }
+            digest
+        }
+        Err(_) => String::from("-"),
+    }
 }
 
 /// The files other than `suite`'s own that define a case `want` selects
@@ -10036,6 +10067,32 @@ mod tests {
         };
         assert!(!cause.is_empty(), "the verdict says why");
         assert!(!cause.contains('\n'), "the cause is one line");
+    }
+
+    /// A ROW'S VERDICT IS KEYED ON THE CODE ITS SUITE RUNS (#1276, lap 22).
+    /// Fails by: `row_key` leaving the engine source out, so a `SURVIVED`
+    /// recorded before an engine fix is replayed after it, red or green alike.
+    #[test]
+    fn a_change_to_the_engine_source_moves_the_code_half_of_a_row_key() {
+        let tree = |name: &str, code: &str| {
+            let root = fixture(name);
+            crate::gitwrite::init_on_main(&root).expect("a repository");
+            put(&root, "crates/a/src/lib.rs", code);
+            crate::gitwrite::commit_paths(&root, &[String::from("crates/a/src/lib.rs")], "code")
+                .expect("commit");
+            root
+        };
+        let one = engine_source(&tree("engine-source-one", "fn a() {}\n"));
+        let other = engine_source(&tree("engine-source-other", "fn a() { b() }\n"));
+        assert_ne!(one, other, "a code change moves the key");
+        assert_eq!(
+            one,
+            engine_source(&tree("engine-source-again", "fn a() {}\n")),
+            "the same code keys the same"
+        );
+        let bare = fixture("engine-source-none");
+        crate::gitwrite::init_on_main(&bare).expect("a repository");
+        assert_eq!(engine_source(&bare), "-", "a tree with no engine source");
     }
 
     /// AN OWN-CASE ROW'S DECLARED SUITE IS NEVER RUN, SO IT IS NEITHER ITS KEY
