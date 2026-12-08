@@ -5646,6 +5646,37 @@ impl Direction {
     }
 }
 
+/// The `[hook.stop]` table: Stop gates a repository opts into (CLOUD-3104).
+///
+/// Raise-only (house-style §8): absent or `false` refuses nothing, `true` adds
+/// the gate. Each was on for every consumer with no off switch, and each
+/// misfired on PR #1276's session (8 Dec): refusing Stops that answered the
+/// operator, or repeating one advisory at every Stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopGates {
+    /// `wake call missing` and `wake step repeated`: a session that ran `batten
+    /// task wake` must background a fresh one, naming a new step, to end a turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake: bool,
+    /// `turn skip pending`: a self-driven turn may not end while a land lap runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
+    /// `commit ship missing`: a claim's commits not on the landing target are
+    /// pointed at once, and the next Stop that ignores the pointer is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlanded: bool,
+}
+
+impl StopGates {
+    /// Whether every gate is off, the default, so an unset table serializes to
+    /// nothing.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The `[hook]` table: what this repository attaches to hook events.
 ///
 /// A table rather than a bare `[[hook.action]]` array at the top level, so the
@@ -5696,6 +5727,11 @@ pub struct HookConfig {
     /// flag never refuses one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclusive: bool,
+    /// The Stop gates this repository opts into (CLOUD-3104). Every field is
+    /// raise-only and off when absent, like [`Self::exclusive`]: nothing else in
+    /// batten refuses by default, and these four verdicts did, with no way off.
+    #[serde(default, skip_serializing_if = "StopGates::is_default")]
+    pub stop: StopGates,
     /// The git hooks this repository runs, by githooks(5) name, each the argv
     /// batten passes git's own arguments and streams through to (CLOUD-2339),
     /// or a list of such argvs run in order, the first failure denying.

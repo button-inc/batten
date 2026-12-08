@@ -23,6 +23,9 @@ const TOKEN: &str = "turn answer missing";
 fn config() -> String {
     r#"version = 1
 
+[hook.stop]
+idle = true
+
 [[rule]]
 id = "turn answer missing"
 kind = "policy"
