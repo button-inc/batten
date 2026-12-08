@@ -3601,12 +3601,12 @@ tool = "Bash"
 key = "branch"
 requires = ["stdout"]
 requires-input-matching = { command = "gh-pr-body-fetch" }
-# A CUT STDOUT IS NO READING (8 Dec): #1276's body is 30,531 bytes, past the
-# host's output limit, so every fetch handed this row a fragment and the newest
-# line (CLOUD-2282) shrank the closing set to it — `closes 1:CLOUD-2825` against
-# 75 `Closes` lines — and `issue file same` refused CLOUD-3056, which the body
-# closes. A result the host persisted elsewhere records nothing; a fetch narrowed
-# by its jq filter to the closing lines fits and records them all.
+# A CUT STDOUT IS READ WHOLE (8 Dec): #1276's body is 30,531 bytes, past the
+# host's output limit, so every fetch handed this row a preview and the newest
+# line (CLOUD-2282) shrank the closing set to it (`closes 1:CLOUD-2825` against
+# 75 `Closes` lines). The engine reads the host's persisted file in its place
+# (`whole_stdout`), so this row needs no refusal; a still-unread preview is
+# refused rather than recorded.
 refused-when-result = ["persistedOutputPath"]
 
 [[recorder.columns]]
