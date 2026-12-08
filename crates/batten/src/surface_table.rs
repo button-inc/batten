@@ -3052,6 +3052,14 @@ pub(crate) const STEP_SHARDS: FlagDecl = FlagDecl::valued(
     "Run a journaled nextest miss as this many partitions of one archive (a positive integer; default: 1)",
 );
 
+/// `--select <filterset>` on `step run` (plan step 1): only these cases of a
+/// journaled nextest row, their passes sealed, no step receipt minted.
+pub(crate) const STEP_SELECT: FlagDecl = FlagDecl::valued(
+    "select",
+    "select",
+    "Run only the cases this nextest filterset selects, through the row's case journal: their passes are kept, and no step receipt is minted",
+);
+
 /// The group `step graph run` schedules, as the step table's `group` names it.
 pub(crate) const STEP_GROUP: FlagDecl = FlagDecl {
     value: ValueDecl::StrMany,
@@ -7698,7 +7706,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_VERDICT,
         effect: Effect::Unclassified,
-        flags: &[STEP_NAME, STEP_ARG, STEP_SHARDS, STEP_COMMAND],
+        flags: &[STEP_NAME, STEP_ARG, STEP_SHARDS, STEP_SELECT, STEP_COMMAND],
     },
     // The step graph (CLOUD-2785): the order and fan width a lap used to spell
     // as positions in a mise array, read from the step table's `group`,

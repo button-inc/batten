@@ -265,6 +265,39 @@ fn program_name(path: &str) -> String {
 ///
 /// Only each platform's read is under `cfg`; the layouts are [`darwin`]'s and
 /// [`windows_table`]'s pure parsers, which every leg tests (CLOUD-2509).
+/// The extraction directories a killed nextest run left in `tmp` (plan G2/D3),
+/// removed: `nextest-archive-*`, which nextest makes and removes itself, so one
+/// standing while no nextest lives is a kill's leftover (996 MB on #1276, 8
+/// Dec). Nothing is removed where the process table can't be read, or while
+/// any nextest runs: its extraction carries no owner to check.
+pub(crate) fn reap_orphan_extractions(tmp: &Path) -> Vec<PathBuf> {
+    let nextest_alive =
+        processes().map(|table| table.iter().any(|process| process.name.contains("nextest")));
+    match nextest_alive {
+        Some(false) => reap_extractions(tmp),
+        _ => Vec::new(),
+    }
+}
+
+/// [`reap_orphan_extractions`]'s removal, once no nextest is known to run.
+fn reap_extractions(tmp: &Path) -> Vec<PathBuf> {
+    let Ok(listing) = std::fs::read_dir(tmp) else {
+        return Vec::new();
+    };
+    listing
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("nextest-archive-"))
+        })
+        .filter(|path| std::fs::remove_dir_all(path).is_ok())
+        .collect()
+}
+
 fn processes() -> Option<Vec<Process>> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -1546,16 +1579,25 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     // least recently built profile before the next — until the need is met.
     // The checkout's own `debug` profile is never one of them: it is the build
     // the current call runs.
+    //
+    // THE SHARED TARGET IS NOT EXEMPT (#1276, 8 Dec): with every build in one
+    // `target/debug`, skipping "the checkout's own debug" skipped all 1,217
+    // graph units, every pass logged `disk-collected 0 0`, and the lap's disk
+    // ran to 0 MB. What the running build needs is what it has used since it
+    // started (`live_window`); a kind it has not touched goes, lock or not.
     if request.below_min {
-        let own = request.trees.first().map(|tree| tree.join("debug"));
         for unit in graph {
             if freed >= request.need_bytes || past(request.deadline) {
                 break;
             }
-            if own.as_ref() == Some(&unit.profile) {
+            if request
+                .live_window(&unit)
+                .is_some_and(|since| unit.last_use >= since)
+            {
+                why.live_units += 1;
                 continue;
             }
-            let (bytes, units) = take(&unit, request, &mut why, &mut held);
+            let (bytes, units) = take_stale(&unit, request, &mut why, &mut held);
             freed += bytes;
             removed += units;
         }
@@ -1590,6 +1632,27 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
 /// live run's window and the kept files. Returns the bytes freed and the units
 /// removed (`0` or `1`).
 fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) -> (u64, usize) {
+    take_with(unit, request, (why, held), false)
+}
+
+/// [`take`] below the floor, for a unit the live build has not used since it
+/// started: a held `.cargo-lock` does not stop it, because the lock guards the
+/// graph the build is reading, and this unit is outside it (#1276, 8 Dec).
+fn take_stale(
+    unit: &Unit,
+    request: &Request<'_>,
+    why: &mut Skipped,
+    held: &mut Held,
+) -> (u64, usize) {
+    take_with(unit, request, (why, held), true)
+}
+
+fn take_with(
+    unit: &Unit,
+    request: &Request<'_>,
+    (why, held): (&mut Skipped, &mut Held),
+    past_lock: bool,
+) -> (u64, usize) {
     let mut freed: u64 = 0;
 
     // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
@@ -1606,7 +1669,8 @@ fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) 
     // executable it may launch (a suite's queued test binary, the measured
     // case) and the scratch it writes.
     let _building = match crate::prune::claim(&unit.tree, &unit.profile) {
-        Ok(guards) => guards,
+        Ok(guards) => Some(guards),
+        Err(_) if past_lock => None,
         Err(lock) => {
             why.held += 1;
             why.live |= request
@@ -2489,21 +2553,73 @@ mod tests {
         assert_eq!(pass.removed, 1, "{pass:?}");
     }
 
-    /// THE CHECKOUT'S OWN `debug` IS NEVER EVICTED (CLOUD-3018): it is the
-    /// build the current call runs. Another profile's graph still goes.
+    /// THE SHARED `debug` IS NOT EXEMPT BELOW THE FLOOR (#1276, 8 Dec): every
+    /// build shares one `target/debug`, and exempting it whole left all 1,217
+    /// graph units uncollectable while the lap's disk ran to 0 MB. What the
+    /// live build has used since it started stays; a kind it has not touched
+    /// goes.
     ///
-    /// Fails by: the own-profile guard dropped, so `debug` is collected too.
+    /// Fails by: `debug` exempted whole again (the stale unit stands), or the
+    /// live window ignored (the unit the build is using goes).
     #[test]
-    fn the_checkouts_own_profile_is_never_evicted() {
+    fn below_the_floor_the_shared_debug_keeps_only_what_the_live_build_used() {
         let tree = scratch("graph-own-debug");
-        let own = graph_unit(&tree.join("debug"), "ccc", "3333333333333333", 7200);
-        let other = graph_unit(&tree.join("other"), "ddd", "4444444444444444", 60);
-        let trees = vec![tree];
+        let stale = graph_unit(&tree.join("debug"), "ccc", "3333333333333333", 7200);
+        let used = graph_unit(&tree.join("debug"), "ddd", "4444444444444444", 60);
+        // The graph document is written after the stamp is dated, so date it
+        // too: a unit's last use is its fingerprint directory's newest file.
+        for (name, hash, age) in [
+            ("ccc", "3333333333333333", 7200),
+            ("ddd", "4444444444444444", 60),
+        ] {
+            aged(
+                &tree
+                    .join("debug/.fingerprint")
+                    .join(format!("{name}-{hash}"))
+                    .join(format!("lib-{name}.json")),
+                age,
+                age + 10,
+            );
+        }
+        let trees = vec![tree.clone()];
         let mut request = ask(&trees, &[], u64::MAX);
         request.below_min = true;
+        request.live_since =
+            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+        let fp = |name: &str, hash: &str| {
+            tree.join("debug/.fingerprint")
+                .join(format!("{name}-{hash}"))
+        };
+        let before = (
+            super::last_use(&fp("ccc", "3333333333333333")),
+            super::last_use(&fp("ddd", "4444444444444444")),
+        );
         let pass = super::collect(&request);
-        assert!(own.exists(), "the checkout's own build stood: {pass:?}");
-        assert!(!other.exists(), "another profile's graph went: {pass:?}");
+        assert!(
+            !stale.exists(),
+            "the kind the live build never used went: {pass:?} last_use before {before:?} since {:?}",
+            request.live_since
+        );
+        assert!(
+            used.exists(),
+            "the unit the live build used stood: {pass:?}"
+        );
+    }
+
+    /// A KILLED RUN'S EXTRACTION IS REAPED (plan G2/D3), and nothing else in
+    /// the temp directory is touched.
+    ///
+    /// Fails by: an extraction left standing, or a neighbour removed.
+    #[test]
+    fn a_killed_runs_extraction_is_reaped_and_nothing_else() {
+        let tmp = scratch("reap-extractions");
+        let left = tmp.join("nextest-archive-81CrMv");
+        std::fs::create_dir_all(left.join("target")).expect("make the extraction");
+        let other = tmp.join("batten-git-tests");
+        std::fs::create_dir_all(&other).expect("make a neighbour");
+        assert_eq!(super::reap_extractions(&tmp), vec![left.clone()]);
+        assert!(!left.exists());
+        assert!(other.exists(), "a neighbour stands");
     }
 
     /// AT OR ABOVE THE MINIMUM THE GRAPH STILL STANDS (CLOUD-2789, kept by
