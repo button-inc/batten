@@ -58,7 +58,9 @@ hand; your landed work spared. Can do it, do it; can't, file it.
 (CLOUD-680), through the question tool, never chat (only its answer reaches
 `.batten/asked.jsonl`), one per subject the refusal names (CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
 asserts in a sentence, why the refusal should not stand here, the cost if you are
-wrong, and any part of the refusal you caused — then asks whether to override. A
+wrong, and any part of the refusal you caused — then asks whether to override,
+naming the rule, verdict and path in backticks, its yes option labelled `Admit`
+(the only label `override spend` counts). A
 route reaching the same outcome with less of the gate applied is never offered as
 an option: it is either the honest answer or it is laundering.
 
