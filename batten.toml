@@ -22188,7 +22188,11 @@ id = "hook-profile-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "hook declare other"]
-inputs = ["hk.pkl", "batten.toml"]
+# KEEPS `.` AS hk-drift DOES (CLOUD-2835): the rule reads `tree.plan`, which
+# runs hk with `--all` (`hk.rs` PLAN_FLAGS), and the runner walks the whole
+# tree. Red on every lap since the lap root holds the walk (8 Dec, step 1):
+# 2,163 reads outside the two entries this row used to declare.
+inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
