@@ -1160,6 +1160,10 @@ struct Journal {
     /// The build's inputs ([`crate::mutate::resume::build_digest`]), `None`
     /// where they cannot be read.
     build: Option<String>,
+    /// The workspace-wide build inputs ([`crate::mutate::resume::case_build_digest`]):
+    /// the build half of a test whose dependency key is `test:cargo`'s, which
+    /// already folds its own package's manifest, build script and lock entries.
+    case_build: Option<String>,
     /// HEAD's tree id: the dependency half of a test with none of its own
     /// whose crate's sources cannot be read.
     tree: String,
@@ -1184,11 +1188,15 @@ impl Journal {
         let build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::build_digest(root, ids));
+        let case_build = resources
+            .as_ref()
+            .and_then(|ids| crate::mutate::resume::case_build_digest(root, ids));
         let deps = resources.map_or_default(|ids| dependency_keys(root, &ids, splices));
         Self {
             dir: state.join("journal"),
             base: base.to_owned(),
             build,
+            case_build,
             tree: tree.to_owned(),
             root: root.to_path_buf(),
             deps,
@@ -1197,8 +1205,16 @@ impl Journal {
 
     /// The entry name of `test` in `path`, or `None` when nothing is journaled.
     fn key(&self, path: &str, test: &Modified) -> Option<String> {
-        let build = self.build.as_deref()?;
         let id = format!("{path}::{}", test.inner);
+        // THE CASE'S OWN PACKAGE, NOT EVERY MANIFEST (plan step 3, 8 Dec): a
+        // `dep` key is `test:cargo`'s, which folds the case's package build, so
+        // the whole-workspace digest on top of it moved every replayed case on
+        // any member's version bump. Only the fallbacks keep it.
+        let build = if self.deps.contains_key(&id) {
+            self.case_build.as_deref()?
+        } else {
+            self.build.as_deref()?
+        };
         let body = blake3::hash(test.base_body.as_bytes()).to_hex().to_string();
         // THE FALLBACK IS THE CRATE'S SOURCES, NOT THE WHOLE TREE (CLOUD-2784):
         // the build digest already keys every manifest and the lockfile, so a
@@ -2888,6 +2904,7 @@ mod tests {
             dir: crate::scratch::scratch(name).join("journal"),
             base: String::from("base"),
             build: Some(String::from("build")),
+            case_build: Some(String::from("case-build")),
             tree: String::from("tree"),
             // No repository: every key takes the whole-tree fallback.
             root: crate::scratch::scratch(name).join("no-repository"),
@@ -3031,6 +3048,7 @@ mod tests {
             dir: PathBuf::from("journal"),
             base: String::from("b"),
             build: Some(String::from("c")),
+            case_build: Some(String::from("w")),
             tree: crate::git::resolve_ref(&repo, "HEAD^{tree}")
                 .unwrap()
                 .unwrap(),
@@ -3065,6 +3083,7 @@ mod tests {
             dir: PathBuf::from("journal"),
             base: base.to_owned(),
             build: build.map(str::to_owned),
+            case_build: Some(String::from("w")),
             tree: tree.to_owned(),
             root: PathBuf::from("no-repository"),
             deps: dep
@@ -3092,6 +3111,13 @@ mod tests {
             key(&with("b", Some("c"), "t", true), &modified[0]),
             key(&with("b", Some("c"), "t2", true), &modified[0]),
             "a tree move the dependency key does not see reruns nothing"
+        );
+        // Fails by: a member's version bump (the whole-workspace build digest)
+        // moving a case whose dependency key already folds its own package.
+        assert_eq!(
+            key(&with("b", Some("c"), "t", true), &modified[0]),
+            key(&with("b", Some("c2"), "t", true), &modified[0]),
+            "a covered case keys on its own package's build, not every manifest"
         );
         assert_eq!(key(&with("b", None, "t", false), &modified[0]), None);
     }
