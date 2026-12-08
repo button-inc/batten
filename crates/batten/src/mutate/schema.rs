@@ -14850,7 +14850,13 @@ pub struct Format {
     /// ([`build_outputs`]) (CLOUD-2784): a reader that never builds keys a
     /// case including one of these the way the sweep did, never on the whole
     /// tree. A build script's change moves every digest on its own.
-    #[serde(default)]
+    ///
+    /// SKIPPED WHEN EMPTY, SO A FORMAT WRITTEN BEFORE IT KEEPS ITS KEY: the key
+    /// is the hash of the format as this engine writes it, and written always
+    /// (`"built":{}`), every older format hashed to another key, failed
+    /// [`Format::load`]'s check, and its records read as unreadable (lap 22:
+    /// `selection held 0 of 19704 sealed; dropped 19704 unreadable format`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub built: std::collections::BTreeMap<String, String>,
 }
 
@@ -29603,6 +29609,23 @@ pub fn repo() -> u8 {{ scratch() }}
             ..Format::default()
         };
         assert_ne!(plain, featured.key());
+    }
+
+    /// Fails by: an empty `built` written into the format, so every format
+    /// written before the field existed hashes to another key and its records
+    /// read as unreadable (lap 22 on #1276: 19,704 records held 0). A format
+    /// with build outputs is still keyed on them.
+    #[test]
+    fn a_format_without_build_outputs_keeps_the_key_it_had_before_them() {
+        let written = serde_json::to_string(&Format::default()).unwrap();
+        assert!(!written.contains("built"), "{written}");
+        let older: Format = serde_json::from_str(&written).unwrap();
+        assert_eq!(older.key(), Format::default().key());
+        let built = Format {
+            built: std::collections::BTreeMap::from([(String::from("p"), String::from("d"))]),
+            ..Format::default()
+        };
+        assert_ne!(built.key(), Format::default().key());
     }
 
     /// Fails by: a profile override or a compiler flag left out of the build
