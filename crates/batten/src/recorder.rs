@@ -926,7 +926,14 @@ fn append(path: &Path, line: &str) -> Option<()> {
 /// cannot be written: the line marks the wait, it never stops it.
 pub fn record_wait_entry(root: &Path, line: &str) {
     if let Ok(Some(branch)) = crate::git::current_branch(root) {
-        let _ = append_lap(root, &branch, &[format!("wait {line}")]);
+        // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
+        // took 109–291 s, and the record named its waits (`decide-lock`, `push
+        // receipts`, `read receipts`) with no time, so none could be priced.
+        // The `at` line goes first, so the wait stays the record's last line.
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        let _ = append_lap(root, &branch, &[format!("at {at}"), format!("wait {line}")]);
     }
 }
 
