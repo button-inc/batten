@@ -88,7 +88,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
         )
     };
     pass_store(state, false).is_some_and(|units| held(&units))
-        || shared_passes().is_some_and(|units| held(&units))
+        || shared_store().is_some_and(|units| held(&units))
 }
 
 /// The checkout's own unit store, the one its receipts are published from
@@ -100,7 +100,7 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn shared_passes() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+fn shared_store() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
     if !SHARED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
@@ -109,13 +109,13 @@ fn shared_passes() -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
 }
 
 /// Whether this process keeps passes in the repository's shared store: set
-/// by the entry points a run takes ([`share_passes`]), never by a unit test
+/// by the entry points a run takes ([`enable_shared_store`]), never by a unit test
 /// driving the functions beneath them, which keeps its passes to its own state
 /// and out of the checkout it runs in.
 static SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Keep this process's passes in the repository's shared store.
-fn share_passes() {
+fn enable_shared_store() {
     SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -135,14 +135,14 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
             "-",
         )
         .map_err(|error| anyhow::anyhow!("pass: {error}"))?;
-    // PUBLISHED WITH THE RECEIPTS ([`shared_passes`]). An economy: a shared
+    // PUBLISHED WITH THE RECEIPTS ([`shared_store`]). An economy: a shared
     // store that will not take the row costs another container a run, never
     // this run its verdict.
     // A PASS ALREADY HELD IS NOT WRITTEN AGAIN (F3): a lap re-keys every held
     // case under the key it already passed under, and a put of the same row
     // still marked it unexported, so each lap re-pushed one row per case of
     // the suite (300 for one changed unit). Store traffic follows what changed.
-    if let Some(shared) = shared_passes()
+    if let Some(shared) = shared_store()
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(_))
@@ -168,7 +168,7 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
     if args.first().map(String::as_str) != Some(CASE_ARG) {
         return None;
     }
-    share_passes();
+    enable_shared_store();
     let code = case(args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
             &mut std::io::stderr(),
@@ -202,7 +202,7 @@ pub fn journaled(
     artifacts: Option<&std::collections::BTreeMap<String, String>>,
     whole_tree: &[String],
 ) -> Result<Vec<String>> {
-    share_passes();
+    enable_shared_store();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let resources = schema::resource_ids(root)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
@@ -895,7 +895,7 @@ pub fn unprobed_folds(
     for (_, dir, _) in &manifests {
         digests.insert(
             dir.as_str(),
-            unprobed_package_digest(root, resources, format, dir),
+            one_package_unprobed_digest(root, resources, format, dir),
         );
     }
     let depends: std::collections::BTreeMap<&str, Vec<&str>> = manifests
@@ -983,7 +983,7 @@ fn workspace_dependencies<'d>(
 
 /// The digest of one unprobed package at `package` (a tree directory), as
 /// [`unprobed_packages_digest`] reads it; empty where `format` probed it.
-fn unprobed_package_digest(
+fn one_package_unprobed_digest(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     format: &schema::Format,
@@ -1621,7 +1621,7 @@ fn retire_legacy(state: &Path) -> Result<()> {
 ///
 /// The state cannot be read or written.
 pub fn promote(root: &Path) -> Result<usize> {
-    share_passes();
+    enable_shared_store();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(root)
@@ -1648,7 +1648,7 @@ fn stood(started: Option<&str>, now: Option<&str>) -> bool {
 ///
 /// The state cannot be read or written.
 pub fn promote_passed(root: &Path) -> Result<usize> {
-    share_passes();
+    enable_shared_store();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(root)
@@ -2269,7 +2269,7 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(root: &Path) -> Result<usize> {
     use std::io::Write as _;
-    share_passes();
+    enable_shared_store();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
