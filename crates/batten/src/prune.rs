@@ -579,7 +579,7 @@ fn unit_identity(dir: &Path) -> Option<String> {
         })
         .collect();
     documents.sort();
-    let text = crate::fsio::read_to_string(documents.first()?).ok()?;
+    let text = read_keeping_atime(documents.first()?).ok()?;
     let document: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some(
         UNIT_IDENTITY
