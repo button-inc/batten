@@ -14128,6 +14128,13 @@ fn should_follow(followed: bool, built_here: bool, clean: bool) -> bool {
 /// The followed run could not be started.
 fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitCode>> {
     let followed = std::env::var_os(LAP_FOLLOWED).is_some();
+    // THE FOLLOWED LAP DIES WITH THE LAP THAT STARTED IT (8 Dec): a stopped
+    // `land` left its followed engine alive and holding the lock, so the
+    // restart was refused `task run twice` until it drained. The sweep's own
+    // parent watch (CLOUD-2854) ends it once its parent is gone.
+    if followed {
+        mutate::watch_parent();
+    }
     let built_here = lap_engine_at_start(root).is_some();
     let clean = git::status_fact(root).is_ok_and(|status| status.uncommitted == 0);
     if !should_follow(followed, built_here, clean) {
