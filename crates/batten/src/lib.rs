@@ -7809,16 +7809,6 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// exit notice starts the next turn, and the call's description names the
 /// plan's next step.
 fn task_wake() -> Result<ExitCode> {
-    // ALIVE AT THE STOP, NOT MERELY STARTED (8 Dec): a notice starts a turn
-    // only when its command outlives the turn, so the Stop gate counts this
-    // wake by its pid, read from here, and only while it runs.
-    if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
-        let path = recorder::record_path(&git_dir, TURN_WAKE_LIVE, "-", None);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = crate::durable::append(&path, &std::process::id().to_string());
-    }
     let runtime = anyhow::Context::context(
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -30024,20 +30014,15 @@ fn note_land_dispatch(envelope: &hook::Envelope) {
 /// Stop consumed it.
 const TURN_WAKES: &str = "turn-wakes";
 
-/// The record of each `batten task wake`'s pid, one per line, written as it
-/// starts.
-const TURN_WAKE_LIVE: &str = "turn-wake-live";
-
-/// Whether any wake the record at `path` names is still running: its pid is
-/// live and its command line is `… task wake`.
-fn wake_running(path: &Path) -> bool {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    text.lines().rev().take(16).any(|pid| {
-        std::fs::read(format!("/proc/{}/cmdline", pid.trim())).is_ok_and(|cmdline| {
-            is_wake_command(&String::from_utf8_lossy(&cmdline).replace('\0', " "))
-        })
-    })
-}
+/// The line a tool call after a pending wake appends: that wake's notice lands
+/// inside the turn, so it starts none.
+///
+/// REPLACES A LIVENESS CHECK (8 Dec). The gate counted a wake only while its
+/// pid ran, and a 5 s wake followed by the turn's closing text had exited by
+/// the Stop: a correct turn end was refused (`wake call missing … 22`). Its
+/// notice was not lost: it arrived as the next turn. What wakes nothing is a
+/// notice delivered between tool calls, so the test is order, not liveness.
+const OVERTAKEN: &str = "overtaken";
 
 /// The record family of the Stops refused over a missing or repeated wake,
 /// one `<session> <turn>` line per refusal.
@@ -30055,7 +30040,22 @@ fn note_turn_wake(envelope: &hook::Envelope) {
         .get("command")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+        return;
+    };
+    let session = envelope.session.as_deref().unwrap_or("-");
+    let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
     if !backgrounded || !is_wake_command(command) {
+        // A CALL AFTER THE WAKE overtakes it: the wake's notice lands between
+        // this turn's tool calls and starts no turn (8 Dec, measured).
+        let last = std::fs::read_to_string(&path).unwrap_or_default();
+        if last
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("pending "))
+        {
+            let _ = crate::durable::append(&path, OVERTAKEN);
+        }
         return;
     }
     let description = envelope
@@ -30064,11 +30064,6 @@ fn note_turn_wake(envelope: &hook::Envelope) {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .replace('\n', " ");
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
-        return;
-    };
-    let session = envelope.session.as_deref().unwrap_or("-");
-    let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -30121,13 +30116,7 @@ fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Re
     let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
-    let live = recorder::record_path(&git_dir, TURN_WAKE_LIVE, "-", None);
-    let verdict = match wake_verdict(&lines) {
-        // A WAKE THAT ALREADY EXITED woke nothing: its notice landed inside
-        // this turn.
-        WakeVerdict::Ready if !wake_running(&live) => WakeVerdict::Missing,
-        verdict => verdict,
-    };
+    let verdict = wake_verdict(&lines);
     let native = match verdict {
         WakeVerdict::Ready => {
             let pending = lines.last()?.strip_prefix("pending ")?;
@@ -40685,9 +40674,7 @@ mod tests {
 /// The stale-lap Stop gate's decision (CLOUD-2904).
 #[cfg(test)]
 mod stale_lap_tests {
-    use super::{
-        WakeVerdict, holds_unpushed, is_wake_command, lap_is_stale, wake_running, wake_verdict,
-    };
+    use super::{WakeVerdict, holds_unpushed, is_wake_command, lap_is_stale, wake_verdict};
 
     /// Fails by: a turn with no pending wake read as ready, the same next step
     /// twice in a row passed (the doom loop), or a new step refused.
@@ -40704,6 +40691,15 @@ mod stale_lap_tests {
             wake_verdict(&["pending a", "used a", "pending a"]),
             WakeVerdict::Repeated
         );
+        assert_eq!(
+            wake_verdict(&["pending b", super::OVERTAKEN]),
+            WakeVerdict::Missing,
+            "a wake a later call overtook wakes nothing"
+        );
+        assert_eq!(
+            wake_verdict(&["pending b", super::OVERTAKEN, "pending c"]),
+            WakeVerdict::Ready
+        );
     }
 
     /// Fails by: a wake spelled through `mise exec` or a full path missed, or
@@ -40715,39 +40711,6 @@ mod stale_lap_tests {
         assert!(is_wake_command("cd x && /usr/bin/batten task wake"));
         assert!(!is_wake_command("batten task alive"));
         assert!(!is_wake_command("echo wake"));
-    }
-
-    /// Fails by: a wake that already exited, or a live pid that is not a wake,
-    /// counted as running, so a turn ends with nothing left to wake it.
-    #[test]
-    fn a_wake_counts_only_while_its_process_runs() {
-        let dir = std::env::temp_dir().join(format!("batten-wake-live-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        let record = dir.join("record");
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "echo ready; read line", "batten", "task", "wake"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("sh");
-        // EXEC'D BEFORE IT IS READ (measured: a check right after `spawn` saw
-        // the forked test binary's command line and failed by timing): the
-        // line arrives only once `sh` runs, so its command line is the wake's.
-        let mut ready = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(child.stdout.take().expect("stdout")),
-            &mut ready,
-        )
-        .expect("ready");
-        std::fs::write(&record, format!("{}\n", child.id())).expect("record");
-        assert!(wake_running(&record), "a live wake is counted");
-        std::fs::write(&record, format!("{}\n", std::process::id())).expect("record");
-        assert!(!wake_running(&record), "a live pid that is no wake is not");
-        let _ = child.kill();
-        let _ = child.wait();
-        std::fs::write(&record, format!("{}\n", child.id())).expect("record");
-        assert!(!wake_running(&record), "an exited wake is not");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: a lap behind the pushed tip read as fresh, or an unread side
