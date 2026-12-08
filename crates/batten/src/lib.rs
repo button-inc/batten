@@ -13950,17 +13950,12 @@ fn engine_executable(stdout: &str) -> Option<PathBuf> {
 fn lap_engine(root: &Path) -> Option<(Option<String>, EngineUse)> {
     let mut cell = LAP_ENGINE.lock().ok()?;
     let now = engine::digest(root).ok()?;
-    // A LAP STARTED BY THE PINNED ENGINE JUDGES ITS TREE WITH THE TREE'S OWN
-    // (CLOUD-2904): with no `cargo run` seed, every gate step ran the pin, so
-    // no engine fix reached a lap until a pre-release was dispatched and
-    // pinned by hand — #1276's laps 14–23 judged with an engine days behind
-    // the branch. The tree's engine is built once, here, and seeds the cell.
-    if cell.is_none() {
-        let exe = built_engine(root)?;
-        *cell = Some((exe, now.clone()));
-        drop(cell);
-        return lap_engine(root).map(|(engine, _)| (engine, EngineUse::Built));
-    }
+    // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
+    // pin decides the engine"; "You only need a new release build if you need
+    // the changed/committed code to run"). `7ceef41b1` built the tree's engine
+    // on every land run's first lap to reach engine fixes without a re-pin; the
+    // source pin (`ec6c877`) answers that, and the build only re-made what the
+    // pin had installed (the `99595949e` lap waited on it before any stage).
     let (exe, built_from) = cell.as_ref()?.clone();
     let built = (built_from != now).then(|| built_engine(root).is_some());
     let used = engine_use(&built_from, &now, built);
@@ -14085,7 +14080,7 @@ fn version_attests(out: &str, digest: &str) -> bool {
 /// whatever `BATTEN_BIN` it inherits, as verify's does.
 fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
     // A RELEASE PIN RUNS THAT BINARY, NEVER A LOCAL BUILD (8 Dec, owner), as
-    // the step graph's own seed already holds (`source_pin_here` there).
+    // the step graph's own seed already holds.
     // Unguarded, every entry and ready gate built the engine from the owner
     // checkout into its `./target` (observed: `land` running `cargo build -p
     // batten` there, holding the checkout's lock).
@@ -14101,115 +14096,11 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
         .map_or_default(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
 }
 
-/// Set on a lap that already follows the branch's engine, so it never follows
-/// again.
-const LAP_FOLLOWED: &str = "BATTEN_LAP_FOLLOWED";
-
-/// Whether a lap should follow into the branch's engine: the pin names this
-/// tree's engine source, not already followed, not already that engine
-/// (`cargo run` built it), and a clean checkout, whose build is the committed
-/// head and nothing unpushed.
-///
-/// THE PIN DECIDES THE ENGINE (8 Dec, owner): a release or pre-release pin
-/// runs that binary, and a source pin names one engine-source digest. The tree
-/// is followed only while its digest IS the pinned one; to run newer source,
-/// the pin moves.
-fn should_follow(pinned_here: bool, followed: bool, built_here: bool, clean: bool) -> bool {
-    pinned_here && !followed && !built_here && clean
-}
-
-/// What the checkout at `root` pins its engine to, against its own engine
-/// source: `None` for a release, pre-release or no pin; `Some(true)` for a
-/// source pin naming this tree's engine digest; `Some(false)` for a source pin
-/// naming another digest, a stale pin.
-fn source_pin_here(root: &Path) -> Option<bool> {
-    let text = std::fs::read_to_string(root.join(config_model::CONFIG_FILE)).ok()?;
-    let engine::PinKind::Source(pinned) = engine::PinExt::kind(engine::declared(&text)?) else {
-        return None;
-    };
-    Some(source_pin_matches(
-        &pinned,
-        engine::digest(root).ok().as_deref(),
-    ))
-}
-
 /// Whether the config `text` pins a published release (or pre-release): then
 /// that binary runs every step, and nothing builds an engine locally.
 fn release_pinned(text: Option<&str>) -> bool {
     text.and_then(engine::declared)
         .is_some_and(|pin| matches!(engine::PinExt::kind(pin), engine::PinKind::Release(_)))
-}
-
-/// Whether a source pin's digest names the tree's engine source.
-fn source_pin_matches(pinned: &str, tree: Option<&str>) -> bool {
-    tree.is_some_and(|tree| tree == pinned)
-}
-
-/// Run this `land lap` under the checkout's own engine (plan G3), or `None`
-/// to carry on as is: already followed, already that engine, a dirty
-/// checkout, or a build that failed.
-///
-/// # Errors
-///
-/// The followed run could not be started.
-fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitCode>> {
-    let followed = std::env::var_os(LAP_FOLLOWED).is_some();
-    // THE FOLLOWED LAP DIES WITH THE LAP THAT STARTED IT (8 Dec): a stopped
-    // `land` left its followed engine alive and holding the lock, so the
-    // restart was refused `task run twice` until it drained. The sweep's own
-    // parent watch (CLOUD-2854) ends it once its parent is gone.
-    if followed {
-        mutate::watch_parent();
-    }
-    let built_here = lap_engine_at_start(root).is_some();
-    let clean = git::status_fact(root).is_ok_and(|status| status.uncommitted == 0);
-    let pinned = source_pin_here(root);
-    // A PIN BEHIND THE TREE RUNS THE PINNED ENGINE, NEVER A REFUSAL (8 Dec):
-    // "a new source engine means moving the pin" (operator, G3) says which
-    // engine runs, not that every commit under `crates/` needs one. Refused
-    // here, each such commit cost a ~10 min release install before any lap
-    // (nine re-pins on 8 Dec). The pinned engine judges; the tree's code is
-    // still built and tested by its own stages. Only a pin naming this tree
-    // follows its build ([`should_follow`]).
-    if !should_follow(pinned == Some(true), followed, built_here, clean) {
-        return Ok(None);
-    }
-    // THE FOLLOW'S BUILD IS TIMED (plan step 8, 8 Dec): a lap's start took
-    // minutes before its watcher armed and nothing said which phase spent them.
-    let building = std::time::Instant::now();
-    let Some(engine) = built_engine(root) else {
-        // A SOURCE PIN THAT DOES NOT BUILD IS RED (8 Dec, owner): the pin
-        // names this source, so no other engine stands in for it.
-        writeln!(
-            err,
-            "land: the source the pin names did not build in {} s; fix the build and run the lap again",
-            building.elapsed().as_secs()
-        )?;
-        return Ok(Some(ExitCode::Violation));
-    };
-    writeln!(
-        err,
-        "land: following the branch's engine {} (built in {} s)",
-        engine.display(),
-        building.elapsed().as_secs()
-    )?;
-    let mut argv = vec![engine.display().to_string()];
-    argv.extend(std::env::args().skip(1));
-    // SAFETY OF THE GUARD: published to the child only, never to this process.
-    let published = [(String::from(LAP_FOLLOWED), String::from("1"))];
-    let passthrough = crate::config_model::ExecConfig {
-        tee: true,
-        ..crate::config_model::ExecConfig::DEFAULT
-    };
-    exec::run_in_with_env(
-        root,
-        &argv,
-        &[],
-        &passthrough,
-        &published,
-        &mut std::io::sink(),
-    )
-    .map(Some)
 }
 
 fn run_land_lap(
@@ -14230,12 +14121,9 @@ fn run_land_lap(
         anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
     let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
     clear_leftovers(&resolved, err)?;
-    // THE LAP RUNS AS THE BRANCH'S OWN ENGINE (plan G3): started by the pin,
-    // it builds the clean checkout's engine once and runs the rest of itself
-    // under it, so an engine fix reaches the next lap with no pin.
-    if let Some(code) = follow_branch_engine(&resolved, err)? {
-        return Ok(code);
-    }
+    // THE LAP RUNS THE PINNED ENGINE, NEVER A BUILD OR A FOLLOW (8 Dec, owner):
+    // a pin is frozen; only a hand `batten engine install` builds, and moving
+    // the pin is how newer code runs (`03ea9b5d6`'s follow removed).
     if let Ok(mut cell) = LAP_ENGINE.lock() {
         *cell = lap_engine_at_start(root);
     }
@@ -17319,12 +17207,10 @@ fn run_land_verify_gate(
     // THE BRANCH, which the lap's detached worktree cannot name (CLOUD-2979):
     // every row a step writes is stamped with it, and retention groups by it.
     published.push((record::LAP_BRANCH.to_owned(), branch.to_owned()));
-    // BUILT ONCE PER LAP, NEVER PER STEP (CLOUD-2783): the record says which.
-    // ONLY UNDER A SOURCE PIN (8 Dec, owner): a release or pre-release pin's
-    // steps run that binary, never a local build.
-    if source_pin_here(root) == Some(true)
-        && let Some((engine, used)) = lap_engine(root)
-    {
+    // ONLY A LAP `cargo run` SEEDED HANDS ITS ENGINE ON (CLOUD-2783); under any
+    // pin the cell is empty and the gate inherits the pinned binary (8 Dec,
+    // owner: a pin is frozen, nothing auto-builds).
+    if let Some((engine, used)) = lap_engine(root) {
         let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
         land::record_line(root, branch, &format!("engine {digest} {}", used.as_str()))?;
         if let Some(engine) = engine {
@@ -38318,45 +38204,6 @@ mod tests {
         assert!(super::built_engine(&root).is_some());
     }
 
-    /// Fails by: only empty advice lines written at a permission answer.
-    /// A LAP FOLLOWS THE BRANCH'S ENGINE ONCE (plan G3): only from the pin,
-    /// only over a clean checkout, never again once followed.
-    ///
-    /// Fails by: a follow loop, a follow over unpushed edits, none at all under
-    /// a source pin, or a local build followed under a release or pre-release
-    /// pin (8 Dec: the pin decides the engine).
-    #[test]
-    fn a_lap_follows_the_branch_engine_once_and_only_when_clean() {
-        assert!(
-            super::should_follow(true, false, false, true),
-            "a source pin, clean: follow"
-        );
-        assert!(
-            !super::should_follow(false, false, false, true),
-            "a release or pre-release pin runs that binary"
-        );
-        assert!(
-            !super::should_follow(true, true, false, true),
-            "already followed"
-        );
-        assert!(
-            !super::should_follow(true, false, true, true),
-            "already the engine"
-        );
-        assert!(
-            !super::should_follow(true, false, false, false),
-            "a dirty checkout"
-        );
-        // A source pin names one digest: the tree is its engine only while
-        // the digests are equal, and an unread tree digest matches nothing.
-        assert!(super::source_pin_matches("abc", Some("abc")));
-        assert!(
-            !super::source_pin_matches("abc", Some("def")),
-            "a stale pin"
-        );
-        assert!(!super::source_pin_matches("abc", None));
-    }
-
     /// THE OWNER ASK STATES WHAT COUNTS (8 Dec): rule, verdict, path, and the
     /// yes label `asked::owner_admits` accepts.
     ///
@@ -39214,6 +39061,10 @@ mod tests {
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = None;
         }
+        assert!(
+            super::gate_engine(root).is_empty(),
+            "no lap engine publishes nothing, so the inherited pin stands"
+        );
         super::ATTESTED_FOR_TEST.with(|cell| cell.set(false));
     }
 
