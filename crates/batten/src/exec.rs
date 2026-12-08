@@ -3432,28 +3432,33 @@ fn dispatch_decided(
     Ok(done)
 }
 
+/// The lap tree a stage runs in, as the lap names it in the environment it
+/// hands its stages (CLOUD-2971), as the [`crate::git::WorktreeRoot`] it is
+/// (task #31); `None` outside a lap.
+pub(crate) fn lap_tree_of(published: &[(String, String)]) -> Option<crate::git::WorktreeRoot> {
+    published
+        .iter()
+        .find(|(name, _)| name == crate::lap_tree::TREE_VAR)
+        .and_then(|(_, dir)| crate::git::WorktreeRoot::at(Path::new(dir)).ok())
+}
+
+/// Where a spawn resolves its tools (task #31): the lap's tree when it runs
+/// in one, so the owner checkout's `mise.toml` and `mise.lock` never reach
+/// it; else the root the run was handed. The lap's half is typed: only a
+/// [`crate::git::WorktreeRoot`] stands for a lap.
+pub(crate) fn tools_root<'a>(
+    lap_tree: Option<&'a crate::git::WorktreeRoot>,
+    repo_root: &'a Path,
+) -> &'a Path {
+    lap_tree.map_or(repo_root, crate::git::WorktreeRoot::path)
+}
+
 /// Run one command: spawn it, tee it, capture it, and report nothing.
 ///
 /// Everything that used to be the whole of `run_in_with`, minus the reporting.
 /// The split is what `--jobs` forces: with several children in flight nothing may
 /// write to a shared stream on the completion path, or the bundle's own output
 /// would be ordered by the machine.
-/// The lap tree a stage runs in, as the lap names it in the environment it
-/// hands its stages (CLOUD-2971); `None` outside a lap.
-pub(crate) fn lap_tree_of(published: &[(String, String)]) -> Option<std::path::PathBuf> {
-    published
-        .iter()
-        .find(|(name, _)| name == crate::lap_tree::TREE_VAR)
-        .map(|(_, dir)| std::path::PathBuf::from(dir))
-}
-
-/// Where a spawn resolves its tools (task #31): the lap's tree when it runs
-/// in one, so the owner checkout's `mise.toml` and `mise.lock` never reach
-/// it; else the root the run was handed.
-pub(crate) fn tools_root<'a>(lap_tree: Option<&'a Path>, repo_root: &'a Path) -> &'a Path {
-    lap_tree.unwrap_or(repo_root)
-}
-
 fn run_one(
     repo_root: &Path,
     run: u64,
@@ -3500,7 +3505,7 @@ fn run_one(
     // at `repo_root`, the owner checkout, a lap read that checkout's
     // `mise.toml` and `mise.lock` (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
-    let tools_root = tools_root(lap_tree.as_deref(), repo_root);
+    let tools_root = tools_root(lap_tree.as_ref(), repo_root);
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
         let mut builder = Command::new(OsString::from(program));
         builder
@@ -3511,8 +3516,8 @@ fn run_one(
         keep_only_declared(&mut builder);
         builder.envs(published.iter().map(|(name, value)| (name, value)));
         // Every other run inherits the caller's working directory.
-        if let Some(dir) = &lap_tree {
-            builder.current_dir(dir);
+        if let Some(tree) = &lap_tree {
+            builder.current_dir(tree.path());
         }
         group_at_spawn(&mut builder, decision);
         builder.spawn()
