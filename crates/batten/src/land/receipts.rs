@@ -1498,23 +1498,53 @@ fn publish_batch(
         count: 0,
     };
     let mut rejected = Vec::new();
-    for (table, key, value) in &marks {
+    // HALVES, NEVER ROW BY ROW (8 Dec, step 8): a refused batch was split into
+    // single rows, so a backlog of N rows cost N round trips; the `2e5d61a`
+    // lap pushed 377 one-row commits ("1 published") after its `ci` group and
+    // held the lap there. A refused part splits in two until a part pushes or
+    // is one row; a row refused ALONE is still X13's verdict, so the outcome
+    // per row is unchanged and k bad rows cost about k·log₂ N pushes.
+    let _ = writeln!(
+        std::io::stderr(),
+        "receipt publish: {} rows refused as one batch ({refused}); halving",
+        marks.len()
+    );
+    let path_of = |table: &str, key: &[u8]| {
         let hex = batten_facts::digest::hex(key);
-        let shard = hex.get(..2).unwrap_or("00");
-        let path = format!("{table}/{shard}/{hex}");
-        let Some(bytes) = entries.get(&path) else {
+        let shard = hex.get(..2).unwrap_or("00").to_owned();
+        format!("{table}/{shard}/{hex}")
+    };
+    let mut pending: Vec<&[(&'static str, Vec<u8>, Vec<u8>)]> = vec![marks.as_slice()];
+    while let Some(part) = pending.pop() {
+        let subset: BTreeMap<String, Vec<u8>> = part
+            .iter()
+            .filter_map(|(table, key, _)| {
+                let path = path_of(table, key);
+                entries.get(&path).map(|bytes| (path, bytes.clone()))
+            })
+            .collect();
+        if subset.is_empty() {
             continue;
-        };
-        let alone = BTreeMap::from([(path, bytes.clone())]);
-        match publish_entries(remote, repo, &alone, seconds)? {
+        }
+        match publish_entries(remote, repo, &subset, seconds)? {
             Ok(pushed) => {
                 moved.count += pushed.count;
                 moved.reference = pushed.reference;
                 moved.commit = pushed.commit;
-                let _ = units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
-                pushed_receipt(key);
+                for (table, key, value) in part {
+                    let _ =
+                        units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
+                    pushed_receipt(key);
+                }
             }
-            Err(reason) => rejected.push((table, key, reason)),
+            Err(reason) => match part {
+                [(table, key, _)] => rejected.push((table, key, reason)),
+                _ => {
+                    let (left, right) = part.split_at(part.len() / 2);
+                    pending.push(right);
+                    pending.push(left);
+                }
+            },
         }
     }
     // THIS PROCESS'S EARLIER PUSHES COUNT TOO: a last pass holding only the
