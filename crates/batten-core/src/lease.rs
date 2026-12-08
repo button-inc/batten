@@ -3965,6 +3965,101 @@ fn fetch_advertised(
     })
 }
 
+/// Fetch every tip in `wants` from `remote` in ONE upload-pack request, over an
+/// `advertisement` the caller already holds: every object the local odb lacks.
+///
+/// ONE ROUND TRIP FOR MANY REFS (8 Dec): a receipt pull fetched its sixteen
+/// slots one by one, each [`fetch_filtered`] taking its own advertisement and
+/// its own request, so a pull was up to 33 round trips and a lap's start spent
+/// minutes on `read receipts`. `negotiate` sends the `have` window; false asks
+/// for every tip's whole closure, as [`fetch_complete`].
+///
+/// # Errors
+///
+/// A transport failure, a non-200 answer, a want the server no longer reaches
+/// ([`Moved`]), or a pack that will not read.
+pub fn fetch_heads(
+    remote: &str,
+    repo: &std::path::Path,
+    advertisement: &Advertisement,
+    wants: &[String],
+    blobs: bool,
+    negotiate: bool,
+) -> Result<Vec<Object>> {
+    let wants: Vec<&str> = wants
+        .iter()
+        .map(String::as_str)
+        .filter(|want| !(negotiate && crate::git::has_object(repo, want)))
+        .collect();
+    if wants.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(path) = local_remote(remote) {
+        let mut objects = Vec::new();
+        for want in &wants {
+            objects.extend(
+                crate::git::objects_missing(path, repo, want)?
+                    .into_iter()
+                    .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
+                    .map(|raw| Object {
+                        id: raw.id,
+                        kind: raw.kind,
+                        body: raw.body,
+                    }),
+            );
+        }
+        return Ok(objects);
+    }
+    let haves = if negotiate {
+        crate::git::recent_commits(repo, HAVE_WINDOW)
+    } else {
+        Vec::new()
+    };
+    let filter = (!blobs
+        && advertisement
+            .capabilities
+            .iter()
+            .any(|capability| capability == "filter"))
+    .then_some("blob:none");
+    let body = upload_pack_request_many(&wants, &haves, filter)?;
+    let responses = fetch::spend(&[Call {
+        url: &format!(
+            "{}/{}",
+            remote.trim_end_matches('/'),
+            Service::UploadPack.as_str()
+        ),
+        headers: &headers(
+            &format!("application/x-{}-result", Service::UploadPack.as_str()),
+            Some(&format!(
+                "application/x-{}-request",
+                Service::UploadPack.as_str()
+            )),
+        ),
+        body: Some(&body),
+        direct: false,
+        patch: false,
+        delete: false,
+        credentials: &[],
+    }])?;
+    let response = responses
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("lease: upload-pack returned no answer"))?;
+    if response.status != 200 {
+        return Err(anyhow::anyhow!(
+            "lease: upload-pack answered {} rather than 200",
+            response.status
+        ));
+    }
+    let (lines, tail) = pkt_split(&response.body)?;
+    if let Some(refused) = lines
+        .iter()
+        .find(|line| line.starts_with("ERR ") && line.contains("not our ref"))
+    {
+        return Err(anyhow::Error::new(Moved(refused.trim().to_owned())));
+    }
+    objects_in(tail)
+}
+
 /// What a [`fetch`] came back with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetched {
@@ -4001,12 +4096,30 @@ const HAVE_WINDOW: usize = 256;
 /// sideband is asked for, so the pack arrives raw rather than multiplexed, which
 /// is what lets the reader find it by scanning past the framed section.
 fn upload_pack_request(want: &str, haves: &[String], filter: Option<&str>) -> Result<Vec<u8>> {
+    upload_pack_request_many(&[want], haves, filter)
+}
+
+/// [`upload_pack_request`] for several tips in ONE request: the first `want`
+/// carries the capabilities, every later one is bare.
+fn upload_pack_request_many(
+    wants: &[&str],
+    haves: &[String],
+    filter: Option<&str>,
+) -> Result<Vec<u8>> {
     let caps = if filter.is_some() {
         "no-progress ofs-delta filter"
     } else {
         "no-progress ofs-delta"
     };
-    let mut body = pktline(&format!("want {want} {caps}\n"))?;
+    let Some((first, rest)) = wants.split_first() else {
+        return Err(anyhow::anyhow!(
+            "lease: an upload-pack request needs a want"
+        ));
+    };
+    let mut body = pktline(&format!("want {first} {caps}\n"))?;
+    for want in rest {
+        body.extend_from_slice(&pktline(&format!("want {want}\n"))?);
+    }
     // A PARTIAL FETCH (CLOUD-1544): the filter line follows the wants, so the
     // pack carries the trees and commits and no blob.
     if let Some(filter) = filter {
