@@ -2161,6 +2161,22 @@ fn case(args: &[String]) -> Result<u8> {
         }
         return Ok(0);
     }
+    // A RED REPLAYS AS RED (operator ruling, 8 Dec: "if it can't have changed
+    // the receipt gets used. Red or green"): the same binary and argv failed
+    // before, so it answers that code without running.
+    let red = red_marker(&marker);
+    if let Some(code) = crate::fsio::read_to_string(&red)
+        .ok()
+        .and_then(|text| text.trim().parse::<u8>().ok())
+        .filter(|code| *code != 0)
+    {
+        tally(HIT);
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("batten: replayed red {code}: the same binary failed this case before\n"),
+        );
+        return Ok(code);
+    }
     let dependency = state.and_then(|state| dependency_key(state, program, test));
     if let (Some(state), Some(key)) = (state, dependency.as_deref())
         && has_pass(state, key)
@@ -2170,6 +2186,10 @@ fn case(args: &[String]) -> Result<u8> {
     }
     tally(SPAWNED);
     let code = spawn_case(program, rest)?;
+    if code != 0 {
+        // An economy: a red that cannot be kept is run again next time.
+        let _ = crate::durable::replace(&red, code.to_string());
+    }
     if code == 0 {
         crate::durable::replace(&marker, "")?;
         // An economy: a pending pass that cannot be written costs the next head
@@ -2182,6 +2202,20 @@ fn case(args: &[String]) -> Result<u8> {
         }
     }
     Ok(code)
+}
+
+/// Where a case's red is kept beside its pass marker: the same key, `.red`.
+fn red_marker(marker: &Path) -> PathBuf {
+    let mut name = marker.file_name().unwrap_or_default().to_os_string();
+    name.push(".red");
+    marker.with_file_name(name)
+}
+
+#[cfg(test)]
+#[test]
+fn a_reds_marker_sits_beside_its_pass_under_the_same_key() {
+    let marker = Path::new("/j/abc123");
+    assert_eq!(red_marker(marker), PathBuf::from("/j/abc123.red"));
 }
 
 /// Under the run state: each case this run passed, by [`expect_name`], with
