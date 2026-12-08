@@ -1611,8 +1611,13 @@ static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
+    // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
+    // call outside the lap writes the local store only, as a step inside it
+    // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
+    // every one from the session's own hook processes.
+    let lapping = lapping(in_lap(), crate::lap_tree::live_target(root).is_some());
     if DRAIN.get().is_some()
-        || !arms_here(in_lap(), EXPORTS.load(std::sync::atomic::Ordering::SeqCst))
+        || !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst))
     {
         return;
     }
@@ -1663,6 +1668,13 @@ fn in_lap() -> bool {
 /// ([`export_now`]), as `land` does once more at the lap's end.
 fn arms_here(in_lap: bool, exports: bool) -> bool {
     !in_lap || exports
+}
+
+/// Whether a process counts as inside a lap for [`arms_here`]: a step the lap
+/// spawned, or any process of a checkout whose lap is running (8 Dec), whose
+/// graph exports for it.
+fn lapping(in_lap: bool, lap_running: bool) -> bool {
+    in_lap || lap_running
 }
 
 /// Push every row the local store holds unexported, in one pass, and wait for
@@ -3359,6 +3371,23 @@ mod tests {
         assert!(arms_here(false, false), "outside a lap every process arms");
         assert!(!arms_here(true, false), "a lap's step writes locally only");
         assert!(arms_here(true, true), "the lap's graph exports");
+    }
+
+    /// Fails by: a hook outside the lap arming while a lap of its checkout
+    /// runs (174 pushes in 130 s with no unit run, 8 Dec), or a hook with no
+    /// lap running left unexported.
+    #[test]
+    fn a_running_lap_exports_for_its_checkouts_hooks() {
+        use super::{arms_here, lapping};
+        assert!(
+            !arms_here(lapping(false, true), false),
+            "the lap exports for it"
+        );
+        assert!(
+            arms_here(lapping(false, false), false),
+            "no lap: the hook exports"
+        );
+        assert!(lapping(true, false), "a step inside a lap is lapping");
     }
 
     /// Fails by: an archive merged whole unpacked again on every pull (58.1 s
