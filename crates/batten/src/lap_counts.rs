@@ -334,21 +334,25 @@ impl Best {
     }
 }
 
-/// `lap head= secs= stages= receipts= reused= red=`: the lap's wall seconds
-/// and its reuse over every stage, integers only.
+/// `lap head= secs= stages= receipts= reused= red= free_mb=`: the lap's wall
+/// seconds, its reuse over every stage, and the lowest free MiB any disk
+/// watcher read during it (plan G2's gate), `unread` where none read the
+/// volume.
 #[must_use]
 pub fn lap_line(
     head: &str,
     wall: std::time::Duration,
     ledger: &std::collections::BTreeMap<String, Stage>,
     red: u64,
+    low_free_mb: Option<u64>,
 ) -> String {
     let receipts: u64 = ledger.values().map(|stage| stage.receipts).sum();
     let reused: u64 = ledger.values().map(|stage| stage.reused).sum();
     format!(
-        "lap head={head} secs={} stages={} receipts={receipts} reused={reused} red={red}",
+        "lap head={head} secs={} stages={} receipts={receipts} reused={reused} red={red} free_mb={}",
         wall.as_millis().div_ceil(1000),
-        ledger.len()
+        ledger.len(),
+        low_free_mb.map_or_else(|| String::from("unread"), |free| free.to_string())
     )
 }
 
@@ -498,8 +502,19 @@ mod tests {
             "lap total unchanged"
         );
         assert_eq!(
-            super::lap_line("abc", std::time::Duration::from_millis(61_001), &forward, 0),
-            "lap head=abc secs=62 stages=3 receipts=19706 reused=19700 red=0"
+            super::lap_line(
+                "abc",
+                std::time::Duration::from_millis(61_001),
+                &forward,
+                0,
+                Some(11_361)
+            ),
+            "lap head=abc secs=62 stages=3 receipts=19706 reused=19700 red=0 free_mb=11361"
+        );
+        assert!(
+            super::lap_line("abc", std::time::Duration::ZERO, &forward, 0, None)
+                .ends_with(" free_mb=unread"),
+            "no watcher read the volume: unread, never 0"
         );
     }
 
