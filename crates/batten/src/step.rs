@@ -3497,7 +3497,12 @@ fn archive_suite(
     if !matches!(built, Ok(ExitCode::Success)) {
         return Err(built);
     }
-    let artifacts = match archived_binaries(&root, command, published) {
+    // THE WORKTREE'S OWN ROOT, NEVER THE REPOSITORY'S (task #31, 8 Dec): in a
+    // linked worktree `repo_root` is the common dir's parent, the operator's
+    // checkout, so the lap's `cargo nextest list` built and read that tree's
+    // uncommitted edit and two nextest rows went red over it.
+    let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
+    let artifacts = match archived_binaries(&tree, command, published) {
         Ok(artifacts) => artifacts,
         Err(why) => {
             let _ = writeln!(

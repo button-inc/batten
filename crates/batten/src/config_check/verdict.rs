@@ -1284,6 +1284,27 @@ owed work; one refusal per turn, so a second Stop passes.",
         applicability: Applicability::Advice,
     },
     VendoredVerdict {
+        id: "wake call missing",
+        gloss: "a turn is ending with no `batten task wake` backgrounded since the last Stop",
+        class: "A session is woken only by a background command that outlives its turn; an instant \
+command finishes inside the turn and wakes nothing, and a lap or build may not finish for hours. \
+`batten task wake` waits 5 s and exits, so a turn that ends on it backgrounded is woken, and its \
+call's description, naming the plan's next step, is what the woken turn reads first (operator \
+ruling, 8 Dec). One refusal per turn, so a second Stop passes.",
+        routes: &[read("rule read first", "AGENTS.md")],
+        applicability: Applicability::Advice,
+    },
+    VendoredVerdict {
+        id: "wake step repeated",
+        gloss: "a turn's `batten task wake` names the same next step as the one before it",
+        class: "The wake's description names the next step of the plan. The same step twice in a \
+row means the turn between them did not advance it: the doom loop this exists to break (operator \
+ruling, 8 Dec). Do a different piece of the plan, or the step's own next action, and name that. \
+One refusal per turn, so a second Stop passes.",
+        routes: &[read("rule read first", "AGENTS.md")],
+        applicability: Applicability::Advice,
+    },
+    VendoredVerdict {
         id: "lap run stale",
         gloss: "a land lap is verifying a commit the branch's pushed tip has moved past",
         class: "A lap that verifies a commit behind the pushed tip can never land it, so every \
