@@ -13400,7 +13400,7 @@ fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
     let pause = lease_wait_pause(root);
     writeln!(
         out,
-        "land: another branch holds the landing lease; waiting {pause}s before asking again (charged nothing)"
+        "land: another branch holds the landing lease; waiting {pause}s before asking again"
     )?;
     pr_watch::pause_until(f64::from(pause), &std::sync::atomic::AtomicBool::new(false));
     Ok(())
@@ -13978,6 +13978,16 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
 /// again.
 const LAP_FOLLOWED: &str = "BATTEN_LAP_FOLLOWED";
 
+/// The engine a lap follows, or the red it ends with when the branch's engine
+/// did not build.
+///
+/// A TREE THAT DOES NOT BUILD ENDS THE LAP RED (8 Dec): it fell back to the
+/// engine that started the lap, the pin, which still counted laps ("1 of 2
+/// charged") after the tree stopped, and judged a head that can never land.
+fn followed_engine(built: Option<PathBuf>) -> std::result::Result<PathBuf, ExitCode> {
+    built.ok_or(ExitCode::Violation)
+}
+
 /// Whether a lap should follow into the branch's engine: not already followed,
 /// not already that engine (`cargo run` built it), and a clean checkout, whose
 /// build is the committed head and nothing unpushed.
@@ -14009,13 +14019,16 @@ fn follow_branch_engine(root: &Path, err: &mut dyn Write) -> Result<Option<ExitC
     // THE FOLLOW'S BUILD IS TIMED (plan step 8, 8 Dec): a lap's start took
     // minutes before its watcher armed and nothing said which phase spent them.
     let building = std::time::Instant::now();
-    let Some(engine) = built_engine(root) else {
-        writeln!(
-            err,
-            "land: the branch's engine did not build in {} s; the lap runs as started",
-            building.elapsed().as_secs()
-        )?;
-        return Ok(None);
+    let engine = match followed_engine(built_engine(root)) {
+        Ok(engine) => engine,
+        Err(code) => {
+            writeln!(
+                err,
+                "land: the branch's engine did not build in {} s; a head that does not build cannot land — fix the build and run the lap again",
+                building.elapsed().as_secs()
+            )?;
+            return Ok(Some(code));
+        }
     };
     writeln!(
         err,
@@ -38616,6 +38629,19 @@ mod tests {
     ///
     /// Fails by: a moved digest reused (the gate runs a stale engine), a failed
     /// build handed on, or a good build reported as a fallback.
+    /// Fails by: a branch whose engine did not build falling back to the engine
+    /// that started the lap, so a head that cannot land is judged by an older
+    /// engine (8 Dec: the pin printed "1 of 2 charged").
+    #[test]
+    fn an_unbuilt_branch_engine_ends_the_lap_red() {
+        assert_eq!(
+            super::followed_engine(None),
+            Err(super::ExitCode::Violation)
+        );
+        let built = std::path::PathBuf::from("/t/batten");
+        assert_eq!(super::followed_engine(Some(built.clone())), Ok(built));
+    }
+
     #[test]
     fn a_moved_engine_is_built_once() {
         use super::{EngineUse, engine_use};
