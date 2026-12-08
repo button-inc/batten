@@ -3339,10 +3339,13 @@ pub(crate) fn classify_bounded(
         std::env::var_os(TASK_PGID_MANAGED_ENV).is_some(),
         is_session_leader(),
     );
+    // NO SECOND OBSERVATION (CLOUD-427, `the_decision_is_observed_exactly_once_
+    // per_run`): where there are no process groups, `observe` is
+    // `decide(opt_in, true, true)`, which this is.
     #[cfg(not(unix))]
     let group = {
         let _ = boundary;
-        GroupDecision::observe(wants_group(settings))
+        decision_under(false, wants_group(settings), true, true)
     };
     let decided = Decided {
         group,

@@ -754,6 +754,9 @@ mod tests {
         // The noun's other five WRITE.
         "task alive",
         "task read",
+        // The turn wake (plan G4): it waits five seconds and exits; the Stop
+        // gate's record is the hook's write, not this verb's.
+        "task wake",
         // CLOUD-1718's fold, and `read` in §5's strong sense rather than
         // its polite one: its whole input is two integers on argv, it
         // opens nothing and spawns nothing, and its output is one of §7's
@@ -1458,6 +1461,7 @@ mod tests {
             "task sig".to_owned(),
             "task tick".to_owned(),
             "task unregister".to_owned(),
+            "task wake".to_owned(),
             // CLOUD-2090: the base-test replay. `write` for the materialised tree
             // and build cache under state; the noun is `Unclassified`.
             "test".to_owned(),

@@ -19708,7 +19708,12 @@ id = "test:cargo"
 # passed the lap's memory cap and the kernel ended test-replay's run.
 group = "suite"
 depends_on = ["tree-clean"]
-run = ["env", "INSTA_UPDATE=no", "cargo", "nextest", "run", "--workspace"]
+# `BATTEN_ENGINE=local` (CLOUD-2232, "a test run of a branch tests the engine
+# it built"): under a SOURCE pin a lib case that loads this repository's
+# authority in process was refused as "unstamped" (8 Dec, lap `c542448`:
+# `a_tables_reader_*`), since the journaled case runs outside the arms
+# `engine::built_in` admits.
+run = ["env", "INSTA_UPDATE=no", "BATTEN_ENGINE=local", "cargo", "nextest", "run", "--workspace"]
 # KEEPS `.` (CLOUD-2784): its cases read across the tree (fixtures, policy,
 # rules, tasks), more than half the top-level entries; it narrows when plan
 # steps 5-6 key it by case.
