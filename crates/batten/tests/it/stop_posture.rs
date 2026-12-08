@@ -1793,7 +1793,11 @@ severity = "deny"
 fn a_filed_row_naming_the_diff_is_pointed_at_under_its_real_row_id() {
     let dir = scratch("filed-row-real-id");
     common::init_repo(&dir);
-    fs::write(dir.join("batten.toml"), format!("{CONFIG}{FILED_ROWS}")).expect("write config");
+    fs::write(
+        dir.join("batten.toml"),
+        format!("{CONFIG}{FILED_ROWS}\n[hook.stop]\nfiled = true\n"),
+    )
+    .expect("write config");
     fs::create_dir_all(dir.join("policy")).expect("policy dir");
     install_modules(&dir);
     fs::copy(

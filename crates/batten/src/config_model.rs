@@ -5666,6 +5666,10 @@ pub struct StopGates {
     /// pointed at once, and the next Stop that ignores the pointer is refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unlanded: bool,
+    /// `issue file same` at Stop: rows this branch filed that name code this
+    /// branch has open, listed by path with one admit line per path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filed: bool,
 }
 
 impl StopGates {
