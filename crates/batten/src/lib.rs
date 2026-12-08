@@ -30617,6 +30617,22 @@ fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
     }
 }
 
+/// The tool result with its whole `stdout`: where the host saved output past its
+/// limit to `persistedOutputPath` and handed the hook a preview, the file is the
+/// stream and the preview is not (8 Dec: #1276's 30,531-byte body recorded as
+/// one closing key of 75). A file that cannot be read leaves the result as is.
+fn whole_stdout(mut result: serde_json::Value) -> serde_json::Value {
+    let whole = result
+        .get("persistedOutputPath")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|path| crate::fsio::read_to_string(path).ok());
+    if let (Some(whole), Some(object)) = (whole, result.as_object_mut()) {
+        object.insert(String::from("stdout"), serde_json::Value::String(whole));
+        object.remove("persistedOutputPath");
+    }
+    result
+}
+
 /// [`write_records`] over a tool, input and result, so a deferred call replays
 /// through the same rows a foreground one is recorded by.
 fn write_records_for(
@@ -30637,6 +30653,7 @@ fn write_records_for(
     let Some(result) = facts::payload_in(raw) else {
         return;
     };
+    let result = whole_stdout(result);
     let Ok(policy) = load_policy_tables(overrides) else {
         return;
     };
@@ -38114,6 +38131,27 @@ mod tests {
             !super::should_follow(false, false, false),
             "a dirty checkout"
         );
+    }
+
+    /// A RESULT THE HOST CUT IS READ WHOLE (8 Dec): its `stdout` becomes the
+    /// persisted file; a result with no such file is unchanged.
+    ///
+    /// Fails by: a recorder reading the preview of a persisted output.
+    #[test]
+    fn a_persisted_output_is_read_whole() {
+        let dir = crate::scratch::scratch("whole-stdout");
+        let file = dir.join("out.txt");
+        std::fs::write(&file, "Closes CLOUD-1\nCloses CLOUD-3056\n").unwrap();
+        let cut = serde_json::json!({
+            "stdout": "Closes CLOUD-1\n…",
+            "persistedOutputPath": file.display().to_string(),
+        });
+        assert_eq!(
+            super::whole_stdout(cut),
+            serde_json::json!({"stdout": "Closes CLOUD-1\nCloses CLOUD-3056\n"})
+        );
+        let plain = serde_json::json!({"stdout": "x"});
+        assert_eq!(super::whole_stdout(plain.clone()), plain);
     }
 
     #[test]
