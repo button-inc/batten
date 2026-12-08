@@ -116,7 +116,7 @@ run in the web sandbox — read `mem:github-access` before doubting.)
    `verify` (mirrors CI, runs `linear-check`, refuses a branch stale on
    `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
    its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
-   it stops on a conflict, a failed `verify` or red CI, never on a lap count (there is none). **When
+   it stops on a conflict, a failed `verify` or red CI, never on a lap count. **When
    a stop says run it again, run it again.** A push restarts a running lap on the new tip itself.
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes
    the PR's exact, already-passed commits. Don't add push-to-`main` triggers.
@@ -125,8 +125,7 @@ run in the web sandbox — read `mem:github-access` before doubting.)
 judgement.** Run the lifecycle tasks as written, never wrapped in bespoke retry or
 pre-check logic; `main` advancing under your branch is this loop working, not a race
 to engineer around. No heartbeats to babysit a PR — `send_later`, Routines, timers
-and `subscribe_pr_activity` are denied by rule: a webhook's silence is not success,
-so its absence is design, not a gap. Fetch CI on demand, and never reflexively push
+and `subscribe_pr_activity` are denied by rule: Fetch CI on demand, and never reflexively push
 to green — a red run means verify was skipped.
 
 ## Background the slow path; never block the foreground
@@ -136,14 +135,13 @@ else past ~2 minutes**. Gated — `sleep` is blocked, `task run blocked` the res
 a foreground command is _killed_ at ~2 min. **No fast list, `alive` included.**
 **A lap judges its own frozen worktree, never the checkout** — keep editing and building while it runs (`mem:workflow/landing-loop`). **A running command never ends a turn** (CLOUD-3031): end one only to answer the
 operator or when no startable work remains; its exit notice never resumes a stopped agent. **"idle" is NOTHING backgrounded**; only
-committed-and-pushed survives a reclaim. Manufacturing your own wake-ups with a
-backgrounded `sleep N; tail log` duplicates it (490 in a session, 2 mattered); **A LOOP IS NO EXEMPTION** (CLOUD-1337) — EVERY sleep is refused, either posture. Live task? `mise run alive`.
+committed-and-pushed survives a reclaim. Live task? `mise run alive`.
 
 **Two habits defeat this silently, both failing green:** piping a `mise run` into a
 pager (the status becomes the pager's) or detaching it with `nohup`/`&` (the
 wake-up is lost). Put `run_in_background` on the long command, never a launcher, and
 **never redirect it** — the harness captures where the HUMAN watches, so `>log
-2>&1` writes where nobody reads. `verdict-not-discarded`, `background-redirect`.
+2>&1` writes where nobody reads.
 **Never** foreground-`sleep`, busy-poll, or idle "to watch" — background it, act on
 its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`**.
 
