@@ -2377,7 +2377,18 @@ pub fn unexported_count() -> usize {
 fn stays_local(table: &str, key: &[u8]) -> bool {
     table == batten_facts::unit_store::GROUP
         || (table == batten_facts::unit_store::STEP && crate::record::is_checkout_slot(key))
+        // A KEY WHOSE ENTRY NAME A REMOTE REFUSES (CLOUD-3099): a row's leaf is
+        // `hex(key)`, and GitHub's fsck refuses a tree entry name over
+        // [`MAX_ENTRY_NAME`] bytes (`largePathname`) and with it the whole
+        // batch. Measured 8 Dec: every lap's entry export was refused and
+        // halved, about 11 pushes, before its first stage. Kept local, the row
+        // loses only reuse elsewhere, which is X13's outcome for it anyway.
+        || key.len().saturating_mul(2) > MAX_ENTRY_NAME
 }
+
+/// The longest tree entry name a remote's fsck accepts (git's
+/// `largePathname`, 4096 bytes).
+const MAX_ENTRY_NAME: usize = 4096;
 
 /// Whether a pulled step receipt's `value` parses as a receipt for `key`.
 fn body_names_key(value: &[u8], key: &[u8]) -> bool {
@@ -3392,6 +3403,19 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a row whose leaf name a remote's fsck refuses
+    /// (`largePathname`, CLOUD-3099) offered for export, so the whole batch is
+    /// refused; or a key at the limit kept back.
+    #[test]
+    fn a_key_whose_entry_name_a_remote_refuses_stays_local() {
+        use super::{MAX_ENTRY_NAME, stays_local};
+        let step = batten_facts::unit_store::STEP;
+        let at_limit = vec![b'a'; MAX_ENTRY_NAME / 2];
+        let over = vec![b'a'; MAX_ENTRY_NAME / 2 + 1];
+        assert!(!stays_local(step, &at_limit), "a key at the limit exports");
+        assert!(stays_local(step, &over), "a longer key stays local");
+    }
+
     /// Fails by: a step inside a lap arming its own drainer (428 pushes in
     /// one lap, 8 Dec), the lap's exporting graph not arming, or a step
     /// outside any lap left unexported.
