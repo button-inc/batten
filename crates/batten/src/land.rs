@@ -2937,17 +2937,35 @@ pub fn verify_raced(
                 owner,
                 branch,
                 &format!(
-                    "{LAP_RECORD} watch {} {}",
+                    "{LAP_RECORD} watch {} {} {}",
                     owner.display(),
-                    started_tip.as_deref().unwrap_or("none")
+                    started_tip.as_deref().unwrap_or("none"),
+                    crate::git::resolve_ref(owner, &tracking)
+                        .ok()
+                        .flatten()
+                        .map_or_else(
+                            || format!("{tracking}=none"),
+                            |tip| format!("{tracking}={tip}")
+                        ),
                 ),
             ));
             let branch_moved = || {
                 let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
-                started_tip
+                let moved = started_tip
                     .as_ref()
                     .is_some_and(|was| *was != tip)
-                    .then_some(tip)
+                    .then_some(tip);
+                // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that
+                // armed and still ran on past a push said nothing about
+                // whether it saw the move or failed to stop the gate.
+                if let Some(tip) = &moved {
+                    drop(record_line(
+                        owner,
+                        branch,
+                        &format!("{LAP_RECORD} moved {tip}"),
+                    ));
+                }
+                moved
             };
             let seam = Watcher {
                 read: &crate::main_watch::read,
