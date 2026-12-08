@@ -2288,6 +2288,15 @@ fn check(
         && let Ok(root) = crate::git::repo_root(Path::new("."))
         && observed_holds(git_dir, &crate::git::canonical(&root), material)
     {
+        // A READ-SET HIT NAMES ITSELF (8 Dec): it holds no receipt at `key`,
+        // and its `hit` line read exactly like a receipt's, so a lap's
+        // `lint:clippy` answering in 0.5 s on every new commit could not be
+        // told from a wrong hit without one.
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "step observed {step}: no receipt at {}; the last traced pass's reads hold",
+            &key[..key.len().min(12)]
+        );
         return Answer::Hit(key);
     }
     let suspect = failed.is_some();
