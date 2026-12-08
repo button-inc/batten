@@ -4395,6 +4395,35 @@ trace\:"Add everything"))' \
 '::phase -- What the task is doing; absent is `starting`:_default' \
 && ret=0
 ;;
+(wake)
+_arguments "${_arguments_options[@]}" : \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (phase)
 _arguments "${_arguments_options[@]}" : \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
@@ -4593,6 +4622,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:batten-task-help-command-$line[1]:"
         case $line[1] in
             (register)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(wake)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -8996,6 +9029,7 @@ trace\:"Add everything"))' \
 _arguments "${_arguments_options[@]}" : \
 '*--arg=[A value the step'\''s verdict depends on beyond its inputs, keyed in order (repeatable)]:arg:_default' \
 '--shards=[Run a journaled nextest miss as this many partitions of one archive (a positive integer; default\: 1)]:shards:_default' \
+'--select=[Run only the cases this nextest filterset selects, through the row'\''s case journal\: their passes are kept, and no step receipt is minted]:select:_default' \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
 standard\:"The default\: a finding is a violation"
 strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
@@ -11260,6 +11294,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:batten-help-task-command-$line[1]:"
         case $line[1] in
             (register)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(wake)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -14874,6 +14912,7 @@ _batten__subcmd__help__subcmd__target__subcmd__prune_commands() {
 _batten__subcmd__help__subcmd__task_commands() {
     local commands; commands=(
 'register:Record that a task has started, under its pid' \
+'wake:Wait five seconds and exit, so a backgrounded call outlives the turn and wakes the next' \
 'phase:Record what a registered task is now doing' \
 'tick:Record that a task'\''s loop went round' \
 'sig:Record that the world a task is watching moved' \
@@ -14917,6 +14956,11 @@ _batten__subcmd__help__subcmd__task__subcmd__tick_commands() {
 _batten__subcmd__help__subcmd__task__subcmd__unregister_commands() {
     local commands; commands=()
     _describe -t commands 'batten help task unregister commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__task__subcmd__wake_commands] )) ||
+_batten__subcmd__help__subcmd__task__subcmd__wake_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help task wake commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__test_commands] )) ||
 _batten__subcmd__help__subcmd__test_commands() {
@@ -17164,6 +17208,7 @@ _batten__subcmd__target__subcmd__prune_commands() {
 _batten__subcmd__task_commands() {
     local commands; commands=(
 'register:Record that a task has started, under its pid' \
+'wake:Wait five seconds and exit, so a backgrounded call outlives the turn and wakes the next' \
 'phase:Record what a registered task is now doing' \
 'tick:Record that a task'\''s loop went round' \
 'sig:Record that the world a task is watching moved' \
@@ -17183,6 +17228,7 @@ _batten__subcmd__task__subcmd__alive_commands() {
 _batten__subcmd__task__subcmd__help_commands() {
     local commands; commands=(
 'register:Record that a task has started, under its pid' \
+'wake:Wait five seconds and exit, so a backgrounded call outlives the turn and wakes the next' \
 'phase:Record what a registered task is now doing' \
 'tick:Record that a task'\''s loop went round' \
 'sig:Record that the world a task is watching moved' \
@@ -17233,6 +17279,11 @@ _batten__subcmd__task__subcmd__help__subcmd__unregister_commands() {
     local commands; commands=()
     _describe -t commands 'batten task help unregister commands' commands "$@"
 }
+(( $+functions[_batten__subcmd__task__subcmd__help__subcmd__wake_commands] )) ||
+_batten__subcmd__task__subcmd__help__subcmd__wake_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten task help wake commands' commands "$@"
+}
 (( $+functions[_batten__subcmd__task__subcmd__phase_commands] )) ||
 _batten__subcmd__task__subcmd__phase_commands() {
     local commands; commands=()
@@ -17262,6 +17313,11 @@ _batten__subcmd__task__subcmd__tick_commands() {
 _batten__subcmd__task__subcmd__unregister_commands() {
     local commands; commands=()
     _describe -t commands 'batten task unregister commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__task__subcmd__wake_commands] )) ||
+_batten__subcmd__task__subcmd__wake_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten task wake commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__test_commands] )) ||
 _batten__subcmd__test_commands() {

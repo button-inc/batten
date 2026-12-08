@@ -11,15 +11,38 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 
 fn stop(dir: &Path, active: bool) -> Output {
+    hook(
+        dir,
+        serde_json::json!({
+            "session_id": "wake-continued",
+            "transcript_path": dir.join("transcript.jsonl"),
+            "cwd": dir,
+            "hook_event_name": "Stop",
+            "stop_hook_active": active,
+        }),
+    )
+}
+
+/// A backgrounded `batten task wake` finishing, which writes the session's
+/// wake record and so arms the gate.
+fn wake(dir: &Path) -> Output {
+    hook(
+        dir,
+        serde_json::json!({
+            "session_id": "wake-continued",
+            "transcript_path": dir.join("transcript.jsonl"),
+            "cwd": dir,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "batten task wake", "run_in_background": true},
+            "tool_response": {},
+        }),
+    )
+}
+
+fn hook(dir: &Path, payload: serde_json::Value) -> Output {
     let home = dir.join("hook-home");
     fs::create_dir_all(&home).expect("home dir");
-    let payload = serde_json::json!({
-        "session_id": "wake-continued",
-        "transcript_path": dir.join("transcript.jsonl"),
-        "cwd": dir,
-        "hook_event_name": "Stop",
-        "stop_hook_active": active,
-    });
     let mut command = common::batten();
     common::state_home(&mut command, &home);
     command
@@ -44,6 +67,24 @@ fn a_continued_stop_with_no_wake_is_refused_once() {
     let dir = common::scratch_repo("turn-wake-continued");
     fs::write(dir.join("batten.toml"), "version = 1\n").expect("write config");
     fs::write(dir.join("transcript.jsonl"), "").expect("write transcript");
+    // A SESSION THAT NEVER WOKE IS NOT HELD TO WAKES: no consumer's Stop is
+    // refused for a verb it does not use.
+    let never = stop(&dir, true);
+    assert_eq!(
+        never.status.code(),
+        Some(0),
+        "an unarmed session ends: {}",
+        String::from_utf8_lossy(&never.stderr)
+    );
+    // Armed by a wake that one Stop uses, the next Stop with none is refused.
+    wake(&dir);
+    let used = stop(&dir, true);
+    assert_eq!(
+        used.status.code(),
+        Some(0),
+        "a pending wake ends the turn: {}",
+        String::from_utf8_lossy(&used.stderr)
+    );
     let refused = stop(&dir, true);
     let said = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert_eq!(refused.status.code(), Some(2), "refused: {said}");

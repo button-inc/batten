@@ -1411,6 +1411,9 @@ _batten() {
             batten__subcmd__help__subcmd__task,unregister)
                 cmd="batten__subcmd__help__subcmd__task__subcmd__unregister"
                 ;;
+            batten__subcmd__help__subcmd__task,wake)
+                cmd="batten__subcmd__help__subcmd__task__subcmd__wake"
+                ;;
             batten__subcmd__help__subcmd__test,replay)
                 cmd="batten__subcmd__help__subcmd__test__subcmd__replay"
                 ;;
@@ -2437,6 +2440,9 @@ _batten() {
             batten__subcmd__task,unregister)
                 cmd="batten__subcmd__task__subcmd__unregister"
                 ;;
+            batten__subcmd__task,wake)
+                cmd="batten__subcmd__task__subcmd__wake"
+                ;;
             batten__subcmd__task__subcmd__help,alive)
                 cmd="batten__subcmd__task__subcmd__help__subcmd__alive"
                 ;;
@@ -2460,6 +2466,9 @@ _batten() {
                 ;;
             batten__subcmd__task__subcmd__help,unregister)
                 cmd="batten__subcmd__task__subcmd__help__subcmd__unregister"
+                ;;
+            batten__subcmd__task__subcmd__help,wake)
+                cmd="batten__subcmd__task__subcmd__help__subcmd__wake"
                 ;;
             batten__subcmd__test,help)
                 cmd="batten__subcmd__test__subcmd__help"
@@ -9948,7 +9957,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__task)
-            opts="register phase tick sig unregister read alive"
+            opts="register wake phase tick sig unregister read alive"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10046,6 +10055,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__task__subcmd__unregister)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__task__subcmd__wake)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -18154,7 +18177,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__step__subcmd__run)
-            opts="-q -v -y -h --arg --shards --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            opts="-q -v -y -h --arg --shards --select --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -18165,6 +18188,10 @@ _batten() {
                     return 0
                     ;;
                 --shards)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --select)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -18298,7 +18325,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__task)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help register phase tick sig unregister read alive help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help register wake phase tick sig unregister read alive help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -18366,7 +18393,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__task__subcmd__help)
-            opts="register phase tick sig unregister read alive help"
+            opts="register wake phase tick sig unregister read alive help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -18478,6 +18505,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__task__subcmd__help__subcmd__unregister)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__task__subcmd__help__subcmd__wake)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -18642,6 +18683,36 @@ _batten() {
             return 0
             ;;
         batten__subcmd__task__subcmd__unregister)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__task__subcmd__wake)
             opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
