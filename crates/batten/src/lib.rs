@@ -29444,6 +29444,18 @@ fn record_state(overrides: &Overrides) {
         facts::Surface::Hook,
         false,
     );
+    // A CLEAN TREE IS THE LAP'S TO JUDGE, NOT THIS DRAIN'S (CLOUD-3098). With
+    // nothing uncommitted, every byte the scan would read is a commit, and a
+    // land lap judges commits with receipts (`enforce-tree` runs every rule,
+    // spawning kinds included). The scan's one unduplicated purpose is the
+    // uncommitted edit, so only a dirty tree starts it. Skipped, the store
+    // HOLDS its last observations (the synchronous half above marks every rule
+    // `NotObserved`), so nothing resolves for want of a look. Measured 8 Dec:
+    // drains held one of four cores for 10-68 min each beside a lap. A tree
+    // that cannot be counted still scans: could-not-look never skips work.
+    if !drain_needed(git::uncommitted(Path::new(".")).ok()) {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         // Could-not-look: no binary path, no record. Silent by design — this is
         // the advisory path, and a boundary that cannot start its own drain must
@@ -29485,6 +29497,13 @@ fn record_state(overrides: &Overrides) {
     // drain that loses the race exits quietly, where the verb a human ran must
     // wait its turn and do the work.
     exec::detached(&exe, &args, &[(DRAIN_MARKER, "1")]);
+}
+
+/// Whether a Stop starts the tree-scan drain, from the working tree's
+/// uncommitted count (`None`: it could not be counted). Only uncommitted work
+/// needs it; a count that could not be read still scans (CLOUD-3098).
+const fn drain_needed(uncommitted: Option<usize>) -> bool {
+    !matches!(uncommitted, Some(0))
 }
 
 /// The `completion.unlanded` verdict for this branch, or nothing (CLOUD-1163).
@@ -38282,6 +38301,16 @@ mod tests {
             format!("{refused:#}").contains("carries rule `other rule`"),
             "{refused:#}"
         );
+    }
+
+    /// Fails by: a clean tree starting the tree-scan drain beside a lap
+    /// (CLOUD-3098), a dirty tree's uncommitted work left unscanned, or a
+    /// tree that could not be counted skipping the scan.
+    #[test]
+    fn only_uncommitted_work_starts_the_drain() {
+        assert!(!super::drain_needed(Some(0)), "a clean tree is the lap's");
+        assert!(super::drain_needed(Some(3)), "uncommitted work is scanned");
+        assert!(super::drain_needed(None), "could-not-look still scans");
     }
 
     /// Fails by: a successful build read as failed.
