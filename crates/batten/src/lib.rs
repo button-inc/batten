@@ -30209,7 +30209,13 @@ fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Re
     let git_dir = crate::git::found_store_git_dir(root)?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // ONLY A SESSION THAT WAKES IS HELD TO ITS WAKES (8 Dec, lap `c542448`):
+    // unscoped, the gate refused every Stop of every consumer that never ran
+    // `batten task wake` (seven `answer_operator` cases' fixture sessions). A
+    // session's first backgrounded wake writes its record and arms the gate.
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return None;
+    };
     let lines: Vec<&str> = text.lines().collect();
     let verdict = wake_verdict(&lines);
     let native = match verdict {
@@ -38287,6 +38293,9 @@ mod tests {
             "[package]\nname = \"batten\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
         )
         .unwrap();
+        // `built_engine` builds `--bin batten` (`7ceef41b1`), so the package
+        // carries one.
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
         assert!(super::built_engine(&root).is_some());
     }
 
@@ -38848,10 +38857,14 @@ mod tests {
         std::fs::write(
             repo.join("Cargo.toml"),
             "[package]\nname = \"batten\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
-             [lib]\npath = \"lib.rs\"\n\n[workspace]\n",
+             [lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"batten\"\npath = \"main.rs\"\n\n\
+             [workspace]\n",
         )
         .unwrap();
         std::fs::write(repo.join("lib.rs"), "").unwrap();
+        // `built_engine` builds `--bin batten` (`7ceef41b1`), so the fixture
+        // carries one.
+        std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let now = crate::engine::digest(&repo).expect("the manifest is an engine input");
         let exe = repo.join("engine");

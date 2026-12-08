@@ -7019,10 +7019,17 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         crate::recorder::record_wait_entry(&root, "ci abc");
-        assert_eq!(
-            super::branch_lap_lines(&root, "main"),
-            [String::from("wait ci abc")]
+        // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
+        // the wait stays the record's last line.
+        let lines = super::branch_lap_lines(&root, "main");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0]
+                .strip_prefix("at ")
+                .is_some_and(|ms| ms.parse::<u128>().is_ok()),
+            "{lines:?}"
         );
+        assert_eq!(lines[1], "wait ci abc");
         let named: Vec<_> = [
             Step::Lease,
             Step::Push,

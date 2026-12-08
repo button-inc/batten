@@ -18545,6 +18545,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("batten-schema-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`).
+        crate::gitwrite::init_on_main(&root).unwrap();
         let state = mirror_state(&root).unwrap();
         let held = hold(&state).unwrap().expect("the first hold is taken");
         assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
@@ -18587,6 +18589,9 @@ mod tests {
     #[test]
     fn a_handback_the_sweep_cannot_run_is_refused_before_the_build() {
         let root = crate::scratch::scratch("schema-handback-up-front");
+        // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`): a bare
+        // directory is refused before the hand-back is read.
+        crate::gitwrite::init_on_main(&root).unwrap();
         let missing = root.join("no-such-cargo-mutants");
         let diff = root.join("change.diff");
         std::fs::write(&diff, "").unwrap();
