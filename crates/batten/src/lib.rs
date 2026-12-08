@@ -13999,6 +13999,18 @@ fn version_attests(out: &str, digest: &str) -> bool {
 /// Empty where the lap has no engine of its own to hand over, so the gate keeps
 /// whatever `BATTEN_BIN` it inherits, as verify's does.
 fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
+    // A RELEASE PIN RUNS THAT BINARY, NEVER A LOCAL BUILD (8 Dec, owner), as
+    // the step graph's own seed already holds (`source_pin_here` there).
+    // Unguarded, every entry and ready gate built the engine from the owner
+    // checkout into its `./target` (observed: `land` running `cargo build -p
+    // batten` there, holding the checkout's lock).
+    if release_pinned(
+        std::fs::read_to_string(root.join(config_model::CONFIG_FILE))
+            .ok()
+            .as_deref(),
+    ) {
+        return Vec::new();
+    }
     lap_engine(root)
         .and_then(|(engine, _)| engine)
         .map_or_default(|engine| vec![("BATTEN_BIN".to_owned(), Some(engine))])
@@ -14034,6 +14046,13 @@ fn source_pin_here(root: &Path) -> Option<bool> {
         &pinned,
         engine::digest(root).ok().as_deref(),
     ))
+}
+
+/// Whether the config `text` pins a published release (or pre-release): then
+/// that binary runs every step, and nothing builds an engine locally.
+fn release_pinned(text: Option<&str>) -> bool {
+    text.and_then(engine::declared)
+        .is_some_and(|pin| matches!(engine::PinExt::kind(pin), engine::PinKind::Release(_)))
 }
 
 /// Whether a source pin's digest names the tree's engine source.
@@ -40679,6 +40698,21 @@ mod stale_lap_tests {
             wake_verdict(&["pending b", super::OVERTAKEN, "pending c"]),
             WakeVerdict::Ready
         );
+    }
+
+    /// Fails by: a release pin read as no pin, so the entry gates build an
+    /// engine from the owner checkout, or a source pin read as a release.
+    #[test]
+    fn only_a_release_pin_forbids_the_gates_a_local_engine() {
+        use super::release_pinned;
+        assert!(release_pinned(Some(
+            "version = 1\nengine = { release = \"v1.0.0\" }\n"
+        )));
+        assert!(!release_pinned(Some(
+            "version = 1\nengine = { source = \"abc\" }\n"
+        )));
+        assert!(!release_pinned(Some("version = 1\n")));
+        assert!(!release_pinned(None));
     }
 
     /// Fails by: a wake spelled through `mise exec` or a full path missed, or
