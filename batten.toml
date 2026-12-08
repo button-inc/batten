@@ -22208,7 +22208,9 @@ id = "sbom-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "sbom", "--record"]
-inputs = ["Cargo.lock", ".github/workflows"]
+# KEEPS `.` AS hk-drift DOES (8 Dec, step 1): the SBOM inventories the shipped
+# tree; the lap traced 1,766 reads outside the two entries listed before.
+inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22461,6 +22463,12 @@ inputs = [
   "crates/batten/src/doctor.rs",
   "crates/batten/src/surface.rs",
   ".claude/settings.json",
+  # EVERY HARNESS'S WIRING (8 Dec, step 1), as hooks-doctor's list says.
+  ".claude/launcher-settings.json",
+  ".codex/hooks.json",
+  ".cursor/hooks.json",
+  ".gemini",
+  ".github/hooks/batten.json",
   "batten.toml",
   "policy/harness-wiring.rego",
 ]
@@ -22500,11 +22508,8 @@ id = "release-tracking-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "release wire other"]
-inputs = [
-  ".github/workflows/release-plz.yml",
-  ".github/workflows/linear-release-backfill.yml",
-  "policy/release-tracking.rego",
-]
+# TRACED (8 Dec, step 1): the rule reads every workflow, not the two named.
+inputs = [".github/workflows", "policy/release-tracking.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22553,15 +22558,9 @@ id = "ntia-sbom"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "sbom", "--conformance"]
-inputs = [
-  "Cargo.toml",
-  "Cargo.lock",
-  "crates/*/Cargo.toml",
-  "mise.toml",
-  "batten.toml",
-  "crates/batten/src/sbom.rs",
-  "policy/ntia.rego",
-]
+# KEEPS `.` AS hk-drift DOES (8 Dec, step 1): the SBOM inventories the shipped
+# tree; the lap traced 1,786 reads outside the seven entries listed before.
+inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22609,7 +22608,8 @@ id = "policy-budget"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "policy", "budget"]
-inputs = ["AGENTS.md", ".serena/project.yml", "batten.toml"]
+# TRACED (8 Dec, step 1): the budget counts the memories too.
+inputs = ["AGENTS.md", ".serena/project.yml", ".serena/memories", "batten.toml"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22693,7 +22693,27 @@ run = [
   "crates/batten/src/policy/presets/shell-hygiene/",
   "crates/batten/src/policy/library/",
 ]
-inputs = ["*.rego", "schema"]
+# TRACED (8 Dec, step 1): opa loads the directories it is handed whole, and
+# `mise exec` reads every config location mise resolves, present or not; any
+# of those would change the tool or what it reads.
+inputs = [
+  "*.rego",
+  "schema",
+  "policy",
+  "crates/batten/src/policy/library",
+  "crates/batten/src/policy/presets/shell-hygiene",
+  ".config",
+  ".mise",
+  ".mise.toml",
+  ".mise.local.toml",
+  ".miserc.toml",
+  ".rtx.toml",
+  ".rtx.local.toml",
+  ".tool-versions",
+  "mise",
+  "mise.local.toml",
+  "mise.local.lock",
+]
 tools = [["opa", "version"], ["batten", "step", "config"]]
 
 [[step]]
@@ -22743,7 +22763,8 @@ id = "config-lint"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "config", "lint"]
-inputs = ["batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs"]
+# TRACED (8 Dec, step 1): the lint loads every policy module the config names.
+inputs = ["batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs", "policy"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22751,7 +22772,8 @@ id = "config-lint:base"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "config", "lint", "--config-from", "${BATTEN_LAP_BASE}"]
-inputs = ["batten.toml", ".batten/asked.jsonl"]
+# TRACED (8 Dec, step 1): the policy modules and the config schema it lints by.
+inputs = ["batten.toml", ".batten/asked.jsonl", "policy", "schema/batten.schema.json"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
