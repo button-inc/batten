@@ -74,7 +74,7 @@ use std::path::Path;
 use anyhow::Result;
 
 #[cfg(test)]
-use crate::config;
+use crate::loader::config;
 
 /// The starter `batten.toml` this verb writes.
 ///

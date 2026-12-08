@@ -453,10 +453,15 @@ fn every_keyed_row_carries_its_own_command() {
             assert!(run_of(&row).is_some(), "a keyed row without `run`: {row}");
         }
     }
+    // AN EXACT HAND-OFF IS NO SECOND DEFINITION (CLOUD-2974, ruling (b) with
+    // (i)): a task whose whole body is `{{vars.batten}} step run <id>` runs the
+    // row's own command. A command spelled after the id is one.
     let mise = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let spelled = regex::Regex::new(r"step run [a-z][a-z0-9:_-]* --").unwrap();
+    let found: Vec<&str> = mise.lines().filter(|line| spelled.is_match(line)).collect();
     assert!(
-        !mise.contains(concat!("step run", " ")),
-        "`mise.toml` spells a step's command outside the table"
+        found.is_empty(),
+        "`mise.toml` spells a step's command outside the table: {found:?}"
     );
 }
 

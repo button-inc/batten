@@ -65,8 +65,9 @@ use anyhow::{Context as _, Result};
 use crate::error::UsageError;
 use crate::exit::ExitCode;
 use crate::facts::ToolQuery;
+use crate::loader::resolve;
 use crate::resolve::Overrides;
-use crate::{forge, git, resolve, tools};
+use crate::{forge, git, tools};
 // The section's declaration lives with the model (CLOUD-2789).
 use crate::config_check::record::safe_component;
 #[cfg(test)]

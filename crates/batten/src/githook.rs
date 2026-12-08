@@ -16,7 +16,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::exit::ExitCode;
-use crate::{exec, git, resolve};
+use crate::loader::resolve;
+use crate::{exec, git};
 
 /// Run as a git hook: argv[0] is a githooks(5) name (CLOUD-2339).
 ///

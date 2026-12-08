@@ -2881,10 +2881,11 @@ fn a_files_row_with_no_matching_inputs_exits_zero_and_records_only_a_pass() {
     );
 }
 
-/// A SECOND RUN AT THE SAME COMMIT IS ONE LOOKUP (CLOUD-2972): no tool line is
-/// spawned and the command does not run.
+/// A SECOND RUN AT THE SAME COMMIT RUNS NO COMMAND (CLOUD-2972), and asks the
+/// row's tools once more (CLOUD-3044, conformance C12b): a tool reads outside
+/// the tree, so its answer can move at an unchanged commit.
 #[test]
-fn a_second_run_at_the_same_commit_spawns_no_tool_line() {
+fn a_second_run_at_the_same_commit_runs_no_command_and_asks_its_tools() {
     let repo = Repo::new("at-commit-hit");
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
@@ -2892,17 +2893,16 @@ fn a_second_run_at_the_same_commit_spawns_no_tool_line() {
     assert!(spawned > 0, "the first run computes the key");
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
-    assert_eq!(
-        repo.lines("tool.log"),
-        spawned,
-        "the second run spawned the tool: {}",
+    assert!(
+        repo.lines("tool.log") > spawned,
+        "the second run did not ask its tools: {}",
         common::stderr(&out)
     );
     assert_eq!(repo.runs(), 1, "the second run ran the command");
 }
 
 #[test]
-fn a_red_step_is_answered_red_at_the_same_commit_without_spawning() {
+fn a_red_step_is_answered_red_at_the_same_commit_without_running() {
     let repo = Repo::new("at-commit-red");
     let red = || repo.run_step(&["atcommit"], &["red"], &[("STUB_CODE", "3")]);
     let out = red();
@@ -2911,7 +2911,10 @@ fn a_red_step_is_answered_red_at_the_same_commit_without_spawning() {
     let out = red();
     assert_eq!(out.status.code(), Some(3), "{}", common::stderr(&out));
     assert_eq!(repo.lines("red.log"), 1);
-    assert_eq!(repo.lines("tool.log"), spawned);
+    assert!(
+        repo.lines("tool.log") > spawned,
+        "the red was answered without its tools"
+    );
 }
 
 /// A NEXTEST ROW ANSWERED AT ITS COMMIT BUILDS NO SUITE (CLOUD-3036): the
@@ -3311,14 +3314,17 @@ fn an_entry_whose_receipt_is_gone_is_a_miss() {
 }
 
 /// Two runs of `first` then `second`, and whether the second spawned the tool.
+/// Whether the second run RAN its command: an entry the first wrote answers
+/// it without one. Tool lines are no probe of that, since a same-commit answer
+/// asks the row's tools again (CLOUD-3044, conformance C12b).
 fn second_spawns(repo: &Repo, first: (&[&str], &[&str]), second: (&[&str], &[&str])) -> bool {
     assert_eq!(repo.run_step(first.0, first.1, &[]).status.code(), Some(0));
-    let spawned = repo.lines("tool.log");
+    let ran = repo.runs();
     assert_eq!(
         repo.run_step(second.0, second.1, &[]).status.code(),
         Some(0)
     );
-    repo.lines("tool.log") > spawned
+    repo.runs() > ran
 }
 
 #[test]
