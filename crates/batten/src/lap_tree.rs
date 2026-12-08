@@ -327,16 +327,30 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
 /// no repository. Only an owner with no state directory falls back to
 /// `target/lap`.
 ///
-/// SUPERSEDED (CLOUD-2904): the lap builds in the owner's own `target/`, cargo's
-/// one directory per workspace, so every ad-hoc build of the checkout and the
-/// lap share one cache and the disk holds one copy (measured 4 Dec: 9.2 GB in
-/// the checkout beside 24 GB here). The fixture defect that moved it is fixed
-/// where it lives: [`stage_env`] points the suites' scratch
-/// (`BATTEN_TEST_TMPDIR`) at [`lap_scratch`], outside every checkout, so no
-/// fixture discovers the owner's `.git`.
+/// RESTORED (task #31, 8 Dec), superseding CLOUD-2904's shared cache: built in
+/// the owner's own `target/`, the lap and every checkout build shared cargo's
+/// artifacts and lock, and a checkout build beside a lap failed on crates
+/// replaced under it (E0460 `found possibly newer version of crate
+/// batten_fsio`, E0463 `can't find crate for batten_base`), so the lap's
+/// verdict and the checkout's builds could each move the other. The disk a
+/// second cache costs is land's floor and collector to keep (G2).
 #[must_use]
 pub fn lap_target(owner: &Path) -> PathBuf {
-    owner.join("target")
+    crate::state::repo_state_dir(owner).map_or_else(
+        |_| owner.join("target").join("lap"),
+        |state| state.join("lap-target"),
+    )
+}
+
+/// The cargo target a build run from `repo` keeps its units in: the lap's own
+/// ([`lap_target`]) from a lap tree, else `repo`'s `target/` (task #31). Never
+/// the owner checkout's from a lap, nor the lap's from the checkout.
+#[must_use]
+pub fn cache_root(repo: &Path) -> PathBuf {
+    crate::git::git_dir(repo)
+        .ok()
+        .and_then(|own| crate::git::marker_in(&own))
+        .map_or_else(|| repo.join("target"), |marker| lap_target(&marker.owner))
 }
 
 /// Where a lap's test fixtures are made: the owner's state directory, which
@@ -363,7 +377,7 @@ pub fn build_root(repo: &Path) -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| lap_target(&owner_of(repo)))
+        .unwrap_or_else(|| cache_root(repo))
 }
 
 /// The checkout that owns `repo`: the marker's owner for a lap tree, `repo`
@@ -525,7 +539,7 @@ mod tests {
         let seeded = [
             ("plain", "one\n"),
             ("mise.toml", "[tools]\n"),
-            ("batten.toml", "# the committed authority\n"),
+            ("batten.toml", "version = 1\n"),
         ];
         for (path, text) in seeded {
             std::fs::write(top.join(path), text).unwrap_or_else(|err| panic!("{err}"));
@@ -559,8 +573,11 @@ mod tests {
         std::fs::write(top.join("stray"), "untracked\n").unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("mise.toml"), "[tools\nnot toml")
             .unwrap_or_else(|err| panic!("{err}"));
-        std::fs::write(top.join("batten.toml"), "[[stage]]\nid = \"poison\"\n")
-            .unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(
+            top.join("batten.toml"),
+            "version = 1\n[[stage]]\nid = \"poison\"\n",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
 
         assert_eq!(
             tree().path(),
@@ -583,6 +600,17 @@ mod tests {
             crate::exec::tools_root(lap_tree.as_deref(), &top),
             lap.as_path(),
             "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
+        );
+        let cache = cache_root(&lap);
+        assert!(
+            !cache.starts_with(&top) && !cache.starts_with(crate::git::canonical(&top)),
+            "a lap builds in its own cache, never the owner's target/: {}",
+            cache.display()
+        );
+        assert_eq!(
+            cache_root(&top),
+            top.join("target"),
+            "the owner keeps its own"
         );
         assert_eq!(
             crate::git::StateRoot::at(&lap)
