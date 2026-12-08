@@ -3446,7 +3446,7 @@ pub(crate) fn lap_tree_of(published: &[(String, String)]) -> Option<crate::git::
 }
 
 /// Where a spawn resolves its tools (task #31): the lap's tree when it runs
-/// in one, so the owner checkout's `mise.toml` and `mise.lock` never reach
+/// in one, so the owner checkout's toolchain manifest and lock never reach
 /// it; else the root the run was handed. The lap's half is typed: only a
 /// [`crate::git::WorktreeRoot`] stands for a lap.
 pub(crate) fn tools_root<'a>(
@@ -3506,7 +3506,7 @@ fn run_one(
     // directory's: `"."` answered about whichever checkout the process stood in.
     // A LAP'S STAGE RESOLVES ITS TOOLS IN THE LAP'S TREE (task #31): resolved
     // at `repo_root`, the owner checkout, a lap read that checkout's
-    // `mise.toml` and `mise.lock` (traced 8 Dec), so an uncommitted toolchain
+    // toolchain manifest and lock (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
     let tools_root = tools_root(lap_tree.as_ref(), repo_root);
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
