@@ -1673,9 +1673,23 @@ fn wake_written(table: &str, keys: &[&[u8]]) {
 /// again (A6b measured `records=2`). A step that wrote waits for its rows; a
 /// hit, which wrote nothing, still exits at once (no exit join: `main.rs`).
 pub fn join_if_written() {
-    if WROTE.load(std::sync::atomic::Ordering::SeqCst) {
+    if joins_at_exit(
+        WROTE.load(std::sync::atomic::Ordering::SeqCst),
+        std::env::var_os(super::LAP_PID).is_some(),
+    ) {
         join();
     }
+}
+
+/// Whether a process waits for its written rows to reach the store before it
+/// exits: only inside a lap, whose receipt and record leave together (A6b).
+///
+/// A GIT HOOK'S STEP NEVER WAITS ON THE NETWORK (8 Dec): the first `pre-push`
+/// after a commit took 62.4 s, 58 s of it exporting two receipts after the
+/// steps had answered. Its rows stay in the local store, `unpushed`, and the
+/// next lap's start exports them.
+fn joins_at_exit(wrote: bool, in_lap: bool) -> bool {
+    wrote && in_lap
 }
 
 /// The store's `on_put`: mark the store dirty and start the drainer if none

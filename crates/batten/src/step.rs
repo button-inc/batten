@@ -1342,6 +1342,13 @@ pub fn install_shared_store(store: SharedStore) {
     let _ = SHARED_STORE.set(store);
 }
 
+/// Whether a miss asks the shared store again before it runs: only a step a
+/// lap runs, whose shard pool may have receipted the unit since the lap pulled
+/// (conformance P9). A git hook's step never pays the network for it.
+fn refreshes_on_miss(in_lap: bool) -> bool {
+    in_lap
+}
+
 /// How far back a merge base's first-parent ancestry is searched for a record.
 const ANCESTOR_WINDOW: usize = 256;
 
@@ -2910,7 +2917,16 @@ pub fn answer_before_running(
     // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
     // a shard pool beside this lap may have receipted the unit since the lap
     // pulled, and a unit it receipted is not run twice.
-    let refreshed = || SHARED_STORE.get().map_or(0, |store| (store.refresh)());
+    // ONLY INSIDE A LAP (8 Dec): the refresh pulls the shared store over the
+    // network, and a git hook's step paid it on every miss — the first
+    // `pre-push` after a commit took 62.4 s (437 proxy connects) against
+    // 1.0–1.3 s for the runs after it. The shard pool it waits for runs beside
+    // a lap, never beside a hook.
+    let refreshed = || {
+        refreshes_on_miss(std::env::var_os(crate::exec::LAP_PID).is_some())
+            .then(|| SHARED_STORE.get().map_or(0, |store| (store.refresh)()))
+            .unwrap_or(0)
+    };
     let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
         check(step, args, Some(command), (None, None))
     } else {

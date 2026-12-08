@@ -10011,3 +10011,44 @@ fn case_g3(case: &Case) -> Outcome {
         broken,
     }
 }
+
+/// A step a git hook runs never waits on the shared store (8 Dec).
+///
+/// The first `pre-push` after a commit took 62.4 s, 58 s of it after its
+/// steps had answered: the minted receipts' export (`join_if_written`) and a
+/// miss's refresh each waited on the state host over the network. Here the
+/// host never answers, and the step must still exit at once with its verdict.
+///
+/// Fails by: a step outside a lap joining the drainer, or refreshing the
+/// store before it runs, so the hook waits on a host that never answers.
+#[test]
+fn a_step_outside_a_lap_never_waits_on_the_state_store() {
+    use crate::common::state_host::{Fault, https_host};
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = "hook-never-waits";
+    let host = https_host(
+        name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_repo(name)),
+        ],
+    );
+    let one = wired_clone(name, &host);
+    units_into(&one, &one.with_file_name(format!("ledger-{name}")));
+    for _ in 0..64 {
+        host.fault_on("git-receive-pack", Fault::NeverAnswer);
+        host.fault_on("git-upload-pack", Fault::NeverAnswer);
+    }
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let mut command = lap_wired_command(&one, name, (&host, &state), &["step", "run", "f-a"], &[]);
+    command.env_remove(batten::land::LAP_PID);
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(command.streamed_output());
+    });
+    let out = got
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a step outside a lap waited on a state host that never answers")
+        .expect("run batten");
+    assert!(out.status.success(), "{}", stderr(&out));
+}
