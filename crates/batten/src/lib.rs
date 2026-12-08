@@ -11618,11 +11618,10 @@ fn run_override_spend(
     // hook after this admission was issued, is what authorizes it.
     if !owner_answered(root, admission, rule, token, subject) {
         let path = admission::subject_path(subject);
-        writeln!(
-            err,
-            "::error:: admission {admission} has no owner answer for {rule} {path}; \
-             ask the owner: one yes/no naming `{rule} {path}`"
-        )?;
+        // EVERY CONDITION THE MATCHER CHECKS IS STATED (8 Dec): naming the
+        // pair alone sent an agent to ask twice with an `Override` option the
+        // matcher ([`asked::owner_admits`]) never counts, and with no verdict.
+        writeln!(err, "{}", owner_ask_line(admission, rule, token, path))?;
         return Ok(ExitCode::Internal);
     }
     let situation = admission::Situation {
@@ -11674,6 +11673,18 @@ fn run_override_spend(
 
 /// Whether an owner-only `rule`'s admission carries the owner's answer: true
 /// for every other rule, whose articulation is its own route (CLOUD-2926).
+/// The refusal `override spend` prints when no owner answer counts: every
+/// condition [`asked::owner_admits`] checks, so the ask is right the first time.
+fn owner_ask_line(admission: &str, rule: &str, verdict: &str, path: &str) -> String {
+    format!(
+        "::error:: admission {admission} has no owner answer for {rule} {path}; \
+         ask the owner through the question tool, after this admission was issued: \
+         one yes/no whose question names `{rule}`, `{verdict}` and `{path}`, \
+         and whose yes option's label starts `{}`",
+        asked::ADMIT
+    )
+}
+
 fn owner_answered(root: &Path, admission: &str, rule: &str, token: &str, subject: &str) -> bool {
     if !admission::OWNER_ONLY.contains(&rule) {
         return true;
@@ -38110,6 +38121,24 @@ mod tests {
             !super::should_follow(false, false, false),
             "a dirty checkout"
         );
+    }
+
+    /// THE OWNER ASK STATES WHAT COUNTS (8 Dec): rule, verdict, path, and the
+    /// yes label `asked::owner_admits` accepts.
+    ///
+    /// Fails by: a condition the matcher checks left out of the refusal.
+    #[test]
+    fn the_owner_ask_names_every_condition_the_matcher_checks() {
+        let line =
+            super::owner_ask_line("abc", "protected-mutation", "path write refused", "p.rego");
+        for needed in [
+            "`protected-mutation`",
+            "`path write refused`",
+            "`p.rego`",
+            "`Admit`",
+        ] {
+            assert!(line.contains(needed), "{needed} missing: {line}");
+        }
     }
 
     /// A RESULT THE HOST CUT IS READ WHOLE (8 Dec): its `stdout` becomes the
