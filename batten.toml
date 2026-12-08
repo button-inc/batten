@@ -22216,7 +22216,8 @@ id = "cfg-gated-test-pinned"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--staged", "--rule", "test cover missing"]
-inputs = ["*.rs"]
+# THE RULE'S OWN MODULE IS AN INPUT (8 Dec, step 1): traced once the walk left.
+inputs = ["*.rs", "policy/cfg-gated-test.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22369,7 +22370,8 @@ id = "hk-version"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "tool pin other"]
-inputs = ["hk.pkl", "mise.toml"]
+# THE RULE'S OWN MODULE IS AN INPUT (8 Dec, step 1): traced once the walk left.
+inputs = ["hk.pkl", "mise.toml", "policy/hk-pin-agreement.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22411,7 +22413,20 @@ id = "rules-drift"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "rule watch other"]
-inputs = [".claude/rules", ".serena/memories", ".claude/settings.json", "mise-tasks"]
+# TRACED (8 Dec, step 1): the watch reads every rule file, the doctrine that
+# routes to them, every policy module and the policy schemas it checks against.
+inputs = [
+  ".claude/rules",
+  ".serena/memories",
+  ".claude/settings.json",
+  "mise-tasks",
+  "AGENTS.md",
+  "rules",
+  "policy",
+  "crates/batten/src/policy.rs",
+  "schema/policy-call.schema.json",
+  "schema/policy-input.schema.json",
+]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22497,7 +22512,7 @@ id = "lock-complete"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "lock cover partial"]
-inputs = ["mise.lock", "mise.toml", ".github/workflows"]
+inputs = ["mise.lock", "mise.toml", ".github/workflows", "policy/lock-complete.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22530,7 +22545,7 @@ id = "macos-link-check"
 group = "ci"
 depends_on = ["tree-clean", "macos-link-derive"]
 run = ["batten", "check", "--rule", "workspace carry unsafe"]
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "policy/macos-link.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -22586,7 +22601,7 @@ id = "memories-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "memory point missing"]
-inputs = ["*.md"]
+inputs = ["*.md", "policy/memories.rego"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
