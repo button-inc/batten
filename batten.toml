@@ -19776,6 +19776,17 @@ tools = [
     "BATTEN_TEST_TMPDIR",
     "--exclude",
     "BATTEN_STATE_REPO",
+    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
+    # CA bundle's path, the toolchains' homes and the colour of cargo's output
+    # differ between containers that share receipts and decide no result.
+    "--exclude",
+    "CARGO_HTTP_CAINFO",
+    "--exclude",
+    "CARGO_TERM_COLOR",
+    "--exclude",
+    "CARGO_HOME",
+    "--exclude",
+    "RUSTUP_HOME",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -20108,6 +20119,17 @@ tools = [
     "BATTEN_TEST_TMPDIR",
     "--exclude",
     "BATTEN_STATE_REPO",
+    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
+    # CA bundle's path, the toolchains' homes and the colour of cargo's output
+    # differ between containers that share receipts and decide no result.
+    "--exclude",
+    "CARGO_HTTP_CAINFO",
+    "--exclude",
+    "CARGO_TERM_COLOR",
+    "--exclude",
+    "CARGO_HOME",
+    "--exclude",
+    "RUSTUP_HOME",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -20236,6 +20258,17 @@ tools = [
     "BATTEN_TEST_TMPDIR",
     "--exclude",
     "BATTEN_STATE_REPO",
+    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
+    # CA bundle's path, the toolchains' homes and the colour of cargo's output
+    # differ between containers that share receipts and decide no result.
+    "--exclude",
+    "CARGO_HTTP_CAINFO",
+    "--exclude",
+    "CARGO_TERM_COLOR",
+    "--exclude",
+    "CARGO_HOME",
+    "--exclude",
+    "RUSTUP_HOME",
     "--",
     "BATTEN_*",
     "RUST*",
@@ -20355,6 +20388,17 @@ tools = [
     "BATTEN_TEST_TMPDIR",
     "--exclude",
     "BATTEN_STATE_REPO",
+    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
+    # CA bundle's path, the toolchains' homes and the colour of cargo's output
+    # differ between containers that share receipts and decide no result.
+    "--exclude",
+    "CARGO_HTTP_CAINFO",
+    "--exclude",
+    "CARGO_TERM_COLOR",
+    "--exclude",
+    "CARGO_HOME",
+    "--exclude",
+    "RUSTUP_HOME",
     "--",
     "BATTEN_*",
     "RUST*",
