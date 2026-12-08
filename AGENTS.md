@@ -116,7 +116,7 @@ run in the web sandbox — read `mem:github-access` before doubting.)
    `verify` (mirrors CI, runs `linear-check`, refuses a branch stale on
    `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
    its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
-   it stops on a conflict, a failed `verify`, red CI or a spent lap budget. **When
+   it stops on a conflict, a failed `verify` or red CI, never on a lap count (there is none). **When
    a stop says run it again, run it again.** **A lap behind the pushed tip is
    stale: stop and restart it in the same turn as the push**, never let it run
    on, never time a push around it — until `land` restarts itself (CLOUD-2904).

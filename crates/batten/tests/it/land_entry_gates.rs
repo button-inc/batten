@@ -108,7 +108,6 @@ fn lap(dir: &std::path::Path, gates: &str) -> (i32, String, String) {
         // Bounded so a lap that gets PAST the entry gate cannot run away: every
         // case here is about stopping before the first step, and a runaway would
         // be reported as a hang rather than as the miss it is.
-        .env("LAND_MAX_LAPS", "1")
         .current_dir(dir)
         .streamed_output()
         .expect("the compiled binary runs");
@@ -303,7 +302,6 @@ fn an_unreachable_state_repository_never_changes_the_laps_verdict() {
             .env("GH_REPO", REPO)
             .env("LAND_ENTRY_GATES", &refuses)
             .env("BATTEN_REST_FIXTURE", &dir)
-            .env("LAND_MAX_LAPS", "1")
             .current_dir(&dir);
         if let Some(value) = state_repo {
             command.env(batten::session::STATE_REPO_ENV, value);

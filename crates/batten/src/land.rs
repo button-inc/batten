@@ -4056,9 +4056,9 @@ pub const fn progress_of(
     // borrowed base, so the same gate runs again over this branch on trunk — and
     // a refusal THERE arrives with `Basis::Own` and stops, carrying the evidence
     // the first refusal lacked. That is one extra local gate run, which costs no
-    // CI matrix at all, to avoid blaming an author for a neighbour's tree. The
-    // driver bounds the repeat under `Bound::SpeculativeRefusals` so a base that
-    // keeps refusing cannot lap forever.
+    // CI matrix at all, to avoid blaming an author for a neighbour's tree. It
+    // cannot repeat: the lap it buys runs on this branch's own base, where a
+    // refusal is `Basis::Own` and stops.
     if let (Step::Verify, crate::exit::ExitCode::Violation, Basis::Borrowed) = (step, code, basis) {
         return Progress::Lap;
     }
@@ -4111,9 +4111,8 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
         // claimed the same, and `land.rs`'s own `Refusal::Moved` doc said "WHICH
         // LAPS RATHER THAN STOPPING". So the one self-healing refusal class was
         // the loop's hardest stop: exit 3 on lap 1, after printing that a replay
-        // was coming. `charge_the_lap`'s reclaim arm, `Ledger::reclaimed`,
-        // `Bound::GateReclaims` and `$LAND_MAX_GATE_RECLAIMS` were all
-        // unreachable behind it — a mechanism whose every part existed and whose
+        // was coming. The whole reclaim path was unreachable behind it — a
+        // mechanism whose every part existed and whose
         // entry cell voided it, which is the dead-gate class this repository
         // gates for elsewhere and shipped here.
         (Step::Push | Step::Lease, Violation)
@@ -4497,54 +4496,6 @@ pub fn admits_the_landing(
     Admitted::Clear
 }
 
-/// Which bound a charge ran into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bound {
-    /// Never won the lease. The fleet is saturated — and this is the ONE
-    /// exhaustion that has spent no CI at all, which is why a caller reports it
-    /// differently: a `land-lock-check` tells a saturated fleet apart from a
-    /// wedged lease, and they look identical from inside the loop.
-    LeaseWaits,
-    /// The fast-forward bot gave no readable answer. Nothing about the branch is
-    /// wrong and `main` has not moved under it.
-    Unknowns,
-    /// CI failed before reaching a verdict, repeatedly. Past this bound it is not
-    /// a flake any more: the provisioning path is broken, and re-running would
-    /// spend jobs to learn the same thing.
-    Transients,
-    /// The base kept moving out from under the gate. Like [`Bound::LeaseWaits`]
-    /// this has spent NO CI — the gate was reclaimed before it finished, so a
-    /// caller reports it as a trunk moving faster than a gate takes rather than
-    /// as anything wrong with the branch. The remedy is a shorter gate or a
-    /// quieter trunk, never a re-run.
-    GateReclaims,
-    /// The gate refused over a borrowed base, repeatedly (CLOUD-1306).
-    ///
-    /// Like [`Bound::GateReclaims`] this has spent NO CI — `verify` refuses
-    /// before the matrix — so a caller reports it as a speculation that did not
-    /// pay off rather than as a verdict on the branch. **And that is the whole
-    /// reason it is its own bound rather than a lap charge**: the refusals it
-    /// counts are the ones nothing has yet attributed to this tree, so spending
-    /// the general lap budget on them would let a neighbour's poisoned base
-    /// exhaust an innocent branch and then report the exhaustion against it.
-    ///
-    /// The bound is SMALL by design. One lap off the borrowed base is the
-    /// discrimination — the same gate re-runs on trunk and answers with
-    /// [`Basis::Own`] — so a second and third refusal buy progressively less. The
-    /// cost of too few is abandoning a branch whose base merely churned; the cost
-    /// of too many is re-proving somebody else's defect on this agent's clock.
-    SpeculativeRefusals,
-}
-
-/// What a charge decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Charge {
-    /// Inside the bound; the lap goes round again.
-    Lap,
-    /// The bound is spent.
-    Stop(Bound),
-}
-
 /// A lap's accounting.
 ///
 /// # SPEND IS COUNTED, NEVER INFERRED FROM THE ATTEMPT COUNTER
@@ -4573,20 +4524,8 @@ pub enum Charge {
 /// `mem:workflow/landing-loop` records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Ledger {
-    /// Attempts. Bounded by the caller's lap maximum as a runaway backstop.
-    pub laps: u32,
     /// CI matrices actually bought.
     pub paid: u32,
-    /// Passes that never won the lease.
-    pub lease_waits: u32,
-    /// Passes that got no readable answer from the bot.
-    pub unknowns: u32,
-    /// Runs that failed before reaching a verdict.
-    pub transients: u32,
-    /// Passes whose gate was reclaimed because the base moved under it.
-    pub gate_reclaims: u32,
-    /// Passes whose gate refused over a base borrowed from a lease holder.
-    pub speculative_refusals: u32,
     /// Whether the ready this lap fired has not yet been waited on.
     ///
     /// Taken, not read, by [`Ledger::take_fresh_ready`], so it describes one
@@ -4595,26 +4534,6 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// Open a lap.
-    pub const fn attempt(&mut self) {
-        self.laps = self.laps.saturating_add(1);
-    }
-
-    /// Whether another lap may open under `budget`, counting only the laps that
-    /// were CHARGED (CLOUD-1700).
-    ///
-    /// **THE LOOP READS THIS, NOT ITS OWN INDEX.** The refunds above — a lost
-    /// lease, a reclaimed gate, a speculative refusal — decrement `laps` because
-    /// the pass bought nothing, and each is held to its own bound instead. A loop
-    /// bounded by `1..=budget` ignored every one of them, so two laps lost to
-    /// another branch holding the lease ended the landing having spent nothing,
-    /// and the agent was told to "run this again" — the shell predecessor's
-    /// `charge_wait` refund, retired into a counter nothing read.
-    #[must_use]
-    pub const fn may_open_a_lap(&self, budget: u32) -> bool {
-        self.laps < budget
-    }
-
     /// A matrix was bought. **The one site that increments this.**
     pub const fn bought_a_matrix(&mut self) {
         self.paid = self.paid.saturating_add(1);
@@ -4629,105 +4548,6 @@ impl Ledger {
         fresh
     }
 
-    /// A pass that never won the lease: refund the lap, charge the wait.
-    ///
-    /// The refund is what keeps a saturated fleet from exhausting a budget that
-    /// exists to catch "main moves faster than a lap takes" — and from reporting
-    /// THAT diagnosis, which CLOUD-413 measured being wrong twice over across 24
-    /// laps.
-    pub const fn waited(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.lease_waits = self.lease_waits.saturating_add(1);
-        if self.lease_waits > max {
-            Charge::Stop(Bound::LeaseWaits)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass the bot gave no readable answer to.
-    ///
-    /// The same shape as [`Ledger::waited`] for the same reason: the pass spent
-    /// nothing. An unknown re-ask laps, and on an unmoved `main` that lap is free
-    /// by construction — the receipt short-circuits on the unchanged HEAD, the
-    /// head already graded so neither re-fire can fire, and a force-push that
-    /// moves nothing emits no event and buys no run.
-    pub const fn unknown(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.unknowns = self.unknowns.saturating_add(1);
-        if self.unknowns > max {
-            Charge::Stop(Bound::Unknowns)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass whose gate was reclaimed because the base moved under it.
-    ///
-    /// **[`Ledger::waited`]'s shape, and now for the same reason it was written**
-    /// (CLOUD-1586). This module's own header named the gap: *"they still miss
-    /// the ordinary case: a lap where `main` moves while the gate runs aborts
-    /// before the ready, buys nothing, and is charged anyway."*
-    ///
-    /// It was survivable while nothing aborted the gate, because the condition
-    /// was discovered only after `verify` had finished and the lap was rare.
-    /// [`verify_raced`] makes it deliberate, and this repository measured the
-    /// condition holding on **~45% of laps** — so the runaway backstop, which
-    /// defaults to TWO, now exhausts on a busy trunk having bought nothing. The
-    /// diagnosis it printed would be "main moves faster than a lap takes", which
-    /// is true and useless: the lap was not the thing that was slow.
-    ///
-    /// **Generous for [`lease_wait_bound`]'s reason, stated in its own words:**
-    /// the pass spent nothing — no matrix, no gate to completion, no push — and
-    /// the thing being waited out is other branches landing. The cost of too many
-    /// is conditional requests against a ref; the cost of too few is giving up on
-    /// a trunk that was moving, which is the queue working.
-    pub const fn reclaimed(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.gate_reclaims = self.gate_reclaims.saturating_add(1);
-        if self.gate_reclaims > max {
-            Charge::Stop(Bound::GateReclaims)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass whose gate refused over a borrowed base (CLOUD-1306).
-    ///
-    /// [`Ledger::reclaimed`]'s shape, and the refund is honest for the identical
-    /// reason: `verify` refuses before the matrix, so the pass bought no CI. What
-    /// differs is what the count MEANS. A reclaimed gate is a fact about the
-    /// trunk's pace; this is a refusal nothing has yet attributed to anybody, and
-    /// the next lap — replayed onto trunk rather than onto the holder — is the
-    /// experiment that attributes it.
-    ///
-    /// **Refunding the lap is what stops a neighbour's defect exhausting this
-    /// branch.** Charged to `laps`, a poisoned base would spend an innocent
-    /// branch's runaway backstop and the exhaustion would then be reported
-    /// against the branch, which is the misattribution this whole cell exists to
-    /// end — one bound lower down instead of one cell higher up.
-    pub const fn speculative_refusal(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.speculative_refusals = self.speculative_refusals.saturating_add(1);
-        if self.speculative_refusals > max {
-            Charge::Stop(Bound::SpeculativeRefusals)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A run that failed before reaching a verdict.
-    pub const fn transient(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.transients = self.transients.saturating_add(1);
-        if self.transients > max {
-            Charge::Stop(Bound::Transients)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// What a refusal may honestly say was spent.
     #[must_use]
     pub const fn spent(&self) -> u32 {
         self.paid
@@ -7738,16 +7558,8 @@ mod tests {
     #[test]
     fn a_lap_that_bought_nothing_is_not_reported_as_a_spend() {
         let mut ledger = Ledger::default();
-        ledger.attempt();
-        ledger.attempt();
-        assert_eq!(ledger.laps, 2, "two attempts were made");
-        assert_eq!(
-            ledger.spent(),
-            0,
-            "and neither bought a matrix, so nothing was spent"
-        );
+        assert_eq!(ledger.spent(), 0, "no matrix bought, nothing spent");
 
-        ledger.attempt();
         ledger.bought_a_matrix();
         assert_eq!(ledger.spent(), 1, "the one site that buys one, counted");
     }
@@ -7766,141 +7578,6 @@ mod tests {
             !ledger.take_fresh_ready(),
             "and a later wait reads the forge as it stands"
         );
-    }
-
-    /// **A pass that spent nothing is refunded, and the refund is the point.**
-    ///
-    /// Without it a saturated fleet exhausts the lap budget — a budget that
-    /// exists to catch "main moves faster than a lap takes" — and then reports
-    /// THAT diagnosis, which CLOUD-413 measured being wrong twice over across 24
-    /// laps.
-    #[test]
-    fn a_pass_that_never_won_the_lease_refunds_its_lap() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.waited(3), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(ledger.lease_waits, 1, "and charged to its own bound");
-    }
-
-    /// A speculative refusal is refunded and charged to its own bound
-    /// (CLOUD-1306).
-    ///
-    /// Fails by: charging `laps` instead, which is the misattribution this whole
-    /// cell exists to end, arriving one bound lower down — a neighbour's poisoned
-    /// base would spend an innocent branch's runaway backstop and the exhaustion
-    /// would then be reported against that branch.
-    #[test]
-    fn a_speculative_refusal_refunds_its_lap_and_charges_its_own_bound() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.speculative_refusal(2), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(
-            ledger.speculative_refusals, 1,
-            "and charged to its own bound"
-        );
-        assert_eq!(
-            ledger.paid, 0,
-            "verify refuses before the matrix, which is what makes the refund honest"
-        );
-    }
-
-    /// The bound is real, so a base that keeps refusing cannot lap forever.
-    ///
-    /// The premise for lapping at all: without a bound, "do not blame the author"
-    /// becomes an unbounded token burn on somebody else's defect — which is the
-    /// cost CLOUD-1306 is about, reintroduced by the fix for it.
-    #[test]
-    fn enough_speculative_refusals_stop_under_their_own_bound() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.speculative_refusal(1), Charge::Lap);
-        assert_eq!(
-            ledger.speculative_refusal(1),
-            Charge::Stop(Bound::SpeculativeRefusals),
-            "past the bound the laps are re-proving a neighbour's defect"
-        );
-    }
-
-    /// **A RECLAIMED GATE IS THE SAME CLASS, AND THE RACE MADE IT COMMON**
-    /// (CLOUD-1586).
-    ///
-    /// This module's header named the gap before [`verify_raced`] existed: *"a
-    /// lap where `main` moves while the gate runs aborts before the ready, buys
-    /// nothing, and is charged anyway."* It was survivable while the condition
-    /// was only discovered AFTER the gate finished. Racing the gate makes the
-    /// abort deliberate, and this repository measured the condition holding on
-    /// ~45% of laps — so without the refund the runaway backstop, which defaults
-    /// to TWO, exhausts on a busy trunk having bought nothing.
-    ///
-    /// Fails by: dropping the `saturating_sub` in [`Ledger::reclaimed`], which
-    /// leaves the attempt charged and reproduces the exhaustion.
-    #[test]
-    fn a_reclaimed_gate_refunds_its_lap_and_charges_its_own_bound() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.reclaimed(3), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(ledger.gate_reclaims, 1, "and charged to its own bound");
-        assert_eq!(
-            ledger.spent(),
-            0,
-            "a reclaimed gate buys no matrix, which is what makes the refund honest"
-        );
-    }
-
-    /// THE BOUND STILL STOPS, or the refund would be an unbounded loop wearing
-    /// an accounting change.
-    ///
-    /// The generous default is a separate decision from whether the bound binds
-    /// at all: past it, a trunk moving faster than this gate takes is a real
-    /// answer and re-lapping cannot change it.
-    #[test]
-    fn enough_reclaimed_gates_stop_the_lap_under_their_own_bound() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.reclaimed(1), Charge::Lap);
-        assert_eq!(
-            ledger.reclaimed(1),
-            Charge::Stop(Bound::GateReclaims),
-            "past the bound the lap stops, and says which bound it was"
-        );
-    }
-
-    /// The three bounds are separate, and exhausting one names it.
-    ///
-    /// Asserted as the whole set rather than one arm: a version with one shared
-    /// counter satisfies any single case here, and only the three together rule
-    /// it out. The bounds must stay distinct because the refusals differ — a
-    /// saturated fleet has spent no CI at all, which is the one exhaustion a
-    /// caller can honestly describe as costless.
-    #[test]
-    fn each_bound_is_charged_and_named_separately() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.waited(0), Charge::Stop(Bound::LeaseWaits));
-
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.unknown(0), Charge::Stop(Bound::Unknowns));
-
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.transient(0), Charge::Stop(Bound::Transients));
-
-        // And a bound not yet reached laps rather than stopping, on each.
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.waited(1), Charge::Lap);
-        assert_eq!(ledger.unknown(1), Charge::Lap);
-        assert_eq!(ledger.transient(1), Charge::Lap);
-    }
-
-    /// A refund cannot take the attempt counter below zero.
-    ///
-    /// Reachable rather than defensive: a bot-silence refund can fire on a pass
-    /// that never opened a lap, and an underflow there would panic in a loop
-    /// whose whole purpose is to keep running.
-    #[test]
-    fn a_refund_with_no_attempt_to_refund_does_not_underflow() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.unknown(5), Charge::Lap);
-        assert_eq!(ledger.laps, 0);
     }
 
     /// **THE FIXTURE NAMES ARE GENERIC, and that is rule 1 rather than taste.**

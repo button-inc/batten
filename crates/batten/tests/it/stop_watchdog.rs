@@ -330,7 +330,6 @@ fn taking_the_landing_lock_clears_the_dispatch_receipt() {
     // needs a forge this tier does not have, before the lock is ever reached.
     let output = isolated(&repo, &home)
         .args(["land", "lap", "refs/heads/main"])
-        .env("LAND_MAX_LAPS", "1")
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env_remove("LAND_ENTRY_GATES")
