@@ -643,6 +643,53 @@ pub fn worktree_root(start: &Path) -> Result<PathBuf> {
     Ok(canonical(workdir))
 }
 
+/// The working tree a run judges: a linked worktree's own directory, never
+/// the repository its common dir names (task #31). Every read of the bytes
+/// under test takes this, so a lap's worktree cannot be answered about from
+/// the operator's checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeRoot(PathBuf);
+
+impl WorktreeRoot {
+    /// The working tree holding `start` ([`worktree_root`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`worktree_root`].
+    pub fn at(start: &Path) -> Result<Self> {
+        worktree_root(start).map(Self)
+    }
+
+    /// The tree's directory, for reading the files under test.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// The repository whose shared state a run reads and writes: the common
+/// dir's parent ([`repo_root`]), the owner checkout from a linked worktree.
+/// Never a tree to judge: it has no conversion to [`WorktreeRoot`] (task #31).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateRoot(PathBuf);
+
+impl StateRoot {
+    /// The repository holding `start` ([`repo_root`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`repo_root`].
+    pub fn at(start: &Path) -> Result<Self> {
+        repo_root(start).map(Self)
+    }
+
+    /// The repository's directory, for keying and finding its state.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// The root an authority named `file` governs `start` from: the linked
 /// worktree's own when it carries `file`, else the repository's
 /// ([`crate::config::authority_root`] names `batten.toml`). Here, not in

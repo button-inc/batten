@@ -513,4 +513,75 @@ mod tests {
         );
         assert_eq!(record_key(&lap).ok().as_deref(), Some("main"));
     }
+
+    /// Fails by: a lap answering from its owner checkout's working tree
+    /// (task #31) — the tree it judges, the content ids its cases are keyed
+    /// on, or the committed authority it composes from moving when the owner
+    /// is edited, left dirty or given a file the lapped commit never had.
+    #[test]
+    fn a_lap_answers_from_its_commit_whatever_the_owner_holds() {
+        let top = crate::scratch::scratch("lap-poisoned-owner");
+        gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        let seeded = [
+            ("plain", "one\n"),
+            ("mise.toml", "[tools]\n"),
+            ("batten.toml", "# the committed authority\n"),
+        ];
+        for (path, text) in seeded {
+            std::fs::write(top.join(path), text).unwrap_or_else(|err| panic!("{err}"));
+        }
+        let paths: Vec<String> = seeded.iter().map(|(path, _)| (*path).to_owned()).collect();
+        gitwrite::commit_paths(&top, &paths, "seed").unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let lap = top.with_extension("lap");
+        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let marker = Marker {
+            state: RUNNING.to_owned(),
+            commit: head,
+            owner: top.clone(),
+        };
+        crate::durable::replace(
+            common.join("worktrees").join("batten-lap-0").join(MARKER),
+            marker.line(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let tree = || crate::git::WorktreeRoot::at(&lap).unwrap_or_else(|err| panic!("{err}"));
+        let clean =
+            crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}"));
+
+        // THE OWNER, POISONED: an edited tracked file, a file the commit never
+        // had, a toolchain that will not parse and an authority with a stage.
+        std::fs::write(top.join("plain"), "edited in the owner\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("stray"), "untracked\n").unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("mise.toml"), "[tools\nnot toml")
+            .unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("batten.toml"), "[[stage]]\nid = \"poison\"\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+
+        assert_eq!(
+            tree().path(),
+            crate::git::canonical(&lap),
+            "the lap judges its own tree"
+        );
+        assert_eq!(
+            crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}")),
+            clean,
+            "the lap's content ids do not see the owner's edits"
+        );
+        assert_eq!(
+            crate::git::show(&lap, "HEAD", "batten.toml").unwrap_or_else(|err| panic!("{err}")),
+            "# the committed authority\n",
+            "the lap composes from the committed authority"
+        );
+        assert_eq!(
+            crate::git::StateRoot::at(&lap)
+                .unwrap_or_else(|err| panic!("{err}"))
+                .path(),
+            crate::git::canonical(&top),
+            "the lap's state is still the owner's"
+        );
+    }
 }

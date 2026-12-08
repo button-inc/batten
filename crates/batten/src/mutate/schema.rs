@@ -8343,12 +8343,17 @@ fn hash_file(
 /// working tree changed or git does not track. A deleted path is left out, so
 /// it reads as absent.
 ///
+/// A [`crate::git::WorktreeRoot`], NEVER A PATH (task #31): handed the
+/// repository root from a lap's linked worktree, this keyed every case on the
+/// operator's checkout.
+///
 /// # Errors
 ///
 /// The checkout's index or working tree cannot be read.
 pub fn resource_ids(
-    live: &std::path::Path,
+    live: &crate::git::WorktreeRoot,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let live = live.path();
     let mut ids = std::collections::BTreeMap::new();
     for fact in crate::git::index_facts(live, &[String::from(".")])?.into_values() {
         for entry in fact.entries.into_iter().filter(|entry| entry.stage == 0) {
@@ -11754,11 +11759,12 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
         handed: &count,
     };
     let mut out = std::io::stdout();
-    let swept = crate::git::repo_root(std::path::Path::new(".")).and_then(|root| {
-        let listed_over = super::cover::source_digest(&root)?;
+    // THE WORKTREE, NEVER THE REPOSITORY'S ROOT (task #31).
+    let swept = crate::git::WorktreeRoot::at(std::path::Path::new(".")).and_then(|tree| {
+        let listed_over = super::cover::source_digest(tree.path())?;
         let mutants = listing(&crate::fsio::read_to_string(path)?)?;
         sweep(
-            &root,
+            &tree,
             &mutants,
             &listed_over,
             (
@@ -13436,7 +13442,7 @@ pub fn handback_mirror_target(root: &std::path::Path) -> anyhow::Result<std::pat
 /// The tree cannot be staged, the schema does not build, or the unmutated
 /// suite fails.
 pub fn sweep(
-    root: &std::path::Path,
+    tree: &crate::git::WorktreeRoot,
     mutants: &[Listed],
     listed_over: &str,
     (judges, scope): (super::Judges, Scope),
@@ -13444,6 +13450,7 @@ pub fn sweep(
     in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Swept> {
+    let root = tree.path();
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
     let ci = crate::step::under_ci();
     let state = mirror_state(root)?;
@@ -13474,7 +13481,7 @@ pub fn sweep(
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
     // the two refuses the sweep rather than keying new bytes to old verdicts.
-    let (snapshot, (resources, mut resource_ids)) = stable_resources(root, || {
+    let (snapshot, (resources, mut resource_ids)) = stable_resources(tree, || {
         copy_tree(root, (&work, &state), mutants, listed_over)
     })?;
     let (live, root) = (root, snapshot);
@@ -13748,11 +13755,12 @@ type Resources = (String, std::collections::BTreeMap<String, String>);
 ///
 /// `during` fails, the tree cannot be read, or a non-Rust file changed.
 fn stable_resources<T>(
-    root: &std::path::Path,
+    tree: &crate::git::WorktreeRoot,
     during: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<(T, Resources)> {
+    let root = tree.path();
     let before = resource_digest(root)?;
-    let ids = resource_ids(root)?;
+    let ids = resource_ids(tree)?;
     let done = during()?;
     anyhow::ensure!(
         resource_digest(root)? == before,
@@ -15835,7 +15843,7 @@ mod tests {
             "the differing copy is replaced"
         );
         tree_digest(&live).expect("digest");
-        let ids = resource_ids(&live).expect("ids");
+        let ids = resource_ids(&crate::git::WorktreeRoot::at(&live).expect("tree")).expect("ids");
         assert!(
             ids.get("big.bin").is_some_and(|id| id.starts_with("b3:")),
             "{ids:?}"
@@ -18518,7 +18526,7 @@ mod tests {
         assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
         let mut out = Vec::new();
         let swept = sweep(
-            &root,
+            &crate::git::WorktreeRoot::at(&root).expect("tree"),
             &[],
             "",
             (
@@ -18564,7 +18572,7 @@ mod tests {
             disk: None,
         };
         let refused = sweep(
-            &root,
+            &crate::git::WorktreeRoot::at(&root).expect("tree"),
             &[],
             "",
             (
@@ -25359,8 +25367,14 @@ mod tests {
         let repo = crate::scratch::scratch("schema-2927-3");
         std::fs::write(repo.join("notes.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[String::from("notes.txt")], "fixture").unwrap();
-        assert!(stable_resources(&repo, || Ok(())).is_ok(), "a still tree");
-        let moved = stable_resources(&repo, || {
+        assert!(
+            stable_resources(&crate::git::WorktreeRoot::at(&repo).expect("tree"), || Ok(
+                ()
+            ))
+            .is_ok(),
+            "a still tree"
+        );
+        let moved = stable_resources(&crate::git::WorktreeRoot::at(&repo).expect("tree"), || {
             std::fs::write(repo.join("notes.txt"), "b\n")?;
             Ok(())
         });

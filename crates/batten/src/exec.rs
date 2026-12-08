@@ -3483,7 +3483,12 @@ fn run_one(
     )]
     // THE PIN OF THE ROOT THIS RUN WAS HANDED (CLOUD-2904), never the working
     // directory's: `"."` answered about whichever checkout the process stood in.
-    let spawned = crate::rules::spawn_resolving(Some(repo_root), program, |program, extra| {
+    // A LAP'S STAGE RESOLVES ITS TOOLS IN THE LAP'S TREE (task #31): resolved
+    // at `repo_root`, the owner checkout, a lap read that checkout's
+    // `mise.toml` and `mise.lock` (traced 8 Dec), so an uncommitted toolchain
+    // edit there changed what the lap ran.
+    let tools_root = lap_tree.as_deref().unwrap_or(repo_root);
+    let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
         let mut builder = Command::new(OsString::from(program));
         builder
             .args(extra.iter().map(OsString::from))

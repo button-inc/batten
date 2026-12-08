@@ -2567,6 +2567,9 @@ pub fn verify(
     // wrapped it in a context naming the gate — so a boundary that never started
     // the program read as the program having run and failed. `LAND_VERIFY=true`
     // and `LAND_VERIFY=false` were byte-identical.
+    // THE OWNER'S ROOT, ON PURPOSE: it keys the capture store and the group
+    // note (`exec::run_one`). The lap's tree reaches the spawn as
+    // `BATTEN_LAP_TREE`, which is where its tools resolve (task #31).
     let started = crate::git::repo_root(root).context("land: resolve this clone's root")?;
     // THE BOUNDARY IS GIVEN, NEVER ARMED HERE (CLOUD-2991): the process armed
     // it once at its start, and the driver's stderr line names which.

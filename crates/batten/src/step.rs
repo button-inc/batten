@@ -2338,8 +2338,8 @@ fn check(
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
         // `repo_root` is the operator's checkout, so a hit was judged on files
         // the lap never tests.
-        && let Ok(root) = crate::git::worktree_root(Path::new("."))
-        && observed_holds(git_dir, &crate::git::canonical(&root), material)
+        && let Ok(tree) = crate::git::WorktreeRoot::at(Path::new("."))
+        && observed_holds(git_dir, &tree, material)
     {
         // A READ-SET HIT NAMES ITSELF (8 Dec): it holds no receipt at `key`,
         // and its `hit` line read exactly like a receipt's, so a lap's
@@ -2832,7 +2832,7 @@ fn run_step_once(
         // and failed closed with `0 red`.
         crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
         let run = Ran {
-            root: journaled.as_ref().map(|(_, root)| root.as_path()),
+            root: journaled.as_ref().map(|(_, root)| root),
             outcome: &ran,
             elapsed,
             report: &report,
@@ -3345,7 +3345,7 @@ fn journal_for(
     step: &str,
     command: &[String],
     artifacts: Option<&Artifacts>,
-) -> Option<(Vec<String>, std::path::PathBuf)> {
+) -> Option<(Vec<String>, crate::git::WorktreeRoot)> {
     let row = declared(step).filter(|_| !under_ci())?;
     if row.journal != Some(crate::step_table::Journal::Nextest) {
         return None;
@@ -3355,10 +3355,10 @@ fn journal_for(
     // `root`, and in a lap's linked worktree `repo_root` is the operator's
     // checkout. State still lands in the shared store: `state_checkout` maps a
     // lap tree to its owner.
-    let root = crate::git::worktree_root(Path::new(".")).ok()?;
+    let tree = crate::git::WorktreeRoot::at(Path::new(".")).ok()?;
     let wrapped =
-        crate::mutate::resume::journaled(&root, command, artifacts, &row.whole_tree).ok()?;
-    Some((wrapped, root))
+        crate::mutate::resume::journaled(&tree, command, artifacts, &row.whole_tree).ok()?;
+    Some((wrapped, tree))
 }
 
 /// What a miss spawns: `declared_run` over `archive` where the suite was
@@ -3651,7 +3651,7 @@ type MissIo<'run> = (
 /// How a miss runs: the journaled argv and its checkout, the suite's archive,
 /// and the shard count.
 type MissPlan<'run> = (
-    Option<&'run (Vec<String>, std::path::PathBuf)>,
+    Option<&'run (Vec<String>, crate::git::WorktreeRoot)>,
     Option<&'run Path>,
     Option<u32>,
 );
@@ -3739,7 +3739,7 @@ fn run_miss(
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
     // part 11): a journaled step was silent for its whole run.
-    let root = plan.0.map(|(_, root)| root.as_path());
+    let root = plan.0.map(|(_, root)| root.path());
     with_progress(step, root, || run_unwatched(running, plan, traced, io, err))
 }
 
@@ -3761,7 +3761,7 @@ fn run_unwatched(
         .zip(archive);
     if let Some(((count, (argv, root)), archive)) = sharded {
         return run_sharded(
-            root,
+            root.path(),
             (argv, archive),
             count,
             traced,
@@ -4221,8 +4221,8 @@ fn lint_stop(step: &str, linted: Linted, err: &mut dyn Write) -> LintStop {
 
 /// What a failed run left for [`after_failure`].
 struct Ran<'a> {
-    /// The checkout a journaled run ran in, which holds its report.
-    root: Option<&'a Path>,
+    /// The worktree a journaled run ran in, which holds its report.
+    root: Option<&'a crate::git::WorktreeRoot>,
     /// The run's own answer.
     outcome: &'a Result<ExitCode>,
     /// How long it ran.
@@ -4246,7 +4246,9 @@ fn after_failure(
     err: &mut dyn Write,
 ) {
     let flaky = run.root.and_then(|root| report_flaky(step, root, err));
-    let cases = run.root.and_then(|root| failed_cases_said(root, command));
+    let cases = run
+        .root
+        .and_then(|root| failed_cases_said(root.path(), command));
     if let Some(cases) = &cases {
         let _ = writeln!(err, "step run: {step} {cases}");
     }
@@ -4563,7 +4565,11 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
 /// moved. A label beside the trace, never a verdict: the run's exit stands.
 /// Returns the suspects and the failed count, which decide whether the
 /// failure receipt re-runs (CLOUD-2253).
-fn report_flaky(step: &str, root: &Path, err: &mut dyn Write) -> Option<(usize, usize)> {
+fn report_flaky(
+    step: &str,
+    root: &crate::git::WorktreeRoot,
+    err: &mut dyn Write,
+) -> Option<(usize, usize)> {
     use std::fmt::Write as _;
     let (suspects, failed) = crate::mutate::resume::flaky_suspects(root)?;
     let counts = (suspects.len(), failed);
@@ -5151,9 +5157,9 @@ fn observed_still(body: &str, material: &str, root: &Path) -> bool {
 
 /// Whether the read set stored for `material`'s fixed part still holds over
 /// the worktree at `root`.
-fn observed_holds(git_dir: &Path, root: &Path, material: &str) -> bool {
+fn observed_holds(git_dir: &Path, tree: &crate::git::WorktreeRoot, material: &str) -> bool {
     crate::record::keyed_read(git_dir, OBSERVED, &key_of(fixed_part(material)))
-        .is_some_and(|body| observed_still(&body, material, root))
+        .is_some_and(|body| observed_still(&body, material, tree.path()))
 }
 
 /// Where a step's observed read set is kept and what it is keyed over: the
@@ -5161,7 +5167,7 @@ fn observed_holds(git_dir: &Path, root: &Path, material: &str) -> bool {
 /// once, so the functions handed them never ask the working directory
 /// (CLOUD-2904). `None` where any will not form.
 struct ObservedAt {
-    root: std::path::PathBuf,
+    root: crate::git::WorktreeRoot,
     git_dir: std::path::PathBuf,
     material: String,
 }
@@ -5177,9 +5183,9 @@ fn observed_at(
     // compared against files at `root`, and in a lap `repo_root` is the
     // operator's checkout. `store_git_dir` maps a lap tree to its owner's
     // store.
-    let root = crate::git::canonical(&crate::git::worktree_root(Path::new(".")).ok()?);
-    let git_dir = crate::git::store_git_dir(&root).ok()?;
-    let material = material_with(&root, &row, args, Some(command), artifacts)?;
+    let root = crate::git::WorktreeRoot::at(Path::new(".")).ok()?;
+    let git_dir = crate::git::store_git_dir(root.path()).ok()?;
+    let material = material_with(root.path(), &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
         root,
         git_dir,
@@ -5196,6 +5202,7 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
         git_dir,
         material,
     } = at;
+    let root = root.path();
     let mut cache = BTreeMap::new();
     let mut ignored = |path: &str| {
         *cache
@@ -5251,10 +5258,14 @@ fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
 /// Read `file`'s trace against `step`'s declared inputs, writing the
 /// undeclared paths, one per line, beside it.
 fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
-    let (Some(row), Ok(root)) = (declared(step), crate::git::repo_root(Path::new("."))) else {
+    // THE TREE THE STEP RAN IN (task #31): a read is undeclared or not
+    // against the worktree's own paths, and in a lap `repo_root` is the
+    // operator's checkout, so every lap read looked like one outside the tree.
+    let (Some(row), Ok(tree)) = (declared(step), crate::git::WorktreeRoot::at(Path::new(".")))
+    else {
         return (Linted::RowUnread, None);
     };
-    let root = crate::git::canonical(&root);
+    let root = tree.path().to_path_buf();
     let cwd = std::env::current_dir()
         .ok()
         .map(|dir| crate::git::canonical(&dir));
