@@ -2971,6 +2971,10 @@
           "items": {
             "$ref": "#/$defs/Handler"
           }
+        },
+        "stop": {
+          "description": "The Stop gates this repository opts into (CLOUD-3104). Every field is\nraise-only and off when absent, like [`Self::exclusive`]: nothing else in\nbatten refuses by default, and these four verdicts did, with no way off.",
+          "$ref": "#/$defs/StopGates"
         }
       },
       "additionalProperties": false
@@ -6804,6 +6808,25 @@
         "step",
         "effectful"
       ]
+    },
+    "StopGates": {
+      "description": "The `[hook.stop]` table: Stop gates a repository opts into (CLOUD-3104).\n\nRaise-only (house-style §8): absent or `false` refuses nothing, `true` adds\nthe gate. Each was on for every consumer with no off switch, and each\nmisfired on PR #1276's session (8 Dec): refusing Stops that answered the\noperator, or repeating one advisory at every Stop.",
+      "type": "object",
+      "properties": {
+        "idle": {
+          "description": "`turn skip pending`: a self-driven turn may not end while a land lap runs.",
+          "type": "boolean"
+        },
+        "unlanded": {
+          "description": "`commit ship missing`: a claim's commits not on the landing target are\npointed at once, and the next Stop that ignores the pointer is refused.",
+          "type": "boolean"
+        },
+        "wake": {
+          "description": "`wake call missing` and `wake step repeated`: a session that ran `batten\ntask wake` must background a fresh one, naming a new step, to end a turn.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "Strictness": {
       "description": "How strictly Batten applies its gates — the ordered, policy-bearing key the\n§8 raise-only rule is defined over.\n\nThe ordering **is** the policy semantics: `Permissive < Standard < Strict`,\nso \"tighten\" is the computable predicate `candidate >= current` rather than a\njudgement call. Derived `Ord` follows declaration order, which is why the\nvariants are declared weakest-first; [`tests::strictness_orders_weakest_first`]\npins that so a reordering cannot silently invert the clamp.\n\nResolution is this issue's deliverable (CLOUD-29); the verbs that *read* the\nresolved value attach as they land (`--fail-on-warning` is CLOUD-49).",

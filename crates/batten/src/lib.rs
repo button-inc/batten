@@ -29459,6 +29459,9 @@ fn unlanded_pointer() -> Option<refusal::Refusal> {
     // Keyed on the claim AND its step (CLOUD-2656), so the push that turns
     // `push` into `merge-held` speaks once more.
     let step = claim_step(git_dir.as_deref(), &branch, &key);
+    if matches!(step, Step::Land) && !stop_gate_on(Path::new("."), |gates| gates.unlanded) {
+        return None;
+    }
     let key = format!("{key} {}", step.as_str());
     let spoken = git_dir
         .as_deref()
@@ -29734,7 +29737,7 @@ fn idle_under_lap_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
-    if !land_under_way().held {
+    if !stop_gate_on(root, |gates| gates.idle) || !land_under_way().held {
         return None;
     }
     let source = envelope.transcript.as_deref()?;
@@ -29761,6 +29764,16 @@ fn idle_under_lap_block(
         &[verdict::artifact(&key)],
         refusal::Fix::None,
     ))
+}
+
+/// Whether the config at `root` opts into the Stop gate `pick` reads
+/// (CLOUD-3104): off unless `[hook.stop]` turns it on, and off where the
+/// config cannot be read, as every raise-only flag is.
+fn stop_gate_on(root: &Path, pick: fn(&crate::config_model::StopGates) -> bool) -> bool {
+    resolve::resolve(root, &Overrides::default())
+        .ok()
+        .and_then(|resolved| resolved.hook.as_ref().map(|hook| pick(&hook.stop)))
+        .unwrap_or(false)
 }
 
 /// The receipt family recording that a Stop was refused over a stale lap,
@@ -30101,6 +30114,9 @@ fn wake_verdict(lines: &[&str]) -> WakeVerdict {
 /// A ready wake is marked used. One refusal per session and turn, so a
 /// second Stop passes.
 fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
+    if !stop_gate_on(Path::new("."), |gates| gates.wake) {
+        return None;
+    }
     let git_dir = crate::git::found_store_git_dir(root)?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let path = recorder::record_path(&git_dir, TURN_WAKES, session, None);
@@ -30227,7 +30243,9 @@ fn unlanded_stop_block() -> Option<refusal::Refusal> {
     }
     // A held merge and a shallow target are never refused (CLOUD-2656).
     let step = claim_step(Some(&git_dir), &branch, &key);
-    if !step.refusable() {
+    if !step.refusable()
+        || (matches!(step, Step::Land) && !stop_gate_on(Path::new("."), |gates| gates.unlanded))
+    {
         return None;
     }
     let key = format!("{key} {}", step.as_str());

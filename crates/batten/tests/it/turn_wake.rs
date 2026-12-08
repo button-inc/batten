@@ -65,7 +65,11 @@ fn hook(dir: &Path, payload: serde_json::Value) -> Output {
 #[test]
 fn a_continued_stop_with_no_wake_is_refused_once() {
     let dir = common::scratch_repo("turn-wake-continued");
-    fs::write(dir.join("batten.toml"), "version = 1\n").expect("write config");
+    fs::write(
+        dir.join("batten.toml"),
+        "version = 1\n\n[hook.stop]\nwake = true\n",
+    )
+    .expect("write config");
     fs::write(dir.join("transcript.jsonl"), "").expect("write transcript");
     // A SESSION THAT NEVER WOKE IS NOT HELD TO WAKES: no consumer's Stop is
     // refused for a verb it does not use.
