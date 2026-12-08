@@ -1057,6 +1057,8 @@ pub enum MutateCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TaskCommand {
+    /// Wait five seconds and exit: a backgrounded call that outlives the turn.
+    Wake,
     /// Record that a task has started.
     Register {
         /// The task's name, as its callers know it.
@@ -3568,6 +3570,7 @@ fn task_of(matches: &ArgMatches) -> Option<TaskCommand> {
         // `program_root` is optional since CLOUD-2370: the config's `[task]`
         // table is the authority and the flag its transitional fallback. Absent
         // both, the verb answers could-not-look rather than defaulting a root.
+        ("wake", _) => Some(TaskCommand::Wake),
         ("alive", matches) => Some(TaskCommand::Alive {
             program_root: matches.get_one::<String>("program_root").cloned(),
             instant: matches.get_one::<String>("instant").cloned(),

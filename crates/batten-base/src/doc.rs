@@ -884,6 +884,22 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["end the turn to wait for the lap"],
     },
     VendoredDoc {
+        id: "wake call missing",
+        why: Some("Nothing outlives the turn, so nothing starts the next one"),
+        act: &[
+            "end the turn on `batten task wake`, backgrounded, its description naming the plan's next step",
+        ],
+        dont: &["end on an instant command", "end on a promise"],
+    },
+    VendoredDoc {
+        id: "wake step repeated",
+        why: Some("The same next step twice in a row means the turn did not advance it"),
+        act: &[
+            "do the step's next action, or the next piece of the plan, and name that in the wake",
+        ],
+        dont: &["repeat the same description", "re-run the same command"],
+    },
+    VendoredDoc {
         id: "lap run stale",
         why: Some("A lap behind the pushed tip can never land the commit it verifies"),
         act: &["stop the running `land` task and start `mise run land` again, backgrounded"],

@@ -515,6 +515,13 @@ pub enum Native by id {
     /// A Stop came while this clone's `land` lap verified a commit the
     /// branch's pushed tip had moved past (CLOUD-2904). Appended last, as above.
     LapRunStale => "lap run stale",
+    /// A Stop came with no `batten task wake` backgrounded since the last
+    /// Stop, so nothing would start the next turn. Appended last, as above.
+    WakeCallMissing => "wake call missing",
+    /// A Stop came whose `batten task wake` names the same next step as the
+    /// one before it: the turn made no progress (doom-loop breaker). Appended
+    /// last, as above.
+    WakeStepRepeated => "wake step repeated",
 }
 }
 

@@ -5766,6 +5766,18 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Write,
         flags: &[TASK_NAME, TASK_PID, TASK_PHASE],
     },
+    // THE TURN'S WAKE-UP (operator ruling, 8 Dec): a session is woken only by a
+    // background command that outlives its turn, and an instant one finishes
+    // inside it. This waits 5 s and exits, writing nothing.
+    CommandDecl {
+        path: "task wake",
+        id: "task.wake",
+        about: "Wait five seconds and exit, so a backgrounded call outlives the turn and wakes the next",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Read,
+        flags: &[],
+    },
     CommandDecl {
         path: "task phase",
         id: "task.phase",
