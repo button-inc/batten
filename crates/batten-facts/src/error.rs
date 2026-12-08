@@ -512,6 +512,9 @@ pub enum Native by id {
     /// Session setup was not dispatched, so every call but a read is held
     /// (CLOUD-2633). Appended last, as above.
     SetupRunMissing => "setup run missing",
+    /// A Stop came while this clone's `land` lap verified a commit the
+    /// branch's pushed tip had moved past (CLOUD-2904). Appended last, as above.
+    LapRunStale => "lap run stale",
 }
 }
 

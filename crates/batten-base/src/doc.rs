@@ -884,6 +884,12 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["end the turn to wait for the lap"],
     },
     VendoredDoc {
+        id: "lap run stale",
+        why: Some("A lap behind the pushed tip can never land the commit it verifies"),
+        act: &["stop the running `land` task and start `mise run land` again, backgrounded"],
+        dont: &["let it run on", "time a push around it"],
+    },
+    VendoredDoc {
         id: "setup run missing",
         why: Some("A gate whose tools were never installed refuses for the wrong reason"),
         act: &[

@@ -29101,6 +29101,11 @@ fn ladder_rungs(
     if block.is_none() {
         *block = unread_session_block(policy, envelope, root);
     }
+    // A LAP BEHIND THE PUSHED TIP (CLOUD-2904), ahead of the idle check: a
+    // turn the operator opened is no reason to leave a stale lap running.
+    if block.is_none() {
+        *block = stale_lap_block(envelope, root);
+    }
     // A SELF-DRIVEN TURN ENDING UNDER A LIVE LAP (CLOUD-3031), the fifth.
     if block.is_none() {
         *block = idle_under_lap_block(policy, envelope, root);
@@ -29926,6 +29931,65 @@ fn idle_under_lap_block(
     crate::durable::append(&receipt, &key).ok()?;
     Some(refusal::Refusal::engine(
         crate::error::Native::TurnSkipPending,
+        &[verdict::artifact(&key)],
+        refusal::Fix::None,
+    ))
+}
+
+/// The receipt family recording that a Stop was refused over a stale lap,
+/// one `<session> <lap head> <tip>` line per refusal.
+const STALE_LAP_REFUSED: &str = "stale-lap-refused";
+
+/// Whether a lap verifying `lapped` is stale against the branch's pushed
+/// `tip`: both known and different. Unknown is never stale.
+fn lap_is_stale(lapped: Option<&str>, tip: Option<&str>) -> bool {
+    matches!((lapped, tip), (Some(lapped), Some(tip)) if lapped != tip)
+}
+
+/// Refuse a Stop while this clone's `land` lap verifies a commit the branch's
+/// pushed tip has moved past (CLOUD-2904).
+///
+/// # Why
+///
+/// 8 Dec: a lap on a superseded commit ran an hour after a restart was named
+/// the faster course, because nothing but the agent's intent stood between the
+/// push and the restart. Until `land` restarts itself on a newer pushed head,
+/// this makes the stale lap a refusal rather than a judgement.
+///
+/// # The bound
+///
+/// One refusal per session, lap head and tip; a second Stop over the same
+/// pair passes (CLOUD-889).
+fn stale_lap_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
+    if !land_under_way().held {
+        return None;
+    }
+    let lap = crate::lap_tree::of(root).ok()?;
+    let lapped = crate::git::resolve_ref(&lap.dir, "HEAD").ok().flatten();
+    let branch = crate::git::current_branch(root).ok().flatten()?;
+    let tip = crate::git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
+        .ok()
+        .flatten();
+    if !lap_is_stale(lapped.as_deref(), tip.as_deref()) {
+        return None;
+    }
+    let git_dir = crate::git::found_store_git_dir(root)?;
+    let session = envelope.session.as_deref().unwrap_or("-");
+    let receipt = recorder::record_path(&git_dir, STALE_LAP_REFUSED, session, None);
+    let key = format!(
+        "{session} {} {}",
+        lapped.as_deref().unwrap_or("-"),
+        tip.as_deref().unwrap_or("-")
+    );
+    if already_marked(Some(&receipt), &key) {
+        return None;
+    }
+    if let Some(parent) = receipt.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    crate::durable::append(&receipt, &key).ok()?;
+    Some(refusal::Refusal::engine(
+        crate::error::Native::LapRunStale,
         &[verdict::artifact(&key)],
         refusal::Fix::None,
     ))
@@ -40586,6 +40650,22 @@ mod tests {
             super::protected_snapshot_path(root, "call").expect("the crate is in a repository");
         assert_eq!(cache.parent(), snapshot.parent());
         assert_eq!(cache.file_name(), Some(std::ffi::OsStr::new("digests")));
+    }
+}
+
+/// The stale-lap Stop gate's decision (CLOUD-2904).
+#[cfg(test)]
+mod stale_lap_tests {
+    use super::lap_is_stale;
+
+    /// Fails by: a lap behind the pushed tip read as fresh, or an unread side
+    /// read as stale.
+    #[test]
+    fn a_lap_is_stale_only_when_both_sides_are_known_and_differ() {
+        assert!(lap_is_stale(Some("a"), Some("b")));
+        assert!(!lap_is_stale(Some("a"), Some("a")));
+        assert!(!lap_is_stale(None, Some("b")));
+        assert!(!lap_is_stale(Some("a"), None));
     }
 }
 
