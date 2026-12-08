@@ -1242,6 +1242,21 @@ fn publish_over(
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
                 let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+                // A SWAP OVER WHAT THIS CLONE LAST PULLED LEAVES NOTHING UNSEEN
+                // (conformance A1, A3b): the new tip is that pull plus this
+                // clone's own rows, so the next lap's pull skips the slot.
+                // Left behind, it read the clone's own push as news and spent
+                // a second listing on it.
+                let pulled = crate::git::resolve_ref(repo, &pulled_ref(name))
+                    .ok()
+                    .flatten();
+                let caught_up = match pulled {
+                    Some(held) => held == update.old,
+                    None => update.old == ZERO,
+                };
+                if caught_up {
+                    let _ = crate::gitwrite::set_ref(repo, &pulled_ref(name), &new);
+                }
             }
             Ok(Ok(Moved {
                 reference: name.to_owned(),
@@ -1496,18 +1511,25 @@ fn publish_batch(
                 let _ = units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
                 pushed_receipt(key);
             }
-            Err(_) => rejected.push((table, key)),
+            Err(reason) => rejected.push((table, key, reason)),
         }
     }
     // THIS PROCESS'S EARLIER PUSHES COUNT TOO: a last pass holding only the
     // refused rows has no row of its own accepted, yet the store took this
-    // process's writes before it.
-    if moved.count == 0 && PUSHED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+    // process's writes before it. AND A ROW THE STORE DECLINES IS ITS VERDICT
+    // ON THAT ROW (conformance X13), dropped and counted even where it is all
+    // this process holds: before a group's recency stayed local, a restamped
+    // group row rode along and pushed, which alone kept this from reading a
+    // refusal as contention. Only lost swaps, every one, mean run it again.
+    let declined = rejected
+        .iter()
+        .any(|(_, _, reason)| reason.contains("declined"));
+    if !declined && moved.count == 0 && PUSHED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         return Err(anyhow::anyhow!(
             "receipt publish: every one of {SLOTS} slots refused the swap (last: {refused}); run it again"
         ));
     }
-    for (table, key) in rejected {
+    for (table, key, _) in rejected {
         DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = units.mark_exported(table, &[key.as_slice()]);
     }
