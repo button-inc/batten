@@ -700,6 +700,10 @@ pub struct Census {
     pub flags: usize,
     /// Dropped: their tested digest moved.
     pub moved: usize,
+    /// Of [`Census::moved`]: no digest could be computed for them on this
+    /// tree at all (step 1 (c), 8 Dec). A real change moves some cases; every
+    /// case at once is this, and it names a different defect.
+    pub unread: usize,
     /// The command does not build as the sweep did, so nothing was read.
     pub unswept: bool,
 }
@@ -713,8 +717,14 @@ impl Census {
                 .to_owned();
         }
         format!(
-            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved; pruned {} dead\n",
-            self.held, self.sealed, self.unreadable, self.flags, self.moved, self.pruned
+            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved ({} unread now); pruned {} dead\n",
+            self.held,
+            self.sealed,
+            self.unreadable,
+            self.flags,
+            self.moved,
+            self.unread,
+            self.pruned
         )
     }
 }
@@ -809,6 +819,7 @@ pub fn held_census(
             // into nothing, and a lap killed before its seed left none.
             let Some(tested) = now.get(&record.case).and_then(Option::as_deref) else {
                 census.moved += 1;
+                census.unread += 1;
                 continue;
             };
             if tested != record.tested.as_str() {
