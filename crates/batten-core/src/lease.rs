@@ -1009,7 +1009,7 @@ pub fn thin_pack_of(
         let delta = bases.get(&object.id).and_then(|(base_id, base)| {
             let delta = delta_of(base, &object.body);
             let raw = gix::hash::ObjectId::from_hex(base_id.as_bytes()).ok()?;
-            (delta.len() + 20 < object.body.len()).then(|| (raw, delta))
+            (delta.len() + 20 < object.body.len()).then_some((raw, delta))
         });
         let (number, payload): (u8, &[u8]) = match &delta {
             Some((_, delta)) => (REF_DELTA, delta),

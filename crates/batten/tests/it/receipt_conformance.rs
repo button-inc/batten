@@ -3522,14 +3522,24 @@ fn engines_in_turn(case: &Case) -> Outcome {
     let verify = ["land", "verify"];
     let lap_in = |(dir, state): (&Path, &Path), envs: &[(&str, &str)]| {
         let rpc = pool.host.traffic().rpc;
+        let seen = pool.host.requests().len();
         let out = lap_wired_env(dir, &tag, (&pool.host, state), &verify, envs);
-        (out, pool.host.traffic().rpc - rpc)
+        let made: Vec<String> = pool.host.requests()[seen..]
+            .iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        (out, (pool.host.traffic().rpc - rpc, made))
     };
     // A1'S TRAFFIC, the bound: another container of the pool laps twice.
     let (a1_dir, a1_state) = pool.container();
     let (seed, _) = lap_in((&a1_dir, &a1_state), &[]);
     assert!(seed.status.success(), "{}", stderr(&seed));
-    let (_, a1_rpc) = lap_in((&a1_dir, &a1_state), &[]);
+    let (a1_out, (a1_rpc, a1_made)) = lap_in((&a1_dir, &a1_state), &[]);
+    let a1_said: String = stderr(&a1_out)
+        .lines()
+        .filter(|line| line.contains("receipt") || line.contains("record_listings"))
+        .collect::<Vec<_>>()
+        .join(" | ");
     let here = |envs: &[(&str, &str)]| lap_in((&dir, &state), envs);
     let (first, _) = here(&[]);
     assert!(first.status.success(), "{}", stderr(&first));
@@ -3538,7 +3548,15 @@ fn engines_in_turn(case: &Case) -> Outcome {
     let (other, _) = here(&[("LAND_VERIFY", &rebuilt)]);
     assert!(other.status.success(), "{}", stderr(&other));
     let from = ran(&pool.ledger, 0).len();
-    let (out, rpc) = here(&[]);
+    let refs = |dir: &Path| -> BTreeMap<String, String> {
+        common::git_in(dir, &["for-each-ref", "--format=%(refname) %(objectname)"])
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(name, id)| (name.to_owned(), id.to_owned()))
+            .collect()
+    };
+    let refs_before = refs(&pool.state_git);
+    let (out, (rpc, made)) = here(&[]);
     let mut outcome = measure(&out, &pool.ledger, from);
     outcome
         .counters
@@ -3549,6 +3567,41 @@ fn engines_in_turn(case: &Case) -> Outcome {
     let store = dir.join(".git").join("batten-records").join("units.redb");
     if rpc != a1_rpc || !store.is_file() {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(
+            String::from("requests"),
+            format!("{made:?} vs A1 {a1_made:?}"),
+        );
+        outcome.counters.insert(String::from("a1_said"), a1_said);
+        outcome.counters.insert(
+            String::from("said"),
+            stderr(&out)
+                .lines()
+                .filter(|line| line.contains("receipt") || line.contains("record_listings"))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
+        let touched: Vec<String> = refs(&pool.state_git)
+            .into_iter()
+            .filter(|(name, id)| refs_before.get(name) != Some(id))
+            .map(|(name, id)| {
+                let files = refs_before.get(&name).map_or_else(
+                    || String::from("new"),
+                    |old| common::git_in(&pool.state_git, &["diff", "--name-only", old, &id]),
+                );
+                format!("{name}: {}", files.lines().collect::<Vec<_>>().join(","))
+            })
+            .collect();
+        outcome
+            .counters
+            .insert(String::from("touched"), touched.join(" | "));
+        outcome.counters.insert(
+            String::from("published"),
+            stderr(&out)
+                .lines()
+                .filter(|line| line.contains("receipt publish") || line.contains("unpushed="))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
     }
     outcome
 }
@@ -8582,10 +8635,21 @@ fn leftovers(dir: &Path) -> usize {
 /// A WORKTREE IS A LAP'S, never `land verify`'s: the arm drove `verify`, which
 /// provisions none, so neither stop could be reached and the kind failed with
 /// an empty stderr.
-fn worktree_stop_cleared(case: &Case, kind: &str, (report, go): (&Path, &Path)) -> bool {
+fn worktree_stop_cleared(
+    case: &Case,
+    kind: &str,
+    (report, go): (&Path, &Path),
+) -> Result<(), String> {
     use batten_facts::stop::{GO, REPORT, STOP};
     let pool = Pool::new(&format!("{}-{kind}", case.id.to_lowercase()));
     let (dir, state) = pool.container();
+    // A CHECKOUT THAT LANDS HAS AN IDENTITY: `land lap` carries its own receipt
+    // under the identity git would stamp, and refuses an unattributable one.
+    common::git_in(&dir, &["config", "user.name", "Conformance"]);
+    common::git_in(
+        &dir,
+        &["config", "user.email", "conformance@example.invalid"],
+    );
     let branch = common::git_in(&dir, &["branch", "--show-current"]);
     let point = if kind == "k16" { "WT1" } else { "K17" };
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("config");
@@ -8628,7 +8692,21 @@ fn worktree_stop_cleared(case: &Case, kind: &str, (report, go): (&Path, &Path)) 
         &args,
         &[("LAND_ENTRY_GATES", "")],
     );
-    again.status.success() && leftovers(&dir) == 0
+    if again.status.success() && leftovers(&dir) == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "exit {:?}, left [{}]: {}",
+        again.status.code(),
+        leftover_kinds(&dir),
+        stderr(&again)
+            .lines()
+            .filter(|line| !line.contains("step counters"))
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    ))
 }
 
 /// Whether `pid` is a running process: present, and in a state other than a
@@ -8678,11 +8756,9 @@ fn leftovers_cleared(case: &Case) -> Outcome {
         common::fifo(&go);
         let mut held_pid = None;
         if matches!(kind, "k16" | "k17") {
-            if !worktree_stop_cleared(case, kind, (&report, &go)) {
+            if let Err(why) = worktree_stop_cleared(case, kind, (&report, &go)) {
                 manual += 1;
-                outcome
-                    .counters
-                    .insert(format!("manual_{kind}"), String::from("1"));
+                outcome.counters.insert(format!("manual_{kind}"), why);
             }
             continue;
         }

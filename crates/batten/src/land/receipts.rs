@@ -1378,8 +1378,10 @@ fn unexported_entries(
             if only.is_some_and(|batch| !batch.contains(&((*table).to_owned(), row.key.clone()))) {
                 continue;
             }
-            if *table == batten_facts::unit_store::STEP && crate::record::is_checkout_slot(&row.key)
-            {
+            // A GROUP'S RECENCY IS THIS CONTAINER'S (conformance A1, A3b): `used`
+            // restamps it once a process, so published it was the one push
+            // every zero-change lap made. Never published, and never counted.
+            if stays_local(table, &row.key) {
                 continue;
             }
             let hex = batten_facts::digest::hex(&row.key);
@@ -1436,10 +1438,16 @@ fn publish_batch(
                     .entry(table)
                     .or_default()
                     .push((key.as_slice(), value.as_slice()));
-                pushed_receipt(key);
             }
             for (table, pushed) in &by_table {
                 let _ = units.mark_exported_unchanged(table, pushed);
+            }
+            // U1 COMES AFTER THE MARK (conformance X4): a run stopped there has
+            // its pushed rows marked, so the next run pushes none of them again.
+            // Counted before the marks, a stop left them unexported and the
+            // next run spent itself re-pushing them.
+            for (_, key, _) in &marks {
+                pushed_receipt(key);
             }
             // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this
             // process's next pass publishes it whole.
@@ -2198,9 +2206,24 @@ pub fn unexported_count() -> usize {
     DRAIN.get().map_or(0, |drain| {
         batten_facts::unit_store::TABLES
             .iter()
-            .map(|table| drain.units.unexported(table).map_or(0, |rows| rows.len()))
+            .map(|table| {
+                drain.units.unexported(table).map_or(0, |rows| {
+                    rows.iter()
+                        .filter(|row| !stays_local(table, &row.key))
+                        .count()
+                })
+            })
             .sum()
     })
+}
+
+/// A row that never leaves this container, so no count of unexported rows
+/// holds it: a checkout's slots, keyed by its own git dir, and a group's
+/// recency, which orders only this store's retention (conformance A1, A3b,
+/// X9). One predicate for publish and the count, so they cannot disagree.
+fn stays_local(table: &str, key: &[u8]) -> bool {
+    table == batten_facts::unit_store::GROUP
+        || (table == batten_facts::unit_store::STEP && crate::record::is_checkout_slot(key))
 }
 
 /// Whether a pulled step receipt's `value` parses as a receipt for `key`.
