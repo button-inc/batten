@@ -309,6 +309,17 @@ sleeps if {
 	startswith(word, "-t")
 }
 
+# `tail --pid` IS A WAKE-UP TIMER TOO (CLOUD-3080): `timeout 90 tail --pid=N -f
+# /dev/null` waits out a process the harness already reports, whatever the
+# background flag; an agent ran it the turn after the `read -t` rule landed.
+#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|test_a_tail_waiting_on_a_pid_is_a_sleep
+sleeps if {
+	some segment in input.call.segments
+	basename(segment.words[words_program_index(segment.words)]) == "tail"
+	some word in segment.words
+	startswith(word, "--pid")
+}
+
 # Every reader of the LOCAL process table in this call.
 #
 # The set is the programs whose whole purpose is answering "is this process still
@@ -786,6 +797,14 @@ test_a_poll_loop_reading_with_a_timeout_is_a_sleep if {
 		],
 	}}
 	v.rule == "sleep run blocked"
+}
+
+test_a_tail_waiting_on_a_pid_is_a_sleep if {
+	sleeps with input as {"call": {
+		"command": "timeout 90 tail --pid=32271 -f /dev/null",
+		"run-in-background": true,
+		"segments": [seg(["timeout", "90", "tail", "--pid=32271", "-f", "/dev/null"], null, false)],
+	}}
 }
 
 test_a_read_without_a_timeout_is_not_a_sleep if {
