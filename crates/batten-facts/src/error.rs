@@ -515,6 +515,9 @@ pub enum Native by id {
     /// A Stop came while this clone's `land` lap verified a commit the
     /// branch's pushed tip had moved past (CLOUD-2904). Appended last, as above.
     LapRunStale => "lap run stale",
+    /// A Stop came while `HEAD` held commits its pushed tracking ref did not
+    /// (8 Dec). Appended last, as above.
+    CommitPushMissing => "commit push missing",
 }
 }
 
