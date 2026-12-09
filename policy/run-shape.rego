@@ -74,7 +74,7 @@ rules contains "redirect write unread"
 # `sleep` or `git` token survives, because every ALLOW row already fails some
 # other conjunct. Each of these corrupts the conjunct that carries the verdict.
 #MUTANT redirect-binding-ignored|s@^	segment\["input-redirect"\] == false@	true@|a_redirect_bound_to_the_commits_own_element_is_a_message_source
-#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|a_backgrounded_bare_sleep_raises_only_the_timer
+#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|a_backgrounded_bare_sleep_raises_the_timer_and_not_the_foreground_rule
 # The mutation restores the exemption this row removed: with the partition term
 # forced false, a backgrounded `sleep` loop carrying a condition falls through
 # `timer run refused` exactly as it did before, and only a case asserting THAT
