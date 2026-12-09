@@ -17137,11 +17137,20 @@ fn stall_progress(git_dir: &Path, pid: u32) -> Option<String> {
 /// the gate's first step, reads [`land::LAP_GATE`] and lets the run through. And
 /// it is never held by its own lap (CLOUD-2783): the write hold exempts a call
 /// whose [`land::LAP_PID`] is the singleton's holder, this process.
-fn lap_markers() -> [(String, String); 2] {
-    [
+fn lap_markers() -> Vec<(String, String)> {
+    let mut markers = vec![
         (land::LAP_GATE.to_owned(), "1".to_owned()),
         (land::LAP_PID.to_owned(), std::process::id().to_string()),
-    ]
+    ];
+    // THE STORE THIS LAP RUNS OVER (9 Dec): a step is in the lap only over it
+    // (`land::in_this_lap`), never a suite case's fixture beside it.
+    if let Ok(store) = git::store_git_dir(Path::new(".")) {
+        markers.push((
+            land::LAP_STORE.to_owned(),
+            git::canonical(&store).to_string_lossy().into_owned(),
+        ));
+    }
+    markers
 }
 
 /// [`run_land_verify`], and whether the gate was cancelled for stalling: the

@@ -418,8 +418,9 @@ fn env_kept(row: Option<&Step>) -> Vec<String> {
 /// lap on `64cc5d9`; the gate is one per group): every `batten` a unit ran
 /// (the per-case wrapper above all) lost `BATTEN_LAND_LAP`, judged itself
 /// outside a lap, and armed its own push on every write.
-const LAP_PLUMBING: [&str; 6] = [
+const LAP_PLUMBING: [&str; 7] = [
     crate::land::LAP_PID,
+    crate::land::LAP_STORE,
     crate::lap_tree::TREE_VAR,
     crate::record::LAP_BRANCH,
     crate::mutate::schema::TEST_TMPDIR,
