@@ -3012,9 +3012,11 @@ pub fn answer_before_running(
     // 1.0–1.3 s for the runs after it. The shard pool it waits for runs beside
     // a lap, never beside a hook.
     let refreshed = || {
-        refreshes_on_miss(crate::land::in_this_lap())
-            .then(|| SHARED_STORE.get().map_or(0, |store| (store.refresh)()))
-            .unwrap_or(0)
+        if refreshes_on_miss(crate::land::in_this_lap()) {
+            SHARED_STORE.get().map_or(0, |store| (store.refresh)())
+        } else {
+            0
+        }
     };
     let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
         check(step, args, Some(command), (None, None))
@@ -4705,8 +4707,8 @@ fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf
         .then(|| crate::mutate::trace::Host::here().tracer())
         .flatten()
         .filter(|_| {
-            !declared(step)
-                .is_some_and(|row| !traces(untraced(&row), row.journal.is_some(), row.inputs()))
+            declared(step)
+                .is_none_or(|row| traces(untraced(&row), row.journal.is_some(), row.inputs()))
         })
         .and_then(|strace| Some((strace, run_trace_file(step)?)))
 }
@@ -4722,7 +4724,7 @@ fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf
 /// processes, stopped the lap at its disk floor twice, and ran every case
 /// under the tracer for nothing.
 fn traces(untraced: bool, journaled: bool, inputs: &[String]) -> bool {
-    !untraced && !(journaled && inputs.iter().map(String::as_str).eq(["."]))
+    !(untraced || journaled && inputs.iter().map(String::as_str).eq(["."]))
 }
 
 fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {

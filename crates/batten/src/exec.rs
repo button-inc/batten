@@ -2093,6 +2093,10 @@ pub(crate) fn keep_env_only(patterns: Vec<String>) {
 }
 
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
+#[expect(
+    clippy::disallowed_types,
+    reason = "a filter on the builder each sanctioned spawn here already holds; it spawns nothing itself"
+)]
 fn keep_only_declared(builder: &mut Command) {
     let Some(patterns) = ENV_ONLY.get() else {
         return;
@@ -3355,6 +3359,10 @@ struct Decided {
 /// could not stop the gate (`lap moved` recorded, the lap ran on). The marker
 /// guards a group no one else reaps; the lap's cgroup reaps every descendant
 /// whatever group it is in, so owning one inside it leaks nothing.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "a truth table over four independent facts the caller reads; an enum per fact would name each twice"
+)]
 const fn decision_under(
     cgroup: bool,
     opt_in: bool,
@@ -3545,10 +3553,6 @@ fn run_one(
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.
     let lap_tree = lap_tree_of(published);
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
-    )]
     // THE PIN OF THE ROOT THIS RUN WAS HANDED (CLOUD-2904), never the working
     // directory's: `"."` answered about whichever checkout the process stood in.
     // A LAP'S STAGE RESOLVES ITS TOOLS IN THE LAP'S TREE (task #31): resolved
@@ -3556,6 +3560,10 @@ fn run_one(
     // toolchain manifest and lock (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
     let tools_root = tools_root(lap_tree.as_ref(), repo_root);
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
+    )]
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
         let mut builder = Command::new(OsString::from(program));
         builder

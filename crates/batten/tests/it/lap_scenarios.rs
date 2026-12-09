@@ -11,6 +11,7 @@
 //! The steps are shell commands, so this fixture counts steps; its case and
 //! mutant counts are zero until a fixture step runs a journaled suite.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -440,10 +441,10 @@ fn k_rows() -> String {
 /// unit sees only the variables its row declares, so a fixture's harness
 /// variable an undeclared row reads is unset there, and its hook never fires.
 fn declared_env(names: &[&str]) -> String {
-    let excluded: String = names
-        .iter()
-        .map(|name| format!("\"--exclude\", \"{name}\", "))
-        .collect();
+    let excluded = names.iter().fold(String::new(), |mut out, name| {
+        let _ = write!(out, "\"--exclude\", \"{name}\", ");
+        out
+    });
     let listed = names
         .iter()
         .map(|name| format!("\"{name}\""))
@@ -681,6 +682,47 @@ fn send(pid: i32, signal: rustix::process::Signal) {
         .expect("send the signal");
 }
 
+/// `sh -c 'batten land lap …; :'` over `dir`, the fixture's stage keyed to
+/// `leak`: the shell is the parent a [`Stop::Parent`] kills.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the parent shell IS the case: a stop is sent to its real pid"
+)]
+fn land_lap_shell(dir: &Path, leak: &Path) -> std::process::Command {
+    let url = dir.display().to_string();
+    common::git_in(dir, &["remote", "add", "origin", &url]);
+    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
+    let mut shell = std::process::Command::new("sh");
+    shell
+        .args(["-c", &script])
+        .env("LAND_VERIFY", lap_gate())
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .env("LAP_K_STAGE", "fmt")
+        .env("LAP_K_FIFO", leak)
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let bin = Path::new(common::batten_exe())
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    shell.env(
+        "PATH",
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+            .expect("join PATH"),
+    );
+    shell
+}
+
 /// One stop of the matrix: stand [`TREE`] up under a running `land verify`,
 /// stop it by `stop`, and assert what it left: nothing in the stage's groups
 /// on a catchable stop, and nothing at all once the next lap has run.
@@ -708,37 +750,9 @@ fn stop_a_land(stop: Stop) {
     // on that red, so a verify case passed with land's own parent watch
     // deleted. A lap treats the red as the environment's and laps again,
     // which is the survivor a stopped `mise run land` left.
-    let url = dir.display().to_string();
-    common::git_in(&dir, &["remote", "add", "origin", &url]);
-    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
-    let mut shell = std::process::Command::new("sh");
-    shell
-        .args(["-c", &script])
-        .env("LAND_VERIFY", lap_gate())
-        .env("LAND_WORKFLOW", "fast-forward.yml")
-        .env_remove("LAND_ENTRY_GATES")
-        .env("LAP_K_STAGE", "fmt")
-        .env("LAP_K_FIFO", &leak)
-        .env_remove("LAND_VERIFY_RECEIPT")
-        .env_remove("BATTEN_TASK_PID")
-        .env_remove("MISE_TASK_PGID_MANAGED")
-        .env_remove("GH_REPO")
-        .env_remove("CI")
-        .current_dir(&dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let bin = Path::new(common::batten_exe())
-        .parent()
-        .expect("the binary's directory")
-        .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    shell.env(
-        "PATH",
-        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
-            .expect("join PATH"),
-    );
-    let mut parent = shell.spawn().expect("spawn the shell over land");
+    let mut parent = land_lap_shell(&dir, &leak)
+        .spawn()
+        .expect("spawn the shell over land");
     // THE TREE STANDS: this read blocks until the stage says `ready`.
     // A LAND THAT ENDS FIRST FAILS THE CASE, never a hang (`read_hold`).
     let ready = read_hold(&leak, &parent);

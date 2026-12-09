@@ -2350,8 +2350,8 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
-    let root = tree.path();
     use std::io::Write as _;
+    let root = tree.path();
     enable_shared_store();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no

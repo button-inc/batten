@@ -2831,6 +2831,27 @@ pub struct Gate<'g> {
     pub environment: &'g [crate::config_model::OutputPattern],
 }
 
+/// The lap record's `watch` line: the root, the tip the watcher armed on,
+/// and where the tracking ref stands now.
+fn record_watch(owner: &Path, branch: &str, started_tip: Option<&str>, tracking: &str) {
+    drop(record_line(
+        owner,
+        branch,
+        &format!(
+            "{LAP_RECORD} watch {} {} {}",
+            owner.display(),
+            started_tip.unwrap_or("none"),
+            crate::git::resolve_ref(owner, tracking)
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || format!("{tracking}=none"),
+                    |tip| format!("{tracking}={tip}")
+                ),
+        ),
+    ));
+}
+
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
 ///
 /// # What this reclaims, and why it is not [`stale`]
@@ -2975,22 +2996,7 @@ pub fn verify_raced(
             // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
             // restarted on a push, and nothing said whether the arm had a tip
             // to compare or returned at once.
-            drop(record_line(
-                owner,
-                branch,
-                &format!(
-                    "{LAP_RECORD} watch {} {} {}",
-                    owner.display(),
-                    started_tip.as_deref().unwrap_or("none"),
-                    crate::git::resolve_ref(owner, &tracking)
-                        .ok()
-                        .flatten()
-                        .map_or_else(
-                            || format!("{tracking}=none"),
-                            |tip| format!("{tracking}={tip}")
-                        ),
-                ),
-            ));
+            record_watch(owner, branch, started_tip.as_deref(), &tracking);
             let branch_moved = || {
                 let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
                 // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a
@@ -5855,6 +5861,7 @@ mod forge_tests {
     #[test]
     #[expect(
         clippy::disallowed_types,
+        clippy::disallowed_methods,
         reason = "stays: a test fixture's own git history, built in scratch (CLOUD-2973)"
     )]
     fn a_lap_starts_from_the_commit_it_verifies() {
