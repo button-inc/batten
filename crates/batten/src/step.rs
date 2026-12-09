@@ -2831,7 +2831,7 @@ fn run_step_once(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(step, command, artifacts);
+    let journaled = journal_for(step, command, artifacts, err);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
@@ -3342,7 +3342,7 @@ pub fn run_selected(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let held = step_lock(step);
-    let Some((mut argv, root)) = journal_for(step, command, None) else {
+    let Some((mut argv, root)) = journal_for(step, command, None, err) else {
         writeln!(
             err,
             "step run: --select needs a journaled nextest row; `{step}` is not one"
@@ -3383,8 +3383,22 @@ fn journal_for(
     step: &str,
     command: &[String],
     artifacts: Option<&Artifacts>,
+    err: &mut dyn Write,
 ) -> Option<(Vec<String>, crate::git::WorktreeRoot)> {
-    let row = declared(step).filter(|_| !under_ci())?;
+    // EVERY OUTCOME IS SAID ON THE STEP'S OWN CHANNEL (9 Dec, plan Phase A):
+    // the lap's `test:cargo` ran unjournaled with no line saying why, and a
+    // note on the raw process stderr reached no capture a lap shows.
+    let Some(row) = declared(step) else {
+        let _ = writeln!(
+            err,
+            "batten note journal unavailable for {step}: its row does not resolve here"
+        );
+        return None;
+    };
+    if under_ci() {
+        let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
+        return None;
+    }
     if row.journal != Some(crate::step_table::Journal::Nextest) {
         return None;
     }
@@ -3393,14 +3407,27 @@ fn journal_for(
     // `root`, and in a lap's linked worktree `repo_root` is the operator's
     // checkout. State still lands in the shared store: `state_checkout` maps a
     // lap tree to its owner.
-    let tree = crate::git::WorktreeRoot::at(Path::new(".")).ok()?;
+    let tree = match crate::git::WorktreeRoot::at(Path::new(".")) {
+        Ok(tree) => tree,
+        Err(why) => {
+            let _ = writeln!(err, "batten note journal unavailable for {step}: {why:#}");
+            return None;
+        }
+    };
     // A JOURNAL THAT CANNOT BE SET UP SAYS WHY (9 Dec, plan Phase A): swallowed,
     // every lap's `test:cargo` ran all 12,772 cases with no census and sealed
     // nothing, while a hand run in the same tree journaled.
     match crate::mutate::resume::journaled(&tree, command, artifacts, &row.whole_tree) {
-        Ok(wrapped) => Some((wrapped, tree)),
+        Ok(wrapped) => {
+            let _ = writeln!(
+                err,
+                "batten note journal set for {step} (archive: {})",
+                artifacts.is_some()
+            );
+            Some((wrapped, tree))
+        }
         Err(why) => {
-            eprintln!("batten note journal unavailable for {step}: {why:#}");
+            let _ = writeln!(err, "batten note journal unavailable for {step}: {why:#}");
             None
         }
     }
