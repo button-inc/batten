@@ -853,6 +853,59 @@ fn a_verify_that_never_advances_stops_itself() {
     }
 }
 
+/// A GATE LAND CANCELS LEAVES NOTHING IN ITS CGROUP once land returns (9 Dec).
+/// The disk floor, a stall and a red sibling all end the gate by killing its
+/// group, which never reaches a step's own group leaders: a lap stopped at its
+/// floor left `cargo nextest` and the `strace -DD` tracing it running under
+/// init for 88 minutes, writing a 20.5 GB trace nobody could sweep. The wedged
+/// gate here starts a child in a session of its own first, the shape of those
+/// leaders.
+///
+/// Fails by: `exec::end_own_lap_cgroup` dropped from land's return, so the
+/// escaped child runs on in the lap's cgroup until the next land starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
+    let repo = repo("land-verify-cancel-reaps");
+    let escaped = repo.join("escaped.pid");
+    let gate = script(
+        &repo,
+        "wedged.sh",
+        &format!(
+            "\"$BATTEN_BIN\" task phase 424242 wedged\n\
+             setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
+             exec sleep 12\n",
+            escaped.display()
+        ),
+    );
+    let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
+    assert_eq!(code, 3, "the stall cancelled the gate: {out}");
+    let pid = std::fs::read_to_string(&escaped)
+        .expect("the escaped child started")
+        .trim()
+        .to_owned();
+    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let in_lap = groups.contains("batten-lap-");
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rfind(')')
+            .and_then(|end| stat[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    });
+    if alive && !in_lap {
+        // NO LAP CGROUP ON THIS HOST: the next start's group kill is the only
+        // recovery, which this case cannot assert. End what it started.
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
+            rustix::process::Signal::KILL,
+        );
+        return;
+    }
+    assert!(
+        !alive,
+        "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
+    );
+}
+
 /// THE MIRROR: a gate that keeps advancing its task's phase every second runs to
 /// completion under the same bound, so the stall is a count of still beats and
 /// never a deadline.

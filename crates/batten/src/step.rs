@@ -4703,8 +4703,25 @@ fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf
         .is_some()
         .then(|| crate::mutate::trace::Host::here().tracer())
         .flatten()
-        .filter(|_| !declared(step).is_some_and(|row| untraced(&row)))
+        .filter(|_| {
+            !declared(step)
+                .is_some_and(|row| !traces(untraced(&row), row.journal.is_some(), row.inputs()))
+        })
         .and_then(|strace| Some((strace, run_trace_file(step)?)))
+}
+
+/// Whether a miss of a row is traced: not where it declares itself
+/// [`UNTRACED`], and not where it is journaled over the whole tree.
+///
+/// A JOURNALED WHOLE-TREE ROW'S TRACE PROVES NOTHING (9 Dec): its lint finds a
+/// read outside the inputs, which `inputs = ["."]` makes impossible, or a write
+/// into them, which the journal's own start-against-end content check already
+/// fails as `key moved under the run` (`resume::moved_since_start`). Traced
+/// anyway, `test:cargo` wrote a 20.5 GB trace of every read of ~12,000 test
+/// processes, stopped the lap at its disk floor twice, and ran every case
+/// under the tracer for nothing.
+fn traces(untraced: bool, journaled: bool, inputs: &[String]) -> bool {
+    !untraced && !(journaled && inputs.iter().map(String::as_str).eq(["."]))
 }
 
 fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {
@@ -6305,6 +6322,19 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Fails by: a journaled whole-tree row traced again (the 20.5 GB trace),
+    /// or a row the trace still guards — narrower inputs, or not journaled —
+    /// left untraced.
+    #[test]
+    fn only_a_journaled_whole_tree_row_goes_untraced() {
+        let whole = [String::from(".")];
+        let narrow = [String::from("src")];
+        assert!(!traces(false, true, &whole), "journaled over the tree");
+        assert!(traces(false, true, &narrow), "journaled, narrower");
+        assert!(traces(false, false, &whole), "the tree, not journaled");
+        assert!(!traces(true, false, &narrow), "declared untraced");
+    }
 
     /// A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the authority as it
     /// stands is re-read before the spawn, and a pin this engine is not stops
