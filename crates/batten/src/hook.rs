@@ -7489,7 +7489,11 @@ fn pipeline_rules(policy: &Policy, envelope: &Envelope) -> Decision {
                             })
                         })
                     });
-                if piped_into_filter {
+                // UNDER `pipefail` THE PIPE KEEPS THE VERDICT (9 Dec): the shell
+                // reports the failing stage's status, so a filter downstream
+                // discards nothing. A Monitor's filtered `mise run land` is the
+                // dispatch that wakes a session at each stage (CLOUD-3106).
+                if piped_into_filter && !sets_pipefail(&parsed) {
                     return disposed(rule, pipeline_refusal(rule, Discard::Piped));
                 }
             }
@@ -15098,6 +15102,23 @@ pub const INERT_TOOLS: [&str; 5] = [
 /// count (CLOUD-2383), rather than one per reader.
 pub const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 
+/// Whether any line of `parsed` turns on `pipefail` (`set -o pipefail`,
+/// `set -euo pipefail`, `bash -o pipefail`): a `-…o` flag word followed by
+/// `pipefail`.
+fn sets_pipefail(parsed: &[Segment]) -> bool {
+    parsed
+        .iter()
+        .flat_map(|segment| segment.lines.iter())
+        .any(|line| {
+            line.words.windows(2).any(|pair| {
+                pair[1] == "pipefail"
+                    && pair[0].starts_with('-')
+                    && !pair[0].starts_with("--")
+                    && pair[0].contains('o')
+            })
+        })
+}
+
 /// Whether `tool` is the host's Monitor tool, whose command always runs in the
 /// background and wakes the session on each line and on its exit (9 Dec).
 fn is_monitor(tool: &str) -> bool {
@@ -15111,6 +15132,24 @@ mod tests {
     /// `mise run land` dispatched through it as a foreground hand run.
     ///
     /// Fails by: the Monitor tool read as foreground, or every tool read as one.
+    /// Fails by: a pipeline under `pipefail` read as discarding its verdict,
+    /// or one without it read as keeping it.
+    #[test]
+    fn pipefail_keeps_a_piped_verdict() {
+        let parsed = |command: &str| match super::segments(command) {
+            crate::facts::Look::Is(parsed) => parsed,
+            _ => panic!("parses"),
+        };
+        assert!(super::sets_pipefail(&parsed(
+            "set -o pipefail; mise run land | grep x"
+        )));
+        assert!(super::sets_pipefail(&parsed(
+            "set -euo pipefail; mise run land | grep x"
+        )));
+        assert!(!super::sets_pipefail(&parsed("mise run land | grep x")));
+        assert!(!super::sets_pipefail(&parsed("echo pipefail | grep x")));
+    }
+
     #[test]
     fn only_the_monitor_tool_is_always_backgrounded() {
         assert!(super::is_monitor("Monitor"));
