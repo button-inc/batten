@@ -760,6 +760,10 @@ fn stop_a_land(stop: Stop) {
             .collect();
     let land = only_child(parent.id());
     let land_fd = Escaped::open(land);
+    // THE ESCAPED CHILD IN A LAP CGROUP is land's to end as land ends.
+    let (escaped_pid, _) = tree.get("escaped").expect("the escaped child stood");
+    let in_lap = std::fs::read_to_string(format!("/proc/{escaped_pid}/cgroup"))
+        .is_ok_and(|groups| groups.contains("batten-lap-"));
     let catchable = match stop {
         Stop::Land(signal) => {
             send(land, signal);
@@ -773,6 +777,14 @@ fn stop_a_land(stop: Stop) {
     parent.wait().expect("reap land's parent");
     // LAND ENDS ITSELF on every stop: nothing here signals it twice.
     land_fd.await_gone();
+    if catchable && in_lap {
+        // NOT AT THE NEXT START (9 Dec): a stopped land's step leaders ran on
+        // under init for 88 minutes, writing a trace nobody could sweep.
+        assert!(
+            !alive(escaped_pid),
+            "{label}: land ended and left its escaped child running in its cgroup"
+        );
+    }
     if catchable {
         for role in GROUPED {
             let (pid, _) = tree.get(role).expect("the role stood");

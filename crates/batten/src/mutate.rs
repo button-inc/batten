@@ -3027,6 +3027,8 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
         kill_group(*leader);
         sweep_group(*leader);
     }
+    // AN ORPHANED LAND ENDS ITS LAP CGROUP before it exits (9 Dec).
+    crate::exec::end_own_lap_cgroup();
     std::process::exit(crate::ExitCode::Internal.code())
 }
 

@@ -744,7 +744,13 @@ pub fn run(
         // and the worktree through `gitwrite`, so the same two edges are
         // forbidden — transitively, which the layering table states rather than
         // leaves to follow.
-        Some(Command::Land { command }) => run_land(&command, out, err),
+        Some(Command::Land { command }) => {
+            // A LAND THAT RETURNS ENDS ITS LAP CGROUP (9 Dec): a stop at the
+            // disk floor returned with the step's own group leaders running.
+            let ended = run_land(&command, out, err);
+            exec::end_own_lap_cgroup();
+            ended
+        }
         Some(Command::Wiring { command }) => run_wiring(&command, mode, &overrides, err),
         // The refinement gate and the pull-time claim (CLOUD-1121). Both read
         // the payload the caller supplies — or, under `--issue`, the one the
