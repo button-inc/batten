@@ -3622,6 +3622,12 @@ impl FieldExt for Field {
             // Two spellings because the hosts disagree the same way they do
             // over `tool_response`/`toolResponse`, and a caller must not have
             // to know which host it is behind.
+            // A MONITOR IS ALWAYS BACKGROUNDED (9 Dec): its command runs detached
+            // from the turn and every line, then its exit, wakes the session.
+            // Read as foreground, `gate run twice` refused `mise run land`
+            // dispatched through it, the one dispatch that wakes the session at
+            // each stage of the lap.
+            Field::RunInBackground if is_monitor(&envelope.raw_tool) => Some(String::from("true")),
             Field::RunInBackground => envelope
                 .input
                 .get("run_in_background")
@@ -15092,9 +15098,24 @@ pub const INERT_TOOLS: [&str; 5] = [
 /// count (CLOUD-2383), rather than one per reader.
 pub const PLAN_EXIT_TOOL: &str = "ExitPlanMode";
 
+/// Whether `tool` is the host's Monitor tool, whose command always runs in the
+/// background and wakes the session on each line and on its exit (9 Dec).
+fn is_monitor(tool: &str) -> bool {
+    tool == "Monitor"
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A MONITOR'S COMMAND IS BACKGROUNDED (9 Dec): `gate run twice` refused
+    /// `mise run land` dispatched through it as a foreground hand run.
+    ///
+    /// Fails by: the Monitor tool read as foreground, or every tool read as one.
+    #[test]
+    fn only_the_monitor_tool_is_always_backgrounded() {
+        assert!(super::is_monitor("Monitor"));
+        assert!(!super::is_monitor("Bash"));
+    }
 
     #[cfg(test)]
     use crate::hook::EventExt as _;
