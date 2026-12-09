@@ -3120,6 +3120,16 @@ const CENSUS: &[Verb] = &[
     // is the defect the registry removes, so a reader emitting log content would
     // reintroduce it through the front door. The program root is the corpus
     // config's `[task] program_root` (CLOUD-2370), so the row passes no argument.
+    // `task wake` (8 Dec, G4) prints the next `[open]` heading of the plan
+    // the caller names in `BATTEN_PLAN`: the caller's own document, relayed.
+    Verb {
+        path: "task wake",
+        args: &[],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::Passthrough(
+            "the next `[open]` heading of the plan the caller names in `BATTEN_PLAN`",
+        ),
+    },
     Verb {
         path: "task alive",
         args: &[],

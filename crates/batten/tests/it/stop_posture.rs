@@ -520,7 +520,9 @@ fn a_person_landed_unpushed_branch_is_refused_naming_the_push() {
     assert_eq!(
         first.status.code(),
         Some(0),
-        "the first Stop is the advisory"
+        "the first Stop is the advisory: {}{}",
+        stdout_of(&first),
+        String::from_utf8_lossy(&first.stderr)
     );
     assert!(stdout_of(&first).contains("commit push missing"));
     let second = stop();

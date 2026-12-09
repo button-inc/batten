@@ -4334,6 +4334,17 @@ pub(crate) fn policy_module(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// The data homes this process's environment names explicitly: the XDG one,
+/// and Windows' roaming folder. Read here, the one place a suite names them
+/// (`primitives::no_suite_sets_the_state_dir_variables_itself`).
+pub(crate) fn named_data_homes() -> Vec<PathBuf> {
+    ["XDG_DATA_HOME", "APPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// The engine binary this run executes, resolved at run time.
 ///
 /// NEXTEST NAMES IT FOR AN ARCHIVED RUN (8 Dec): `env!("CARGO_BIN_EXE_batten")`

@@ -891,19 +891,24 @@ fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
             .and_then(|end| stat[end + 1..].split_whitespace().next())
             .is_some_and(|state| state != "Z")
     });
-    if alive && !in_lap {
-        // NO LAP CGROUP ON THIS HOST: the next start's group kill is the only
-        // recovery, which this case cannot assert. End what it started.
+    if in_lap {
+        assert!(
+            !alive,
+            "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
+        );
+    } else {
+        // NO LAP CGROUP ON THIS HOST: the group kill is the only boundary, and
+        // a child in a session of its own is outside it, the known gap the
+        // next start's cgroup closes. Asserted, then ended.
+        assert!(
+            alive,
+            "outside a lap cgroup the escaped child outlives the group kill: {groups}"
+        );
         let _ = rustix::process::kill_process(
             rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
             rustix::process::Signal::KILL,
         );
-        return;
     }
-    assert!(
-        !alive,
-        "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
-    );
 }
 
 /// THE MIRROR: a gate that keeps advancing its task's phase every second runs to
