@@ -2958,6 +2958,15 @@ const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// LINUX ONLY: rustix's `kevent` is `unsafe` and this crate forbids it, so a
 /// Darwin sweep keeps the behaviour it had.
 pub(crate) fn watch_parent() {
+    watch_parent_as("mutate");
+}
+
+/// [`watch_parent`] for the verb `verb`, which names it in the could-not-look
+/// line. `land` takes it too (9 Dec): a `mise run land` stopped from above left
+/// its `land lap` under init, holding the land singleton, so the next land was
+/// refused until a hand `pkill`. Crash-only, so ending is all it owes: the next
+/// land's boundary reaps what its stages left.
+pub(crate) fn watch_parent_as(verb: &'static str) {
     #[cfg(target_os = "linux")]
     {
         let Some(parent) = rustix::process::getppid() else {
@@ -2983,18 +2992,18 @@ pub(crate) fn watch_parent() {
                         }
                     }
                 }
-                orphaned(parent);
+                orphaned(verb, parent);
             });
     }
 }
 
 /// Say that `parent` is gone, end every listed suite group, and exit 3.
 #[cfg(target_os = "linux")]
-fn orphaned(parent: rustix::process::Pid) -> ! {
+fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
     let _ = std::io::Write::write_fmt(
         &mut std::io::stderr(),
         format_args!(
-            "mutate: parent {} is gone; could not look, ending this sweep and its suites\n",
+            "{verb}: parent {} is gone; could not look, ending this run and its suites\n",
             parent.as_raw_nonzero()
         ),
     );

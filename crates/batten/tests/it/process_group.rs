@@ -1045,3 +1045,113 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
         .join("seed-pending");
     assert!(owed.is_file(), "it is owed to the lap's end");
 }
+
+/// The tree a build stands up, every member parked on `leash` and holding the
+/// case's life pipe (fd 3, kept from stdin): a background grandchild (a
+/// non-interactive `sh` sets its INT and QUIT to ignored), a child shell with
+/// a great-grandchild under it, and a stubborn child ignoring every catchable
+/// signal, as a build step that traps them. Each says it stands through
+/// `sync` before the next starts, so the signal finds the traps installed;
+/// the whole tree says `ready` through `ready`.
+fn build_tree(dir: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
+    script_named(
+        dir,
+        "tree.sh",
+        &format!(
+            "exec 3<&0\n\
+             read _ < {leash} &\n\
+             sh -c 'read _ < {leash} & echo x > {sync}; wait' &\n\
+             read _ < {sync}\n\
+             sh -c 'trap \"\" HUP INT QUIT TERM; echo x > {sync}; read _ < {leash}' &\n\
+             read _ < {sync}\n\
+             printf ready 1<>{ready}\n\
+             wait\n",
+            leash = leash.shown(),
+            sync = sync.shown(),
+            ready = ready.shown()
+        ),
+    )
+}
+
+/// Signal `batten exec` over [`build_tree`] with `name` and assert the tree
+/// dies whole: the life pipe every member holds reaches EOF, so no member,
+/// at any depth, ignoring the signal or not, outlived Batten. `nested` puts a
+/// second `batten exec` between them, as the land → step graph → step run
+/// chain does.
+fn the_tree_dies_whole_on(name: &str, nested: bool) {
+    let case = format!(
+        "pgroup-tree-{name}-{}",
+        if nested { "nested" } else { "flat" }
+    );
+    let dir = repo(&case, true);
+    let home = scratch(&format!("{case}-home"));
+    let leash = leash(&dir);
+    let sync = Note::at(dir.join("sync"));
+    let ready = Note::at(dir.join("ready"));
+    let tree = build_tree(&dir, &leash, &sync, &ready);
+    let child = if nested {
+        script_named(
+            &dir,
+            "layer.sh",
+            &format!("exec {} exec -- {}", common::batten_exe(), tree.display()),
+        )
+    } else {
+        tree
+    };
+    let (mut batten, life) = spawn_exec_held(&dir, &home, &child, &[]);
+    assert_eq!(ready.read(), "ready", "{case}: the tree stands");
+    signal(batten.id(), name);
+    let status = batten.wait().expect("batten exits");
+    assert!(
+        status.signal().is_some() || status.code().is_some(),
+        "{case}: batten ended"
+    );
+    // THE TREE DIES WHOLE: a member that outlived Batten holds the pipe open
+    // and hangs the case, which the judge's cut files as the timeout it is.
+    await_tree_gone(life);
+}
+
+/// Fails by: any forwarded signal, sent to Batten alone, leaving a member of
+/// its tree alive — a background job ignoring INT or QUIT, a great-grandchild,
+/// or a child ignoring every signal (the grace's escalation missing).
+#[test]
+fn a_tree_dies_whole_on_hup() {
+    the_tree_dies_whole_on("HUP", false);
+}
+
+#[test]
+fn a_tree_dies_whole_on_int() {
+    the_tree_dies_whole_on("INT", false);
+}
+
+#[test]
+fn a_tree_dies_whole_on_quit() {
+    the_tree_dies_whole_on("QUIT", false);
+}
+
+#[test]
+fn a_tree_dies_whole_on_term() {
+    the_tree_dies_whole_on("TERM", false);
+}
+
+/// Fails by: a second `batten exec` layer (the land chain's shape) keeping a
+/// part of the tree out of the group the outer one signals.
+#[test]
+fn a_nested_tree_dies_whole_on_hup() {
+    the_tree_dies_whole_on("HUP", true);
+}
+
+#[test]
+fn a_nested_tree_dies_whole_on_int() {
+    the_tree_dies_whole_on("INT", true);
+}
+
+#[test]
+fn a_nested_tree_dies_whole_on_quit() {
+    the_tree_dies_whole_on("QUIT", true);
+}
+
+#[test]
+fn a_nested_tree_dies_whole_on_term() {
+    the_tree_dies_whole_on("TERM", true);
+}

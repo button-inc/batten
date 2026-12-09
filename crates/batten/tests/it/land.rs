@@ -1218,20 +1218,125 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
     std::fs::write(repo.join("lib.rs"), "edited\n").unwrap();
-    let (code, out, err) = land_lap(&repo, "true");
+    // A FORGE-LESS LAP LAPS FOR GOOD: Ready could not look, and land stops on
+    // a conflict, a failed verify or red CI, never on a lap count. So the case
+    // reads until the SECOND lap opens, which is the first one over the dirty
+    // tree done, and stops land with `SIGTERM` (`every_stop_ends_land_and_its_
+    // stage_tree` proves that stop). Every wait is a line, never a clock.
+    let mut child = batten()
+        .args(["land", "lap", "refs/heads/main"])
+        .env("LAND_VERIFY", "true")
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run batten land lap");
+    let mut stderr_pipe = child.stderr.take().expect("land's stderr");
+    let err = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr_pipe, &mut said);
+        said
+    });
+    let mut out = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(
+        child.stdout.take().expect("land's stdout"),
+    )) {
+        let line = line.expect("read land's stdout");
+        out.push_str(&line);
+        out.push('\n');
+        if line.contains("land: lap 2") {
+            break;
+        }
+    }
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid"),
+        rustix::process::Signal::TERM,
+    )
+    .expect("stop land");
+    let _ = child.wait().expect("reap land");
+    let err = err.join().expect("land's stderr");
     assert!(out.contains("land: lap 1"), "the lap opens: {out} {err}");
+    assert!(
+        out.contains("land: lap 2"),
+        "the first lap ends: {out} {err}"
+    );
     assert!(
         !err.contains("differs from HEAD"),
         "no dirty-tree refusal: {err}"
     );
-    // The fixture has no forge, so the lap spends its count at Ready; that
-    // stop is about the fixture, not about the dirty tree.
-    let _ = code;
     assert_eq!(
         std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
         "edited\n",
         "the checkout's edit survives the lap"
     );
+}
+
+/// A land lapping outside its gate ends when its parent is killed (9 Dec): a
+/// `mise run land` stopped from above left `land lap` under init, lapping and
+/// holding the land singleton. Inside a gate the gate's own ancestor watch
+/// (`exec::end_with_starter`) already ends the lap; between gates — Ready,
+/// the CI wait, the receipt pull — only land's own parent watch does. A
+/// forge-less fixture laps there for good, so it is the window under test.
+///
+/// Fails by: `watch_parent_as("land")` removed from `run_land`: land laps on
+/// and this case never sees it exit. Every wait is a line or a pidfd.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lapping_land_ends_when_its_parent_is_killed() {
+    let repo = repo("land-lap-orphaned");
+    let url = repo.display().to_string();
+    common::git_in(&repo, &["remote", "add", "origin", &url]);
+    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
+    let mut parent = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .env("LAND_VERIFY", "true")
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the shell over land");
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(
+        parent.stdout.take().expect("land's stdout"),
+    ));
+    // LAPPING BETWEEN GATES: the second lap opens only after the first's
+    // Ready could not look.
+    let mut seen = false;
+    let mut lines = lines;
+    for line in lines.by_ref() {
+        if line.expect("read land's stdout").contains("land: lap 2") {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "land laps");
+    let child = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", parent.id()))
+        .expect("read the shell's children");
+    let land = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(
+            child
+                .split_whitespace()
+                .next()
+                .expect("the shell runs land")
+                .parse()
+                .expect("a pid"),
+        )
+        .expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on land");
+    parent.kill().expect("SIGKILL land's parent");
+    parent.wait().expect("reap land's parent");
+    // DRAINED ON A THREAD so land never blocks writing a line nobody reads.
+    let drain = std::thread::spawn(move || lines.for_each(drop));
+    // LAND ENDS ITSELF: nothing here signals it.
+    common::await_gone_fd(&land);
+    drain.join().expect("drain land's stdout");
 }
 
 /// The one-lap-at-a-time property, read where it broke (#1276): a second

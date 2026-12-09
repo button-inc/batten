@@ -2988,8 +2988,11 @@ pub fn verify_raced(
                 }
                 moved
             };
+            let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
+                read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
+            };
             let seam = Watcher {
-                read: &crate::main_watch::read,
+                read: &read,
                 elapsed: &elapsed,
                 pause: &crate::pr_watch::pause_until,
                 branch_moved: &branch_moved,
@@ -3463,6 +3466,47 @@ fn watch_arm(
             return;
         }
         (seam.pause)(pause, arms.stop);
+    }
+}
+
+/// How often a trunk read in flight looks at the race's stop flag.
+const READ_STOP_SECS: f64 = 0.1;
+
+/// `read` over `trunk`, abandoned once `stop` is set (9 Dec, crash-only).
+///
+/// A DECIDED RACE NEVER WAITS ON THE FORGE: `verify_raced`'s scope joins every
+/// arm, and a trunk read in flight is bounded only by the fetch's one-minute
+/// total, so a gate that had answered held its lap for up to a minute per lap,
+/// and a fixture with no forge never finished (`a_lap_over_a_dirty_checkout_
+/// runs_and_keeps_the_edit`, backtraced at `land.rs:3465`). The read runs on a
+/// thread of its own; an abandoned one ends at its own bound, its answer unread.
+/// `None`, a read that could not look, when the race ended first or the thread
+/// would not start.
+fn read_until_stopped(
+    trunk: &crate::main_watch::Config,
+    etag: Option<&str>,
+    stop: &std::sync::atomic::AtomicBool,
+    read: &'static (
+                 dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>
+                     + Sync
+             ),
+) -> Option<crate::rest::Answer> {
+    let (send, answer) = std::sync::mpsc::channel();
+    let (trunk, etag) = (trunk.clone(), etag.map(str::to_owned));
+    std::thread::Builder::new()
+        .name("trunk-read".to_owned())
+        .spawn(move || drop(send.send(read(&trunk, etag.as_deref()))))
+        .ok()?;
+    loop {
+        match answer.try_recv() {
+            Ok(read) => return read,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        crate::pr_watch::pause_until(READ_STOP_SECS, stop);
     }
 }
 
@@ -5265,6 +5309,25 @@ mod forge_tests {
 
     fn reading(body: &str) -> crate::rest::Answer {
         super::mutate_tests::answer(200, body)
+    }
+
+    /// A forge read that never answers: parks its thread for good.
+    fn never_answers(
+        _: &crate::main_watch::Config,
+        _: Option<&str>,
+    ) -> Option<crate::rest::Answer> {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// Fails by: `read_until_stopped` waiting on its read whatever the race
+    /// did, so a decided race joins on a forge that never answers and this
+    /// case never returns (the dirty-checkout lap's hang, 9 Dec).
+    #[test]
+    fn a_decided_race_abandons_a_trunk_read_in_flight() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(super::read_until_stopped(&trunk_at(1), None, &stop, &never_answers).is_none());
     }
 
     /// The trunk `main` of `o/r`, replayed onto [`BASE`], polled every
