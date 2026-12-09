@@ -3918,8 +3918,7 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
     }
     let kinds = |rows: Option<&String>| -> Vec<String> {
         let mut kinds: Vec<String> = rows
-            .map(String::as_str)
-            .unwrap_or_default()
+            .map_or_default(String::as_str)
             .split(" | ")
             .filter_map(|row| row.split_whitespace().nth(1))
             .filter_map(|path| path.split('/').next())

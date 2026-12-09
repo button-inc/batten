@@ -1377,10 +1377,10 @@ pub fn first_slot() -> u8 {
 /// Every row the store has not exported, as the shared store names it:
 /// `<table>/<first two hex of key>/<key hex>`, one blob per row.
 /// The shared store's entries by path, and each row's (table, key) to mark.
-type Unexported = (
-    BTreeMap<String, Vec<u8>>,
-    Vec<(&'static str, Vec<u8>, Vec<u8>)>,
-);
+type Unexported = (BTreeMap<String, Vec<u8>>, Vec<Mark>);
+
+/// One row to mark exported: its table, key and value.
+type Mark = (&'static str, Vec<u8>, Vec<u8>);
 
 fn unexported_entries(
     units: &batten_facts::unit_store::Units,
@@ -1514,7 +1514,7 @@ fn publish_batch(
         let shard = hex.get(..2).unwrap_or("00").to_owned();
         format!("{table}/{shard}/{hex}")
     };
-    let mut pending: Vec<&[(&'static str, Vec<u8>, Vec<u8>)]> = vec![marks.as_slice()];
+    let mut pending: Vec<&[Mark]> = vec![marks.as_slice()];
     while let Some(part) = pending.pop() {
         let subset: BTreeMap<String, Vec<u8>> = part
             .iter()
@@ -1537,14 +1537,15 @@ fn publish_batch(
                     pushed_receipt(key);
                 }
             }
-            Err(reason) => match part {
-                [(table, key, _)] => rejected.push((table, key, reason)),
-                _ => {
+            Err(reason) => {
+                if let [(table, key, _)] = part {
+                    rejected.push((table, key, reason));
+                } else {
                     let (left, right) = part.split_at(part.len() / 2);
                     pending.push(right);
                     pending.push(left);
                 }
-            },
+            }
         }
     }
     // THIS PROCESS'S EARLIER PUSHES COUNT TOO: a last pass holding only the
@@ -1908,6 +1909,34 @@ pub fn join() {
     drain();
 }
 
+/// Each slot whose advertised tip this clone has not pulled, with that tip;
+/// the absent slots are noted for [`LISTED_ABSENT`] on the way.
+fn moved_slots(
+    remote: &str,
+    repo: &Path,
+    advertised: &lease::Advertisement,
+) -> Vec<(String, String)> {
+    if let Ok(mut listed) = LISTED_ABSENT.lock() {
+        *listed = Some((
+            remote.to_owned(),
+            (0..SLOTS)
+                .map(slot_ref)
+                .filter(|name| advertised.head_of(name) == ZERO)
+                .collect(),
+        ));
+    }
+    (0..SLOTS)
+        .map(slot_ref)
+        .filter_map(|name| {
+            let tip = advertised.head_of(&name).to_owned();
+            let held = crate::git::resolve_ref(repo, &pulled_ref(&name))
+                .ok()
+                .flatten();
+            (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
+        })
+        .collect()
+}
+
 /// Pull the shared store's union into `units` (CLOUD-1544): one listing of
 /// every slot, and a fetch only of a slot whose tip this clone does not
 /// already hold. Each row is imported as exported, so it is never pushed back.
@@ -1924,26 +1953,8 @@ pub fn pull_rows(
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
-    if let Ok(mut listed) = LISTED_ABSENT.lock() {
-        *listed = Some((
-            remote.to_owned(),
-            (0..SLOTS)
-                .map(slot_ref)
-                .filter(|name| advertised.head_of(name) == ZERO)
-                .collect(),
-        ));
-    }
     let mut count = 0;
-    let moved: Vec<(String, String)> = (0..SLOTS)
-        .map(slot_ref)
-        .filter_map(|name| {
-            let tip = advertised.head_of(&name).to_owned();
-            let held = crate::git::resolve_ref(repo, &pulled_ref(&name))
-                .ok()
-                .flatten();
-            (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
-        })
-        .collect();
+    let moved = moved_slots(remote, repo, &advertised);
     // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
     // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
     // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
