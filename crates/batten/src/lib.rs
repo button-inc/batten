@@ -13098,6 +13098,15 @@ fn clear_leftovers(root: &Path, err: &mut dyn Write) -> Result<()> {
     for path in collect::reap_orphan_extractions(&std::env::temp_dir()) {
         writeln!(err, "land: cleared {}", path.display())?;
     }
+    // A STOPPED SUITE'S SCRATCH, proven dead by pid (9 Dec).
+    let (roots, bytes) = batten_facts::scratch::reap_dead_roots();
+    if roots > 0 {
+        writeln!(
+            err,
+            "land: cleared {roots} dead scratch root(s), {} MiB",
+            bytes / (1024 * 1024)
+        )?;
+    }
     Ok(())
 }
 
@@ -13208,6 +13217,10 @@ fn run_land(
     // the working tree and `fast-forward` about a pull request, neither of which
     // is a ref, so a clone with no remote still answers both. Only the three
     // ref-shaped arms resolve a remote, and each resolves it for itself.
+    //
+    // EVERY LAND VERB ENDS WITH ITS PARENT (9 Dec): stopped from above, a lap
+    // or its gate ran on under init holding the land singleton.
+    mutate::watch_parent_as("land");
     match command {
         cli::LandCommand::Verify => run_land_verify_verb(root, &branch, out, err),
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
