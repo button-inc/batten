@@ -382,7 +382,7 @@ fn compile_errors(output: &str) -> Vec<(String, usize)> {
 }
 
 /// `path` with its `.` and `..` segments resolved, as the splices name it.
-fn plain(path: &str) -> String {
+pub(crate) fn plain(path: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for segment in path.split('/') {
         match segment {
