@@ -14188,6 +14188,15 @@ fn run_land_lap(
     let Some(guard) = run_land_singleton(root, out, err)? else {
         return Ok(ExitCode::Violation);
     };
+    // THE LAP TREE NAMES THIS LAND'S HEAD FROM ITS FIRST SECOND (CLOUD-3105,
+    // crash-only): checked out only after the receipt pull and the entry gates,
+    // it held a dead lap's commit for a new land's first minute, and `lap run
+    // stale` ordered a restart of a land already on the tip. The first lap
+    // takes this tree ([`takes_early_tree`]) rather than provisioning again.
+    let provisioned = match git::head_commit(root) {
+        Ok(head) => Some(provision_the_lap(root, Some(&head), out)?),
+        Err(_) => None,
+    };
     // RETENTION AT LAP ENTRY AND NOWHERE ELSE (CLOUD-2979): least recently used
     // (step, branch) groups go until the store fits `[records] budget`, never
     // this lap's branch. Unset, nothing goes.
@@ -14239,6 +14248,7 @@ fn run_land_lap(
         hold,
         boundary,
         start: None,
+        provisioned,
     };
     // ONE DISK WATCHER FOR THE WHOLE LANDING (CLOUD-2197): replay, verify, push
     // and the CI wait, every lap. It ends with the landing, on its stop flag.
@@ -14345,6 +14355,16 @@ struct Laps<'run> {
     /// The head the entry publish put on the remote, which the first lap
     /// freezes from; `None` freezes from the branch's committed tip (CLOUD-2971).
     start: Option<String>,
+    /// The lap tree provisioned as the landing took its lock (CLOUD-3105), at
+    /// the commit named; the first lap takes it when it freezes that commit.
+    provisioned: Option<(String, lap_tree::Abandon)>,
+}
+
+/// Whether the first lap takes the tree provisioned at `early`: only when it
+/// freezes that very commit (CLOUD-3105). A second provision of a `RUNNING`
+/// tree relinks it from scratch, so it is never provisioned twice.
+fn takes_early_tree(early: Option<&str>, from: &str) -> bool {
+    early == Some(from)
 }
 
 /// Cancel `sha`'s runs, sparing the fan-in, and say how many in one line;
@@ -14631,6 +14651,7 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         mut hold,
         boundary,
         mut start,
+        mut provisioned,
     } = run;
     // THE CHECKOUT, which no lap writes (CLOUD-2971): each lap below runs in its
     // own worktree and shadows `root` with it.
@@ -14710,7 +14731,15 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         // THE LAP'S WORKTREE, AT A COMMIT FROZEN NOW (CLOUD-2971). Every step
         // runs there; the guard abandons it on every exit but a confirmed
         // retirement, and a kill is answered by the next lap's provision.
-        let (from, abandon) = provision_the_lap(owner, start.as_deref(), out)?;
+        let frozen = match start.as_deref() {
+            Some(head) => head.to_owned(),
+            None => git::head_commit(owner)?,
+        };
+        let early = provisioned.take();
+        let (from, abandon) = match early {
+            Some((at, abandon)) if takes_early_tree(Some(at.as_str()), &frozen) => (at, abandon),
+            _ => provision_the_lap(owner, Some(&frozen), out)?,
+        };
         // THE LAPPED COMMIT'S COMPOSITION (task #31): the startup read was
         // `HEAD`'s, and a carried pushed start the checkout has committed past
         // composes from its own committed authority, never `HEAD`'s.
@@ -29321,7 +29350,13 @@ fn record_state(overrides: &Overrides) {
     // `NotObserved`), so nothing resolves for want of a look. Measured 8 Dec:
     // drains held one of four cores for 10-68 min each beside a lap. A tree
     // that cannot be counted still scans: could-not-look never skips work.
-    if !drain_needed(git::uncommitted(Path::new(".")).ok()) {
+    // OPT-IN (owner, 8–9 Dec; CLOUD-3104): `[hook.stop] drain`. On by default it
+    // ran a whole-tree scan, `cargo clippy` included, at every Stop with an
+    // uncommitted edit: 88 minutes beside a lap's `test:cargo`, then holding the
+    // build lock a compile waited on.
+    if !stop_gate_on(Path::new("."), |gates| gates.drain)
+        || !drain_needed(git::uncommitted(Path::new(".")).ok())
+    {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -40674,6 +40709,24 @@ mod tests {
 #[cfg(test)]
 mod stale_lap_tests {
     use super::{WakeVerdict, holds_unpushed, is_wake_command, lap_is_stale, wake_verdict};
+
+    /// THE FIRST LAP TAKES THE TREE THE LANDING PROVISIONED AT ITS LOCK
+    /// (CLOUD-3105), and only at the commit it freezes.
+    ///
+    /// Fails by: a second provision of the same commit (a full relink of a
+    /// `RUNNING` tree), or a tree at another commit taken as the lap's.
+    #[test]
+    fn the_first_lap_takes_the_early_tree_only_at_its_own_commit() {
+        assert!(super::takes_early_tree(Some("abc"), "abc"));
+        assert!(
+            !super::takes_early_tree(Some("abc"), "def"),
+            "the head moved"
+        );
+        assert!(
+            !super::takes_early_tree(None, "abc"),
+            "nothing provisioned early"
+        );
+    }
 
     /// Fails by: a turn with no pending wake read as ready, the same next step
     /// twice in a row passed (the doom loop), or a new step refused.
