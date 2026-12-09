@@ -20569,7 +20569,7 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     // A LAP THAT STARTED BETWEEN THE SPAWN AND THIS HOLD keeps the seed owed,
     // unless this seed IS the lap's own stage's (9 Dec, crash-only): that one
     // runs inline in the stage and is the lap's work, not a process beside it.
-    if std::env::var_os(crate::land::LAP_PID).is_none() && mutate::resume::lap_live(root) {
+    if !mutate::resume::lap_stage_here(&git_dir) && mutate::resume::lap_live(root) {
         return Ok(ExitCode::Success);
     }
     task::register(

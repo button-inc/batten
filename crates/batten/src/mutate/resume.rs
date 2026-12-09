@@ -1790,10 +1790,26 @@ pub enum Seeded {
     Ran,
 }
 
-/// Whether the seed runs inline, in the calling stage's own time: only inside
-/// a landing lap (`BATTEN_LAND_LAP` set), whose stage the seed is part of.
-const fn seeds_inline(in_lap: bool) -> bool {
-    in_lap
+/// Whether this process runs a stage of the lap holding the land singleton in
+/// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
+pub(crate) fn lap_stage_here(git_dir: &Path) -> bool {
+    seeds_inline(
+        std::env::var(crate::land::LAP_PID).ok().as_deref(),
+        batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
+    )
+}
+
+/// Whether the seed runs inline, in the calling stage's own time: only where
+/// `lap`, the land pid this process was started under, is `holder`, the pid
+/// holding the land singleton of the store being seeded.
+///
+/// NEVER `BATTEN_LAND_LAP` ALONE (9 Dec): every unit of a lap inherits it, a
+/// test case included, so a suite case calling `seed` over its own fixture ran
+/// a whole-workspace reach seed inline, wrote ~11 GB in a burst and stopped
+/// the lap at its disk floor. A fixture's store is held by no land, or by the
+/// case's own pid; only the lap's own stage seeds the store its land holds.
+fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
+    lap.is_some() && lap == holder
 }
 
 /// After a passing journaled run in the checkout at `root`: seed the reach
@@ -1879,7 +1895,7 @@ fn request_seed(root: &Path) -> Seeded {
     // land loop, whose lap always holds it and whose crash never ends it, so
     // the reach store stood at 4 Dec and every engine change re-ran all 12,772
     // cases. A stage of the lap is the lap's work, not a process beside it.
-    if seeds_inline(std::env::var_os(crate::land::LAP_PID).is_some()) {
+    if lap_stage_here(&git_dir) {
         let Ok(exe) = std::env::current_exe() else {
             return Seeded::Covered;
         };
@@ -3662,12 +3678,21 @@ mod tests {
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(
-            seeds_inline(true),
-            "the lap's own stage seeds in its own time"
+            seeds_inline(Some("42"), Some("42")),
+            "the stage of the lap holding this store seeds in its own time"
         );
         assert!(
-            !seeds_inline(false),
-            "outside a lap the seed stays detached"
+            !seeds_inline(Some("42"), Some("7")),
+            "a case under a lap, seeding a store another holds, does not"
         );
+        assert!(
+            !seeds_inline(Some("42"), None),
+            "a case under a lap, seeding a store no land holds, does not"
+        );
+        assert!(
+            !seeds_inline(None, Some("42")),
+            "outside any lap it does not"
+        );
+        assert!(!seeds_inline(None, None), "nor with no lap at all");
     }
 }
