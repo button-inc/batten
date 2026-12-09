@@ -542,6 +542,15 @@ fn switched(
             if op != (start..end) {
                 return None;
             }
+            // A LET-CHAIN'S OPERATOR IS HANDED BACK (9 Dec): switching it
+            // wraps the chain in an expression, and a `let` inside an
+            // expression is no Rust (`expected expression, found `let`
+            // statement`). One such mutant failed the whole schema build on
+            // an error no mutant owns, so the reach seed sealed nothing from
+            // 4 Dec on; judged in place, as cargo-mutants judges it.
+            if joins_a_let(&expr) {
+                return None;
+            }
             let alt = if mutant.genre == "UnaryOperator" {
                 String::new()
             } else {
@@ -597,6 +606,27 @@ fn switched(
         }
         _ => None,
     }
+}
+
+/// Whether the operator chain `expr` sits in joins a `let`: a `let` reached
+/// from the chain's outermost operator expression through operator
+/// expressions alone, as `if let Some(x) = y && z` holds one. A `let` inside a
+/// nested block or closure is its own statement and does not count.
+fn joins_a_let(expr: &SyntaxNode) -> bool {
+    let top = expr
+        .ancestors()
+        .take_while(|node| node.kind() == SyntaxKind::BIN_EXPR)
+        .last()
+        .unwrap_or_else(|| expr.clone());
+    top.descendants()
+        .filter(|node| node.kind() == SyntaxKind::LET_EXPR)
+        .any(|found| {
+            found
+                .ancestors()
+                .skip(1)
+                .take_while(|node| node != &top)
+                .all(|node| matches!(node.kind(), SyntaxKind::BIN_EXPR | SyntaxKind::PAREN_EXPR))
+        })
 }
 
 /// The span an operator switch at `op` in `expr` covers: `expr`'s own, unless
@@ -19733,6 +19763,36 @@ mod tests {
             not.text,
             "fn f(a: bool) -> bool {\n    (if crate::__batten_mutant(0) { a } else { !a })\n}\n"
         );
+    }
+
+    /// Fails by: a let-chain's `&&` switched, which wraps a `let` in an
+    /// expression and fails the whole schema build (9 Dec, the reach store
+    /// standing at 4 Dec); or an `&&` beside a `let` only inside a nested
+    /// block handed back, which loses a mutant that switches cleanly.
+    #[test]
+    fn a_let_chains_operator_is_handed_back_and_a_nested_lets_is_not() {
+        let chained = "fn f(y: Option<u8>, z: bool) -> bool {\n    if let Some(_) = y && z { true } else { false }\n}\n";
+        let at = chained.find("&&").unwrap();
+        let line_col = |text: &str, at: usize| {
+            let line = text[..at].matches('\n').count() + 1;
+            let col = at - text[..at].rfind('\n').map_or(0, |nl| nl + 1) + 1;
+            (line, col)
+        };
+        let from = line_col(chained, at);
+        let to = (from.0, from.1 + 2);
+        let rendered = render_all(chained, &[listed("BinaryOperator", "||", from, to)]);
+        assert_eq!(rendered.classic, [0], "the chain's operator is handed back");
+        assert_eq!(rendered.text, chained, "and the file is left as written");
+        let nested = "fn f(a: bool, b: bool) -> bool {\n    a && { let c = b; c }\n}\n";
+        let at = nested.find("&&").unwrap();
+        let from = line_col(nested, at);
+        let to = (from.0, from.1 + 2);
+        let rendered = render_all(nested, &[listed("BinaryOperator", "||", from, to)]);
+        assert!(
+            rendered.classic.is_empty(),
+            "a `let` in a nested block leaves the operator switched"
+        );
+        assert_ne!(rendered.text, nested, "the switch is written");
     }
 
     /// An operator swap that reassociates its chain is switched over the whole
