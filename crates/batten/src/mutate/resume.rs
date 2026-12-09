@@ -1908,8 +1908,21 @@ fn request_seed(root: &Path) -> Seeded {
             (String::from(SEED_ENV), Some(String::from("1"))),
             (String::from(schema::PHASE), Some(String::from("reach"))),
         ];
-        let _ =
-            crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Drop, &published);
+        // ITS OUTCOME IS THE STAGE'S EVIDENCE (9 Dec): dropped, a lap that
+        // closed with the store still at 4 Dec could not say whether the seed
+        // ran, failed or sealed nothing. Its stderr passes to the stage's own,
+        // and its exit and last lines follow it.
+        let ran =
+            crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Pass, &published);
+        let said = ran.as_ref().map_or_else(
+            || String::from("reach seed: inline, could not start"),
+            |(code, out)| {
+                let tail: Vec<&str> = out.lines().rev().take(5).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                format!("reach seed: inline, exit {code}\n{}", tail.join("\n"))
+            },
+        );
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{said}\n"));
         return Seeded::Ran;
     }
     if lap_live(root) {

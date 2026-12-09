@@ -2044,6 +2044,23 @@ pub const LAP_GATE: &str = "BATTEN_LAND_GATE";
 /// suite's scrub of [`LAP_GATE`] (CLOUD-2707) does not reach it.
 pub const LAP_PID: &str = "BATTEN_LAND_LAP";
 
+/// Whether this process runs under the lap that holds the land singleton of
+/// the store at `.`, read once per process.
+///
+/// NEVER [`LAP_PID`] ALONE (9 Dec): every process under a lap inherits it, a
+/// suite case's own fixture `step run` included, and one in "lap mode" armed
+/// no drainer, so it never published its passes, a fresh container beside it
+/// re-ran all 20 of 20 cases, and conformance F3 read 68 KB where its bound is
+/// B2's. The per-case wrapper, which journals into the lap's own store, stays
+/// in it; a fixture, whose store no land holds, does not.
+pub(crate) fn in_this_lap() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| {
+        crate::git::store_git_dir(Path::new("."))
+            .is_ok_and(|git_dir| crate::mutate::resume::lap_stage_here(&git_dir))
+    })
+}
+
 /// Where a gate run stands relative to `land` (CLOUD-2707).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
