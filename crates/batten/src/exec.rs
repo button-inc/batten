@@ -1655,6 +1655,8 @@ pub(crate) fn forwarding() -> bool {
 #[cfg(unix)]
 pub(crate) fn terminate(signal: i32) -> Result<()> {
     run_on_terminate();
+    // A LAND SIGNALLED ENDS ITS LAP CGROUP before it dies (9 Dec).
+    end_own_lap_cgroup();
     // Restores the default disposition and raises on self, so this does not
     // return.
     signal_hook::low_level::emulate_default_handler(signal)
@@ -2115,6 +2117,50 @@ fn keep_only_declared(builder: &mut Command) {
 pub(crate) const LAP_PID: &str = "BATTEN_LAND_LAP";
 
 /// END WITH THE LAP'S STARTER (CLOUD-2955): once any process this one runs
+/// The lap cgroup leaf THIS process entered ([`enter_lap_cgroup`]), for
+/// [`end_own_lap_cgroup`] to end when this process does.
+#[cfg(target_os = "linux")]
+static OWN_LEAF: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// End every process left in this process's own lap cgroup, then remove it
+/// (9 Dec, crash-only).
+///
+/// A LAND THAT STOPS ENDS ITS TREE NOW, NOT AT THE NEXT START: a lap stopped at
+/// its disk floor ended its gate, but the step's `cargo nextest` and the
+/// `strace -DD` tracing it lead groups of their own, so they ran on under init
+/// for 88 minutes, holding the step lock and writing a 20.5 GB trace the
+/// collector could not sweep. Only the next land's start killed the dead
+/// leaf. This process leaves the leaf first (its parent's `cgroup.procs`), as
+/// a `cgroup.kill` would end it too. Best-effort: no leaf, or a leaf it cannot
+/// leave, ends nothing, and the next start's kill stays the recovery.
+pub(crate) fn end_own_lap_cgroup() {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(leaf) = OWN_LEAF.get() else {
+            return;
+        };
+        let Some(parent) = leaf.parent() else {
+            return;
+        };
+        // stream: cgroupfs control writes, committed by the kernel on the write.
+        if std::fs::write(parent.join("cgroup.procs"), std::process::id().to_string()).is_err()
+        // stream: kernel control
+        {
+            return;
+        }
+        let _ = std::fs::write(leaf.join("cgroup.kill"), "1"); // stream: kernel control
+        for _ in 0..10_000 {
+            if std::fs::remove_dir(leaf).is_ok() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        if let Some(name) = leaf.file_name() {
+            let _ = std::fs::remove_dir(Path::new("/sys/fs/cgroup/memory").join(name));
+        }
+    }
+}
+
 /// Put this lap in a cgroup v2 child of its own, after killing whatever a lap
 /// of the same clone left in one (CLOUD-2970 part 1).
 ///
@@ -2191,6 +2237,7 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
                     total,
                 );
             }
+            let _ = OWN_LEAF.set(leaf.clone());
             return Boundary::Cgroup(leaf);
         }
         Boundary::Group
