@@ -691,6 +691,18 @@ fn lap_tree_bench(name: &str) -> std::path::PathBuf {
         .build()
 }
 
+/// `dir`'s lap tree at its head (CLOUD-2971): the tree a live lap holds, which
+/// shares `dir`'s store and so its `land` lock. Removed when the guard drops.
+fn lap_of(dir: &std::path::Path) -> (std::path::PathBuf, batten::lap_tree::Abandon) {
+    let _ = common::scratch_state_root();
+    let tip = common::git_in(dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    let (tree, _) = batten::lap_tree::provision(dir, &tip).expect("provision the lap tree");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    (abandon.tree().dir.clone(), abandon)
+}
+
 /// A Claude Code `PreToolUse` Write of `path`, judged in `dir`; whether it was
 /// refused under `path write held`.
 fn held(dir: &std::path::Path, path: &str) -> bool {
@@ -935,13 +947,15 @@ fn bash_held(dir: &std::path::Path, command: &str) -> bool {
 /// target.
 #[test]
 fn a_redirecting_read_is_not_held_while_a_lap_is_live() {
-    let dir = lap_tree_bench("land-lap-redirect-read");
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let bench = lap_tree_bench("land-lap-redirect-read");
+    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
+    // THE LAP'S OWN TREE IS WHAT IT HOLDS (CLOUD-2971).
+    let (dir, _abandon) = lap_of(&bench);
     assert!(
         !bash_held(&dir, "cat src/a.rs 2>/dev/null"),
         "a read discarding its stderr is no write"
@@ -1015,14 +1029,31 @@ fn mediated_filing_and_body_edits_are_admitted_as_the_direct_tool_is() {
 /// by every spelling that targets B.
 #[test]
 fn a_git_command_is_judged_by_the_repository_it_targets() {
-    let a = lap_tree_bench("land-lap-target-a");
-    let b = lap_tree_bench("land-lap-target-b");
-    let git_dir = batten::git::git_dir(&a).expect("the bench has a git dir");
+    let bench = lap_tree_bench("land-lap-target-a");
+    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
+    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971); B
+    // is a clone beside it, so the relative spellings name each by its parent.
+    let (a, _abandon) = lap_of(&bench);
+    let other = lap_tree_bench("land-lap-target-b");
+    let b = a
+        .parent()
+        .expect("a lap tree has a parent")
+        .join("land-lap-target-b");
+    let _ = std::fs::remove_dir_all(&b);
+    common::git_in(
+        a.parent().expect("a lap tree has a parent"),
+        &[
+            "clone",
+            "-q",
+            &other.to_string_lossy(),
+            &b.to_string_lossy(),
+        ],
+    );
     let (a_dir, b_dir) = (a.to_string_lossy(), b.to_string_lossy());
     // The chained and relative spellings name each checkout by its parent and
     // its own name; the two benches share a parent.
@@ -1095,14 +1126,16 @@ fn a_git_command_is_judged_by_the_repository_it_targets() {
 /// write-tool target in A, made from B, judged under B, which has no lap.
 #[test]
 fn a_non_git_write_is_judged_by_the_checkout_it_writes() {
-    let a = lap_tree_bench("land-lap-written-a");
+    let bench = lap_tree_bench("land-lap-written-a");
     let b = lap_tree_bench("land-lap-written-b");
-    let git_dir = batten::git::git_dir(&a).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
+    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971).
+    let (a, _abandon) = lap_of(&bench);
     let (a_dir, b_dir) = (a.to_string_lossy(), b.to_string_lossy());
     // A program's own directory option moves where it acts: run from A into B,
     // nothing it chains with is held by A's lap.
@@ -1237,13 +1270,15 @@ fn no_tracker_or_forge_write_is_held_while_a_lap_is_live() {
 /// (c) an `Edit` or a `Write` of `A/x` is refused, from A or from B.
 #[test]
 fn a_live_lap_holds_exactly_its_own_checkout() {
-    let a = lap_tree_bench("land-lap-exact-a");
+    let bench = lap_tree_bench("land-lap-exact-a");
     let b = lap_tree_bench("land-lap-exact-b");
+    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
+    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971).
+    let (a, _abandon) = lap_of(&bench);
     let nested = a.join("nested-clone");
     std::fs::create_dir_all(&nested).expect("a nested directory");
     common::init_repo(&nested);
     common::git_in(&nested, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    let git_dir = batten::git::git_dir(&a).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
@@ -2003,11 +2038,15 @@ fn a_lap_killed_at_each_phase_resumes_redoing_only_that_phase() {
                 .any(|line| line.starts_with("land: lap 1")),
             "{phase}: the lap never opened"
         );
+        // THE PIPE IS DRAINED WHILE THE CASE WAITS (9 Dec): unread, a lap that
+        // printed past the pipe's buffer blocked on its own write before it
+        // reached the phase, and the case waited forever on the record.
+        let drained = std::thread::spawn(move || said.for_each(drop));
         let record = lap_record_file(&clone).expect("the lap record");
         await_line(&record, &format!("phase {phase} "), &mut child);
         child.kill().expect("SIGKILL the lap");
         let _ = child.wait();
-        drop(said);
+        let _ = drained.join();
         assert_eq!(phase_lines(&record, phase), 1, "{phase}: killed in it");
         let again = file_lap(&clone, &forge)
             .streamed_output()

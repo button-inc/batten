@@ -6813,6 +6813,10 @@
       "description": "The `[hook.stop]` table: Stop gates a repository opts into (CLOUD-3104).\n\nRaise-only (house-style §8): absent or `false` refuses nothing, `true` adds\nthe gate. Each was on for every consumer with no off switch, and each\nmisfired on PR #1276's session (8 Dec): refusing Stops that answered the\noperator, or repeating one advisory at every Stop.",
       "type": "object",
       "properties": {
+        "drain": {
+          "description": "The detached `state record` drain at Stop: a whole-tree rule scan over\nuncommitted edits, spawning rules included.",
+          "type": "boolean"
+        },
         "filed": {
           "description": "`issue file same` at Stop: rows this branch filed that name code this\nbranch has open, listed by path with one admit line per path.",
           "type": "boolean"
