@@ -1786,6 +1786,14 @@ pub enum Seeded {
     Deferred,
     /// The seed was spawned detached, or one already runs.
     Spawned,
+    /// The lap's own stage ran the seed to its end, inline (9 Dec).
+    Ran,
+}
+
+/// Whether the seed runs inline, in the calling stage's own time: only inside
+/// a landing lap (`BATTEN_LAND_LAP` set), whose stage the seed is part of.
+const fn seeds_inline(in_lap: bool) -> bool {
+    in_lap
 }
 
 /// After a passing journaled run in the checkout at `root`: seed the reach
@@ -1866,6 +1874,28 @@ fn request_seed(root: &Path) -> Seeded {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Seeded::Covered;
     };
+    // THE LAP'S OWN STAGE SEEDS IN ITS OWN TIME (9 Dec, crash-only): deferred
+    // to `lap_ended` whenever a lap held the singleton, the seed never ran in a
+    // land loop, whose lap always holds it and whose crash never ends it, so
+    // the reach store stood at 4 Dec and every engine change re-ran all 12,772
+    // cases. A stage of the lap is the lap's work, not a process beside it.
+    if seeds_inline(std::env::var_os(crate::land::LAP_PID).is_some()) {
+        let Ok(exe) = std::env::current_exe() else {
+            return Seeded::Covered;
+        };
+        let argv = [
+            exe.to_string_lossy().into_owned(),
+            String::from("mutate"),
+            String::from("cargo"),
+        ];
+        let published = [
+            (String::from(SEED_ENV), Some(String::from("1"))),
+            (String::from(schema::PHASE), Some(String::from("reach"))),
+        ];
+        let _ =
+            crate::exec::piped_argv(root, &argv, "", crate::exec::Diagnostics::Drop, &published);
+        return Seeded::Ran;
+    }
     if lap_live(root) {
         return Seeded::Deferred;
     }
@@ -3627,5 +3657,17 @@ mod tests {
             "{ended:?}"
         );
         batten_base::task::singleton_release(&git_dir, LAND_TASK);
+    }
+
+    #[test]
+    fn only_a_stage_of_the_lap_seeds_inline() {
+        assert!(
+            seeds_inline(true),
+            "the lap's own stage seeds in its own time"
+        );
+        assert!(
+            !seeds_inline(false),
+            "outside a lap the seed stays detached"
+        );
     }
 }
