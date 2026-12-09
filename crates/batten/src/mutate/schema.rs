@@ -3466,6 +3466,20 @@ fn sync_dir(
         let kind = entry
             .file_type()
             .with_context(|| format!("mirror: stat {}", entry.path().display()))?;
+        // A PATH THAT CHANGED KIND IS REPLACED, never refused (9 Dec,
+        // crash-only): a mirror kept from a lap tree, whose `.git` is a file,
+        // met a checkout whose `.git` is a directory, and `create` failed on
+        // the file standing there, so the seed exited 3 every run after.
+        if let Ok(was) = std::fs::symlink_metadata(&dest)
+            && kind_of(&was.file_type()) != kind_of(&kind)
+        {
+            let gone = if was.is_dir() {
+                std::fs::remove_dir_all(&dest)
+            } else {
+                std::fs::remove_file(&dest)
+            };
+            gone.with_context(|| format!("mirror: replace {}", dest.display()))?;
+        }
         if kind.is_dir() {
             sync_dir(&source, &dest, &relative, rendered)?;
         } else if kind.is_symlink() {
@@ -3500,6 +3514,17 @@ fn sync_dir(
         gone.with_context(|| format!("mirror: remove {}", path.display()))?;
     }
     Ok(())
+}
+
+/// A file type's kind for [`sync_dir`]: directory, link or file.
+fn kind_of(kind: &std::fs::FileType) -> u8 {
+    if kind.is_dir() {
+        0
+    } else if kind.is_symlink() {
+        1
+    } else {
+        2
+    }
 }
 
 /// Whether `name`, directly in the directory `at` of the tree, is the engine's
@@ -20431,6 +20456,32 @@ mod tests {
     /// Fails by: a stale file kept (a test listing a directory sees a tree no
     /// listing read), the work tree's build output deleted, or a rendered file
     /// overwritten (every sweep rebuilds every crate the schema touches).
+    /// A path that changed kind in the checkout is replaced in the mirror.
+    ///
+    /// Fails by: the kind check dropped, so a mirror holding a file where the
+    /// checkout now holds a directory (a lap tree's `.git` against a
+    /// checkout's) refuses the sync and the seed exits 3 on every run.
+    #[test]
+    fn a_sync_replaces_a_path_that_changed_kind() {
+        let base = crate::scratch::scratch("schema-sync-kind");
+        let (root, work) = (base.join("root"), base.join("work"));
+        std::fs::create_dir_all(root.join("was-file")).unwrap();
+        std::fs::write(root.join("was-file/inside"), "dir now").unwrap();
+        std::fs::write(root.join("was-dir"), "file now").unwrap();
+        std::fs::create_dir_all(work.join("was-dir")).unwrap();
+        std::fs::write(work.join("was-dir/old"), "stale").unwrap();
+        std::fs::write(work.join("was-file"), "gitdir: elsewhere").unwrap();
+        sync(&root, &work, &BTreeSet::new()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("was-file/inside")).unwrap(),
+            "dir now"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("was-dir")).unwrap(),
+            "file now"
+        );
+    }
+
     #[test]
     fn a_sync_mirrors_the_checkout_but_its_top_target() {
         let base = crate::scratch::scratch("schema-sync");
