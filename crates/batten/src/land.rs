@@ -2962,9 +2962,19 @@ pub fn verify_raced(
             ));
             let branch_moved = || {
                 let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
+                // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a
+                // lap verifying an unpushed head sees the tracking ref behind
+                // it, and read as "moved" it restarted 1,068 times without
+                // reaching `phase lease` (`land_lap` kill case).
                 let moved = started_tip
                     .as_ref()
-                    .is_some_and(|was| *was != tip)
+                    .is_some_and(|was| {
+                        moved_past(
+                            was,
+                            &tip,
+                            crate::git::is_ancestor(owner, &tip, was).ok().flatten() == Some(true),
+                        )
+                    })
                     .then_some(tip);
                 // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that
                 // armed and still ran on past a push said nothing about
@@ -3381,6 +3391,13 @@ const BRANCH_POLL_SECS: f64 = 30.0;
 /// arm became the start tip, so a lap on the older commit never ended. The lap
 /// tree's own `HEAD` is that commit; the tracking ref answers only where it
 /// cannot be read.
+/// Whether the branch's tracking tip `tip` moved past the lap's `start`: a
+/// different commit the lap's commit does not contain (`contained` false). A
+/// tip behind an unpushed `start` is not a move.
+fn moved_past(start: &str, tip: &str, contained: bool) -> bool {
+    start != tip && !contained
+}
+
 fn lap_start_tip(lap: &Path, owner: &Path, tracking: &str) -> Option<String> {
     crate::git::resolve_ref(lap, "HEAD")
         .ok()
@@ -5135,6 +5152,17 @@ mod mutate_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod forge_tests {
     use super::*;
+
+    /// A LAP ON AN UNPUSHED HEAD IS NOT MOVED BY ITS OWN TRACKING REF (9 Dec).
+    ///
+    /// Fails by: a tip the lap's commit contains read as a newer pushed head,
+    /// which restarted the lap forever; or a real newer tip missed.
+    #[test]
+    fn only_a_tip_the_lap_does_not_contain_moves_it() {
+        assert!(!moved_past("a", "a", true), "the same commit");
+        assert!(!moved_past("a", "b", true), "a tip behind an unpushed head");
+        assert!(moved_past("a", "b", false), "a newer pushed head");
+    }
     #[cfg(test)]
     #[test]
     fn a_draft_state_mutation_takes_by_graphql_or_else_by_the_proxy_route() {

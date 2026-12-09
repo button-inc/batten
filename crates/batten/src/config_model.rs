@@ -5670,6 +5670,10 @@ pub struct StopGates {
     /// branch has open, listed by path with one admit line per path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub filed: bool,
+    /// The detached `state record` drain at Stop: a whole-tree rule scan over
+    /// uncommitted edits, spawning rules included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drain: bool,
 }
 
 impl StopGates {
