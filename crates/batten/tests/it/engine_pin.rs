@@ -346,11 +346,14 @@ fn a_descendant_of_the_pinned_engine_that_is_not_it_still_follows() {
     let tree_dir = tree.parent().unwrap().to_path_buf();
     // The tree build follows to the stamped engine, which runs `exec`; its
     // child resolves `batten` from PATH — the tree build again — with the
-    // guard inherited, and must follow again rather than decide.
+    // guard inherited, and must follow again rather than decide. Through
+    // `env`, as a step's own process resolves it: `exec` given `batten`
+    // directly resolves it itself, to the running engine, and never reaches
+    // the tree build (measured: the case then passed under `guard-a-flag`).
     let nested = run_on_path(
         &tree,
         &dir,
-        &["exec", "--", "batten", "config", "show"],
+        &["exec", "--", "env", "batten", "config", "show"],
         &[&tree_dir, &installed],
         None,
     );
