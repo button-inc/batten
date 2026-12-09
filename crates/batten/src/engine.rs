@@ -873,7 +873,15 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
             // its stamp. Stated limit: an in-tree build older than the tree
             // passes until rebuilt, the exposure a release pin's in-tree build
             // already carries.
-            if built_in(source) || runs_local() {
+            //
+            // RETIRED (9 Dec): that exposure IS the wrong engine deciding. A
+            // source pin is frozen ("we don't auto build source pins"), so a
+            // tree build is the pinned engine only by its stamp; a run that
+            // means the tree's own build — `cargo test`, the suite's rows —
+            // says `BATTEN_ENGINE=local`, as the suite already does. Every
+            // other `batten` is followed to the stamped engine before this
+            // floor is reached (`follow_pin`).
+            if runs_local() {
                 return Ok(());
             }
             let stamp = stamp();
@@ -890,35 +898,54 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
     }
 }
 
-/// Under a SOURCE pin, the binary that is the pinned engine: this running one,
-/// when its stamp is the pinned digest (8 Dec, G3: "the pin decides the
-/// engine"; a source pin builds source). `None` under any other pin, or when
-/// the running binary does not prove itself by its stamp.
+/// Under a SOURCE pin, the binary that is the pinned engine: the one stamped
+/// with its digest, wherever [`source_engine`] finds it (8 Dec, G3: "the pin
+/// decides the engine"; 9 Dec: whichever `batten` asks). `None` under any
+/// other pin, or where no candidate proves itself by its stamp.
 ///
 /// A judge row's `batten-pin` (CLOUD-2983) launches "the pinned engine, never
 /// the tree's"; it was written for release pins alone, so under a source pin
 /// it named no binary and refused every push with a remedy (`batten engine
 /// path`) a source pin cannot answer.
 #[must_use]
-pub fn source_pinned_running(root: &Path) -> Option<PathBuf> {
+pub fn source_pinned(root: &Path) -> Option<PathBuf> {
     let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let text = pin_text(&authority, &crate::resolve::Overrides::default())?;
-    source_pinned_binary(&text, running_stamp().as_deref(), || {
-        std::env::current_exe().ok()
-    })
+    source_pinned_in(&text, |digest| source_engine(root, digest))
 }
 
-/// [`source_pinned_running`] over the config `text`, the running binary's
-/// `stamp` and its path.
-fn source_pinned_binary(
-    text: &str,
-    stamp: Option<&str>,
-    exe: impl FnOnce() -> Option<PathBuf>,
-) -> Option<PathBuf> {
+/// [`source_pinned`] over the config `text` and a resolver from digest to
+/// stamped engine.
+fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     match declared(text)?.kind() {
-        PinKind::Source(digest) if stamp == Some(digest.as_str()) => exe(),
+        PinKind::Source(digest) => resolve(&digest),
         _ => None,
     }
+}
+
+/// The engine a source pin `digest` runs under `root`: the first of the
+/// running binary, the first `batten` on PATH outside the tree (where
+/// `batten engine install` puts it) and this tree's own release build that is
+/// STAMPED with `digest` (9 Dec). An unstamped or other-stamped binary is never
+/// that engine, wherever it lies; `None` when no candidate is.
+#[must_use]
+pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
+    let mut candidates = std::env::current_exe()
+        .map(|exe| install_targets(&exe, std::env::var_os("PATH").as_deref(), root))
+        .unwrap_or_default();
+    candidates.extend(own_build(root));
+    stamped_engine(digest, candidates)
+}
+
+/// The first of `candidates` that is a file stamped with `digest`.
+#[must_use]
+pub fn stamped_engine(
+    digest: &str,
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file() && stamp_of(candidate).as_deref() == Some(digest))
 }
 
 /// This running binary's stamp, or `None` when it carries none.
@@ -2046,17 +2073,38 @@ mod tests {
     /// refused, 8 Dec), or naming a binary whose stamp is another digest, none
     /// or one under a release pin, so a branch's unproven build judges it.
     #[test]
-    fn a_source_pin_judges_with_the_running_engine_only_when_its_stamp_is_the_pin() {
-        let exe = || Some(PathBuf::from("/bin/batten"));
+    fn a_source_pin_judges_with_the_engine_stamped_with_its_digest_only() {
+        let dir = std::env::temp_dir().join(format!("batten-stamped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [none, other, pinned] = ["none", "other", "pinned"].map(|name| {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        });
+        stamp(&other, "cd").unwrap();
+        stamp(&pinned, "ab").unwrap();
+        let candidates = || {
+            vec![
+                dir.join("absent"),
+                none.clone(),
+                other.clone(),
+                pinned.clone(),
+            ]
+        };
+        assert_eq!(stamped_engine("ab", candidates()), Some(pinned.clone()));
+        assert_eq!(stamped_engine("cd", candidates()), Some(other.clone()));
+        assert_eq!(stamped_engine("ef", candidates()), None);
         let source = "engine = { source = \"ab\" }\n";
         assert_eq!(
-            source_pinned_binary(source, Some("ab"), exe),
-            Some(PathBuf::from("/bin/batten"))
+            source_pinned_in(source, |digest| stamped_engine(digest, candidates())),
+            Some(pinned.clone())
         );
-        assert_eq!(source_pinned_binary(source, Some("cd"), exe), None);
-        assert_eq!(source_pinned_binary(source, None, exe), None);
         let release = "engine = { release = \"v0.0.1\" }\n";
-        assert_eq!(source_pinned_binary(release, Some("ab"), exe), None);
+        assert_eq!(
+            source_pinned_in(release, |digest| stamped_engine(digest, candidates())),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[cfg(test)]
     #[test]

@@ -46,7 +46,9 @@ fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
         // These cases measure the pre-parse refusal, which is what a stale engine
         // answers once its one update has run; without this the startup update
         // (CLOUD-2062) would download or build before the refusal is reached.
-        .env("BATTEN_ENGINE_UPDATED", "1")
+        // The guard NAMES the engine followed to (9 Dec): naming this binary
+        // is what makes it decide as itself.
+        .env("BATTEN_ENGINE_UPDATED", binary)
         // ENFORCEMENT IS THE SUBJECT, so the suite's `BATTEN_ENGINE=local`
         // (CLOUD-2232) is not inherited; a case that wants it asks for it.
         .env_remove(batten::engine::LOCAL_ENV);
@@ -210,8 +212,8 @@ fn a_source_pin_without_a_stamp_is_refused() {
         "engine-pin-source-unstamped",
         &format!("version = 1\nengine = {{ source = \"{digest}\" }}\n"),
     );
-    // AN INSTALLED ENGINE, OUTSIDE THE CHECKOUT: one built inside it is that
-    // tree's own build and satisfies its source pin (CLOUD-2232).
+    // AN INSTALLED ENGINE, OUTSIDE THE CHECKOUT. A build inside it is refused
+    // the same way since 9 Dec (`a_tree_build_follows_a_source_pin_to_its_stamped_engine`).
     let installed = common::scratch("engine-pin-source-unstamped-installed");
     let binary = private_binary(&installed);
     let output = run(&binary, &dir, &["config", "show"]);
@@ -223,6 +225,161 @@ fn a_source_pin_without_a_stamp_is_refused() {
     assert!(
         said.contains("`batten engine install`"),
         "the refusal names the build: {said}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9 Dec: WHICHEVER `batten` RUNS, THE PINNED ONE DECIDES. Each case runs real
+// copies of the binary — an unstamped tree build first on PATH, a copy stamped
+// with the pin installed outside the tree — and reads which one decided from
+// whether `config show` loads: only the stamped engine passes the pre-parse
+// refusal, so a load means the follow reached it, a refusal that it did not.
+// ---------------------------------------------------------------------------
+
+/// The pin every case below writes: a digest no real build carries.
+const PIN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+/// A checkout pinning [`PIN`], an unstamped build at its `target/release`, and
+/// a copy stamped with the pin installed outside it: `(checkout, tree build,
+/// installed dir)`.
+fn pinned_checkout(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = repo(
+        name,
+        &format!("version = 1\nengine = {{ source = \"{PIN}\" }}\n"),
+    );
+    let tree = dir.join("target").join("release").join("batten");
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    std::fs::copy(common::batten_exe(), &tree).unwrap();
+    let installed = common::scratch(&format!("{name}-installed"));
+    batten::engine::stamp(&private_binary(&installed), PIN).unwrap();
+    (dir, tree, installed.join("bin"))
+}
+
+/// `binary <args>` in `dir`, the follow armed, `path` first on PATH, `guard`
+/// as `BATTEN_ENGINE_UPDATED` when given.
+#[expect(
+    clippy::disallowed_types,
+    reason = "test-only: the case runs private COPIES of the binary, which `common::batten` cannot target"
+)]
+fn run_on_path(
+    binary: &Path,
+    dir: &Path,
+    args: &[&str],
+    path: &[&Path],
+    guard: Option<&Path>,
+) -> Output {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let joined = std::env::join_paths(
+        path.iter()
+            .map(|dir| dir.to_path_buf())
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    let mut command = std::process::Command::new(binary);
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", joined)
+        .env_remove("BATTEN_ENGINE_UPDATED")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove(batten::engine::LOCAL_ENV)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(guard) = guard {
+        command.env("BATTEN_ENGINE_UPDATED", guard);
+    }
+    common::spawn_copy(&mut command)
+        .streamed_wait()
+        .expect("run batten")
+}
+
+/// Fails by: a build inside the checkout exempt from the follow (CLOUD-2063's
+/// arm), or admitted by the pre-parse floor as "the tree's own build" — either
+/// way an unpinned engine decides. Under `mise` that build is first on PATH.
+#[test]
+fn a_tree_build_follows_a_source_pin_to_its_stamped_engine() {
+    let (dir, tree, installed) = pinned_checkout("engine-pin-tree-follows");
+    let alone = run_on_path(&tree, &dir, &["config", "show"], &[], None);
+    assert!(
+        !alone.status.success() && text(&alone).contains("`batten engine install`"),
+        "with no stamped engine the tree build refuses, naming the install: {}",
+        text(&alone)
+    );
+    let followed = run_on_path(&tree, &dir, &["config", "show"], &[&installed], None);
+    assert!(followed.status.success(), "{}", text(&followed));
+    let path = run_on_path(&tree, &dir, &["engine", "path"], &[&installed], None);
+    assert!(path.status.success(), "{}", text(&path));
+    assert_eq!(
+        Path::new(String::from_utf8_lossy(&path.stdout).trim()),
+        installed.join("batten"),
+        "`engine path` names the stamped engine, whichever binary answers"
+    );
+}
+
+/// Fails by: the follow trusting the tree's build because it is the tree's
+/// (followed whatever it held), so a build stamped with ANOTHER digest
+/// decides as the pin.
+#[test]
+fn a_build_stamped_with_another_digest_is_not_the_pinned_engine() {
+    let (dir, tree, installed) = pinned_checkout("engine-pin-other-stamp");
+    batten::engine::stamp(&tree, &"2".repeat(64)).unwrap();
+    let refused = run_on_path(&tree, &dir, &["config", "show"], &[], None);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(
+        text(&refused).contains(PIN),
+        "the refusal names the pin: {}",
+        text(&refused)
+    );
+    let path = run_on_path(&tree, &dir, &["engine", "path"], &[], None);
+    assert!(!path.status.success(), "{}", text(&path));
+    let followed = run_on_path(&tree, &dir, &["config", "show"], &[&installed], None);
+    assert!(followed.status.success(), "{}", text(&followed));
+}
+
+/// Fails by: the follow guard spared EVERY process that inherits it (it was
+/// `1`), so a `batten` the pinned engine's own child resolved from PATH — the
+/// lap step's — decided as the unstamped build first on PATH.
+#[test]
+fn a_descendant_of_the_pinned_engine_that_is_not_it_still_follows() {
+    let (dir, tree, installed) = pinned_checkout("engine-pin-descendant");
+    let tree_dir = tree.parent().unwrap().to_path_buf();
+    // The tree build follows to the stamped engine, which runs `exec`; its
+    // child resolves `batten` from PATH — the tree build again — with the
+    // guard inherited, and must follow again rather than decide.
+    let nested = run_on_path(
+        &tree,
+        &dir,
+        &["exec", "--", "batten", "config", "show"],
+        &[&tree_dir, &installed],
+        None,
+    );
+    assert!(nested.status.success(), "{}", text(&nested));
+}
+
+/// Fails by: the guard read as a flag, not an identity — any value spares
+/// any binary (the descendant hole), or no value spares the followed engine
+/// (a follow loop).
+#[test]
+fn only_the_engine_the_guard_names_is_spared_the_follow() {
+    let (dir, tree, installed) = pinned_checkout("engine-pin-guard");
+    let other = run_on_path(
+        &tree,
+        &dir,
+        &["config", "show"],
+        &[&installed],
+        Some(&installed.join("batten")),
+    );
+    assert!(
+        other.status.success(),
+        "a guard naming another engine follows: {}",
+        text(&other)
+    );
+    let itself = run_on_path(&tree, &dir, &["config", "show"], &[&installed], Some(&tree));
+    assert!(
+        !itself.status.success(),
+        "a guard naming this binary decides as itself, and it is unstamped: {}",
+        text(&itself)
     );
 }
 

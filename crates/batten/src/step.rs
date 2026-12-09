@@ -4174,13 +4174,13 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
             .map(|path| path.to_string_lossy().into_owned())
     };
     // A SOURCE PIN'S ENGINE IS THE STAMPED RUNNING ONE (8 Dec, G3): see
-    // `engine::source_pinned_running`; a release pin still launches its cache.
+    // `engine::source_pinned`; a release pin still launches its cache.
     let pinned = || {
         crate::engine::pinned_path(Path::new("."), &Overrides::default())
             .ok()
             .flatten()
             .or_else(|| {
-                crate::engine::source_pinned_running(Path::new("."))
+                crate::engine::source_pinned(Path::new("."))
                     .map(|path| (String::from("source"), path))
             })
     };
