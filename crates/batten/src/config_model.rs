@@ -5654,6 +5654,10 @@ impl Direction {
 /// operator, or repeating one advisory at every Stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a config table of independent opt-in switches, one TOML key each; no state machine joins them"
+)]
 pub struct StopGates {
     /// `wake call missing` and `wake step repeated`: a session that ran `batten
     /// task wake` must background a fresh one, naming a new step, to end a turn.
@@ -5674,6 +5678,14 @@ pub struct StopGates {
     /// uncommitted edits, spawning rules included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drain: bool,
+    /// `lap run stale`: a Stop is refused once while a land lap verifies a
+    /// commit behind the branch's pushed tip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    /// `commit push missing` at Stop: a Stop is refused once while `HEAD`
+    /// holds commits the branch's pushed tracking ref does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
 }
 
 impl StopGates {

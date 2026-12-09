@@ -532,6 +532,36 @@ fn a_person_landed_unpushed_branch_is_refused_naming_the_push() {
     assert!(stderr.contains("git push"), "{stderr}");
 }
 
+/// `[hook.stop] unpushed = true` REFUSES THE FIRST STOP OVER UNPUSHED COMMITS
+/// (8 Dec), ahead of the advisory the case above hears with it off: a reclaim
+/// takes what only this clone holds. Off, absent, it refuses nothing of its
+/// own (CLOUD-3104, raise-only).
+///
+/// Fails by: the switch read as on for every consumer (the case above then
+/// hears this refusal first), or not read at all (this case's first Stop then
+/// passes as that one's does).
+#[test]
+fn an_opted_in_unpushed_gate_refuses_the_first_stop() {
+    let (repo, home) = person_fixture("stop-person-unpushed-gate", true);
+    let config = fs::read_to_string(repo.join("batten.toml")).expect("config");
+    fs::write(
+        repo.join("batten.toml"),
+        config.replacen("unlanded = true\n", "unlanded = true\nunpushed = true\n", 1),
+    )
+    .expect("write config");
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-q", "-m", "chore: the unpushed gate"]);
+    let first = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
+    let stderr = String::from_utf8_lossy(&first.stderr).into_owned();
+    assert_eq!(
+        first.status.code(),
+        Some(2),
+        "{}{stderr}",
+        stdout_of(&first)
+    );
+    assert!(stderr.contains("commit push missing"), "{stderr}");
+}
+
 /// A SHALLOW CLONE SAYS ONCE THAT IT COULD NOT LOOK (CLOUD-2655): the first
 /// signalled Stop names `commit ship unknown` and the unshallow, the second is
 /// silent, and neither refuses.

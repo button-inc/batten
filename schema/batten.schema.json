@@ -6825,8 +6825,16 @@
           "description": "`turn skip pending`: a self-driven turn may not end while a land lap runs.",
           "type": "boolean"
         },
+        "stale": {
+          "description": "`lap run stale`: a Stop is refused once while a land lap verifies a\ncommit behind the branch's pushed tip.",
+          "type": "boolean"
+        },
         "unlanded": {
           "description": "`commit ship missing`: a claim's commits not on the landing target are\npointed at once, and the next Stop that ignores the pointer is refused.",
+          "type": "boolean"
+        },
+        "unpushed": {
+          "description": "`commit push missing` at Stop: a Stop is refused once while `HEAD`\nholds commits the branch's pushed tracking ref does not.",
           "type": "boolean"
         },
         "wake": {

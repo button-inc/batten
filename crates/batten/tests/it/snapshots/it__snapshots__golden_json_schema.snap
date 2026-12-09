@@ -5473,6 +5473,14 @@ expression: stdout_of(&output)
               "help": "After `--`: the step's command where its row declares no `run`, or the paths a `${FILES}` row runs over; empty runs the row's own `run`"
             },
             {
+              "name": "select",
+              "short": null,
+              "long": "select",
+              "takes_value": true,
+              "positional": false,
+              "help": "Run only the cases this nextest filterset selects, through the row's case journal: their passes are kept, and no step receipt is minted"
+            },
+            {
               "name": "shards",
               "short": null,
               "long": "shards",
@@ -5717,6 +5725,15 @@ expression: stdout_of(&output)
               "help": "The process the record is keyed by"
             }
           ],
+          "subcommands": []
+        },
+        {
+          "path": "task wake",
+          "id": "task.wake",
+          "about": "Wait five seconds and exit, so a backgrounded call outlives the turn and wakes the next",
+          "effect": "read",
+          "data_channel": false,
+          "flags": [],
           "subcommands": []
         }
       ]
@@ -6288,6 +6305,10 @@ expression: stdout_of(&output)
     {
       "id": "task.read",
       "path": "task read"
+    },
+    {
+      "id": "task.wake",
+      "path": "task wake"
     },
     {
       "id": "verdict",
