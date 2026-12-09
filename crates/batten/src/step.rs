@@ -3394,9 +3394,16 @@ fn journal_for(
     // checkout. State still lands in the shared store: `state_checkout` maps a
     // lap tree to its owner.
     let tree = crate::git::WorktreeRoot::at(Path::new(".")).ok()?;
-    let wrapped =
-        crate::mutate::resume::journaled(&tree, command, artifacts, &row.whole_tree).ok()?;
-    Some((wrapped, tree))
+    // A JOURNAL THAT CANNOT BE SET UP SAYS WHY (9 Dec, plan Phase A): swallowed,
+    // every lap's `test:cargo` ran all 12,772 cases with no census and sealed
+    // nothing, while a hand run in the same tree journaled.
+    match crate::mutate::resume::journaled(&tree, command, artifacts, &row.whole_tree) {
+        Ok(wrapped) => Some((wrapped, tree)),
+        Err(why) => {
+            eprintln!("batten note journal unavailable for {step}: {why:#}");
+            None
+        }
+    }
 }
 
 /// What a miss spawns: `declared_run` over `archive` where the suite was
