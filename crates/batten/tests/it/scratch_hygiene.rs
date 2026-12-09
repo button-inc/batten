@@ -521,11 +521,7 @@ fn this_process_never_resolves_the_real_data_home() {
     );
     let resolved = batten::state::data_dir().expect("a data directory");
     let suite = std::env::temp_dir().join(crate::common::SUITE_TMP);
-    let named: Vec<std::path::PathBuf> = ["XDG_DATA_HOME", "APPDATA"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(std::path::PathBuf::from)
-        .collect();
+    let named = crate::common::named_data_homes();
     assert!(
         resolved.starts_with(&suite) || named.iter().any(|home| resolved.starts_with(home)),
         "the data home is the run's or the one named, never the user's: {}",

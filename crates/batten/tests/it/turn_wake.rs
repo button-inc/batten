@@ -14,7 +14,7 @@ fn stop(dir: &Path, active: bool) -> Output {
     hook(
         dir,
         serde_json::json!({
-            "session_id": "wake-continued",
+            "session_id": session(dir),
             "transcript_path": dir.join("transcript.jsonl"),
             "cwd": dir,
             "hook_event_name": "Stop",
@@ -29,7 +29,7 @@ fn wake(dir: &Path) -> Output {
     hook(
         dir,
         serde_json::json!({
-            "session_id": "wake-continued",
+            "session_id": session(dir),
             "transcript_path": dir.join("transcript.jsonl"),
             "cwd": dir,
             "hook_event_name": "PostToolUse",
@@ -38,6 +38,12 @@ fn wake(dir: &Path) -> Output {
             "tool_response": {},
         }),
     )
+}
+
+/// The session these helpers speak for: derived from the fixture, so no two
+/// cases of the suite share it (`session_ids.rs`).
+fn session(dir: &Path) -> String {
+    format!("wake-continued@{}", dir.display())
 }
 
 fn hook(dir: &Path, payload: serde_json::Value) -> Output {

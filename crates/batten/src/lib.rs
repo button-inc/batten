@@ -30187,7 +30187,7 @@ fn wake_verdict(lines: &[&str]) -> WakeVerdict {
 /// A ready wake is marked used. One refusal per session and turn, so a
 /// second Stop passes.
 fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
-    if !stop_gate_on(Path::new("."), |gates| gates.wake) {
+    if !stop_gate_on(root, |gates| gates.wake) {
         return None;
     }
     let git_dir = crate::git::found_store_git_dir(root)?;

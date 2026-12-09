@@ -1131,14 +1131,6 @@ locally.",
         applicability: Applicability::Advice,
     },
     VendoredVerdict {
-        id: "lane run spent",
-        gloss: "every lap was spent without a landing",
-        class: "`land` bounds its laps so a moving target cannot keep it running forever. \
-The subjects count the laps, the CI matrices they spent and the lease waits among them.",
-        routes: &[run("land run first", "batten land lap")],
-        applicability: Applicability::Advice,
-    },
-    VendoredVerdict {
         id: "contract read stale",
         gloss: "a declared contract file moved after this session read it",
         class: "The files a repository declares as a session's contract are read once, at \

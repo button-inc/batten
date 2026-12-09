@@ -3563,7 +3563,23 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 14] = [
+const WHOLE_TREE: [(&str, &str); 18] = [
+    (
+        "hook-profile-check",
+        "its rule reads `tree.plan`, which runs hk with `--all` over every tracked file: the lap traced 2,163 reads outside the two entries it once declared (8 Dec)",
+    ),
+    (
+        "sbom-check",
+        "the SBOM inventories the shipped tree: the lap traced 1,766 reads outside the two entries it once declared (8 Dec)",
+    ),
+    (
+        "ntia-sbom",
+        "the SBOM inventories the shipped tree: the lap traced 1,786 reads outside the seven entries it once declared (8 Dec)",
+    ),
+    (
+        "ntia-check",
+        "it judges the SBOM of the shipped tree: the 63a3d05 lap traced 1,552 reads outside the seven entries it once declared (8 Dec)",
+    ),
     (
         "install-check",
         "`batten release install` checks every tracked file for executable magic, so any file can change its answer (CLOUD-2974)",

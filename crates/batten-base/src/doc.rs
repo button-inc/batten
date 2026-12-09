@@ -1588,12 +1588,6 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["re-run CI on the same head to see if it passes"],
     },
     VendoredDoc {
-        id: "lane run spent",
-        why: Some("A loop that never lands spends CI on a target that keeps moving"),
-        act: &["run `batten land lap` again once the target settles"],
-        dont: &["raise the lap bound to push through"],
-    },
-    VendoredDoc {
         id: "contract read stale",
         why: Some("A rule read in its old form is one this session is not following"),
         act: &[

@@ -471,8 +471,6 @@ pub enum Native by id {
     CheckRunRed => "check run red",
     /// A required CI check failed on the head `land` waited on.
     JobRunRed => "job run red",
-    /// `land` spent every lap without landing.
-    LaneCountSpent => "lane run spent",
     /// A declared contract file moved under a running session.
     ContractReadStale => "contract read stale",
     /// A compaction dropped the operator's directives from the window, and the

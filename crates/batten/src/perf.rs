@@ -3607,7 +3607,7 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
 /// [`release_binary`] over the two variables it reads, named outright.
 ///
 /// PURE OVER ITS INPUTS (8 Dec): the lap's `mise` env sets an absolute
-/// `CARGO_TARGET_DIR` (`mise.toml`), and joined onto a scratch repository that
+/// `CARGO_TARGET_DIR` (the consumer's task env), and joined onto a scratch repository that
 /// names the checkout's real build, so a case asking "is a missing build
 /// refused" measured the real one and failed every `test:cargo`.
 fn release_binary_in(
