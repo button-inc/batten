@@ -19808,6 +19808,18 @@ mod tests {
         let rendered = render_all(chained, &[listed("BinaryOperator", "||", from, to)]);
         assert_eq!(rendered.classic, [0], "the chain's operator is handed back");
         assert_eq!(rendered.text, chained, "and the file is left as written");
+        // THE SHAPE THE SCHEMA BUILD FAILED ON (`trust.rs`, 9 Dec): a method
+        // chain across lines as the `let`'s value, and `!=` after the `&&`.
+        let multi = "fn f(w: Vec<u8>, b: u8) {\n    for x in [b] {\n        if let Some(m) = w\n            .iter()\n            .find(|c| **c == x)\n            && *m != b\n        {\n            let _ = m;\n        }\n    }\n}\n";
+        let at = multi.find("&&").unwrap();
+        let from = line_col(multi, at);
+        let to = (from.0, from.1 + 2);
+        let rendered = render_all(multi, &[listed("BinaryOperator", "||", from, to)]);
+        assert_eq!(
+            rendered.classic,
+            [0],
+            "a multi-line let-chain's `&&` is handed back"
+        );
         let nested = "fn f(a: bool, b: bool) -> bool {\n    a && { let c = b; c }\n}\n";
         let at = nested.find("&&").unwrap();
         let from = line_col(nested, at);
