@@ -94,7 +94,7 @@ pub fn root() -> PathBuf {
 fn root_in(parent: &Path) -> PathBuf {
     let own = parent.join(std::process::id().to_string());
     let _ = std::fs::create_dir_all(&own);
-    reap_the_dead(parent);
+    let _ = reap_the_dead(parent);
     own
 }
 
@@ -119,10 +119,11 @@ pub fn scratch(name: &str) -> PathBuf {
 /// not a pid is left alone rather than parsed loosely, and a directory that will
 /// not remove is left for the next caller. This deletes what it can prove is
 /// dead and nothing else.
-fn reap_the_dead(root: &Path) {
+fn reap_the_dead(root: &Path) -> (usize, u64) {
     let Ok(listing) = std::fs::read_dir(root) else {
-        return;
+        return (0, 0);
     };
+    let mut reaped = (0, 0);
     for entry in listing.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -131,9 +132,45 @@ fn reap_the_dead(root: &Path) {
             continue;
         };
         if !pid_is_live(pid) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let bytes = bytes_under(&entry.path());
+            if std::fs::remove_dir_all(entry.path()).is_ok() {
+                reaped = (reaped.0 + 1, reaped.1 + bytes);
+            }
         }
     }
+    reaped
+}
+
+/// Every dead process's subtree under the shared scratch parent, removed:
+/// how many, and the bytes they held.
+///
+/// FOR A DISK COLLECTOR (9 Dec): the reap otherwise runs only when some
+/// process next ACQUIRES scratch, so a stopped suite's roots stand until the
+/// next test does — 46 of them, 17 GB, stopped a lap at its disk floor with
+/// its collector "unable to free more" (#1276). Proven dead by pid, as above.
+#[must_use]
+pub fn reap_dead_roots() -> (usize, u64) {
+    reap_the_dead(&std::env::temp_dir().join(SCRATCH_ROOT))
+}
+
+/// The bytes the files under `dir` hold, links not followed; what cannot be
+/// read counts nothing.
+fn bytes_under(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
 }
 
 /// Is a process with this pid running?
@@ -169,6 +206,26 @@ fn pid_is_live(pid: i32) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A DEAD ROOT IS REAPED WITH ITS BYTES COUNTED, and a live one stands.
+    ///
+    /// Fails by: the reap not returning what it removed, so a disk collector
+    /// reads a 17 GB reap as nothing freed.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_root_is_reaped_with_its_bytes_and_a_live_one_stands() {
+        let parent =
+            std::env::temp_dir().join(format!("batten-scratch-reap-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let dead = parent.join(i32::MAX.to_string()).join("deep");
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::write(dead.join("f"), b"abc").unwrap();
+        let live = parent.join(std::process::id().to_string());
+        std::fs::create_dir_all(&live).unwrap();
+        assert_eq!(reap_the_dead(&parent), (1, 3));
+        assert!(live.exists(), "this process's own root stands");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
 
     /// The whole point, asserted over the mechanism rather than over a name: a
     /// subtree owned by a pid that cannot exist is collected, and this process's

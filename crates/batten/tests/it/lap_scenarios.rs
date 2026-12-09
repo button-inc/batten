@@ -427,14 +427,57 @@ const CEILING_K: [(&str, u64); 4] = [("fmt", 4), ("pin", 4), ("test", 2), ("muta
 
 /// The Q3 rows with the k harness wrapped round every `run` (Q4): the row
 /// whose id is `$LAP_K_STAGE` starts a child in a session of its own, writes
-/// that child's pid to `$LAP_K_FIFO`, and hangs; every other row is green.
+/// that child's pid to `$LAP_K_FIFO`, and hangs; every other row is green
+/// ([`staged`]).
 fn k_rows() -> String {
-    rows().replace(
-        "run = [\"sh\", \"-c\", \"find",
-        "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_STAGE\\\" = \\\"$BATTEN_STEP\\\" ]; then \
-         setsid sh -c 'echo $$ > \\\"$LAP_K_FIFO\\\"; exec sleep 600' </dev/null >/dev/null 2>&1 & \
-         exec sleep 600; fi; find",
+    staged(
+        &rows(),
+        "setsid sh -c 'echo $$ > \\\"$LAP_K_FIFO\\\"; exec sleep 600' </dev/null >/dev/null 2>&1 & exec sleep 600",
     )
+}
+
+/// A row's `tools = [` opening with `names` declared unkeyed: since C6b a
+/// unit sees only the variables its row declares, so a fixture's harness
+/// variable an undeclared row reads is unset there, and its hook never fires.
+fn declared_env(names: &[&str]) -> String {
+    let excluded: String = names
+        .iter()
+        .map(|name| format!("\"--exclude\", \"{name}\", "))
+        .collect();
+    let listed = names
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("tools = [[\"batten\", \"step\", \"env\", {excluded}\"--\", {listed}], ")
+}
+
+/// `rows` with `hook` run in place of the row whose id is `$LAP_K_STAGE`.
+///
+/// EACH ROW COMPARES ITS OWN ID, written into its command, and declares
+/// `LAP_K_STAGE` and `LAP_K_FIFO` unkeyed (`batten step env --exclude`): since
+/// C6b a unit sees only what it declares, and `BATTEN_STEP` is set for none,
+/// so a row comparing `$LAP_K_STAGE` with `$BATTEN_STEP` never matched, the
+/// stage never stood up, and the case waited on its fifo for good (9 Dec).
+fn staged(rows: &str, hook: &str) -> String {
+    rows.split_inclusive("\n\n")
+        .map(|row| {
+            let Some(id) = row
+                .strip_prefix("[[step]]\nid = \"")
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(id, _)| id)
+            else {
+                return row.to_owned();
+            };
+            row.replace(
+                "run = [\"sh\", \"-c\", \"find",
+                &format!(
+                    "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_STAGE\\\" = {id} ]; then {hook}; fi; find"
+                ),
+            )
+            .replace("tools = [", &declared_env(&["LAP_K_STAGE", "LAP_K_FIFO"]))
+        })
+        .collect()
 }
 
 /// Whether `pid` names a live, unreaped process.
@@ -555,6 +598,224 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
     }
 }
 
+/// The process tree a stopped lap's stage stands up, as a build does: the
+/// stage shell, a background grandchild (a non-interactive `sh` sets its INT
+/// and QUIT to ignored), a child shell with a great-grandchild under it, a
+/// stubborn child ignoring every catchable signal, and a child escaped into a
+/// session of its own. Each names itself in `pids`, one `<role> <pid>` per
+/// line, and hands off through `sync`, so the stage says `ready` only once all
+/// stand. Every wait is a fifo, never a clock.
+#[cfg(target_os = "linux")]
+const TREE: &str = r#"d="${LAP_K_FIFO%/*}"
+sleep 600 & echo "grandchild $!" >> "$d/pids"
+sh -c 'sleep 600 & echo "great-grandchild $!" >> "$1/pids"; echo x > "$1/sync"; wait' sh "$d" &
+echo "child-shell $!" >> "$d/pids"; read _ < "$d/sync"
+sh -c 'trap "" HUP INT QUIT TERM; echo "stubborn $$" >> "$1/pids"; echo x > "$1/sync"; exec sleep 600' sh "$d" &
+read _ < "$d/sync"
+setsid sh -c 'echo "escaped $$" >> "$1/pids"; echo x > "$1/sync"; exec sleep 600' sh "$d" </dev/null >/dev/null 2>&1 &
+read _ < "$d/sync"
+echo "stage $$" >> "$d/pids"
+echo ready > "$LAP_K_FIFO"
+wait
+"#;
+
+/// The Q3 rows with the row whose id is `$LAP_K_STAGE` running [`TREE`] from
+/// `tree`; every other row is green.
+#[cfg(target_os = "linux")]
+fn tree_rows(tree: &Path) -> String {
+    // THE PATH IS WRITTEN IN, never `${LAP_K_FIFO%/*}`: batten expands `${…}`
+    // in a row's `run` itself and refuses a form it does not know as unset.
+    staged(&rows(), &format!("exec sh \\\"{}\\\"", tree.display()))
+}
+
+/// How a case stops a running land.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+enum Stop {
+    /// The signal, sent to land itself.
+    Land(rustix::process::Signal),
+    /// The signal, sent to land's parent shell, which it kills.
+    Parent(rustix::process::Signal),
+}
+
+/// The stops land must answer itself: `SIGTERM` to land, and its parent
+/// killed (a `mise run land` stopped from above). Every forwarded signal and
+/// every tree shape is proven where it is implemented, at `batten exec`
+/// (`process_group::a_tree_dies_whole_on_*`); this end-to-end case proves only
+/// that land's chain is wired to it, and `SIGKILL` that the next lap reaps.
+#[cfg(target_os = "linux")]
+const STOPS: [Stop; 3] = [
+    Stop::Land(rustix::process::Signal::TERM),
+    Stop::Land(rustix::process::Signal::KILL),
+    Stop::Parent(rustix::process::Signal::KILL),
+];
+
+/// The roles [`TREE`] names that live in the stage's process group, and so
+/// must be gone when a catchable stop ends land: all but the escaped child.
+#[cfg(target_os = "linux")]
+const GROUPED: [&str; 5] = [
+    "stage",
+    "grandchild",
+    "child-shell",
+    "great-grandchild",
+    "stubborn",
+];
+
+/// The pid of `parent`'s one child, read from `/proc`: the `land` the shell
+/// started, which `; :` keeps the shell from `exec`ing into.
+#[cfg(target_os = "linux")]
+fn only_child(parent: u32) -> i32 {
+    std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+        .expect("read the shell's children")
+        .split_whitespace()
+        .next()
+        .expect("the shell has started land")
+        .parse()
+        .expect("a pid")
+}
+
+/// Send `signal` to the process `pid`.
+#[cfg(target_os = "linux")]
+fn send(pid: i32, signal: rustix::process::Signal) {
+    rustix::process::kill_process(rustix::process::Pid::from_raw(pid).expect("a pid"), signal)
+        .expect("send the signal");
+}
+
+/// One stop of the matrix: stand [`TREE`] up under a running `land verify`,
+/// stop it by `stop`, and assert what it left: nothing in the stage's groups
+/// on a catchable stop, and nothing at all once the next lap has run.
+#[cfg(target_os = "linux")]
+fn stop_a_land(stop: Stop) {
+    let label: String = format!("{stop:?}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let scratch = common::scratch(&format!("lap-scenarios-stopped-{label}-fifo"));
+    let dir = fixture(
+        &format!("stopped-{label}"),
+        &tree_rows(&scratch.join("tree.sh")),
+        "",
+    );
+    let leak = scratch.join("leak");
+    for name in ["leak", "sync", "pids"] {
+        let _ = std::fs::remove_file(scratch.join(name));
+    }
+    common::fifo(&leak);
+    common::fifo(&scratch.join("sync"));
+    std::fs::write(scratch.join("tree.sh"), TREE).expect("write the stage's tree");
+    // `land lap`, NEVER `land verify` (9 Dec): the gate's `step graph run`
+    // ends with any ancestor (`exec::end_with_starter`), and `verify` returns
+    // on that red, so a verify case passed with land's own parent watch
+    // deleted. A lap treats the red as the environment's and laps again,
+    // which is the survivor a stopped `mise run land` left.
+    let url = dir.display().to_string();
+    common::git_in(&dir, &["remote", "add", "origin", &url]);
+    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
+    let mut shell = std::process::Command::new("sh");
+    shell
+        .args(["-c", &script])
+        .env("LAND_VERIFY", lap_gate())
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .env("LAP_K_STAGE", "fmt")
+        .env("LAP_K_FIFO", &leak)
+        .env_remove("LAND_VERIFY_RECEIPT")
+        .env_remove("BATTEN_TASK_PID")
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("GH_REPO")
+        .env_remove("CI")
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let bin = Path::new(common::batten_exe())
+        .parent()
+        .expect("the binary's directory")
+        .to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    shell.env(
+        "PATH",
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+            .expect("join PATH"),
+    );
+    let mut parent = shell.spawn().expect("spawn the shell over land");
+    // THE TREE STANDS: this read blocks until the stage says `ready`.
+    // A LAND THAT ENDS FIRST FAILS THE CASE, never a hang (`read_hold`).
+    let ready = read_hold(&leak, &parent);
+    assert_eq!(
+        ready.as_deref().map(str::trim),
+        Some("ready"),
+        "{label}: land ended before its stage stood its tree up"
+    );
+    let tree: std::collections::BTreeMap<String, (String, Escaped)> =
+        std::fs::read_to_string(scratch.join("pids"))
+            .expect("read the tree's pids")
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(role, pid)| {
+                let pid = pid.trim().to_owned();
+                let fd = Escaped::open(pid.parse().expect("a pid"));
+                (role.to_owned(), (pid, fd))
+            })
+            .collect();
+    let land = only_child(parent.id());
+    let land_fd = Escaped::open(land);
+    let catchable = match stop {
+        Stop::Land(signal) => {
+            send(land, signal);
+            signal != rustix::process::Signal::KILL
+        }
+        Stop::Parent(signal) => {
+            send(i32::try_from(parent.id()).expect("a pid"), signal);
+            true
+        }
+    };
+    parent.wait().expect("reap land's parent");
+    // LAND ENDS ITSELF on every stop: nothing here signals it twice.
+    land_fd.await_gone();
+    if catchable {
+        for role in GROUPED {
+            let (pid, _) = tree.get(role).expect("the role stood");
+            assert!(
+                !alive(pid),
+                "{label}: land ended and left its {role} running"
+            );
+        }
+    }
+    // THE NEXT LAP RUNS, whatever the stop left behind.
+    let again = lap(&dir);
+    green(&again);
+    let said = stderr(&again);
+    for (role, (_, pid)) in &tree {
+        if said.contains("land: boundary cgroup") {
+            pid.await_gone();
+        } else {
+            assert!(
+                said.contains("land: boundary group"),
+                "{label} {role}: {said}"
+            );
+            pid.end();
+        }
+    }
+}
+
+/// Fails by: any stop a build host sends leaving land running (no parent
+/// watch, a swallowed signal), leaving a descendant of its stage running once
+/// it has ended on a catchable stop (a forward that missed a layer, a group
+/// that was not escalated past a child ignoring the signal), or leaving the
+/// next lap unable to run. `SIGKILL` and the escaped child are reaped by the
+/// next lap's boundary.
+#[test]
+fn every_stop_ends_land_and_its_stage_tree() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    for stop in STOPS {
+        stop_a_land(stop);
+    }
+}
+
 /// Fails by: a second container whose pulled `verify` receipt does not answer
 /// the head, so its gate runs, or a mirror with nothing published that is
 /// answered anyway (N1). The state repository is the loopback HTTPS host the
@@ -645,13 +906,18 @@ fn hold_rows() -> String {
     .into_iter()
     .map(|(id, inputs, config, after)| {
         let deps: String = after.iter().flat_map(|dep| [" ", dep]).collect();
-        row(id, inputs, config, after).replace(
-            "run = [\"sh\", \"-c\", \"find",
-            &format!(
-                "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_IN\\\" = {id} ]; then {hang}; fi; \
+        row(id, inputs, config, after)
+            .replace(
+                "run = [\"sh\", \"-c\", \"find",
+                &format!(
+                    "run = [\"sh\", \"-c\", \"if [ \\\"$LAP_K_IN\\\" = {id} ]; then {hang}; fi; \
                  case '{deps} ' in *\\\" $LAP_K_AFTER \\\"*) {hang};; esac; find"
-            ),
-        )
+                ),
+            )
+            .replace(
+                "tools = [",
+                &declared_env(&["LAP_K_IN", "LAP_K_AFTER", "LAP_K_FIFO"]),
+            )
     })
     .collect()
 }

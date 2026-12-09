@@ -1739,6 +1739,11 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
         removed += traces;
         freed += bytes;
     }
+    // A DEAD TEST'S SCRATCH NEXT (9 Dec): proven dead by pid, it costs nothing
+    // to remove, and a stopped suite left 17 GB of it under the lap's floor.
+    let (roots, bytes) = batten_facts::scratch::reap_dead_roots();
+    removed += roots;
+    freed += bytes;
     // THE CACHES BEFORE ANY CARGO UNIT (CLOUD-2907): a cache entry costs the
     // next build one compile at most, where a unit the next build needs costs
     // the same compile and every unit downstream of it.
