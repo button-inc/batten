@@ -2044,21 +2044,35 @@ pub const LAP_GATE: &str = "BATTEN_LAND_GATE";
 /// suite's scrub of [`LAP_GATE`] (CLOUD-2707) does not reach it.
 pub const LAP_PID: &str = "BATTEN_LAND_LAP";
 
-/// Whether this process runs under the lap that holds the land singleton of
-/// the store at `.`, read once per process.
-///
-/// NEVER [`LAP_PID`] ALONE (9 Dec): every process under a lap inherits it, a
-/// suite case's own fixture `step run` included, and one in "lap mode" armed
-/// no drainer, so it never published its passes, a fresh container beside it
-/// re-ran all 20 of 20 cases, and conformance F3 read 68 KB where its bound is
-/// B2's. The per-case wrapper, which journals into the lap's own store, stays
-/// in it; a fixture, whose store no land holds, does not.
+/// The store a `land` runs over, published with [`LAP_PID`] to every step it
+/// dispatches: the git dir its receipts live in.
+pub const LAP_STORE: &str = "BATTEN_LAND_STORE";
+
+/// Whether this process runs under a lap over its own store, read once per
+/// process: [`in_lap_for`] over the environment and the store at `.`.
 pub(crate) fn in_this_lap() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HERE.get_or_init(|| {
-        crate::git::store_git_dir(Path::new("."))
-            .is_ok_and(|git_dir| crate::mutate::resume::lap_stage_here(&git_dir))
+        let here = crate::git::store_git_dir(Path::new(".")).ok();
+        in_lap_for(
+            std::env::var_os(LAP_PID).is_some(),
+            std::env::var_os(LAP_STORE).as_deref().map(Path::new),
+            here.as_deref(),
+        )
     })
+}
+
+/// Whether a process is in a lap: one published a pid, and the store it runs
+/// over (`lap_store`) is this process's own (`here`).
+///
+/// NEVER [`LAP_PID`] ALONE (9 Dec): every process under a lap inherits it, a
+/// suite case's own fixture `step run` included, and one in lap mode armed no
+/// drainer, so it never published its passes: a fresh container beside it
+/// re-ran 20 of 20 cases, and conformance F3 read 68 KB. Nor the land
+/// singleton's holder: `land verify` holds none and is a lap over its store.
+pub(crate) fn in_lap_for(lap: bool, lap_store: Option<&Path>, here: Option<&Path>) -> bool {
+    let same = |a: &Path, b: &Path| crate::git::canonical(a) == crate::git::canonical(b);
+    lap && matches!((lap_store, here), (Some(store), Some(here)) if same(store, here))
 }
 
 /// Where a gate run stands relative to `land` (CLOUD-2707).
@@ -6528,6 +6542,34 @@ mod lap_tests {
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// Fails by: lap mode read off the pid alone, so a suite case's fixture,
+    /// whose store is its own, never publishes its passes; or a lap's own
+    /// step, whose store is the lap's, leaving lap mode.
+    #[test]
+    fn only_a_process_over_the_laps_own_store_is_in_the_lap() {
+        let dir = crate::scratch::scratch("in-lap-for");
+        let lap = dir.join("lap.git");
+        let fixture = dir.join("fixture.git");
+        std::fs::create_dir_all(&lap).unwrap();
+        std::fs::create_dir_all(&fixture).unwrap();
+        assert!(
+            super::in_lap_for(true, Some(&lap), Some(&lap)),
+            "the lap's own step"
+        );
+        assert!(
+            !super::in_lap_for(true, Some(&lap), Some(&fixture)),
+            "a fixture under a lap"
+        );
+        assert!(
+            !super::in_lap_for(true, None, Some(&lap)),
+            "a pid with no store"
+        );
+        assert!(
+            !super::in_lap_for(false, Some(&lap), Some(&lap)),
+            "no lap at all"
+        );
+    }
 
     /// A `Current` replay over an unmoved tip STOPS AT ONCE (CLOUD-1353): the
     /// head already contains the remote the push lost to, so retrying spins.
