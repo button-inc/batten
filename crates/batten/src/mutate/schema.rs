@@ -321,20 +321,40 @@ pub struct Function {
 /// The byte offset of `position` in `text`, or `None` past its end.
 #[must_use]
 pub fn offset(text: &str, position: Position) -> Option<usize> {
-    let mut line_start = 0;
-    for _ in 1..position.line {
-        line_start += text[line_start..].find('\n')? + 1;
+    Lines::of(text).offset(position)
+}
+
+/// `text`'s line starts, read once: [`offset`] for every mutant of a file
+/// scanned the file from its first byte each time, quadratic in its size
+/// (a 3,133-mutant `lib.rs` took 11.9 s to render in a debug build).
+struct Lines<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> Lines<'a> {
+    fn of(text: &'a str) -> Self {
+        let starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        Self { text, starts }
     }
-    let rest = &text[line_start..];
-    let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-    let column = position.column.checked_sub(1)?;
-    if column == 0 {
-        return Some(line_start);
+
+    /// [`offset`], from the index.
+    fn offset(&self, position: Position) -> Option<usize> {
+        let text = self.text;
+        let line_start = *self.starts.get(position.line.saturating_sub(1))?;
+        let rest = &text[line_start..];
+        let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+        let column = position.column.checked_sub(1)?;
+        if column == 0 {
+            return Some(line_start);
+        }
+        line.char_indices()
+            .nth(column)
+            .map(|(at, _)| line_start + at)
+            .or_else(|| (line.chars().count() == column).then(|| line_start + line.len()))
     }
-    line.char_indices()
-        .nth(column)
-        .map(|(at, _)| line_start + at)
-        .or_else(|| (line.chars().count() == column).then(|| line_start + line.len()))
 }
 
 /// How a site is switched.
@@ -493,9 +513,9 @@ fn catches_all(arm: &ast::MatchArm) -> bool {
 type Placed = (Range<usize>, Wrap, Option<Range<usize>>);
 
 /// The site and wrap for one mutant, or `None` to hand it back.
-fn place(root: &SyntaxNode, text: &str, id: u32, mutant: &Listed) -> Option<Placed> {
-    let start = offset(text, mutant.span.start)?;
-    let end = offset(text, mutant.span.end)?;
+fn place(root: &SyntaxNode, lines: &Lines<'_>, id: u32, mutant: &Listed) -> Option<Placed> {
+    let start = lines.offset(mutant.span.start)?;
+    let end = lines.offset(mutant.span.end)?;
     let node = node_at(root, start..end)?;
     let erase = match const_context(&node) {
         Context::ConstItem => return None,
@@ -826,9 +846,18 @@ impl Writer<'_> {
         };
         match wrap {
             Wrap::Op(alts) => {
+                // A SITE OPENING ON A BLOCK-LIKE EXPRESSION IS PARENTHESIZED
+                // in each branch: `if c { a } else { b } / 400` as a block's
+                // first text is an `if` statement and a dangling `/ 400`, so
+                // both branches failed to parse (`landed.rs:495`, 9 Dec).
+                let (open, close) = if opens_block_like(&self.source[site.range.clone()]) {
+                    ("(", ")")
+                } else {
+                    ("", "")
+                };
                 self.out.push('(');
                 for (id, op, alt) in alts {
-                    let _ = write!(self.out, "if crate::__batten_mutant({id}) {{ ");
+                    let _ = write!(self.out, "if crate::__batten_mutant({id}) {{ {open}");
                     // A TOKEN INSIDE A NESTED SITE IS IN NO GAP of this one (a
                     // chain site holding another mutant's operand): that
                     // branch is the site's own text with the token swapped,
@@ -844,11 +873,11 @@ impl Writer<'_> {
                             w.inner(site.range.clone(), &site.children, Some((op, alt)));
                         }
                     });
-                    self.out.push_str(" } else ");
+                    let _ = write!(self.out, "{close} }} else ");
                 }
-                self.out.push_str("{ ");
+                let _ = write!(self.out, "{{ {open}");
                 self.layer(site, depth - 1);
-                self.out.push_str(" })");
+                let _ = write!(self.out, "{close} }})");
             }
             Wrap::Body(alts) | Wrap::Guard(alts) => {
                 let guard = matches!(wrap, Wrap::Guard(_));
@@ -890,6 +919,24 @@ impl Writer<'_> {
     }
 }
 
+/// Whether `text` opens on an expression that, first in a block, parses as a
+/// statement: `if`, `match`, a loop, a block, `unsafe`/`async`/`const` block
+/// or a labelled one.
+fn opens_block_like(text: &str) -> bool {
+    let text = text.trim_start();
+    let keyword = |word: &str| {
+        text.strip_prefix(word)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '{'))
+    };
+    text.starts_with('{')
+        || text.starts_with('\'')
+        || [
+            "if", "match", "loop", "while", "for", "unsafe", "async", "const",
+        ]
+        .into_iter()
+        .any(keyword)
+}
+
 fn ids_of(wrap: &Wrap) -> Vec<u32> {
     match wrap {
         Wrap::Op(alts) => alts.iter().map(|(id, _, _)| *id).collect(),
@@ -915,6 +962,14 @@ pub fn render(
 /// [`render`] with the file's items defined and its names mentioned where
 /// `place` says ([`FileScope`]).
 #[must_use]
+///
+/// THE OUTPUT PARSES, OR THE MUTANT THAT BROKE IT IS HANDED BACK. A switch
+/// whose wrap is not an expression where it sits (an `&&` joining a `let`,
+/// 9 Dec) is a syntax error: rustc then stops the crate at the parse, so no
+/// other mutant's refusal is seen that round, and an error it cannot place
+/// aborts the schema build. Each parse error of the output is charged to the
+/// innermost region holding it, those mutants are handed back, and the file
+/// is rendered again without them, until it parses or no error has an owner.
 pub fn render_in(
     source: &str,
     mutants: &[(u32, &Listed)],
@@ -922,7 +977,66 @@ pub fn render_in(
     probe_from: Option<usize>,
     file_scope: &FileScope,
 ) -> Rendered {
+    // NO MUTANT, NO SWITCH TO BREAK THE PARSE: a probe-only rendering (every
+    // case digest's) pays no second parse.
+    if mutants.is_empty() {
+        return render_once(source, mutants, skip, probe_from, file_scope);
+    }
+    let mut unparsed = BTreeSet::new();
+    loop {
+        let mut skipped = skip.clone();
+        skipped.extend(unparsed.iter().copied());
+        let mut rendered = render_once(source, mutants, &skipped, probe_from, file_scope);
+        let broke = parse_breakers(&rendered);
+        if broke.is_empty() || broke.is_subset(&unparsed) {
+            rendered.classic.extend(unparsed.iter().copied());
+            rendered.classic.sort_unstable();
+            return rendered;
+        }
+        unparsed.extend(broke);
+    }
+}
+
+/// The mutants owning the FIRST parse error of `rendered`'s output: the
+/// innermost region holding its start. Only the first: a parser recovers
+/// forward from the cause, so a later error can sit in an innocent mutant's
+/// region (an unclosed `(` reported again at a nested switch's `}`).
+fn parse_breakers(rendered: &Rendered) -> BTreeSet<u32> {
+    let parse =
+        batten_facts::source::rust_parse(&rendered.text, ra_ap_syntax::Edition::Edition2024);
+    parse
+        .errors()
+        .iter()
+        .map(|error| usize::from(error.range().start()))
+        .min()
+        .and_then(|at| {
+            // THE END COUNTS: a branch that leaves a construct open (an
+            // unclosed `(`) is reported where its text stops, which is the
+            // first byte after its region, inside the site every wrap of
+            // that site shares.
+            rendered
+                .regions
+                .iter()
+                .filter(|(range, _)| range.start <= at && at <= range.end)
+                .min_by_key(|(range, _)| range.end - range.start)
+                .map(|(_, ids)| ids.as_slice())
+        })
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect()
+}
+
+/// One rendering of [`render_in`], with no check that it parses.
+fn render_once(
+    source: &str,
+    mutants: &[(u32, &Listed)],
+    skip: &BTreeSet<u32>,
+    probe_from: Option<usize>,
+    file_scope: &FileScope,
+) -> Rendered {
     let parse = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024);
+    let lines = Lines::of(source);
     let root = parse.tree().syntax().clone();
     let mut classic = Vec::new();
     let mut placed: Vec<(u32, Range<usize>)> = Vec::new();
@@ -933,11 +1047,11 @@ pub fn render_in(
         if skip.contains(id) {
             continue;
         }
-        let Some((range, wrap, erase)) = place(&root, source, *id, mutant) else {
+        let Some((range, wrap, erase)) = place(&root, &lines, *id, mutant) else {
             classic.push(*id);
             if let (Some(start), Some(end)) = (
-                offset(source, mutant.span.start),
-                offset(source, mutant.span.end),
+                lines.offset(mutant.span.start),
+                lines.offset(mutant.span.end),
             ) {
                 placed.push((*id, start..end));
             }
@@ -3471,7 +3585,7 @@ fn sync_dir(
         // met a checkout whose `.git` is a directory, and `create` failed on
         // the file standing there, so the seed exited 3 every run after.
         if let Ok(was) = std::fs::symlink_metadata(&dest)
-            && kind_of(&was.file_type()) != kind_of(&kind)
+            && kind_of(was.file_type()) != kind_of(kind)
         {
             let gone = if was.is_dir() {
                 std::fs::remove_dir_all(&dest)
@@ -3517,7 +3631,7 @@ fn sync_dir(
 }
 
 /// A file type's kind for [`sync_dir`]: directory, link or file.
-fn kind_of(kind: &std::fs::FileType) -> u8 {
+fn kind_of(kind: std::fs::FileType) -> u8 {
     if kind.is_dir() {
         0
     } else if kind.is_symlink() {
@@ -3941,25 +4055,29 @@ pub fn unviable(schema: &Schema, messages: &str) -> Refused {
             .flatten()
             .find(|span| span["is_primary"] == true);
         let at = primary.and_then(|span| {
-            let file = span["file_name"].as_str()?;
+            // A MODULE REACHED THROUGH `#[path = "."]` (the loader's) is
+            // named with its `./` kept, `src/./config.rs`; the schema keys
+            // the plain path, so an unresolved name owns nothing and aborts
+            // the whole build as a stray (9 Dec, the reach store at 4 Dec).
+            let file = crate::replay::plain(span["file_name"].as_str()?);
             let at = usize::try_from(span["byte_start"].as_u64()?).ok()?;
             Some((file, at))
         });
         // AN ERROR ON A PROBE IS THE PROBE'S: the file is compiled somewhere
         // the switch is not (a build script's `#[path]`), whatever mutant's
         // branch the probe sits in.
-        if let Some((file, at)) = at
-            && schema.files.get(file).is_some_and(|rendered| {
+        if let Some((file, at)) = &at
+            && schema.files.get(file.as_str()).is_some_and(|rendered| {
                 rendered
                     .probe_regions
                     .iter()
-                    .any(|region| region.start <= at && at < region.end)
+                    .any(|region| region.start <= *at && *at < region.end)
             })
         {
-            refused.unprobe.insert(file.to_owned());
+            refused.unprobe.insert(file.clone());
             continue;
         }
-        let ids = at.and_then(|(file, at)| schema.files.get(file)?.owners(at));
+        let ids = at.and_then(|(file, at)| schema.files.get(file.as_str())?.owners(at));
         match ids {
             Some(ids) => refused.owned.extend(ids.iter().copied()),
             None => refused.stray.push(text.to_owned()),
@@ -14977,6 +15095,7 @@ const BUILD_LOCATIONS: [&str; 2] = ["CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET
 /// Stored `flags` read as [`build_flags`] reads them now (8 Dec, step 1 (c)):
 /// a format sealed before `db29addc9` keyed `RUSTC_WRAPPER` by path, so the
 /// one wrapper read as "other flags" for all 12,081 sealed records.
+#[must_use]
 pub fn stored_flags(
     flags: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<String, String> {
@@ -19790,6 +19909,258 @@ mod tests {
         );
     }
 
+    /// A switch whose rendering does not parse is handed back, and the
+    /// mutants around and inside it still switch.
+    ///
+    /// Fails by: the broken branch left in the output (the schema build then
+    /// stops the crate at the parse), or the mutant nested in it lost.
+    #[test]
+    fn a_switch_that_breaks_the_parse_is_handed_back() {
+        let source = "fn f(a: u8, b: u8) -> bool {\n    a == b\n}\n";
+        let op = listed("BinaryOperator", "!=", (2, 7), (2, 9));
+        let body = |alt: &str| listed("FnValue", alt, (2, 5), (2, 11));
+        let valid = render_all(source, &[body("true"), op.clone()]);
+        let broken = render_all(source, &[body("Default::default("), op.clone()]);
+        let mut handed = valid.classic.clone();
+        handed.push(0);
+        handed.sort_unstable();
+        handed.dedup();
+        assert_eq!(
+            broken.classic, handed,
+            "only the unparsable body is handed back"
+        );
+        assert!(parse_breakers(&broken).is_empty(), "{}", broken.text);
+        let alone = render(source, &[(1, &op)], &BTreeSet::new(), None);
+        assert_eq!(broken.text, alone.text, "the rest renders as without it");
+        assert!(
+            broken.text.contains("crate::__batten_mutant(1)"),
+            "the operator still switches"
+        );
+    }
+
+    /// An operator whose left operand is a block-like expression switches,
+    /// each branch parenthesized so its `if` is not read as a statement.
+    ///
+    /// Fails by: the branches written bare, `{ if c { s } else { t } * 400 }`,
+    /// which does not parse (`landed.rs:495`, found by the workspace sweep), so
+    /// the mutant is handed back instead of switched.
+    #[test]
+    fn an_operator_after_a_block_like_operand_switches_in_parentheses() {
+        let source = "fn f(s: i64) -> i64 {\n    let e = if s >= 0 { s } else { s - 399 } / 400;\n    e\n}\n";
+        let at = source.find("/ 400").unwrap() - source.find("    let").unwrap() + 1;
+        let rendered = render_all(
+            source,
+            &[listed("BinaryOperator", "*", (2, at), (2, at + 1))],
+        );
+        assert!(
+            rendered.classic.is_empty(),
+            "switched, not handed back: {}",
+            rendered.text
+        );
+        assert!(parse_breakers(&rendered).is_empty(), "{}", rendered.text);
+        assert!(
+            rendered.text.contains(
+                "{ (if s >= 0 { s } else { s - 399 } * 400) } else { (if s >= 0 { s } else { s - 399 } / 400) }"
+            ),
+            "{}",
+            rendered.text
+        );
+        assert!(!opens_block_like("iffy / 2"), "a name is not a keyword");
+        assert!(opens_block_like("match x { _ => 1 } + 2"));
+    }
+
+    /// The workspace's own sources, every operator, body, arm and guard a
+    /// mutant can name, all switched at once per file: each rendering parses.
+    /// What the schema build compiles is exactly these renderings, so a wrap
+    /// that is not Rust where it sits is found here in seconds, not by a
+    /// reach seed failing its build inside a lap.
+    ///
+    /// Checked on [`render_once`], before [`render_in`] hands any breaker
+    /// back: that hand-back is a net, and a wrap that needs it is a defect.
+    ///
+    /// Fails by: any genre's wrap producing a syntax error (the let-chain `&&`
+    /// and the `if … {} / 400` operand of 9 Dec were two).
+    #[test]
+    fn every_mutant_of_the_workspace_renders_to_a_parsing_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("src"))
+            .collect();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        assert!(files.len() > 50, "the workspace's sources: {}", files.len());
+        // ONE FILE PER THREAD AT A TIME: each file is independent, and the
+        // sweep is the workspace's whole source parsed twice in a debug build.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        let (switched, broken) = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut switched = 0;
+                        let mut broken = Vec::new();
+                        while let Some(path) =
+                            files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                            let source = std::fs::read_to_string(path).unwrap();
+                            let parse = batten_facts::source::rust_parse(
+                                &source,
+                                ra_ap_syntax::Edition::Edition2024,
+                            );
+                            if !parse.errors().is_empty() {
+                                continue;
+                            }
+                            let mutants = every_mutant(&source, &parse.tree());
+                            let ids: Vec<(u32, &Listed)> = (0u32..).zip(mutants.iter()).collect();
+                            let rendered = render_once(
+                                &source,
+                                &ids,
+                                &BTreeSet::new(),
+                                Some(0),
+                                &FileScope::default(),
+                            );
+                            switched += mutants.len() - rendered.classic.len();
+                            let again = batten_facts::source::rust_parse(
+                                &rendered.text,
+                                ra_ap_syntax::Edition::Edition2024,
+                            );
+                            if let Some(error) = again.errors().first() {
+                                broken.push(format!("{}: {error:?}", path.display()));
+                            }
+                        }
+                        (switched, broken)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .fold((0, Vec::new()), |(total, mut all), (switched, broken)| {
+                    all.extend(broken);
+                    (total + switched, all)
+                })
+        });
+        assert!(
+            broken.is_empty(),
+            "{} unparsable: {:?}",
+            broken.len(),
+            &broken[..broken.len().min(5)]
+        );
+        assert!(switched > 10_000, "the sweep switched {switched}");
+    }
+
+    /// Every mutant cargo-mutants could list in `file`, one per site and
+    /// genre, spanned as it spans them.
+    fn every_mutant(source: &str, file: &ast::SourceFile) -> Vec<Listed> {
+        let newlines: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
+        let position = |at: usize| {
+            let before = newlines.partition_point(|&nl| nl < at);
+            let from = before.checked_sub(1).map_or(0, |last| newlines[last] + 1);
+            (before + 1, source[from..at].chars().count() + 1)
+        };
+        let mutant = |genre: &str, replacement: &str, range: Range<usize>, node: &SyntaxNode| {
+            let function = node.ancestors().find_map(ast::Fn::cast);
+            let mut listed = listed(
+                genre,
+                replacement,
+                position(range.start),
+                position(range.end),
+            );
+            listed.function = Some(Function {
+                function_name: function
+                    .as_ref()
+                    .and_then(ra_ap_syntax::ast::HasName::name)
+                    .map_or_else(|| String::from("f"), |name| name.text().to_string()),
+                return_type: function
+                    .and_then(|f| f.ret_type())
+                    .map_or_else(String::new, |ret| ret.syntax().text().to_string()),
+                span: None,
+            });
+            listed
+        };
+        let mut found = Vec::new();
+        for node in file.syntax().descendants() {
+            if let Some(expr) = ast::BinExpr::cast(node.clone())
+                && let Some(op) = expr.op_token()
+            {
+                let alt = match op.text() {
+                    "&&" => "||",
+                    "||" => "&&",
+                    "==" => "!=",
+                    "!=" | "<" | ">" => "==",
+                    "<=" => ">",
+                    ">=" => "<",
+                    "+" => "-",
+                    "-" => "+",
+                    "*" => "/",
+                    "/" => "*",
+                    "+=" => "-=",
+                    "-=" => "+=",
+                    _ => continue,
+                };
+                found.push(mutant("BinaryOperator", alt, span_of_token(&op), &node));
+            } else if let Some(expr) = ast::PrefixExpr::cast(node.clone())
+                && let Some(op) = expr.op_token()
+                && matches!(op.text(), "!" | "-")
+            {
+                found.push(mutant("UnaryOperator", "", span_of_token(&op), &node));
+            } else if let Some(function) = ast::Fn::cast(node.clone())
+                && let Some(list) = function.body().and_then(|body| body.stmt_list())
+            {
+                let inner: Vec<_> = list
+                    .syntax()
+                    .children_with_tokens()
+                    .filter(|it| {
+                        !matches!(
+                            it.kind(),
+                            SyntaxKind::L_CURLY
+                                | SyntaxKind::R_CURLY
+                                | SyntaxKind::WHITESPACE
+                                | SyntaxKind::COMMENT
+                        )
+                    })
+                    .collect();
+                if let (Some(first), Some(last)) = (inner.first(), inner.last()) {
+                    let range = usize::from(first.text_range().start())
+                        ..usize::from(last.text_range().end());
+                    found.push(mutant("FnValue", "Default::default()", range, &node));
+                }
+            } else if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+                let whole = span_of(arm.syntax());
+                let bare = arm.comma_token().map_or(whole.clone(), |comma| {
+                    whole.start..usize::from(comma.text_range().start())
+                });
+                found.push(mutant("MatchArm", "", bare, &node));
+                if let Some(condition) = guard_condition(&arm) {
+                    found.push(mutant(
+                        "MatchArmGuard",
+                        "true",
+                        span_of(condition.syntax()),
+                        &node,
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    fn span_of_token(token: &ra_ap_syntax::SyntaxToken) -> Range<usize> {
+        usize::from(token.text_range().start())..usize::from(token.text_range().end())
+    }
+
     /// Fails by: a let-chain's `&&` switched, which wraps a `let` in an
     /// expression and fails the whole schema build (9 Dec, the reach store
     /// standing at 4 Dec); or an `&&` beside a `let` only inside a nested
@@ -20743,6 +21114,44 @@ mod tests {
         assert_eq!(refused.owned, [4].into());
         assert!(refused.reconst.is_empty());
         assert_eq!(refused.stray, vec![String::from("stray")]);
+    }
+
+    /// rustc names a module reached through `#[path = "."]` with its `./`
+    /// kept (`crates/batten/src/./config.rs`, the loader's); the schema keys
+    /// the plain path. Both spellings own the same mutant.
+    ///
+    /// Fails by: the name looked up as rustc printed it, so the error owns
+    /// nothing and the schema build aborts on a stray (9 Dec: the reach seed
+    /// exited 3 on `config.rs` and `trust.rs`, sealing nothing since 4 Dec).
+    #[test]
+    fn an_error_in_a_dot_segment_path_is_owned_by_its_mutant() {
+        let rendered = Rendered {
+            regions: vec![(10..20, vec![4])],
+            probe_regions: std::iter::once(30..40).collect(),
+            ..Rendered::default()
+        };
+        let schema = Schema {
+            files: [(String::from("crates/x/src/config.rs"), rendered)].into(),
+            ..Schema::default()
+        };
+        let error = |file: &str, at: u32| {
+            format!(
+                "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"error\",\
+                 \"message\":\"expected expression, found `let` statement\",\"spans\":\
+                 [{{\"is_primary\":true,\"file_name\":\"{file}\",\"byte_start\":{at}}}]}}}}"
+            )
+        };
+        for file in ["crates/x/src/./config.rs", "crates/x/src/a/../config.rs"] {
+            let refused = unviable(&schema, &error(file, 15));
+            assert_eq!(refused.owned, [4].into(), "{file}");
+            assert!(refused.stray.is_empty(), "{file}");
+            let refused = unviable(&schema, &error(file, 35));
+            assert_eq!(
+                refused.unprobe,
+                [String::from("crates/x/src/config.rs")].into(),
+                "a probe's error under {file} unprobes the plain path"
+            );
+        }
     }
 
     /// A phase too long for one argument is cut into runs that each fit, and
