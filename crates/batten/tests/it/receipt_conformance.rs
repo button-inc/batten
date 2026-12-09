@@ -3868,27 +3868,13 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
 }
 
 /// F3: a wired lap over [`journaled_into`]'s step at `units`, one unit
-/// changed, held to B2's stated counters; and its store traffic, held equal
-/// to the same change over two units. A difference breaks `bytes_read` or
-/// `bytes_written`, which is what F3 is owed for.
+/// changed, held to B2's stated counters; and its store traffic held to the
+/// same change at a tenth of the units: the same round trips (`rounds`), the
+/// same kinds of published row (`rows`), and under one byte per added unit
+/// read and written (`bytes_read`, `bytes_written`).
 fn journaled_at(case: &Case, units: usize) -> Outcome {
     let (big, traffic) = journaled_lap(case, units, "-big");
     let (small_outcome, small) = journaled_lap(case, units / 10, "-small");
-    eprintln!(
-        "F3-MEASURE big rpc={} read={} written={} rows=[{}] | small rpc={} read={} written={} rows=[{}]",
-        traffic.rpc,
-        traffic.bytes_read,
-        traffic.bytes_written,
-        big.counters.get("pushed_rows").cloned().unwrap_or_default(),
-        small.rpc,
-        small.bytes_read,
-        small.bytes_written,
-        small_outcome
-            .counters
-            .get("pushed_rows")
-            .cloned()
-            .unwrap_or_default(),
-    );
     let mut outcome = big;
     outcome
         .counters
@@ -3909,13 +3895,13 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
         String::from("small_bytes"),
         format!("read {} written {}", small.bytes_read, small.bytes_written),
     );
-    // WITHIN ONE PUSH ROUND, EITHER WAY (operator, 7 Dec): how a lap's rows
-    // batch into pushes follows the drainer's timing, and which slot a push
-    // takes follows its pid, so two laps of the same work differ by a push
-    // (552 bytes measured). Neither follows the unit count; a cost that did
-    // would pass the bound at 300 units from 4 bytes a unit.
-    // THE BASELINE IS MEASURED TOO (9 Dec): a failure named F3's bytes and
-    // never B2's, so a gap of 600 bytes and one of 60,000 read the same.
+    // PROPORTIONAL, JUDGED ON WHAT IS DETERMINISTIC (9 Dec): the same change
+    // at 10x the units (`cases.toml`'s Proportional property) makes the same
+    // number of round trips and publishes the same kinds of row, and its
+    // bytes grow by less than one per added unit. Wire bytes against a fixed
+    // 1,024-byte allowance judged the drainer's timing, not the design, and
+    // failed two runs in three; a per-unit cost of a byte fails this at any
+    // size, and compression's few bytes do not.
     outcome
         .counters
         .insert(String::from("b2_bytes_read"), small.bytes_read.to_string());
@@ -3923,10 +3909,35 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
         String::from("b2_bytes_written"),
         small.bytes_written.to_string(),
     );
-    if traffic.bytes_read.abs_diff(small.bytes_read) > TRAFFIC_BOUND {
+    outcome.counters.insert(
+        String::from("rpc"),
+        format!("{} against {}", traffic.rpc, small.rpc),
+    );
+    if traffic.rpc != small.rpc {
+        outcome.broken.insert(String::from("rounds"));
+    }
+    let kinds = |rows: Option<&String>| -> Vec<String> {
+        let mut kinds: Vec<String> = rows
+            .map(String::as_str)
+            .unwrap_or_default()
+            .split(" | ")
+            .filter_map(|row| row.split_whitespace().nth(1))
+            .filter_map(|path| path.split('/').next())
+            .map(str::to_owned)
+            .collect();
+        kinds.sort();
+        kinds
+    };
+    if kinds(outcome.counters.get("pushed_rows"))
+        != kinds(small_outcome.counters.get("pushed_rows"))
+    {
+        outcome.broken.insert(String::from("rows"));
+    }
+    let slope = u64::try_from(units - units / 10).unwrap_or(u64::MAX);
+    if traffic.bytes_read.abs_diff(small.bytes_read) >= slope {
         outcome.broken.insert(String::from("bytes_read"));
     }
-    if traffic.bytes_written.abs_diff(small.bytes_written) > TRAFFIC_BOUND {
+    if traffic.bytes_written.abs_diff(small.bytes_written) >= slope {
         outcome.broken.insert(String::from("bytes_written"));
     }
     if !states_hold(&outcome, &["B2"]) {
