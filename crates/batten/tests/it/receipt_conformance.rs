@@ -3899,6 +3899,15 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
     // takes follows its pid, so two laps of the same work differ by a push
     // (552 bytes measured). Neither follows the unit count; a cost that did
     // would pass the bound at 300 units from 4 bytes a unit.
+    // THE BASELINE IS MEASURED TOO (9 Dec): a failure named F3's bytes and
+    // never B2's, so a gap of 600 bytes and one of 60,000 read the same.
+    outcome
+        .counters
+        .insert(String::from("b2_bytes_read"), small.bytes_read.to_string());
+    outcome.counters.insert(
+        String::from("b2_bytes_written"),
+        small.bytes_written.to_string(),
+    );
     if traffic.bytes_read.abs_diff(small.bytes_read) > TRAFFIC_BOUND {
         outcome.broken.insert(String::from("bytes_read"));
     }

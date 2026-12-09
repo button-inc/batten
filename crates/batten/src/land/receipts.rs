@@ -1683,7 +1683,7 @@ static EXPORTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// Whether this process runs under a lap.
 fn in_lap() -> bool {
-    std::env::var_os(super::LAP_PID).is_some()
+    super::in_this_lap()
 }
 
 /// Whether a process arms the drainer: everywhere outside a lap, and inside
@@ -1751,7 +1751,7 @@ fn wake_written(table: &str, keys: &[&[u8]]) {
 pub fn join_if_written() {
     if joins_at_exit(
         WROTE.load(std::sync::atomic::Ordering::SeqCst),
-        std::env::var_os(super::LAP_PID).is_some(),
+        super::in_this_lap(),
     ) {
         join();
     }

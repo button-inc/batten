@@ -3011,7 +3011,7 @@ pub fn answer_before_running(
     // 1.0–1.3 s for the runs after it. The shard pool it waits for runs beside
     // a lap, never beside a hook.
     let refreshed = || {
-        refreshes_on_miss(std::env::var_os(crate::exec::LAP_PID).is_some())
+        refreshes_on_miss(crate::land::in_this_lap())
             .then(|| SHARED_STORE.get().map_or(0, |store| (store.refresh)()))
             .unwrap_or(0)
     };
@@ -3189,7 +3189,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
         // IN THE LAP RECORD TOO (CLOUD-3083): a lap's graph answers a hit in
         // process and its stderr reaches no capture, so the stamp is kept
         // where every lap line is, beside the stage's ledger row.
-        if std::env::var_os(crate::exec::LAP_PID).is_some() {
+        if crate::land::in_this_lap() {
             crate::recorder::record_lap_line(
                 Path::new("."),
                 &format!("hit {step} {} minted {stamp}", &key[..key.len().min(12)]),
@@ -5830,7 +5830,7 @@ fn run_graph_over(
         worst = worst.max(outcome.worst);
         // A LAP'S RECEIPTS LEAVE ONCE A GROUP (8 Dec): its steps write the
         // local store only (`receipts::arms_here`), so this is the push.
-        if std::env::var_os(crate::exec::LAP_PID).is_some()
+        if crate::land::in_this_lap()
             && let Ok(root) = crate::git::repo_root(Path::new("."))
         {
             crate::land::receipts::export_now(&root);
