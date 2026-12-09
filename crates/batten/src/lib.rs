@@ -2997,7 +2997,6 @@ fn engine_gate(
     let config_path = root.join(crate::config_model::CONFIG_FILE);
     let text = crate::fsio::read_to_string(&config_path)?;
     let tag = match engine::declared(&text).map(crate::config_model::Pin::kind) {
-        None => return Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => tag,
         // A SOURCE PIN NEVER LANDS, AND LAPS STILL RUN ON IT (8 Dec, G3), as
         // a dev pin's do (CLOUD-2903): refused on every lap, it ended each lap
@@ -3006,7 +3005,7 @@ fn engine_gate(
         Some(engine::PinKind::Source(_)) if landing => {
             return source_never_lands(&config_path, out);
         }
-        Some(engine::PinKind::Source(_)) => return Ok(ExitCode::Success),
+        None | Some(engine::PinKind::Source(_)) => return Ok(ExitCode::Success),
         Some(engine::PinKind::Malformed) => {
             writeln!(out, "{} {}", config_path.display(), engine::MALFORMED_PIN)?;
             return Ok(ExitCode::Violation);
@@ -7849,7 +7848,8 @@ fn task_wake() -> Result<ExitCode> {
     let step = std::env::var_os(WAKE_PLAN)
         .and_then(|plan| std::fs::read_to_string(plan).ok())
         .and_then(|text| plan_next_step(&text));
-    println!(
+    let _ = writeln!(
+        std::io::stdout(),
         "next plan step: {}",
         step.as_deref()
             .unwrap_or("none open, or no BATTEN_PLAN named")
@@ -7887,8 +7887,7 @@ fn wake_state(root: &Path, plan: Option<&str>) -> String {
             .map(str::to_owned)
             .collect();
         exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &[])
-            .map(|(_, out)| out)
-            .unwrap_or_default()
+            .map_or_default(|(_, out)| out)
     };
     let step = plan
         .and_then(|plan| std::fs::read_to_string(plan).ok())
@@ -14771,33 +14770,11 @@ fn run_land_laps(run: Laps<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Res
         // THE LAP'S WORKTREE, AT A COMMIT FROZEN NOW (CLOUD-2971). Every step
         // runs there; the guard abandons it on every exit but a confirmed
         // retirement, and a kill is answered by the next lap's provision.
-        let frozen = match start.as_deref() {
-            Some(head) => head.to_owned(),
-            None => git::head_commit(owner)?,
-        };
-        let early = provisioned.take();
-        let (from, abandon) = match early {
-            Some((at, abandon)) if takes_early_tree(Some(at.as_str()), &frozen) => (at, abandon),
-            _ => provision_the_lap(owner, Some(&frozen), out)?,
-        };
-        // THE LAPPED COMMIT'S COMPOSITION (task #31): the startup read was
-        // `HEAD`'s, and a carried pushed start the checkout has committed past
-        // composes from its own committed authority, never `HEAD`'s.
-        let lapped = pipeline::Pipeline::load(
-            &committed_stages(owner, &from)?,
-            preset_catalog::LANDING_COMPOSITION,
-        );
-        let faults = lapped.validate();
-        if !faults.is_empty() {
-            for fault in &faults {
-                writeln!(
-                    err,
-                    "::error:: land: the landing composition will not load at {}: {fault:?}",
-                    short(&from)
-                )?;
-            }
-            return Ok(ExitCode::Usage);
-        }
+        let (from, abandon, lapped) =
+            match the_lap_tree(owner, start.as_deref(), provisioned.take(), out, err)? {
+                Ok(lap) => lap,
+                Err(code) => return Ok(code),
+            };
         pipeline = lapped;
         let root: &Path = &abandon.tree().dir;
         // WHAT THE WAIT SAW, or `None` where no lap took a reading. The tap
@@ -15033,6 +15010,46 @@ fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
 
 /// The lap's worktree, at a commit frozen now (CLOUD-2971): the carried start
 /// when a push moved it, else the checkout's own head.
+/// One lap's tree and composition: the worktree at the commit frozen now
+/// (the early-provisioned one when it is that commit), and the landing
+/// composition that commit's own committed authority declares. `Err` carries
+/// the exit of a composition that will not load, each fault on `err`.
+fn the_lap_tree(
+    owner: &Path,
+    start: Option<&str>,
+    early: Option<(String, lap_tree::Abandon)>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<std::result::Result<(String, lap_tree::Abandon, pipeline::Pipeline), ExitCode>> {
+    let frozen = match start {
+        Some(head) => head.to_owned(),
+        None => git::head_commit(owner)?,
+    };
+    let (from, abandon) = match early {
+        Some((at, abandon)) if takes_early_tree(Some(at.as_str()), &frozen) => (at, abandon),
+        _ => provision_the_lap(owner, Some(&frozen), out)?,
+    };
+    // THE LAPPED COMMIT'S COMPOSITION (task #31): the startup read was
+    // `HEAD`'s, and a carried pushed start the checkout has committed past
+    // composes from its own committed authority, never `HEAD`'s.
+    let lapped = pipeline::Pipeline::load(
+        &committed_stages(owner, &from)?,
+        preset_catalog::LANDING_COMPOSITION,
+    );
+    let faults = lapped.validate();
+    if !faults.is_empty() {
+        for fault in &faults {
+            writeln!(
+                err,
+                "::error:: land: the landing composition will not load at {}: {fault:?}",
+                short(&from)
+            )?;
+        }
+        return Ok(Err(ExitCode::Usage));
+    }
+    Ok(Ok((from, abandon, lapped)))
+}
+
 fn provision_the_lap(
     owner: &Path,
     start: Option<&str>,
@@ -28868,7 +28885,7 @@ fn stop_nudges(
     // wake and `wake-refused` never written). Bounded by its own receipts —
     // once per state of the wake record — as CLOUD-3003 requires.
     if block.is_none() {
-        *block = turn_wake_block(envelope, &hook_session_home());
+        *block = turn_wake_block(envelope, hook_session_home());
     }
     rungs
 }
@@ -29895,7 +29912,8 @@ fn lap_is_stale(lapped: Option<&str>, tip: Option<&str>) -> bool {
 /// One refusal per session, lap head and tip; a second Stop over the same
 /// pair passes (CLOUD-889).
 fn stale_lap_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
-    if !land_under_way().held {
+    // OPT-IN (CLOUD-3104, raise-only), as every Stop gate is.
+    if !land_under_way().held || !stop_gate_on(root, |gates| gates.stale) {
         return None;
     }
     let lap = crate::lap_tree::of(root).ok()?;
@@ -29961,6 +29979,11 @@ fn holds_unpushed(root: &Path, head: Option<&str>, tip: Option<&str>) -> bool {
 /// One refusal per session and head; a second Stop over the same head passes
 /// (CLOUD-889).
 fn unpushed_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
+    // OPT-IN (CLOUD-3104, raise-only): on for every consumer it pre-empted a
+    // person-merges repository's own advisory (`stop_posture`, CLOUD-2656).
+    if !stop_gate_on(root, |gates| gates.unpushed) {
+        return None;
+    }
     let branch = crate::git::current_branch(root).ok().flatten()?;
     let head = crate::git::resolve_ref(root, "HEAD").ok().flatten();
     let tip = crate::git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
@@ -38302,7 +38325,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !super::built_engine(&root).is_some(),
+            super::built_engine(&root).is_none(),
             "no package `batten` here"
         );
         std::fs::write(
@@ -39039,7 +39062,7 @@ mod tests {
     #[test]
     fn a_build_with_no_workspace_is_no_engine() {
         let root = crate::scratch::scratch("lap-engine-no-workspace");
-        assert!(!super::built_engine(&root).is_some());
+        assert!(super::built_engine(&root).is_none());
     }
 
     /// Fails by: the comparison inverted, so the head no gate passed is readied
@@ -40540,7 +40563,7 @@ mod tests {
             "the premise: no manifest above {}",
             dir.display()
         );
-        assert!(!super::built_engine(&dir).is_some());
+        assert!(super::built_engine(&dir).is_none());
     }
 
     /// Fails by: the process directory answered as an empty path.
@@ -40866,20 +40889,23 @@ mod stale_lap_tests {
     fn a_head_is_unpushed_only_when_the_tip_lacks_it() {
         let repo = crate::scratch::scratch("unpushed-head");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap_or_else(|err| panic!("{err}"));
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            let argv: Vec<String> = [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+            crate::exec::piped_argv(&repo, &argv, "", crate::exec::Diagnostics::Drop, &[])
+                .map_or_default(|(_, out)| out)
+                .trim()
+                .to_owned()
         };
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
