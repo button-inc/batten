@@ -20630,7 +20630,12 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     // rows `seed_passes` wrote went out in the next lap's pushes, one per case
     // of the suite (132 of 300 for one changed unit), and that lap's store
     // traffic grew with the suite, not with what changed.
+    // AND ITS LEFTOVERS, as `land verify`'s end wakes them (9 Dec): a row that
+    // changed during its batch's push stayed unexported, and the next lap's
+    // start carried it, so F3's measured lap pushed the seed's row one run in
+    // three.
     drop(record::open_units(root));
+    land::receipts::wake_leftovers();
     land::receipts::join();
     Ok(mutate::schema::exit_of(swept.code))
 }

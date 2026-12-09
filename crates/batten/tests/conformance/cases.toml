@@ -699,7 +699,7 @@ expect = "every counter equals B2's"
 id = "F3"
 section = "F. Scale"
 given = "setup: a step with 300 units, one changed"
-expect = "every counter equals B2's; `bytes_read` and `bytes_written` are within one push round (1,024 bytes) of B2's, a bound independent of the unit count"
+expect = "every counter equals B2's; against the same change at a tenth of the units: equal round trips, the same kinds of published row, and `bytes_read` and `bytes_written` each within one byte per added unit"
 
 [[case]]
 id = "F4"
