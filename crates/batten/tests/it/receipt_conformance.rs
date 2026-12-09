@@ -3873,7 +3873,22 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
 /// `bytes_written`, which is what F3 is owed for.
 fn journaled_at(case: &Case, units: usize) -> Outcome {
     let (big, traffic) = journaled_lap(case, units, "-big");
-    let (small_outcome, small) = journaled_lap(case, 2, "-small");
+    let (small_outcome, small) = journaled_lap(case, units / 10, "-small");
+    eprintln!(
+        "F3-MEASURE big rpc={} read={} written={} rows=[{}] | small rpc={} read={} written={} rows=[{}]",
+        traffic.rpc,
+        traffic.bytes_read,
+        traffic.bytes_written,
+        big.counters.get("pushed_rows").cloned().unwrap_or_default(),
+        small.rpc,
+        small.bytes_read,
+        small.bytes_written,
+        small_outcome
+            .counters
+            .get("pushed_rows")
+            .cloned()
+            .unwrap_or_default(),
+    );
     let mut outcome = big;
     outcome
         .counters
