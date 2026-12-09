@@ -1870,9 +1870,10 @@ mod repair {
     }
 
     /// A binary inside the checkout is `cargo`'s output, never an installed engine:
-    /// the startup update leaves it alone and the pre-parse refusal names the update
-    /// instead (CLOUD-2063). Measured before the guard: `verify`'s own `cargo run`
-    /// overwrote `target/debug/batten` with the pinned release.
+    /// nothing rebuilds or replaces it (CLOUD-2063). Measured before the guard:
+    /// `verify`'s own `cargo run` overwrote `target/debug/batten` with the pinned
+    /// release. And it is not the pin either (CLOUD-3110): under a source pin no
+    /// stamped engine answers, it is refused, naming the install.
     #[test]
     fn a_build_inside_the_checkout_is_never_replaced() {
         let dir = repo("engine-update-checkout-build");
@@ -1890,19 +1891,25 @@ mod repair {
             std::fs::read(&binary).unwrap() == before,
             "nothing replaced"
         );
-        // AND IT LOADS (CLOUD-2232): the checkout's own build answers for the
-        // checkout's source pin whatever digest it names — a pin the tree moved
-        // off is `engine-pin:check`'s to refuse, never this binary's.
-        assert!(output.status.success(), "{}", text(&output));
+        // AND IT IS REFUSED (CLOUD-3110, retiring CLOUD-2232's admission): an
+        // unstamped tree build is not the engine a source pin names, whatever
+        // digest it names.
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(
+            text(&output).contains("`batten engine install`"),
+            "the refusal names the install: {}",
+            text(&output)
+        );
     }
 
-    /// THE CHECKOUT'S OWN BUILD SATISFIES ITS OWN SOURCE PIN (CLOUD-2232), rustup's
-    /// `path` toolchain: a branch pinning the tree it stands on loads under the
-    /// binary cargo built inside it, with no stamp and no update. The mirror is
-    /// `a_build_inside_the_checkout_is_never_replaced`: a pin naming some OTHER
-    /// digest is still refused.
+    /// THE CHECKOUT'S OWN BUILD RUNS ONLY WHEN ASKED FOR (CLOUD-3110). It used to
+    /// satisfy the tree's source pin unasked (CLOUD-2232, rustup's `path`
+    /// toolchain), so whichever tree build stood first on PATH decided as the
+    /// pin. Now an unstamped tree build under its own tree's digest is refused,
+    /// naming the install, and loads only under `BATTEN_ENGINE=local` — the
+    /// explicit ask a test run makes. Nothing is built either way.
     #[test]
-    fn the_checkouts_own_build_satisfies_its_source_pin() {
+    fn the_checkouts_own_build_runs_under_its_source_pin_only_when_asked() {
         let dir = repo("engine-update-own-source");
         stub_cargo(&dir);
         let binary = private_binary(&dir);
@@ -1911,18 +1918,19 @@ mod repair {
             .to_owned();
         pin_source(&dir, &digest);
         let output = run(&binary, &dir, &["config", "show"], "");
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(
+            text(&output).contains("`batten engine install`"),
+            "an unasked tree build is refused, naming the install: {}",
+            text(&output)
+        );
+        let local = [(
+            String::from(batten::engine::LOCAL_ENV),
+            String::from("local"),
+        )];
+        let output = run_with(&binary, &dir, &dir, &["config", "show"], "", &local);
         assert!(output.status.success(), "{}", text(&output));
-        assert!(
-            !text(&output).contains("engine install"),
-            "no update is asked of the tree's own build: {}",
-            text(&output)
-        );
         assert!(!dir.join("cargo-ran").exists(), "nothing built");
-        assert!(
-            !engine_stamp(&binary).exists(),
-            "and no stamp was needed: {}",
-            text(&output)
-        );
     }
 
     /// A stand-in for the checkout's stamped release build: it names itself and its
@@ -1942,10 +1950,11 @@ mod repair {
     /// ONE `batten` ON PATH DISPATCHES TO THE BRANCH'S BUILD (CLOUD-2232), the
     /// source-pin half of `a_release_pin_is_followed_from_the_cache_on_the_hook_path`.
     /// The installed binary, outside the checkout, finds `target/release/batten`
-    /// and execs it — on the hook path, nothing built — even under a pin its stamp
-    /// is behind, since a refreshed pin must never strand the hook. The mirror: a
-    /// checkout with no release build is not followed, and the refusal names the
-    /// update.
+    /// and execs it — on the hook path, nothing built — when that build is
+    /// stamped with the pin. A build stamped with any other digest is NOT the
+    /// pinned engine and is never handed the call (CLOUD-3110: it was, "since a
+    /// refreshed pin must never strand the hook"). The mirror: a checkout with
+    /// no release build is not followed, and the refusal names the update.
     #[test]
     fn a_source_pin_is_followed_to_the_checkouts_build() {
         let digest = "1".repeat(64);
@@ -1954,7 +1963,7 @@ mod repair {
         let installed = common::scratch("engine-update-follow-source-installed");
         let binary = private_binary(&installed);
         pin_source(&dir, &digest);
-        checkout_build(&dir, &"2".repeat(64));
+        checkout_build(&dir, &"1".repeat(64));
         let envelope = r#"{"hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
         let output = run(
             &binary,
@@ -1968,6 +1977,24 @@ mod repair {
             text(&output)
         );
         assert!(!dir.join("cargo-ran").exists(), "nothing built");
+
+        checkout_build(&dir, &"2".repeat(64));
+        let output = run(
+            &binary,
+            &dir,
+            &["adjudicate", "--harness", "claude-code"],
+            envelope,
+        );
+        assert!(
+            !text(&output).contains("checkout build ran"),
+            "a build stamped with another digest is not the pin: {}",
+            text(&output)
+        );
+        assert!(
+            text(&output).contains("batten engine install"),
+            "and the refusal names the install: {}",
+            text(&output)
+        );
 
         std::fs::remove_dir_all(dir.join("target")).unwrap();
         let output = run(
@@ -1991,7 +2018,7 @@ mod repair {
     /// A VERB IS FOLLOWED TOO, NOT ONLY THE HOOK (CLOUD-2232): `follow_pin`'s own
     /// source arm, which the hook's hand-off cannot stand in for. An installed
     /// engine whose stamp is behind the checkout's pin runs `config show` by the
-    /// checkout's build, from inside the checkout.
+    /// checkout's build stamped with that pin, from inside the checkout.
     #[test]
     fn a_verb_is_followed_to_the_checkouts_build() {
         let dir = repo("engine-update-follow-verb");
@@ -1999,7 +2026,7 @@ mod repair {
         let installed = common::scratch_outside_tree("engine-update", "follow-verb-installed");
         let binary = private_binary(&installed);
         pin_source(&dir, &"1".repeat(64));
-        checkout_build(&dir, &"2".repeat(64));
+        checkout_build(&dir, &"1".repeat(64));
         let output = run(&binary, &dir, &["config", "show"], "");
         assert!(
             text(&output).contains("checkout build ran config show"),
@@ -2034,7 +2061,7 @@ mod repair {
             text(&first)
         );
         pin_source(&dir, &"1".repeat(64));
-        checkout_build(&dir, &"2".repeat(64));
+        checkout_build(&dir, &"1".repeat(64));
         let output = run_from(&binary, &dir, &installed, &args, envelope);
         assert!(
             text(&output).contains("checkout build ran adjudicate --harness claude-code"),
@@ -2044,11 +2071,11 @@ mod repair {
         assert!(!dir.join("cargo-ran").exists(), "nothing built");
     }
 
-    /// A stale build of the checkout under a RELEASE pin is told to install the
-    /// release, never to rebuild: a `cargo build` reports the tag's version without
-    /// being the release, so the advice CLOUD-2220 first gave satisfied the pin with
-    /// a binary it does not name. The pinned spelling, so it runs as the binary
-    /// `_.path` resolves.
+    /// A stale build of the checkout under a RELEASE pin is never answered with a
+    /// build: a `cargo build` reports the tag's version without being the
+    /// release, so the advice CLOUD-2220 first gave satisfied the pin with a
+    /// binary it does not name. Since CLOUD-3110 the build follows the pin like
+    /// any other binary, so what it says is the pinned release's fetch.
     #[test]
     fn a_stale_build_of_the_checkout_names_the_release_update() {
         let dir = repo("engine-update-stale-checkout-build");
@@ -2059,10 +2086,10 @@ mod repair {
             "version = 1\nengine = { release = \"v9.9.9\" }\n",
         );
         let output = run(&binary, &dir, &["config", "show"], "");
+        assert!(!output.status.success(), "{}", text(&output));
         assert!(
-            text(&output).contains("`mise exec -- batten engine install`")
-                && !text(&output).contains("cargo build"),
-            "a release pin is repaired by the release, never by a build: {}",
+            text(&output).contains("v9.9.9") && !text(&output).contains("cargo build"),
+            "a release pin is answered by the release, never by a build: {}",
             text(&output)
         );
     }

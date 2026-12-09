@@ -421,11 +421,11 @@ fn raw_args(args: &[String], env: impl Fn(&str) -> Option<String>) -> RawArgs {
 /// verb, `--help`, `--version`, a hook call and every verb take the same road.
 ///
 /// What stops the follow is only what makes it impossible or circular:
-/// `BATTEN_ENGINE_UPDATED` (an engine already followed to never follows again),
-/// the `engine` verbs (the pin's own read, write and install surface),
-/// a binary inside the tree it judges, no readable pin, an argv that is not
-/// UTF-8 (which no spawn here can pass on unchanged), and a source pin with no
-/// build on the hook path (a hook never runs a compiler). Each is in
+/// `BATTEN_ENGINE_UPDATED` naming THIS binary (the engine a follow already ran
+/// never follows again), the `engine` verbs (the pin's own read, write and
+/// install surface), no readable pin, an argv that is not UTF-8 (which no
+/// spawn here can pass on unchanged), and a source pin with no stamped engine
+/// on the hook path (its refusal floor names the install). Each is in
 /// [`follow_pin`] or below.
 ///
 /// Also the process prologue [`run`] used to open with, in the same order: the
@@ -491,7 +491,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         .verb
         .as_deref()
         .is_some_and(|verb| SELF_DESCRIBING_VERBS.contains(&verb));
-    let may_follow = !own_surface && std::env::var_os(ENGINE_UPDATED).is_none();
+    let may_follow = !own_surface && !followed_here();
     // ON THE HOOK PATH A FOLLOW THAT ERRS IS NOTHING TO FOLLOW (CLOUD-2376), and
     // it is decided here, once, rather than at each fallible call inside. A
     // Batten error is the one answer every harness reads as "run it", so a `?`
@@ -1399,7 +1399,28 @@ fn record_forge_refusal(root: &Path, envelope: &hook::Envelope, deny: &str, err:
 
 /// Set on the re-exec after a self-update, so the updated engine never updates
 /// again in the same invocation (CLOUD-2062).
+///
+/// **ITS VALUE IS THE ENGINE FOLLOWED TO, NEVER A FLAG** (9 Dec). It was `1`,
+/// and every descendant inherited it: a lap step's `batten`, resolved from a
+/// PATH that put an unstamped tree build first, read "already followed" and
+/// decided as that build — the lap's `engine path` answered "pins no release"
+/// under a source pin. Only the binary it names is spared the follow, so a
+/// wrong engine anywhere below the pinned one still follows.
 const ENGINE_UPDATED: &str = "BATTEN_ENGINE_UPDATED";
+
+/// Whether THIS binary is the engine a follow already ran, so it decides as
+/// itself: [`ENGINE_UPDATED`] names its own image.
+fn followed_here() -> bool {
+    std::env::var_os(ENGINE_UPDATED).is_some_and(|guard| {
+        std::env::current_exe()
+            .is_ok_and(|exe| git::canonical(&exe) == git::canonical(Path::new(&guard)))
+    })
+}
+
+/// The guard a follow publishes to the engine at `argv[0]`: that engine's path.
+fn follow_guard(engine: &str) -> (String, String) {
+    (String::from(ENGINE_UPDATED), engine.to_owned())
+}
 
 /// When this checkout pins an engine this binary is not, re-run this invocation
 /// under the pinned one; [`Followed::Nothing`] when nothing was stale.
@@ -1440,17 +1461,13 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
     let Some(pin) = engine::stale(&text, engine::running_stamp) else {
         return Ok(Followed::Nothing);
     };
-    // READ BEFORE THE SWAP. After the rename Linux reports the running image as
-    // `<path> (deleted)`, which is not a program — measured: the re-exec failed
-    // with "cannot run `…/target/debug/batten (deleted)`".
-    let exe = std::env::current_exe()?;
-    // A BUILD OF THIS CHECKOUT IS NEVER REPLACED (CLOUD-2063). A binary inside
-    // the tree it judges is `cargo`'s output, not an installed engine: swapping
-    // it overwrote `target/debug/batten` with the pinned release under `verify`'s
-    // own `cargo run`. Its staleness is the pre-parse refusal's to name.
-    if exe.starts_with(&root) {
-        return Ok(Followed::Nothing);
-    }
+    // A BUILD OF THIS CHECKOUT FOLLOWS TOO (9 Dec). CLOUD-2063 exempted it
+    // because the follow used to SWAP the binary in place, overwriting
+    // `target/debug/batten` under `verify`'s `cargo run`. Nothing is swapped
+    // now — the pinned engine is exec'd from where it lies — so the exemption
+    // only let an unpinned tree build decide: under `mise`, `target/release`
+    // is first on PATH, and every bare `batten` was that build. A run that
+    // means the tree's own engine says so: `BATTEN_ENGINE=local`.
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
             let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
@@ -1482,11 +1499,22 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
         // (CLOUD-2062, CLOUD-2059): a hook call that ran a cargo build would
         // hold the session for minutes, and a hook answers in milliseconds.
         // There the pre-parse refusal names the source pin.
-        (None, Some(digest)) => match engine::own_build(&root) {
+        //
+        // ONLY A BINARY STAMPED WITH THE PIN'S DIGEST IS THAT ENGINE (9 Dec).
+        // `own_build` was followed whatever it held, so a tree build newer or
+        // older than the pin decided as the pin. And none is BUILT here: a
+        // source pin is frozen, installed by `batten engine install` and
+        // never rebuilt behind the verb's back (owner, 8 Dec). A verb with no
+        // stamped engine is refused naming the install; the hook falls to its
+        // refusal floor, which names the same.
+        (None, Some(digest)) => match engine::source_engine(&root, digest) {
             Some(build) => build,
+            // A REFUSAL, NOT A FAULT: exit 1 with the remedy, as the floor's
+            // own source-pin refusal is — never exit 3's "could not look".
             None if !hook_path => {
-                install_source(&root, digest, &mut std::io::sink())?;
-                exe
+                return Err(UsageError::raise(format!(
+                    "engine pin source {digest} has no stamped engine here; run `batten engine install`"
+                )));
             }
             None => return Ok(Followed::Nothing),
         },
@@ -1536,7 +1564,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
 /// Run the pinned engine `argv` names as this invocation, teed, with stdin
 /// inherited, and take its code: every follow but the hook's payload hand-off.
 fn run_followed(root: &Path, argv: &[String], pin_name: &str) -> Result<ExitCode> {
-    let published = [(String::from(ENGINE_UPDATED), String::from("1"))];
+    let published = [follow_guard(argv.first().map_or("", String::as_str))];
     // OFF THE HOOK PATH every run is its own session, so the follow says itself
     // on each (CLOUD-2595 §2e) — TO A PERSON ONLY. `exec --`, `statusline` and
     // every captured caller read this process's stderr as the pinned engine's
@@ -2721,13 +2749,26 @@ fn writable_dir(dir: &Path) -> bool {
 fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let Some((tag, _)) = engine::pinned_path(root, &Overrides::default())? else {
         // A SOURCE PIN HAS NOTHING TO FETCH (8 Dec, G3): its judge engine is
-        // the stamped running binary (`engine::source_pinned_running`), so
-        // `verify`'s pre-fan fill answers with it rather than refusing the lap.
-        if let Some(path) = engine::source_pinned_running(root) {
-            writeln!(out, "{}", path.display())?;
-            return Ok(ExitCode::Success);
+        // the binary stamped with its digest, found by the follow's own
+        // resolver — whichever `batten` answers this verb (9 Dec). It was the
+        // RUNNING binary alone, so an unstamped `batten` first on PATH said
+        // "pins no release" about a source pin.
+        let authority = config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+        let source = engine::pin_text(&authority, &Overrides::default())
+            .and_then(|text| engine::declared(&text))
+            .and_then(|pin| pin.source);
+        if let Some(digest) = source {
+            if let Some(path) = engine::source_engine(root, &digest) {
+                writeln!(out, "{}", path.display())?;
+                return Ok(ExitCode::Success);
+            }
+            writeln!(
+                out,
+                "engine path: engine pin source {digest} has no stamped engine here; run `batten engine install`"
+            )?;
+            return Ok(ExitCode::Usage);
         }
-        writeln!(out, "engine path: batten.toml pins no release")?;
+        writeln!(out, "engine path: batten.toml pins no engine")?;
         return Ok(ExitCode::Usage);
     };
     let cache = state::repo_state_dir(&crate::git::state_checkout(root))?;
@@ -3062,7 +3103,7 @@ fn engine_gate(
     }
     let binary = engine::pinned_release(&cache, &repository, tag)?;
     // The pinned engine must decide as itself: never update itself mid-gate.
-    let published = [(String::from(ENGINE_UPDATED), String::from("1"))];
+    let published = [follow_guard(&binary.to_string_lossy())];
     // A non-zero child arrives as a `Passthrough` ERROR, which is the right shape
     // for a re-exec and the wrong one here: the pinned engine refusing is this
     // gate's answer, not its failure, so it reads as "did not succeed".
@@ -25150,7 +25191,8 @@ fn hand_off<'a>(
     raw: &str,
     out: &mut dyn Write,
 ) -> Result<Follow<'a>> {
-    let published = [(String::from(ENGINE_UPDATED), Some(String::from("1")))];
+    let (guard, engine) = follow_guard(argv.first().map_or("", String::as_str));
+    let published = [(guard, Some(engine))];
     let Some((code, stdout)) =
         exec::piped_argv(root, argv, raw, exec::Diagnostics::Pass, &published)
     else {
@@ -25207,7 +25249,7 @@ fn hand_off<'a>(
 ///
 /// [`ExitCode::decided`]: exit::ExitCode::decided
 fn hand_to_checkout_build(handoff: Handoff<'_>, out: &mut dyn Write) -> Result<Option<ExitCode>> {
-    if std::env::var_os(ENGINE_UPDATED).is_some() {
+    if followed_here() {
         return Ok(None);
     }
     // AN EMPTY DOCUMENT IS NOT THIS CALL, and handing one to a child is the
@@ -25235,10 +25277,14 @@ fn hand_to_checkout_build(handoff: Handoff<'_>, out: &mut dyn Write) -> Result<O
     let Ok(text) = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE)) else {
         return Ok(None);
     };
-    if engine::declared(&text).and_then(|pin| pin.source).is_none() {
+    let Some(digest) = engine::declared(&text).and_then(|pin| pin.source) else {
         return Ok(None);
-    }
-    let Some(build) = engine::checkout_build(root) else {
+    };
+    // ONLY THE BUILD STAMPED WITH THE PIN (9 Dec, CLOUD-3110): the checkout's
+    // build was handed the call whatever it held, so a build behind or ahead
+    // of the pin judged as the pin. A build that is not the pin is not handed
+    // anything; the refusal floor names the install.
+    let Some(build) = engine::stamped_engine(&digest, engine::checkout_build(root)) else {
         return Ok(None);
     };
     if already_ran(handoff.ran, &build) {
