@@ -141,7 +141,7 @@ impl Counts {
         let mut seen = false;
         for value in values {
             let mut words = value.split_whitespace();
-            let (Some(_step), Some(_shard), Some(field), Some(n), None) = (
+            let (Some(step), Some(_shard), Some(field), Some(n), None) = (
                 words.next(),
                 words.next(),
                 words.next(),
@@ -154,7 +154,10 @@ impl Counts {
             let slot = match Field::parse(field)? {
                 Field::Ran => &mut counts.steps,
                 Field::Hit => &mut counts.answered,
-                Field::Red => &mut counts.red,
+                // THE GRAPH'S REDS ALONE (10 Dec): it counts each under no
+                // step; a step's own `red` is its answered receipt's, for the
+                // ledger, and counting both read one red twice.
+                Field::Red if step == "-" => &mut counts.red,
                 Field::Cases => &mut counts.cases,
                 Field::Mutants => &mut counts.mutants,
                 Field::Diffs => &mut counts.diffs,
@@ -163,7 +166,7 @@ impl Counts {
                 Field::Pushed => &mut counts.pushed,
                 // PER STAGE ONLY: the lap total is the critical path, never a
                 // sum ([`ledger`]), and a lap-wide receipt count mixes kinds.
-                Field::Millis | Field::Receipts | Field::Reused => continue,
+                Field::Red | Field::Millis | Field::Receipts | Field::Reused => continue,
             };
             *slot += n;
             seen = true;
@@ -443,7 +446,10 @@ mod tests {
             "test - cases 2",
             "mutants 3 mutants 5",
             "pin - hit 1",
+            // A step's own red is its answered receipt's; the graph's, under
+            // no step, is the lap's count.
             "fmt - red 1",
+            "- - red 1",
         ])
         .unwrap_or_else(|| panic!("parses"));
         assert_eq!(

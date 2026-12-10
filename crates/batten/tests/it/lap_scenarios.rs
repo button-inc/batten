@@ -1144,3 +1144,60 @@ fn read_hold(fifo: &Path, child: &std::process::Child) -> Option<String> {
         }
     }
 }
+
+/// One row, `id`, whose command is `run`, a JSON array's body.
+fn bare_row(id: &str, run: &str) -> String {
+    format!(
+        "[[step]]\nid = \"{id}\"\ngroup = \"lap\"\nrun = [{run}]\ninputs = [\"src\"]\n\
+         tools = [[\"batten\", \"step\", \"config\", \"--\", \"rule\"]]\n\n"
+    )
+}
+
+/// The lap's own line in the record.
+fn lap_line(dir: &Path) -> String {
+    let lines = record(dir);
+    lines
+        .iter()
+        .find(|line| line.starts_with("lap head="))
+        .cloned()
+        .unwrap_or_else(|| panic!("no lap line: {lines:?}"))
+}
+
+/// THE LAP LINE COUNTS THE GRAPH'S REDS, NOT THE ONES A STEP LIVED TO REPORT
+/// (10 Dec, lap on `dfc4445`: `red=4` beside seven reds that ran; the three
+/// missing were two steps a stray `SIGTERM` killed and one the trace lint
+/// refused). Here the step's command kills the step itself. Fails by: counting
+/// only what a step pushes about its own exit.
+#[test]
+fn a_red_step_that_dies_unreported_is_counted() {
+    let dir = fixture(
+        "dies-unreported",
+        &bare_row("dies", r#""sh", "-c", "kill -KILL $PPID""#),
+        "",
+    );
+    let out = lap(&dir);
+    let said = stderr(&out);
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with("step graph: red lap dies ")),
+        "the premise: the graph lists it red: {said}"
+    );
+    let line = lap_line(&dir);
+    assert!(line.contains(" red=1 "), "{line}");
+}
+
+/// A RED RUN IS A RUN: a row that ran and failed reused nothing. Fails by:
+/// folding the failed run into the ledger's answered count (`reused=1 run=0`).
+#[test]
+fn a_step_that_ran_red_is_ledgered_as_run() {
+    let dir = fixture("ran-red", &bare_row("bad", r#""false""#), "");
+    let _ = lap(&dir);
+    let lines = record(&dir);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("ledger bad receipts=1 reused=0 run=1 ")),
+        "{lines:?}"
+    );
+    assert!(lap_line(&dir).contains(" red=1 "), "{lines:?}");
+}
