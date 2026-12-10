@@ -206,6 +206,12 @@ fn selected_repo(name: &str) -> std::path::PathBuf {
 /// [`selected_repo`] with `source` as the fixture's `src/lib.rs`, which must
 /// keep [`SELECTED`]'s functions and cases.
 fn selected_repo_with(name: &str, source: &str) -> std::path::PathBuf {
+    selected_repo_keyed(name, source, batten::mutate::schema::DIGEST_VERSION)
+}
+
+/// [`selected_repo_with`] with its records sealed under a format stamped with
+/// the selection-digest version `digest`.
+fn selected_repo_keyed(name: &str, source: &str, digest: &str) -> std::path::PathBuf {
     use batten::mutate::schema;
     let repo = common::scratch_repo(name);
     common::write(
@@ -250,6 +256,7 @@ fn selected_repo_with(name: &str, source: &str) -> std::path::PathBuf {
         dirs: [(String::from("fix"), String::new())].into(),
         probed: [String::from("src/lib.rs")].into(),
         flags: schema::build_flags(),
+        digest: digest.to_owned(),
         ..schema::Format::default()
     };
     let index = schema::dependency_index(&repo, &format).expect("index the fixture");
@@ -419,6 +426,55 @@ fn a_same_named_functions_body_edit_reruns_no_case_its_signature_does() {
         counts(&log)[0],
         2,
         "a signature edit in it reruns the case calling its name\n{err}"
+    );
+}
+
+/// A change to HOW a selection digest is taken is reported as that: records
+/// keyed under another digest version are dropped as `other digest version`,
+/// never as `tested digest moved`, so a key-formula change cannot pass for
+/// code edits (#1276, 10 Dec: 7956 drops nobody could attribute).
+///
+/// Fails by: an older version's records read as moved code, or held.
+#[test]
+fn records_keyed_under_another_digest_version_are_counted_as_that() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo_keyed("step-select-version", SELECTED, "tc1");
+    let log = common::scratch("step-select-version-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert!(
+        err.contains("held 0 of 3 sealed")
+            && err.contains("3 other digest version, 0 tested digest moved"),
+        "{err}"
+    );
+    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+}
+
+/// The census is written to the branch's lap record the moment it is taken,
+/// where restarts and reseals cannot erase it (#1276, 10 Dec: a census on
+/// stderr alone was resealed over before anyone attributed it).
+///
+/// Fails by: a census on stderr only.
+#[test]
+fn the_census_reaches_the_lap_record() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-select-census-record");
+    let log = common::scratch("step-select-census-record-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    let receipts = repo.join(".git").join("batten-receipts");
+    let recorded: String = std::fs::read_dir(&receipts)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("lap."))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .collect();
+    assert!(
+        recorded
+            .lines()
+            .any(|line| line.starts_with("census suite selection held 3 of 3 sealed")),
+        "{recorded}\n{err}"
     );
 }
 

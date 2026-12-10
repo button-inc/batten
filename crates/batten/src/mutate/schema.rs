@@ -14882,6 +14882,7 @@ fn sweep_format(
             .filter(|(target, _)| target.starts_with(BUILT))
             .map(|(target, id)| (target.clone(), id.clone()))
             .collect(),
+        digest: DIGEST_VERSION.to_owned(),
     }
 }
 
@@ -15050,7 +15051,7 @@ const INCLUDES: [&str; 3] = ["include", "include_str", "include_bytes"];
 /// PER RECORD, NOT PER SWEEP: a record carried across sweeps keeps the digest
 /// taken when it was recorded, which only an index read the same way can
 /// reproduce, so each record names its format by key.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Format {
     /// Package name to directory ([`package_dirs`]).
     pub dirs: std::collections::BTreeMap<String, String>,
@@ -15076,6 +15077,34 @@ pub struct Format {
     /// `selection held 0 of 19704 sealed; dropped 19704 unreadable format`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub built: std::collections::BTreeMap<String, String>,
+    /// The selection-digest version its records were keyed under
+    /// ([`DIGEST_VERSION`]), so a change to HOW a digest is taken reads as
+    /// that, never as moved code. Written before it, a format reads `""` and
+    /// keeps its key (skipped when empty, as [`Format::built`] is).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+}
+
+/// The version of how a case's selection digest is taken ([`test_digests`]):
+/// raised by any change to what the digest reads or how, and stamped on each
+/// format ([`Format::digest`]). `tc2` (#1276, 10 Dec): a same-named function
+/// the case never ran is keyed on its signature. Unstamped, that change read
+/// as `7956 tested digest moved` and could not be told from 7956 code edits.
+pub const DIGEST_VERSION: &str = "tc2";
+
+impl Default for Format {
+    fn default() -> Self {
+        Self {
+            dirs: std::collections::BTreeMap::new(),
+            probed: BTreeSet::new(),
+            unprobed: BTreeSet::new(),
+            features: Vec::new(),
+            cargo_args: Vec::new(),
+            flags: std::collections::BTreeMap::new(),
+            built: std::collections::BTreeMap::new(),
+            digest: DIGEST_VERSION.to_owned(),
+        }
+    }
 }
 
 impl Format {
@@ -15702,7 +15731,8 @@ fn selection_digest(
     reached.dedup();
     let mut probes: BTreeSet<usize> = ids.clone();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"tc1\x1f");
+    hasher.update(DIGEST_VERSION.as_bytes());
+    hasher.update(b"\x1f");
     hasher.update(base?.as_bytes());
     let mut includes: BTreeSet<String> = BTreeSet::new();
     let mut include = |held: Option<&Option<BTreeSet<String>>>| match held {
