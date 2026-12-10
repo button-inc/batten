@@ -14929,7 +14929,7 @@ they reach, so a task that runs a stage is a stage whatever it is called.
 [[verdict.route]]
 id = "step run first"
 kind = "command"
-target = "batten step run <the step whose run is this program>, backgrounded: the same check, receipted, so the lap reuses it"
+target = "batten step run <step>, backgrounded: the same check, receipted, so the lap reuses it"
 
 [[verdict.route]]
 id = "task run first"
