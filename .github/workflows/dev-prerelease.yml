@@ -146,7 +146,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          identity=$("$BINARY" --version)
+          # THE BUILD'S OWN IDENTITY, NEVER THE PIN'S (10 Dec): a tree build
+          # follows the pin, so a bare `--version` in the checkout answered
+          # the pinned pre-release's identity, the tag was already published,
+          # and run 48461596027 published nothing for its head.
+          identity=$(BATTEN_ENGINE=local "$BINARY" --version)
           identity=${identity#batten }
           version=${identity%%+*}
           mkdir -p dev
