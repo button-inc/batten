@@ -2815,10 +2815,9 @@ fn run_step_once(
         .map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
     if !passed {
-        // A RUN THAT FAILED IS RED IN THE LAP'S COUNT, as a replayed red
-        // receipt is (`answer_red`): measured 4 Dec, a lap whose one step ran
-        // and failed closed with `0 red`.
-        crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
+        // A RUN THAT FAILED IS COUNTED RED BY THE GRAPH that ran it, never
+        // here: a `red` under the step's name read as an answered receipt in
+        // the ledger (`reused=1 run=0`) for a run that reused nothing.
         let run = Ran {
             root: journaled.as_ref().map(|(_, root)| root),
             outcome: &ran,
@@ -6073,6 +6072,8 @@ fn schedule(
             {
                 let (_, row) = waiting.remove(at);
                 lines.push(format!("{} skipped ({dependency} {how})", row.id));
+                // A SKIPPED ROW IS ONE OF THE GRAPH'S REDS, counted here.
+                crate::lap_counts::to_supervisor(Some("-"), crate::lap_counts::Field::Red, 1);
                 let reason = if how == "failed" { "red" } else { how };
                 because.insert(row.id.clone(), format!("({dependency} {reason})"));
                 done.insert(row.id.clone(), SKIPPED);
@@ -6104,6 +6105,13 @@ fn schedule(
             };
             running.remove(&position);
             emit(verdict_line(group, id, code, seconds, log.as_deref()));
+            // THE LAP'S RED COUNT IS THE GRAPH'S (10 Dec, lap on `dfc4445`:
+            // `red=4` beside seven reds that ran): a step killed before it
+            // could report, or refused by its trace lint, is red here and
+            // nowhere else. Counted under no step, so no ledger row moves.
+            if code != 0 {
+                crate::lap_counts::to_supervisor(Some("-"), crate::lap_counts::Field::Red, 1);
+            }
             lines.push(format!("{id} ran {code} {seconds:.3}"));
             worst = worst.max(code);
             done.insert(id.to_owned(), code);
