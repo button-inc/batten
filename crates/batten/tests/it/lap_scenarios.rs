@@ -608,13 +608,14 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
 /// stand. Every wait is a fifo, never a clock.
 #[cfg(target_os = "linux")]
 const TREE: &str = r#"d="${LAP_K_FIFO%/*}"
+synced() { read s < "$d/sync" && [ "$s" = x ] || { echo "broken $1 handshake" > "$LAP_K_FIFO"; exit 1; }; }
 sleep 600 & echo "grandchild $!" >> "$d/pids"
 sh -c 'sleep 600 & echo "great-grandchild $!" >> "$1/pids"; echo x > "$1/sync"; wait' sh "$d" &
-echo "child-shell $!" >> "$d/pids"; read _ < "$d/sync"
+echo "child-shell $!" >> "$d/pids"; synced child-shell
 sh -c 'trap "" HUP INT QUIT TERM; echo "stubborn $$" >> "$1/pids"; echo x > "$1/sync"; exec sleep 600' sh "$d" &
-read _ < "$d/sync"
+synced stubborn
 setsid sh -c 'echo "escaped $$" >> "$1/pids"; echo x > "$1/sync"; exec sleep 600' sh "$d" </dev/null >/dev/null 2>&1 &
-read _ < "$d/sync"
+synced escaped
 echo "stage $$" >> "$d/pids"
 echo ready > "$LAP_K_FIFO"
 wait
@@ -777,7 +778,7 @@ fn stop_a_land(stop: Stop) {
     // THE ESCAPED CHILD IN A LAP CGROUP is land's to end as land ends.
     let (escaped_pid, _) = tree.get("escaped").unwrap_or_else(|| {
         panic!(
-            "the escaped child stood; the tree named {:?}",
+            "{label}: the escaped child stood; the tree named {:?}",
             tree.keys().collect::<Vec<_>>()
         )
     });
