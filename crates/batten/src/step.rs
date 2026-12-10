@@ -3420,7 +3420,7 @@ fn journal_for(
     // A JOURNAL THAT CANNOT BE SET UP SAYS WHY (9 Dec, plan Phase A): swallowed,
     // every lap's `test:cargo` ran all 12,772 cases with no census and sealed
     // nothing, while a hand run in the same tree journaled.
-    match crate::mutate::resume::journaled(&tree, command, artifacts, &row.whole_tree) {
+    match crate::mutate::resume::journaled(&tree, step, command, artifacts, &row.whole_tree) {
         Ok(wrapped) => {
             let _ = writeln!(
                 err,

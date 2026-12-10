@@ -198,6 +198,7 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
 /// The state directory, the input digest, or the config cannot be made.
 pub fn journaled(
     tree: &crate::git::WorktreeRoot,
+    step_id: &str,
     command: &[String],
     artifacts: Option<&std::collections::BTreeMap<String, String>>,
     whole_tree: &[String],
@@ -240,11 +241,10 @@ pub fn journaled(
     // 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
     // `7956 tested digest moved` was resealed over by that lap's own seed
     // before anyone attributed it. The record survives restarts and reseals.
-    let stage = std::env::var(crate::lap_counts::STEP).unwrap_or_else(|_| String::from("-"));
     crate::recorder::record_lap_line(
         root,
         &format!(
-            "census {stage} {}",
+            "census {step_id} {}",
             line.trim().trim_start_matches("batten note ")
         ),
     );
