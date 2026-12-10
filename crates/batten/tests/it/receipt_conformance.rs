@@ -3903,6 +3903,14 @@ fn journaled_at(case: &Case, units: usize) -> Outcome {
             .unwrap_or_default(),
     );
     outcome.counters.insert(
+        String::from("small_requests"),
+        small_outcome
+            .counters
+            .get("requests")
+            .cloned()
+            .unwrap_or_default(),
+    );
+    outcome.counters.insert(
         String::from("small_bytes"),
         format!("read {} written {}", small.bytes_read, small.bytes_written),
     );
@@ -4032,15 +4040,24 @@ fn journaled_lap(
     commit_file(&dir, "units/u/0.txt", "changed\n");
     let from = ran(&ledger, 0).len();
     let before = host.traffic();
+    let requests_before = host.requests().len();
     let pushed_before = state_rows(&state_git);
     let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
     let after = host.traffic();
+    // EACH ROUND TRIP BY ITS TARGET (CLOUD-3114): a count of rounds that
+    // differs between the two sizes names which service and repository the
+    // extra ones went to, not only how many there were.
+    let requests = host.requests();
     let traffic = crate::common::state_host::Traffic {
         rpc: after.rpc - before.rpc,
         bytes_read: after.bytes_read - before.bytes_read,
         bytes_written: after.bytes_written - before.bytes_written,
     };
     let mut outcome = measure(&out, &ledger, from);
+    outcome.counters.insert(
+        String::from("requests"),
+        requests[requests_before.min(requests.len())..].join(" | "),
+    );
     // WHAT THE MEASURED LAP PUSHED (F3's bytes_written): each path the state
     // repository gained or changed, with its size, so a write that grows with
     // the unit count names itself.
