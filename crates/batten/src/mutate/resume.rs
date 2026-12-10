@@ -2249,6 +2249,12 @@ pub fn flaky_suspects(tree: &crate::git::WorktreeRoot) -> Option<(Vec<(String, S
 /// target in the run's journal, or under its dependency key where the run
 /// selected it.
 fn case(args: &[String]) -> Result<u8> {
+    // A CASE OUTLIVES NO RUNNER (CLOUD-2970): nextest runs each case in its own
+    // group, so a killed run's nextest left this wrapper and its case under
+    // init. At 60 s libtest's "running for over 60 seconds" line hit the dead
+    // pipe, it panicked 101, and that was sealed as the case's red. The parent
+    // watch ends the case's group and this process when nextest goes.
+    super::watch_parent_as("case");
     let (journal, test) = args.split_first().context("no journal named")?;
     let journal = PathBuf::from(journal);
     let (program, rest) = test.split_first().context("no case to run")?;
