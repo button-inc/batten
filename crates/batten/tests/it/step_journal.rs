@@ -353,6 +353,75 @@ fn a_recorded_case_reruns_only_when_a_function_it_ran_moved() {
     );
 }
 
+/// The fixture's source with an unrelated `other::is_empty` beside it, whose
+/// signature and body are `header` and `body`: a function sharing a name
+/// `alpha` calls (`TEMPLATE.is_empty()`) that no recorded case runs. Only
+/// `unrecorded` calls it, so it stays in the test binary: unlinked, a body
+/// edit left the binary byte-identical and no case ran under either keying.
+fn with_same_named(header: &str, body: &str) -> String {
+    SELECTED
+        .replace(
+            "#[cfg(test)]",
+            &format!(
+                "pub mod other {{ pub fn is_empty() -> {header} {{ {body} }} }}\n#[cfg(test)]"
+            ),
+        )
+        .replace(
+            "log(\"unrecorded\");",
+            "log(\"unrecorded\");\n        let _ = super::other::is_empty();",
+        )
+}
+
+/// B18 (CLOUD-2904 round 3; step 1, #1276): a comment or a body edit in a
+/// function that only SHARES a name a recorded case calls reruns nothing; a
+/// signature edit in it, which can change where the call lands, reruns the
+/// case calling that name.
+///
+/// Fails by: a same-named function keyed on its text (a comment in any
+/// `fn new` moved 97.5% of selection reaches) or on its whole body (one edit
+/// in `DeclaredEnv::keys` dropped 4064 of 5625 sealed cases at `a52495a`,
+/// every case calling any `.keys()`), or not keyed at all (the signature edit
+/// reruns nothing).
+#[test]
+fn a_same_named_functions_body_edit_reruns_no_case_its_signature_does() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo_with("step-select-same", &with_same_named("bool", "true"));
+    let log = common::scratch("step-select-same-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    common::write(
+        &repo,
+        "src/lib.rs",
+        &with_same_named("/* a note */ bool", "true"),
+    );
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    // A COMMENT MOVES NO STEP KEY EITHER: the whole step hits, so even the
+    // unrecorded case does not run.
+    assert_eq!(
+        counts(&log),
+        [1, 1, 1, 1],
+        "a comment in a same-named function reruns none\n{err}"
+    );
+    common::write(&repo, "src/lib.rs", &with_same_named("bool", "false"));
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        counts(&log),
+        [1, 1, 1, 2],
+        "a body edit in a same-named function no case ran reruns none\n{err}"
+    );
+    common::write(&repo, "src/lib.rs", &with_same_named("u8", "0"));
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        counts(&log)[0],
+        2,
+        "a signature edit in it reruns the case calling its name\n{err}"
+    );
+}
+
 /// A file a recorded case read at run time, or one its code holds by an
 /// include, reruns that case and no other.
 ///
