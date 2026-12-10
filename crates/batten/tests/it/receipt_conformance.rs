@@ -667,9 +667,10 @@ fn case_c7(case: &Case) -> Outcome {
             "inputs = [\"Cargo.lock\"]",
             "inputs = [\"Cargo.lock\", \".cargo/config.toml\"]",
         )
+        // The first tool by prefix: the env tool after it stays (C6b).
         .replace(
-            "tools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]",
-            "tools = [[\"rustc\", \"-vV\"]]",
+            "tools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]",
+            "tools = [[\"rustc\", \"-vV\"]",
         );
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
     commit_file(&dir, "batten.toml", &format!("{config}{row}"));
@@ -5540,6 +5541,13 @@ fn scenario_p9(this: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     if !finished.success() || duplicated > 0 || lap_ran != [&String::from("f-a")] {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(
+            String::from("seen"),
+            format!(
+                "finished={} lap_ran={lap_ran:?} pooled={pooled:?} duplicated={duplicated}",
+                finished.success()
+            ),
+        );
     }
     outcome
 }
