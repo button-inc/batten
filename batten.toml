@@ -22746,7 +22746,10 @@ run = [
   "--lane",
   ".github/workflows/fast-forward.yml",
 ]
-inputs = [".github/workflows", "batten.toml", "mise.toml"]
+# POLICY IS READ (10 Dec, #1276): `engine gate` loads the whole config, whose
+# rules compile every module, as `config-loads` declares. Hidden while the row
+# hit its receipt; the first fresh run after a batten.toml edit read 124.
+inputs = [".github/workflows", "batten.toml", "mise.toml", "policy"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
