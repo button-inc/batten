@@ -1410,6 +1410,35 @@ fn unexported_entries(
             marks.push((*table, row.key, row.value));
         }
     }
+    // A GROUP'S STAMP TRAVELS WITH ITS ROWS, NEVER ALONE: shared retention
+    // orders groups by stamp (`retain_shared`), so a published group needs its
+    // stamp in the store; a zero-change lap publishes no rows, so it still
+    // pushes nothing (conformance A1, A3b). The count of unexported rows keeps
+    // excluding stamps through `stays_local`.
+    let published: std::collections::BTreeSet<(String, String)> = marks
+        .iter()
+        .filter_map(|(table, key, _)| {
+            let row = units.row(table, key).ok().flatten()?;
+            (*table != batten_facts::unit_store::GROUP).then_some((row.step, row.branch))
+        })
+        .collect();
+    if !published.is_empty() {
+        for row in units.unexported(batten_facts::unit_store::GROUP)? {
+            let Some((group, _)) = batten_facts::unit_store::group_stamp(&row) else {
+                continue;
+            };
+            if !published.contains(&group) {
+                continue;
+            }
+            let hex = batten_facts::digest::hex(&row.key);
+            let shard = hex.get(..2).unwrap_or("00").to_owned();
+            entries.insert(
+                format!("{}/{shard}/{hex}", batten_facts::unit_store::GROUP),
+                batten_facts::unit_store::encode_row(&row),
+            );
+            marks.push((batten_facts::unit_store::GROUP, row.key, row.value));
+        }
+    }
     Ok((entries, marks))
 }
 

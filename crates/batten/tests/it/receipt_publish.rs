@@ -893,7 +893,7 @@ fn a_second_container_hits_the_step_the_first_ran() {
     assert!(published.status.code().is_some(), "{published:?}");
     let listed: String = slots_in(&state_git)
         .iter()
-        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
+        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]) + "\n")
         .collect();
     assert!(
         listed
@@ -1478,7 +1478,7 @@ fn a_start_pushes_what_a_killed_process_left_unexported() {
     assert!(published.status.code().is_some(), "{published:?}");
     let listed: String = slots_in(&state_git)
         .iter()
-        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]))
+        .map(|slot| git_in(&state_git, &["ls-tree", "-r", "--name-only", slot]) + "\n")
         .collect();
     assert!(
         listed
