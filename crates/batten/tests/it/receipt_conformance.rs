@@ -8119,6 +8119,16 @@ fn record_after_a_stop(case: &Case) -> Outcome {
         let ran_none = after.counters.get("ran").map(String::as_str) == Some("0");
         if !ran_all || !ran_none || !none || !wrote_as_owed {
             outcome.broken.insert(String::from("ran"));
+            // WHICH STOP, AND WHICH CLAUSE: the counters below are the last
+            // point's, so a failure at K2 or K3 would otherwise read as K6's.
+            outcome.counters.insert(
+                format!("failed_{}", point.to_lowercase()),
+                format!(
+                    "ran_all={ran_all} ran_none={ran_none} none={none} \
+                     wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
+                     left_open={left_open}"
+                ),
+            );
         }
         // THE JUDGE READS `ran` FROM THE NEXT RUN (`ran = |need|`) AND
         // `records` FROM THE ONE AFTER IT (`records=0`, the case author's 6 Dec
