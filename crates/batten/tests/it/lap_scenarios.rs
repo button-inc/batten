@@ -608,7 +608,7 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
 /// stand. Every wait is a fifo, never a clock.
 #[cfg(target_os = "linux")]
 const TREE: &str = r#"d="${LAP_K_FIFO%/*}"
-synced() { s=; read s < "$d/sync"; r=$?; [ "$r" = 0 ] && [ "$s" = x ] || { echo "broken $1 handshake: read $r, got '$s'" > "$LAP_K_FIFO"; exit 1; }; }
+synced() { while s=; read s < "$d/sync"; r=$?; [ "$r" != 0 ] && [ -z "$s" ]; do :; done; [ "$s" = x ] || { echo "broken $1 handshake: read $r, got '$s'" > "$LAP_K_FIFO"; exit 1; }; }
 sleep 600 & echo "grandchild $!" >> "$d/pids"
 sh -c 'sleep 600 & echo "great-grandchild $!" >> "$1/pids"; echo x > "$1/sync"; wait' sh "$d" &
 echo "child-shell $!" >> "$d/pids"; synced child-shell
