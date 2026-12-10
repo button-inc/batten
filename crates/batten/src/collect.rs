@@ -1602,14 +1602,19 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             if freed >= request.need_bytes || past(request.deadline) {
                 break;
             }
+            // ONE REASON PER UNIT (CLOUD-2782): a graph unit the live build
+            // used is already counted under `graph`, and one this loop takes
+            // is no longer skipped at all.
             if request
                 .live_window(&unit)
                 .is_some_and(|since| unit.last_use >= since)
             {
-                why.live_units += 1;
                 continue;
             }
             let (bytes, units) = take_stale(&unit, request, &mut why, &mut held);
+            if units > 0 {
+                why.graph = why.graph.saturating_sub(1);
+            }
             freed += bytes;
             removed += units;
         }

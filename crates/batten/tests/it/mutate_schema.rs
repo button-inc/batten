@@ -110,6 +110,31 @@ pub(crate) fn listing(name: &str) -> String {
     file.to_string_lossy().into_owned()
 }
 
+/// The listing at `file` with every span one line down, as a one-line
+/// insertion at the top of the file relists it, written under `name`.
+fn shifted_down(file: &str, name: &str) -> String {
+    fn down(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, field) in map.iter_mut() {
+                    match (key.as_str(), field.as_u64()) {
+                        ("line", Some(line)) => *field = serde_json::json!(line + 1),
+                        _ => down(field),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(down),
+            _ => {}
+        }
+    }
+    let mut listing: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    down(&mut listing);
+    let moved = common::scratch(name).join("listing.json");
+    std::fs::write(&moved, listing.to_string()).unwrap();
+    moved.to_string_lossy().into_owned()
+}
+
 /// Whether reach runs cases under a tracer on this host ([`common::traced`]).
 fn traced() -> bool {
     common::traced()
@@ -1556,8 +1581,9 @@ fn reach_record_prints_a_line_per_phase() {
 }
 
 /// A reach suite seals its finished records while it runs and hands each
-/// seal off (CLOUD-2994): with a floor of 2 over three cases, one seal and one
-/// hand-off; with the default floor, neither.
+/// seal off (CLOUD-2994): with a floor of 2 over three cases, a seal at 2 or 3
+/// and each one handed off; with the default floor, only the suite's end seals
+/// and hands off, once (F3).
 ///
 /// Fails by: the watcher never started or never fed, `next_seal` never true,
 /// the hand-off's floor ignored, `handed` not called after a seal, the stop
@@ -1579,23 +1605,38 @@ fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
             .expect("run batten");
         (common::stdout(&output), common::stderr(&output))
     };
+    let sealed = |said: &str| -> Vec<String> {
+        said.lines()
+            .filter(|line| line.contains("reach sealed in flight at "))
+            .map(str::to_owned)
+            .collect()
+    };
     let (said, err) = run("mutate-schema-in-flight", Some("2"));
-    let sealed: Vec<&str> = said
-        .lines()
-        .filter(|line| line.contains("reach sealed in flight at "))
-        .collect();
-    assert_eq!(sealed.len(), 1, "{said}\n{err}");
+    let at = sealed(&said);
+    assert!(!at.is_empty(), "{said}\n{err}");
     assert!(
-        sealed[0].contains(" at 2 ") || sealed[0].contains(" at 3 "),
+        at.iter()
+            .all(|line| line.contains(" at 2 ") || line.contains(" at 3 ")),
         "{said}"
     );
+    assert!(
+        at.last().is_some_and(|line| line.contains(" at 3 ")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("reach handed {} in-flight seal(s)", at.len())),
+        "{said}\n{err}"
+    );
+    // UNDER THE DEFAULT FLOOR ONLY THE SUITE'S END SEALS (F3): three cases
+    // never reach it mid-suite, and the end hands the reach off once.
+    let (said, err) = run("mutate-schema-in-flight-default", None);
+    let at = sealed(&said);
+    assert_eq!(at.len(), 1, "{said}\n{err}");
+    assert!(at[0].contains(" at 3 "), "{said}");
     assert!(
         said.contains("reach handed 1 in-flight seal(s)"),
         "{said}\n{err}"
     );
-    let (said, err) = run("mutate-schema-in-flight-default", None);
-    assert!(!said.contains("reach sealed in flight"), "{said}\n{err}");
-    assert!(!said.contains("in-flight seal(s)"), "{said}\n{err}");
 }
 
 /// A carried pass's selection digest is taken through the run's store: the
@@ -1655,16 +1696,16 @@ fn a_comment_edit_derives_no_case_digest() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = seeded("mutate-schema-comment");
     let file = listing("mutate-schema-comment-listing");
-    let sweep = || {
+    let sweep = |file: &str| {
         let output = common::batten()
-            .args(["__mutate-schema", &file, "2"])
+            .args(["__mutate-schema", file, "2"])
             .current_dir(&repo)
             .env_remove("CI")
             .streamed_output()
             .expect("run batten");
         (common::stdout(&output), common::stderr(&output))
     };
-    let (first, err) = sweep();
+    let (first, err) = sweep(&file);
     assert!(first.contains("reach runs 3 of 3"), "{first}\n{err}");
     let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
     common::write(
@@ -1672,7 +1713,10 @@ fn a_comment_edit_derives_no_case_digest() {
         "src/lib.rs",
         &format!("// A note above it all.\n{lib}"),
     );
-    let (again, err) = sweep();
+    // THE EDIT IS RELISTED, as cargo-mutants lists it: every span one line
+    // down. A stale listing renders its mutants mid-token instead.
+    let moved = shifted_down(&file, "mutate-schema-comment-relisted");
+    let (again, err) = sweep(&moved);
     assert!(
         again.contains("mutate schema: reach derived 0 case digest(s) the store did not hold"),
         "{again}\n{err}"
