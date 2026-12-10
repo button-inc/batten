@@ -4015,6 +4015,14 @@ fn journaled_lap(
         stdout(&seeded),
         stderr(&seeded)
     );
+    // THE SEED'S COUNTS ARE NOT THE STAGE'S (#1276, 10 Dec): reported under
+    // the stage it inherited, its mutants read as `ledger test:cargo
+    // receipts=105 reused=103 run=2` in 14 laps that ran 12809 cases.
+    let as_stage = crate::receipt_conformance_traced::seed_counts_as(&dir, "f-u");
+    assert!(
+        as_stage.is_empty(),
+        "the seed reported as f-u: {as_stage:?}"
+    );
     commit_file(&dir, "units/u/0.txt", "changed\n");
     let from = ran(&ledger, 0).len();
     let before = host.traffic();

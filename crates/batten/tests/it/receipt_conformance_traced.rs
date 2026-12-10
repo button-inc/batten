@@ -182,13 +182,42 @@ pub(crate) fn seed_reach(
         case,
         wiring,
         &["mutate", "cargo"],
+        // AS A LAP'S STAGE STARTS IT (#1276, 10 Dec): the seed inherits the
+        // journaled stage's name and the lap's task pid, so what it reports
+        // to the lap is read where the stage's own row is.
         &[
             (batten::mutate::resume::SEED_ENV, "1"),
             (batten::mutate::schema::PHASE, "reach"),
+            (batten::lap_counts::STEP, "f-u"),
+            ("BATTEN_TASK_PID", SEED_TASK_PID),
         ],
     )
     .streamed_output()
     .expect("run the seed")
+}
+
+/// The lap task pid [`seed_reach`] reports under.
+pub(crate) const SEED_TASK_PID: &str = "424242";
+
+/// Every count the seed reported to its lap ([`SEED_TASK_PID`]) under the
+/// stage `stage`'s own name, as `<field> <n>`: the stage's ledger row is read
+/// from these, so a seed's mutants here pass for the stage's cases.
+pub(crate) fn seed_counts_as(dir: &Path, stage: &str) -> Vec<String> {
+    let counts = dir.join(".git").join("batten-records").join("step-counts");
+    let prefix = format!("{stage} - ");
+    std::fs::read_dir(counts)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|group| {
+            std::fs::read_dir(group.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|value| value.strip_prefix(&prefix).map(str::to_owned))
+        .collect()
 }
 
 /// A second runner of `f-b` in `dir`, marked `mark`: it reaches the step lock
