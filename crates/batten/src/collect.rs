@@ -58,7 +58,15 @@ pub struct Held {
     pub stopped: bool,
     /// How many units each reason passed over (CLOUD-2782).
     pub skipped: Skips,
+    /// The units it removed, by fingerprint path, at most [`TAKEN_NAMED`].
+    /// NAMED, NOT COUNTED (#1276, 10 Dec): a pass logged
+    /// `disk-collected 9 7 17170` inside the window in which a build lost
+    /// `build/parking_lot_core/<hash>/out`, and nothing said which 7 it took.
+    pub taken: Vec<PathBuf>,
 }
+
+/// How many removed units a pass names ([`Held::taken`]).
+pub const TAKEN_NAMED: usize = 64;
 
 /// Units a pass passed over, counted per reason (CLOUD-2782), in the order the
 /// pass checks them. Only the units visited before the pass had freed its need
@@ -125,6 +133,12 @@ impl Collected {
         if self.held.live {
             lines.push("disk-live".to_owned());
         }
+        lines.extend(
+            self.held
+                .taken
+                .iter()
+                .map(|unit| format!("disk-took {}", unit.display())),
+        );
         lines
     }
 }
@@ -1766,6 +1780,9 @@ fn take_with(
     if unit.artifacts.iter().any(|artifact| artifact.exists()) {
         why.kept += 1;
     } else {
+        if held.taken.len() < TAKEN_NAMED {
+            held.taken.push(unit.fingerprint.clone());
+        }
         return (freed, 1);
     }
     (freed, 0)
@@ -2765,6 +2782,10 @@ mod tests {
             !cache.exists(),
             "with the lock free the cache went: {free:?}"
         );
+        assert!(
+            free.held.taken.contains(&cache),
+            "the pass names the unit it took: {free:?}"
+        );
     }
 
     /// A KILLED RUN'S EXTRACTION IS REAPED (plan G2/D3), and nothing else in
@@ -2856,6 +2877,7 @@ mod tests {
                     live: 1,
                     graph: 3,
                 },
+                taken: vec![PathBuf::from("/t/debug/.fingerprint/a-1")],
             },
         };
         assert_eq!(
@@ -2868,6 +2890,10 @@ mod tests {
                 "disk-skipped live 1".to_owned(),
                 "disk-skipped graph 3".to_owned(),
                 "disk-live".to_owned(),
+                format!(
+                    "disk-took {}",
+                    Path::new("/t/debug/.fingerprint/a-1").display()
+                ),
             ]
         );
     }
@@ -3147,7 +3173,12 @@ mod tests {
                     live: 0,
                     graph: 0,
                 },
+                taken: pass.held.taken.clone(),
             }
+        );
+        assert!(
+            pass.held.taken.len() <= pass.removed,
+            "every unit taken is named; superseded files are counted only"
         );
         if kept_count == 1 {
             assert_eq!(pass.freed_bytes, expected);
