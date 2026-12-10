@@ -392,12 +392,10 @@ fn the_binary_task_produces_and_its_check_task_decides() {
         run("sbom-binary-check"),
         "{{vars.batten}} step run dist:lap"
     );
-    let config: toml::Value =
-        toml::from_str(&common::committed_config()).expect("batten.toml parses as TOML");
+    // THE ROWS WHOLE (CLOUD-2974): `committed_config`'s view strips `run`.
+    let steps = common::committed_steps();
     let row = |id: &str| -> String {
-        config["step"]
-            .as_array()
-            .expect("step rows")
+        steps
             .iter()
             .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
             .and_then(|row| row.get("run").and_then(toml::Value::as_array))
