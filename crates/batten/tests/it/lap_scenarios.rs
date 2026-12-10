@@ -608,7 +608,7 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
 /// stand. Every wait is a fifo, never a clock.
 #[cfg(target_os = "linux")]
 const TREE: &str = r#"d="${LAP_K_FIFO%/*}"
-synced() { read s < "$d/sync" && [ "$s" = x ] || { echo "broken $1 handshake" > "$LAP_K_FIFO"; exit 1; }; }
+synced() { s=; read s < "$d/sync"; r=$?; [ "$r" = 0 ] && [ "$s" = x ] || { echo "broken $1 handshake: read $r, got '$s'" > "$LAP_K_FIFO"; exit 1; }; }
 sleep 600 & echo "grandchild $!" >> "$d/pids"
 sh -c 'sleep 600 & echo "great-grandchild $!" >> "$1/pids"; echo x > "$1/sync"; wait' sh "$d" &
 echo "child-shell $!" >> "$d/pids"; synced child-shell
@@ -683,6 +683,12 @@ fn send(pid: i32, signal: rustix::process::Signal) {
         .expect("send the signal");
 }
 
+/// Where the stop lap's land writes its stderr: beside the case's `leak` FIFO.
+#[cfg(target_os = "linux")]
+fn land_said(leak: &Path) -> std::path::PathBuf {
+    leak.with_file_name("land.stderr")
+}
+
 /// `sh -c 'batten land lap …; :'` over `dir`, the fixture's stage keyed to
 /// `leak`: the shell is the parent a [`Stop::Parent`] kills.
 #[cfg(target_os = "linux")]
@@ -710,7 +716,9 @@ fn land_lap_shell(dir: &Path, leak: &Path) -> std::process::Command {
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        // LAND'S OWN ACCOUNT IS KEPT (CLOUD-3111): a stage torn down before
+        // it stood its tree up is read against what land said it did.
+        .stderr(std::fs::File::create(land_said(leak)).expect("create land's stderr"));
     let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
@@ -760,7 +768,8 @@ fn stop_a_land(stop: Stop) {
     assert_eq!(
         ready.as_deref().map(str::trim),
         Some("ready"),
-        "{label}: land ended before its stage stood its tree up"
+        "{label}: land ended before its stage stood its tree up; land said:\n{}",
+        std::fs::read_to_string(land_said(&leak)).unwrap_or_default()
     );
     let tree: std::collections::BTreeMap<String, (String, Escaped)> =
         std::fs::read_to_string(scratch.join("pids"))
