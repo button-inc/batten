@@ -687,7 +687,7 @@ fn send(pid: i32, signal: rustix::process::Signal) {
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,
-    reason = "the parent shell IS the case: a stop is sent to its real pid"
+    reason = "stays: the parent shell IS the case: a stop is sent to its real pid"
 )]
 fn land_lap_shell(dir: &Path, leak: &Path) -> std::process::Command {
     let url = dir.display().to_string();

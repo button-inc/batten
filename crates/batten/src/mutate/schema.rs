@@ -6963,10 +6963,8 @@ fn polled(
         if over {
             return None;
         }
-        if !matches!(
-            ended.recv_timeout(pause),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ) {
+        let waited = ended.recv_timeout(pause);
+        if !matches!(waited, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
             over = true;
         }
         Some(read())

@@ -5861,10 +5861,10 @@ mod forge_tests {
     #[test]
     #[expect(
         clippy::disallowed_types,
-        clippy::disallowed_methods,
         reason = "stays: a test fixture's own git history, built in scratch (CLOUD-2973)"
     )]
     fn a_lap_starts_from_the_commit_it_verifies() {
+        use crate::capture::Streamed as _;
         let dir = crate::scratch::scratch("land-start-tip");
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -5878,7 +5878,13 @@ mod forge_tests {
                 ])
                 .args(args)
                 .current_dir(&dir)
-                .output()
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .streamed_output_keeping(crate::capture::Keep {
+                    stdin: false,
+                    stdout: true,
+                    stderr: true,
+                })
                 .unwrap();
             assert!(out.status.success(), "{args:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
