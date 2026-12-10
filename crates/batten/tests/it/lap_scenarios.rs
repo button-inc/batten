@@ -775,7 +775,12 @@ fn stop_a_land(stop: Stop) {
     let land = only_child(parent.id());
     let land_fd = Escaped::open(land);
     // THE ESCAPED CHILD IN A LAP CGROUP is land's to end as land ends.
-    let (escaped_pid, _) = tree.get("escaped").expect("the escaped child stood");
+    let (escaped_pid, _) = tree.get("escaped").unwrap_or_else(|| {
+        panic!(
+            "the escaped child stood; the tree named {:?}",
+            tree.keys().collect::<Vec<_>>()
+        )
+    });
     let in_lap = std::fs::read_to_string(format!("/proc/{escaped_pid}/cgroup"))
         .is_ok_and(|groups| groups.contains("batten-lap-"));
     let catchable = match stop {

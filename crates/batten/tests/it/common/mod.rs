@@ -973,6 +973,11 @@ pub(crate) fn case_scrubbed() -> Vec<&'static str> {
         // `a_miss_compares_to_the_merge_target` took `diff_base=record` in
         // every lap while it passed bare.
         "BATTEN_LAP_BRANCH",
+        // NOR THE STEP THIS SUITE RUNS UNDER (lap 0173a91): `step run
+        // test:cargo` exports it, and a fixture's `land` that inherited it
+        // stamped its own counters as `test:cargo`, so a cold fixture lap
+        // read five ledger rows for its four stages.
+        batten_facts::unit_store::STEP_ENV,
         batten::mutate::WHOLE_TREE,
         batten::mutate::RUNNERS,
         batten::mutate::RUNNER,
