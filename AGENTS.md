@@ -152,11 +152,9 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    one must return zero hits. Consumer facts live in its own `batten.toml`.
 2. **Rules ship with their mechanism, which never retires the judgement.** A rule
    without a runnable gate is half a change. **A green gate says "nothing it can
-   SEE is wrong", never "nothing is wrong"** — reason until you can say why no
-   case escapes it, which `mutate` SHOWS and a surviving mutant refutes; an
-   escape found later is owed to the gate, not to a note. **The testing trophy
-   proves a fix**: a seconds-fast integration case that fails without it and
-   kills the mutant removing it — never a lap, restart or smoke run, which only
+   SEE is wrong", never "nothing is wrong"**: say why no case escapes, which
+   `mutate` SHOWS and a surviving mutant refutes; escapes are owed the gate.
+   **Trophy proof**: a fast test failing without the fix, mutant killed; laps
    confirm.
 3. **Gates decide, never estimate** — a command and an exit code over an object,
    never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
