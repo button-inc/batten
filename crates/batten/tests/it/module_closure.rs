@@ -341,7 +341,8 @@ fn no_module_leaves_the_plumbing() {
 
 #[test]
 fn no_module_reaches_deeper_than_the_recorded_worst() {
-    let sizes = distribution(&module_graph());
+    let graph = module_graph();
+    let sizes = distribution(&graph);
     let deepest = sizes
         .iter()
         .rfind(|(_, module)| module.as_str() != batten::module_graph::LIB)
@@ -351,9 +352,10 @@ fn no_module_reaches_deeper_than_the_recorded_worst() {
         deepest.0 <= DEEPEST_CLOSURE,
         "`{}` now reaches {} modules, past the recorded worst of \
          {DEEPEST_CLOSURE}. This is the one number adding modules cannot \
-         improve.",
+         improve. It reaches: {:?}",
         deepest.1,
         deepest.0,
+        closure(&graph, &deepest.1),
     );
 }
 
