@@ -150,7 +150,15 @@ fn reap_the_dead(root: &Path) -> (usize, u64) {
 /// its collector "unable to free more" (#1276). Proven dead by pid, as above.
 #[must_use]
 pub fn reap_dead_roots() -> (usize, u64) {
-    reap_the_dead(&std::env::temp_dir().join(SCRATCH_ROOT))
+    reap_dead_roots_in(&std::env::temp_dir())
+}
+
+/// [`reap_dead_roots`] under `temp` standing in for the process's temp
+/// directory, so a collector case reaps only its own directory, never the
+/// roots of sibling tests that have just exited.
+#[must_use]
+pub fn reap_dead_roots_in(temp: &Path) -> (usize, u64) {
+    reap_the_dead(&temp.join(SCRATCH_ROOT))
 }
 
 /// The bytes the files under `dir` hold, links not followed; what cannot be

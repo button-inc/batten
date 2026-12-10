@@ -1436,6 +1436,13 @@ pub struct Request<'a> {
     /// build graph of every profile but the checkout's own `debug` may go, in
     /// a second loop, once the first ends short of `need_bytes`.
     pub below_min: bool,
+    /// The temp directory whose dead test scratch roots the pass reaps first
+    /// ([`batten_facts::scratch::reap_dead_roots_in`]), or `None` to reap
+    /// none. A watcher's pass names the process's own; a case names its own
+    /// or none, or it counted every sibling test that had just exited as its
+    /// own removal (10 Dec: the `collect` cases failed 2 runs in 3 in
+    /// parallel, `removed` 1 to 2 over).
+    pub dead_scratch: Option<&'a Path>,
 }
 
 impl Request<'_> {
@@ -1580,7 +1587,14 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             graph.push(unit);
             continue;
         }
-        let (bytes, units) = take(&unit, request, &mut why, &mut held);
+        // BELOW THE FLOOR, PAST A HELD LOCK: a unit outside every current
+        // graph is one no live build reads (#1276, 8 Dec: with one shared
+        // `target/debug` the lock is always held, and the disk ran to 0 MB).
+        let (bytes, units) = if request.below_min {
+            take_stale(&unit, request, &mut why, &mut held)
+        } else {
+            take(&unit, request, &mut why, &mut held)
+        };
         freed += bytes;
         removed += units;
     }
@@ -1611,7 +1625,14 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             {
                 continue;
             }
-            let (bytes, units) = take_stale(&unit, request, &mut why, &mut held);
+            // A HELD LOCK STILL PROTECTS ITS GRAPH (10 Dec, lap on `d50ed32`):
+            // taken past `debug/.cargo-lock`, 3,058 graph units went, one of
+            // them `batten-core`'s while cargo compiled into it, and
+            // `test:traced:lib` failed writing its `.rmeta`. A unit cargo is
+            // compiling dates from its last build, so no clock tells it from
+            // an unused one; past the lock, only a unit outside every graph
+            // goes (the first loop below the floor).
+            let (bytes, units) = take(&unit, request, &mut why, &mut held);
             if units > 0 {
                 why.graph = why.graph.saturating_sub(1);
             }
@@ -1746,9 +1767,11 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
     }
     // A DEAD TEST'S SCRATCH NEXT (9 Dec): proven dead by pid, it costs nothing
     // to remove, and a stopped suite left 17 GB of it under the lap's floor.
-    let (roots, bytes) = batten_facts::scratch::reap_dead_roots();
-    removed += roots;
-    freed += bytes;
+    if let Some(temp) = request.dead_scratch {
+        let (roots, bytes) = batten_facts::scratch::reap_dead_roots_in(temp);
+        removed += roots;
+        freed += bytes;
+    }
     // THE CACHES BEFORE ANY CARGO UNIT (CLOUD-2907): a cache entry costs the
     // next build one compile at most, where a unit the next build needs costs
     // the same compile and every unit downstream of it.
@@ -1995,6 +2018,7 @@ pub(crate) fn collect_toward_max_in(
         fixtures_since: Some(no_later_than(fixtures_since(&trees), scanned)),
         caches: &caches,
         below_min: free < min,
+        dead_scratch: Some(temp),
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -2526,6 +2550,7 @@ mod tests {
             traces: None,
             caches: &[],
             below_min: false,
+            dead_scratch: None,
         }
     }
 
@@ -2626,6 +2651,54 @@ mod tests {
             used.exists(),
             "the unit the live build used stood: {pass:?}"
         );
+    }
+
+    /// A HELD LOCK PROTECTS ITS PROFILE'S GRAPH EVEN BELOW THE FLOOR (10 Dec,
+    /// lap on `d50ed32`): the pass took 3,058 graph units past the held
+    /// `debug/.cargo-lock`, among them `batten-core`'s, which cargo was
+    /// compiling into at that moment, and `test:traced:lib` failed writing its
+    /// `.rmeta` (101). A unit cargo is compiling still dates from its last
+    /// build, so "not used since the build started" cannot tell it apart; the
+    /// lock can.
+    ///
+    /// Fails by: taking a graph unit past a held `.cargo-lock`, or keeping a
+    /// unit outside the graph behind it.
+    #[test]
+    fn below_the_floor_a_held_profiles_graph_stands() {
+        let tree = scratch("graph-held-below-min");
+        let compiling = graph_unit(&tree.join("debug"), "eee", "5555555555555555", 7200);
+        aged(
+            &tree
+                .join("debug/.fingerprint")
+                .join("eee-5555555555555555")
+                .join("lib-eee.json"),
+            7200,
+            7210,
+        );
+        let stale = unit(
+            &tree.join("debug"),
+            "fff",
+            "6666666666666666",
+            7200,
+            "libfff-6666666666666666.rlib",
+            4096,
+        );
+        let lock = std::fs::File::create(tree.join("debug/.cargo-lock")).expect("create the lock");
+        lock.try_lock().expect("hold the build lock");
+        let trees = vec![tree];
+        let mut request = ask(&trees, &[], u64::MAX);
+        request.below_min = true;
+        request.live_since =
+            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+        let pass = super::collect(&request);
+        drop(lock);
+        assert!(
+            compiling.exists(),
+            "the held profile's graph unit stood: {pass:?}"
+        );
+        // AND THE 8 DEC FLOOR STILL HOLDS: a unit outside every graph goes past
+        // the held lock, or one shared `debug` collects nothing again.
+        assert!(!stale.exists(), "the unit outside the graph went: {pass:?}");
     }
 
     /// A KILLED RUN'S EXTRACTION IS REAPED (plan G2/D3), and nothing else in

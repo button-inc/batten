@@ -115,6 +115,7 @@ fn request<'a>(
         traces: None,
         caches: &[],
         below_min: false,
+        dead_scratch: None,
     }
 }
 
