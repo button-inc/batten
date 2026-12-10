@@ -1066,8 +1066,8 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
     assert_eq!(ids.len(), cases.case.len(), "a case id is duplicated");
     assert_eq!(
         cases.case.len(),
-        146,
-        "the document's case tables hold 146 rows"
+        147,
+        "the document's case tables hold 147 rows (F7 added, #1276)"
     );
     let invariants: Vec<&str> = cases.invariant.iter().map(|row| row.id.as_str()).collect();
     assert_eq!(

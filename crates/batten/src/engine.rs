@@ -156,12 +156,26 @@ pub fn release_satisfied(tag: &str, running: &str, declared: &str, own_build: bo
     let (Ok(pin), Ok(running)) = (release_version(tag), release_version(running)) else {
         return false;
     };
-    if pin == running {
+    if pin == running || same_dev_build(&pin, &running) {
         return true;
     }
     own_build
         && (release_version(declared).is_ok_and(|declared| declared == pin)
             || dev_pin_answered(&pin, &running))
+}
+
+/// Whether `running` is the DEV build `pin` names under another label or build
+/// time (#1276, 10 Dec): both dev pre-releases with one source digest as their
+/// build metadata. The digest is what the build read, so the engine is the
+/// same wherever the binary sits. A lap tree's HEAD is detached and its suites
+/// run from an extracted archive, outside the tree and `lap-target`, so
+/// `…dev.detached.<second>+cc77b768f2a4` was refused the pin
+/// `…dev.pr1276.<second>+cc77b768f2a4` it was built from (`test:traced`).
+fn same_dev_build(pin: &semver::Version, running: &semver::Version) -> bool {
+    !pin.build.is_empty()
+        && pin.build == running.build
+        && crate::version::is_dev_prerelease(pin)
+        && crate::version::is_dev_prerelease(running)
 }
 
 /// Whether the tree's OWN build `running` answers the DEV pin `pin` (CLOUD-2903,
@@ -2666,6 +2680,20 @@ mod tests {
         assert!(release_satisfied(pin, other_line, declared, true));
         assert!(release_satisfied(pin, pin, declared, false));
         assert!(!release_satisfied(pin, later, declared, false));
+        // The pinned build under another label and build time, from anywhere:
+        // its digest is the source it read (a lap's archived suite, 10 Dec).
+        assert!(release_satisfied(
+            pin,
+            "v0.0.222-dev.detached.20261124150000+abcdef012345",
+            declared,
+            false
+        ));
+        assert!(!release_satisfied(
+            pin,
+            "v0.0.222-dev.detached.20261124150000+abcdef012346",
+            declared,
+            false
+        ));
         assert!(!release_satisfied(pin, earlier, declared, true));
         // The next patch's own later build answers (CLOUD-2903 defect 2: `main`
         // released and the branch was replayed onto it); the previous patch's

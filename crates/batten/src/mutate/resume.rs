@@ -236,6 +236,18 @@ pub fn journaled(
         Err(why) => format!("batten note selection held 0: {why:#}\n"),
     };
     let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    // THE CENSUS GOES TO THE LAP RECORD TOO, THE MOMENT IT IS TAKEN (#1276,
+    // 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
+    // `7956 tested digest moved` was resealed over by that lap's own seed
+    // before anyone attributed it. The record survives restarts and reseals.
+    let stage = std::env::var(crate::lap_counts::STEP).unwrap_or_else(|_| String::from("-"));
+    crate::recorder::record_lap_line(
+        root,
+        &format!(
+            "census {stage} {}",
+            line.trim().trim_start_matches("batten note ")
+        ),
+    );
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
@@ -698,6 +710,10 @@ pub struct Census {
     pub pruned: usize,
     /// Dropped: their suite was built under other flags.
     pub flags: usize,
+    /// Dropped: keyed under another selection-digest version
+    /// ([`schema::DIGEST_VERSION`]), a change to how a digest is taken rather
+    /// than to the code it reads.
+    pub version: usize,
     /// Dropped: their tested digest moved.
     pub moved: usize,
     /// Of [`Census::moved`]: no digest could be computed for them on this
@@ -717,11 +733,12 @@ impl Census {
                 .to_owned();
         }
         format!(
-            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} tested digest moved ({} unread now); pruned {} dead\n",
+            "batten note selection held {} of {} sealed; dropped {} unreadable format, {} other flags, {} other digest version, {} tested digest moved ({} unread now); pruned {} dead\n",
             self.held,
             self.sealed,
             self.unreadable,
             self.flags,
+            self.version,
             self.moved,
             self.unread,
             self.pruned
@@ -801,6 +818,10 @@ pub fn held_census(
         };
         if schema::stored_flags(&format.flags) != flags {
             census.flags += records.len();
+            continue;
+        }
+        if format.digest != schema::DIGEST_VERSION {
+            census.version += records.len();
             continue;
         }
         let index = schema::dependency_index(root, &format)?;
