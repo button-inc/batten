@@ -1732,7 +1732,18 @@ pub fn wake_promoter() {
         .spawn(|| {
             while PASSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 if let Ok(tree) = crate::git::WorktreeRoot::at(Path::new(".")) {
-                    let _ = promote_passed(&tree);
+                    // EACH PASS LEAVES AS ITS CASE PASSED (conformance F6): a
+                    // lap killed mid-suite must leave its passes in the shared
+                    // store, so a fresh container runs only what was open.
+                    // Inside a lap only the graph exported (6d8a4c8), at a node's
+                    // end, which a killed long node never reaches. This driver
+                    // arms one drainer for the step; its wakes coalesce, so the
+                    // pushes follow the push round trip, never one per case.
+                    if promote_passed(&tree).is_ok_and(|promoted| promoted > 0)
+                        && crate::land::in_this_lap()
+                    {
+                        crate::land::receipts::export_soon(tree.path());
+                    }
                 }
             }
         })
