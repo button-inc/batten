@@ -418,7 +418,7 @@ fn env_kept(row: Option<&Step>) -> Vec<String> {
 /// lap on `64cc5d9`; the gate is one per group): every `batten` a unit ran
 /// (the per-case wrapper above all) lost `BATTEN_LAND_LAP`, judged itself
 /// outside a lap, and armed its own push on every write.
-const LAP_PLUMBING: [&str; 7] = [
+pub(crate) const LAP_PLUMBING: [&str; 7] = [
     crate::land::LAP_PID,
     crate::land::LAP_STORE,
     crate::lap_tree::TREE_VAR,
@@ -434,7 +434,7 @@ const LAP_PLUMBING: [&str; 7] = [
 /// describe the container, and a key holding a proxy address would differ
 /// between containers that share receipts (CLOUD-1544). A unit's result must
 /// not depend on them; a variable that decides a result is declared instead.
-const PASSED_UNKEYED: [&str; 28] = [
+pub(crate) const PASSED_UNKEYED: [&str; 28] = [
     "PATH",
     "HOME",
     // WHERE STATE LIVES, as `HOME` is: a unit's own `batten` (the per-case

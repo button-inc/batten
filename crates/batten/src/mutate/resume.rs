@@ -1502,11 +1502,21 @@ pub struct DeclaredEnv {
 impl DeclaredEnv {
     /// Whether the variable `name` is keyed: a declaration matches it and no
     /// exclusion names it.
+    ///
+    /// A PATTERN NEVER KEYS PLUMBING (10 Dec): the lap's own variables
+    /// ([`crate::step::LAP_PLUMBING`]) and what every unit is passed unkeyed
+    /// ([`crate::step::PASSED_UNKEYED`]) are locations and process basics, not
+    /// inputs. `BATTEN_*` keyed `BATTEN_LAND_STORE`, a path, so every case key
+    /// differed per container and moved when an engine began to set it: lap
+    /// `7449f54` held 9,303 expected keys and reused 0. A row that names one
+    /// exactly still keys it.
     #[must_use]
     pub fn keys(&self, name: &str) -> bool {
         let by_name = self.env.iter().any(|pattern| pattern == name);
-        let by_pattern =
-            !JOB_COUNT.contains(&name) && self.env.iter().any(|pattern| env_matches(name, pattern));
+        let plumbing = JOB_COUNT.contains(&name)
+            || crate::step::LAP_PLUMBING.contains(&name)
+            || crate::step::PASSED_UNKEYED.contains(&name);
+        let by_pattern = !plumbing && self.env.iter().any(|pattern| env_matches(name, pattern));
         (by_name || by_pattern) && !self.exclude.iter().any(|excluded| excluded == name)
     }
 
@@ -3463,6 +3473,38 @@ mod tests {
             exclude: Vec::new(),
         };
         assert!(named.keys("CARGO_BUILD_JOBS"));
+    }
+
+    /// Fails by: a `BATTEN_*` pattern keying the lap's plumbing — the
+    /// `BATTEN_LAND_STORE` path keyed every case per container and moved all
+    /// 9,303 expected keys of lap `7449f54` (10 Dec) — or an exact name losing
+    /// its key.
+    #[test]
+    fn a_pattern_never_keys_plumbing_and_a_name_still_does() {
+        let pattern = DeclaredEnv {
+            env: ["BATTEN_*", "HOME", "XDG_*", "CARGO_*"]
+                .map(String::from)
+                .to_vec(),
+            exclude: Vec::new(),
+        };
+        for name in crate::step::LAP_PLUMBING {
+            assert!(!pattern.keys(name), "{name} keyed by a pattern");
+        }
+        assert!(!pattern.keys(crate::land::LAP_STORE));
+        assert!(
+            !pattern.keys("XDG_DATA_HOME"),
+            "a passed-through location keyed"
+        );
+        assert!(
+            pattern.keys("BATTEN_ENVIRONMENT"),
+            "a real input lost its key"
+        );
+        assert!(pattern.keys("HOME"), "an exact name lost its key");
+        let named = DeclaredEnv {
+            env: vec![crate::land::LAP_STORE.to_owned()],
+            exclude: Vec::new(),
+        };
+        assert!(named.keys(crate::land::LAP_STORE));
     }
 
     /// Fails by: a set `$CARGO_TARGET_DIR` ignored, or an empty one taken as
