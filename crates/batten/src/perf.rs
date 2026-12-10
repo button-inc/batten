@@ -1886,12 +1886,6 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
 /// reads that hook config from `tests/`, never from the core (rule 1).
 #[must_use]
 pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
-    let words = |words: &[&str]| {
-        words
-            .iter()
-            .map(|word| (*word).to_owned())
-            .collect::<Vec<_>>()
-    };
     let batten = |args: &[&str]| {
         std::iter::once(bin.to_owned())
             .chain(args.iter().map(|word| (*word).to_owned()))
@@ -1912,21 +1906,10 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
         // Both taplo steps skip the schema-bound `batten.toml` at the commit
         // (`taplo-schema` and `taplo-format-schema` run it in `slow`,
         // CLOUD-2852), so their staged set is the unbound TOML.
-        (
-            "taplo",
-            words(&["env", "RUST_LOG=warn", "taplo", "lint", toml]),
-        ),
+        ("taplo", batten(&["step", "run", "taplo", "--", toml])),
         (
             "taplo-format",
-            words(&[
-                "env",
-                "RUST_LOG=warn",
-                "taplo",
-                "format",
-                "--check",
-                "--diff",
-                toml,
-            ]),
+            batten(&["step", "run", "taplo-format", "--", toml]),
         ),
         // THE COMMAND THE HOOK RUNS, never the one it replaced (CLOUD-2974): the
         // hook calls the row, and the row's runner (key, receipt, watcher,
