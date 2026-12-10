@@ -20696,6 +20696,25 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         (one, scope),
         None,
         Some(&in_flight_publish(&|reach, k| {
+            // EACH SEAL KEYS ITS PASSES, LOCALLY AND FIRST (conformance F7):
+            // keyed only at the seed's clean end, a seed stopped after 110
+            // minutes keyed none, and the next lap ran 12,801 cases with 1,561
+            // held. Before the publish, which waits on the network, so a kill
+            // during it still leaves the keys; said at once, since a killed
+            // seed never prints its stage-end lines. An economy: a key not
+            // written here is keyed at the end or rerun.
+            let keyed =
+                git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree));
+            let _ = match keyed {
+                Ok(keyed) => writeln!(
+                    std::io::stderr(),
+                    "mutate cargo: reach seed keyed {keyed} pass(es) at the seal of {k} record(s)"
+                ),
+                Err(why) => writeln!(
+                    std::io::stderr(),
+                    "mutate cargo: reach seed keyed nothing at the seal of {k} record(s): {why:#}"
+                ),
+            };
             publish_in_flight(root, reach, k);
         })),
         out,

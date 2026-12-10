@@ -4447,6 +4447,115 @@ fn case_f6(case: &Case) -> Outcome {
     outcome
 }
 
+/// F7: the reach seed a green lap leaves is killed with every case recorded
+/// but the last, which is held open; after a one-unit change the next lap runs
+/// that unit and the held one, never the cases the seed already recorded.
+///
+/// Fails by: a seed that keys its passes only at its clean end, so a stopped
+/// seed leaves nothing held and the next lap runs all 300 — measured on PR
+/// #1276, where a seed stopped after 110 minutes and lap `a52495a` reused 0 of
+/// 12,801 cases with 1,561 held.
+#[cfg(target_os = "linux")]
+fn case_f7(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use std::os::unix::process::CommandExt as _;
+    let name = own(case, "");
+    let host = https_host(
+        &name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_repo(&name)),
+        ],
+    );
+    let dir = wired_clone(&name, &host);
+    let ledger = dir.with_file_name(format!("ledger-{}", case.id));
+    journaled_into(&dir, &ledger, JOURNALED_UNITS);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
+    let verify = ["land", "verify"];
+    let first = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
+    assert!(first.status.success(), "{}", stderr(&first));
+    // THE SEED, HELD AT THE LAST UNIT BY NAME and killed there: serial, so
+    // every other case's reach is recorded before it.
+    let provisioned = {
+        use crate::common::StateHome as _;
+        let mut command = common::batten();
+        command.current_dir(&dir).args(["provision", "apply"]);
+        command
+            .state_dir(&state)
+            .output()
+            .expect("provision the fixture")
+    };
+    assert!(provisioned.status.success(), "{}", stderr(&provisioned));
+    let last = "99";
+    let fifos = common::scratch(&format!("{name}-fifos"));
+    let (report, go) = (fifos.join("report"), fifos.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
+    let record = fifos.join("seed.stderr");
+    let mut seed = lap_wired_command(
+        &dir,
+        &case.id,
+        (&host, &state),
+        &["mutate", "cargo"],
+        &[
+            (batten::mutate::resume::SEED_ENV, "1"),
+            (batten::mutate::schema::PHASE, "reach"),
+            ("NEXTEST_TEST_THREADS", "1"),
+            ("CONFORMANCE_HOLD_UNIT", last),
+            ("CONFORMANCE_REPORT", &report_at),
+            ("CONFORMANCE_GO", &go_at),
+        ],
+    );
+    seed.process_group(0)
+        .stdout(std::fs::File::create(fifos.join("seed.stdout")).expect("create the seed stdout"))
+        .stderr(std::process::Stdio::piped());
+    let mut child = seed.spawn().expect("start the seed");
+    // THE KILL COMES AFTER A SEAL, AS IN THE FIELD: held, all 299 other cases
+    // are finished, past `REACH_PUBLISH_FLOOR`, so the watcher's next poll
+    // seals and says so. Killed at the hold itself, F7 measured a seal cut
+    // short by the test's own timing, not what a kill costs.
+    let (sealed, seal) = std::sync::mpsc::channel::<()>();
+    let stderr = child.stderr.take().expect("the seed's stderr");
+    let copied = record.clone();
+    std::thread::spawn(move || {
+        use std::io::{BufRead as _, Write as _};
+        let mut file = std::fs::File::create(&copied).expect("create the seed record");
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let _ = writeln!(file, "{line}");
+            if line.contains("at the seal of") {
+                let _ = sealed.send(());
+            }
+        }
+    });
+    let pid = held_or_ended(child, &report, &record);
+    let _ = seal.recv();
+    kill_group(pid);
+    commit_file(&dir, "units/u/0.txt", "changed\n");
+    let from = ran(&ledger, 0).len();
+    let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
+    let mut outcome = measure(&out, &ledger, from);
+    let units = ran(&ledger, from);
+    outcome
+        .counters
+        .insert(String::from("units"), units.join(","));
+    // WHAT A KILL MAY COST: the cases finished after the last in-flight seal.
+    // The first seal is at `REACH_PUBLISH_FLOOR` finished records and the next
+    // at twice that, so of the 299 finished here at most 299 − floor went
+    // unsealed; with the changed unit and the held one, that bounds the run.
+    let bound = 2 + (JOURNALED_UNITS - 1 - batten::mutate::schema::REACH_PUBLISH_FLOOR);
+    let runs = |unit: &str| units.iter().any(|ran| ran == unit);
+    if !(runs("u0") && runs(&format!("u{last}")) && units.len() <= bound) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
 /// The published entries F4's store host holds that no pull has imported.
 const SEED_REMOTE: usize = 10_000;
 
@@ -9800,6 +9909,7 @@ cases! {
     "B10", case_b10;
     "F3", case_f3;
     "F6", case_f6;
+    "F7", case_f7;
     "G5", case_g5;
     "G1", case_g1;
     "G2", case_g2;
