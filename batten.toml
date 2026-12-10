@@ -21615,6 +21615,10 @@ tools = [
 id = "test:reference-coverage"
 group = "ci"
 depends_on = ["tree-clean"]
+# PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
+# receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
+# edit (lap `d50ed32`); journaled, each case is held on what it reads.
+journal = "nextest"
 run = [
   "cargo",
   "nextest",
@@ -21654,6 +21658,10 @@ tools = [
 id = "test:skill-contract"
 group = "ci"
 depends_on = ["tree-clean"]
+# PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
+# receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
+# edit (lap `d50ed32`); journaled, each case is held on what it reads.
+journal = "nextest"
 run = [
   "cargo",
   "nextest",
@@ -21698,6 +21706,10 @@ tools = [
 id = "test:config-schema"
 group = "ci"
 depends_on = ["tree-clean"]
+# PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
+# receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
+# edit (lap `d50ed32`); journaled, each case is held on what it reads.
+journal = "nextest"
 run = [
   "cargo",
   "nextest",
