@@ -3851,6 +3851,11 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
     }
     common::write(dir, "units/tests/u.rs", &tests);
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    // F6'S SERIAL RUN IS DECLARED: a unit's child sees only its declared
+    // variables (C6b), so an undeclared `NEXTEST_TEST_THREADS` never reached
+    // nextest and the units ran in parallel. The lap was then killed with the
+    // two before the held one still publishing (10 Dec: `u89 u88 u9 u87` in
+    // the killed lap's capture, `u98,u99` re-run).
     let row = format!(
         "[[step]]\nid = \"f-u\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
          run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"CARGO_TARGET_DIR={}\", \"cargo\", \
@@ -3858,8 +3863,9 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
          inputs = [\"Cargo.toml\", \"Cargo.lock\", \"units\", \".cargo\"]\n\
          tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \
          \"--exclude\", \"CONFORMANCE_HOLD_UNIT\", \"--exclude\", \"CONFORMANCE_REPORT\", \
-         \"--exclude\", \"CONFORMANCE_GO\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \
-         \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \"CONFORMANCE_GO\"]]\n\n",
+         \"--exclude\", \"CONFORMANCE_GO\", \"--exclude\", \"NEXTEST_TEST_THREADS\", \"--\", \
+         \"RUST*\", \"CARGO_*\", \"CI\", \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \
+         \"CONFORMANCE_GO\", \"NEXTEST_TEST_THREADS\"]]\n\n",
         ledger.display(),
         dir.with_file_name("units-target").display()
     );

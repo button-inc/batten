@@ -35,6 +35,7 @@
 
 use super::shown::Shown;
 use super::trace;
+use crate::step_state::{handback_target, mirror_state, mirror_target, schema_target};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -12858,33 +12859,6 @@ fn handback_verdict(
     }
 }
 
-/// The target a hand-back builds into: ITS OWN, beside the schema build's
-/// ([`schema_target`]) under the mirror `state` holds, with the same
-/// arguments ([`cargo_dirs`]) and seeded from it ([`seed_handback_target`]).
-///
-/// NEVER THE SCHEMA BUILD'S (CLOUD-2904). A hand-back builds the workspace
-/// from the `classic` mirror, whose units hash as the schema build's do, so
-/// in a shared target it wrote its own over them: the next schema build
-/// rebuilt every workspace crate (1,050 s against 286 s for the lap before,
-/// one comment edited), and a test binary it left there was built from
-/// `classic`, so the paths its cases read fell outside the tree and their
-/// reach recorded no reads.
-///
-/// NEVER A COLD TARGET EITHER (CLOUD-2253). The hand-back mirror built into
-/// `classic/target` with no arguments: every dependency again, with debug
-/// info, so its first build needed the declared 6,200 MB, and shards with
-/// 5,585-6,155 MB of headroom recorded nine `error` verdicts that were all
-/// caught when judged narrowed. Seeded from the schema build, its dependency
-/// units are reused, and only the workspace crates are built again.
-fn handback_target(state: &std::path::Path) -> std::path::PathBuf {
-    state.join("handback").join("target")
-}
-
-/// The schema build's target under the mirror `state` holds.
-fn schema_target(state: &std::path::Path) -> std::path::PathBuf {
-    state.join("tree").join("target")
-}
-
 /// Seed the hand-back target `into` from the schema build's target `from`,
 /// once: every profile's units, so a hand-back reuses each one its build
 /// shares. Nothing when `into` is already a target or `from` is not one yet.
@@ -13524,19 +13498,6 @@ pub struct Swept {
     pub classic: Vec<String>,
 }
 
-/// The schema mirror's state directory for the checkout at `root`.
-///
-/// # Errors
-///
-/// The repository state directory cannot be resolved.
-fn mirror_state(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(
-        crate::state::repo_state_dir(&crate::git::state_checkout(root))?
-            .join("mutate")
-            .join("schema"),
-    )
-}
-
 /// The file under the mirror's state directory a sweep holds ([`hold`]).
 const LOCK: &str = "lock";
 
@@ -13608,30 +13569,6 @@ fn cargo_dirs(target: &std::path::Path) -> Vec<String> {
         String::from("--config"),
         String::from("build.incremental=false"),
     ]
-}
-
-/// The schema mirror's build tree: a cache, one more tree the disk collector
-/// ranks (`collect::trees`). It holds a whole incremental build, 6.0 GB measured
-/// on #1276, outside `[prune] root`. Unseen by the collector, it left a lap's
-/// parallel builds no room and the lap died of a full disk while the collector
-/// reported nothing it might remove. Losing it costs one sweep rebuild; a held
-/// build lock spares it while a sweep runs.
-///
-/// # Errors
-///
-/// The repository state directory cannot be resolved.
-pub fn mirror_target(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(schema_target(&mirror_state(root)?))
-}
-
-/// The schema mirror's hand-back build tree ([`handback_target`]): a cache
-/// the disk collector ranks beside [`mirror_target`], for the same reason.
-///
-/// # Errors
-///
-/// The repository state directory cannot be resolved.
-pub fn handback_mirror_target(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(handback_target(&mirror_state(root)?))
 }
 
 /// Every one of `mutants` built and reached in one schema build of the

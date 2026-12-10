@@ -2160,59 +2160,8 @@ fn key_of(material: &str) -> String {
 }
 
 /// Each test binary of a nextest archive by file name, with its
-/// [`artifact_digest`] (CLOUD-2995).
+/// [`artifact_digest`](crate::artifact::artifact_digest) (CLOUD-2995).
 pub type Artifacts = BTreeMap<String, String>;
-
-/// The digest of a built artifact's loaded bytes, as lowercase hex (CLOUD-2784).
-///
-/// For an ELF file: the name and contents of every `SHF_ALLOC` section except
-/// `.note.gnu.build-id`, in section-header order — never the whole file, whose
-/// offsets and debug sections move under an edit that reaches no code. A file
-/// that is not ELF is hashed whole, which can only miss, never wrongly hit.
-///
-/// # Errors
-///
-/// The file cannot be read.
-pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    Ok(loaded_digest(&bytes))
-}
-
-/// [`artifact_digest`] over bytes already read.
-fn loaded_digest(bytes: &[u8]) -> String {
-    use object::{Object as _, ObjectSection as _, SectionFlags};
-    const SHF_ALLOC: u64 = 0x2;
-    let mut hasher = sha2::Sha256::new();
-    match object::File::parse(bytes) {
-        Ok(file) if file.format() == object::BinaryFormat::Elf => {
-            hasher.update(b"elf\0");
-            for section in file.sections() {
-                let SectionFlags::Elf { sh_flags } = section.flags() else {
-                    continue;
-                };
-                let name = section.name_bytes().unwrap_or_default();
-                if sh_flags & SHF_ALLOC == 0 || name == b".note.gnu.build-id" {
-                    continue;
-                }
-                let data = section.data().unwrap_or_default();
-                hasher.update((name.len() as u64).to_le_bytes());
-                hasher.update(name);
-                hasher.update((data.len() as u64).to_le_bytes());
-                hasher.update(data);
-            }
-        }
-        _ => {
-            hasher.update(b"raw\0");
-            hasher.update(bytes);
-        }
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in &hasher.finalize() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
 
 /// The key a stored value carries: the last field of its first line.
 ///
@@ -3599,7 +3548,7 @@ fn archive_suite(
 }
 
 /// Each test binary `command` builds, by file name, with its
-/// [`artifact_digest`]: read from the `binary-path` files nextest's
+/// [`artifact_digest`](crate::artifact::artifact_digest): read from the `binary-path` files nextest's
 /// `binaries-only` list names, the same files the archive just packed.
 ///
 /// UNDER THE ARCHIVE'S OWN ENVIRONMENT (`published`): a list run under
@@ -3645,7 +3594,7 @@ fn binary_digests(document: &str) -> Option<Artifacts> {
     for binary in parsed.get("rust-binaries")?.as_object()?.values() {
         let path = Path::new(binary.get("binary-path")?.as_str()?);
         let name = path.file_name()?.to_str()?.to_owned();
-        artifacts.insert(name, artifact_digest(path).ok()?);
+        artifacts.insert(name, crate::artifact::artifact_digest(path).ok()?);
     }
     Some(artifacts)
 }
@@ -5055,51 +5004,12 @@ pub fn watched_by_an_outer_step(root: &Path) -> bool {
     })
 }
 
-/// The prefix of each step's run lock under the git dir.
-pub(crate) const LOCKS: &str = "batten-step-lock";
-
-/// Remove every step trace under `git_dir` whose step no runner holds, and
-/// answer how many and how many bytes (CLOUD-2783).
-///
-/// A run removes its own trace once read, but a run that is killed first
-/// leaves it: a stopped lap left a 15 GB `ci-suite` trace in `.git`, and the
-/// disk admission refused the next lap with nothing it could collect. A trace
-/// and its step's lock share one digest, so a trace whose lock can be taken has
-/// no writer: that is the whole test, exact rather than an age guess.
-#[must_use]
-pub fn sweep_orphaned_traces(git_dir: &Path) -> (usize, u64) {
-    let mut swept = (0, 0);
-    for entry in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let Some(digest) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(&format!("{TRACES}-")))
-            .and_then(|rest| rest.strip_suffix(".trace"))
-            .and_then(|rest| rest.split('.').next())
-        else {
-            continue;
-        };
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(git_dir.join(format!("{LOCKS}-{digest}")));
-        let free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
-        if !free {
-            continue;
-        }
-        let bytes = entry.metadata().map_or(0, |meta| meta.len());
-        if std::fs::remove_file(entry.path()).is_ok() {
-            swept.0 += 1;
-            swept.1 += bytes;
-        }
-    }
-    swept
-}
+/// The prefix of each step's run lock under the git dir ([`crate::step_state::STEP_LOCKS`]).
+pub(crate) const LOCKS: &str = crate::step_state::STEP_LOCKS;
 
 /// The prefix of each step's last trace, and its undeclared listing, under the
 /// git dir.
-pub(crate) const TRACES: &str = "batten-step-trace";
+pub(crate) const TRACES: &str = crate::step_state::STEP_TRACES;
 
 /// What a traced run's reads say about its row's declaration.
 #[derive(Debug, PartialEq, Eq)]
@@ -5512,7 +5422,7 @@ fn env_lines(
         let value = value.to_str()?;
         lines.insert(format!("env {}", quoted(&format!("{name}={value}"))));
         for pattern in &declared.env {
-            if crate::mutate::resume::env_matches(name, pattern) {
+            if crate::exec::env_matches(name, pattern) {
                 matched.insert(pattern.as_str());
             }
         }
@@ -6528,14 +6438,23 @@ mod tests {
 
     #[test]
     fn a_release_arm_digest_ignores_its_debug_sections() {
-        let base = loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-a"));
+        let base = crate::artifact::loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-a"));
         assert_eq!(
             base,
-            loaded_digest(&elf(b"\x90\xc3", b"line 2 longer", b"id-a"))
+            crate::artifact::loaded_digest(&elf(b"\x90\xc3", b"line 2 longer", b"id-a"))
         );
-        assert_eq!(base, loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-b")));
-        assert_ne!(base, loaded_digest(&elf(b"\xcc\xc3", b"line 1", b"id-a")));
-        assert_ne!(loaded_digest(b"not elf"), loaded_digest(b"not elf!"));
+        assert_eq!(
+            base,
+            crate::artifact::loaded_digest(&elf(b"\x90\xc3", b"line 1", b"id-b"))
+        );
+        assert_ne!(
+            base,
+            crate::artifact::loaded_digest(&elf(b"\xcc\xc3", b"line 1", b"id-a"))
+        );
+        assert_ne!(
+            crate::artifact::loaded_digest(b"not elf"),
+            crate::artifact::loaded_digest(b"not elf!")
+        );
     }
 
     /// Key material over `entries`, each `(path, oid)`, as `material_as` lays
@@ -6980,7 +6899,7 @@ mod tests {
         let held = step_lock_at(&dir, "running").expect("the live runner locks");
         std::fs::write(trace("running"), "live").unwrap();
         std::fs::write(trace("killed"), "orphaned").unwrap();
-        assert_eq!(sweep_orphaned_traces(&dir), (1, 8));
+        assert_eq!(crate::step_state::sweep_orphaned_traces(&dir), (1, 8));
         assert!(trace("running").exists(), "a held step's trace stays");
         assert!(!trace("killed").exists(), "an unheld one is gone");
         drop(held);
@@ -7246,7 +7165,7 @@ mod tests {
         let digests = super::binary_digests(&document).expect("the document reads");
         assert_eq!(
             digests.get("fix-0123").map(String::as_str),
-            Some(super::artifact_digest(&bin).unwrap().as_str())
+            Some(crate::artifact::artifact_digest(&bin).unwrap().as_str())
         );
         assert_eq!(super::binary_digests("{}"), None);
     }

@@ -3691,7 +3691,10 @@ pub fn subjects_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<Commi
 /// "not ignored", which makes the path judgeable, so an unreadable ignore
 /// surface must never quietly produce one.
 pub fn check_ignore(dir: &Path, path: &str) -> Result<bool> {
-    let root = repo_root(dir)?;
+    // THE WORKTREE'S OWN ROOT, never the common dir's parent: a linked worktree
+    // (a lap tree) holds files the owner checkout does not, and a `foo/` rule
+    // matches only where `foo` is a directory HERE (10 Dec, `dist:lap:build`).
+    let root = worktree_root(dir)?;
     let refusal = || UsageError::raise("cannot read the repository's ignore rules".to_owned());
     let mut builder = ignore::gitignore::GitignoreBuilder::new(&root);
     // Root-down, so a `.gitignore` nearer the path overrides a farther one:
@@ -8284,6 +8287,37 @@ mod tests {
         );
         assert!(!check_ignore(&root, "secret.txt").expect("check"));
         assert!(check_ignore(&root, "a.log").expect("check"));
+    }
+
+    /// A LINKED WORKTREE'S IGNORE RULES ANSWER FOR ITS OWN FILES (10 Dec): a
+    /// lap tree is one, and `dist generate` makes `crates/batten/wix/` there
+    /// only. Judged from the owner checkout, the directory did not exist, so the
+    /// `/crates/batten/wix/` rule (directories only) missed and `dist:lap:build`
+    /// ended red, "wrote 1 declared input". Fails by: resolving the root
+    /// through the common dir.
+    #[test]
+    fn a_linked_worktrees_own_directory_answers_its_directory_rule() {
+        let dir = crate::scratch::scratch("git-ignore-linked-dir");
+        crate::gitwrite::init_on_main(&dir).expect("init");
+        fs::write(dir.join(".gitignore"), "/made/here/\n").expect("gitignore");
+        git(&dir, &["add", ".gitignore"]);
+        git(&dir, &["commit", "-q", "-m", "root"]);
+        let linked = dir.join("linked");
+        git(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                linked.to_str().expect("utf-8"),
+                "-b",
+                "side",
+            ],
+        );
+        fs::create_dir_all(linked.join("made/here")).expect("the generated dir");
+        fs::write(linked.join("made/here/main.wxs"), "x").expect("its file");
+        assert!(check_ignore(&linked, "made/here").expect("check"));
+        assert!(check_ignore(&linked, "made/here/main.wxs").expect("check"));
     }
 
     /// CLOUD-2509: the execute bit is read where the platform has one, and the

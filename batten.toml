@@ -21839,8 +21839,15 @@ depends_on = ["tree-clean", "mutant-pkl"]
 # THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
 # with its task's env, and the row is red if either is. Bare `$NAME` in the
 # script, because `run` expands every `${NAME}` before the shell sees it.
+# `BATTEN_ENGINE=local`, as `test:cargo` (CLOUD-2232): the sweep's suites
+# are this branch's own build, run from the staged copy's own `.git` and the
+# lap's target, outside every arm `engine::built_in` admits. Without it every
+# case that loads this repository's authority in process was refused the pin
+# (10 Dec, lap on `dfc4445`: `owner_ruling` read `case-already-red`, and each
+# mutant such a case judged read `caught` by the refusal, not the mutant).
 run = [
   "env",
+  "BATTEN_ENGINE=local",
   "MUTANT_OVERLAY_ENV=BATTEN_PRESET_OVERLAY",
   "MUTANT_OVERLAY_FEATURES=preset-overlay",
   "MUTANT_OVERLAY_ROOTS=crates/batten/src/policy/library",
@@ -21921,8 +21928,11 @@ depends_on = ["tree-clean", "mutant-sweep"]
 # THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
 # with its task's env, and the row is red if either is. Bare `$NAME` in the
 # script, because `run` expands every `${NAME}` before the shell sees it.
+# `BATTEN_ENGINE=local`, as `mutant-sweep`: its suites run from the staged
+# copy, outside every arm `engine::built_in` admits.
 run = [
   "env",
+  "BATTEN_ENGINE=local",
   "NEXTEST_PROFILE=mutants",
   "MUTANT_JOB_DISK_MB=6200",
   "MUTANT_JOB_MEMORY_MB=4000",
