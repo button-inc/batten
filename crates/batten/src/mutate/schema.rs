@@ -9750,6 +9750,22 @@ fn name_token(name: &str, items: &BTreeSet<String>) -> blake3::Hash {
     own.finalize()
 }
 
+/// A case's reads into its digest ([`case_digests`]): each path it touched
+/// with that path's content id, or, for a case no trace read, the whole tree.
+fn key_reads(hasher: &mut blake3::Hasher, depends: &Depends<'_>, case: &Case) {
+    if let Some(paths) = depends.read.get(case) {
+        for path in paths {
+            hasher.update(format!("\x1a{path}\x1f").as_bytes());
+            hasher.update(resource_id(depends.resources, path).as_bytes());
+        }
+        note_part(case, "read", hasher);
+    } else {
+        hasher.update(b"\x19");
+        hasher.update(depends.untraced.as_bytes());
+        note_part(case, "untraced", hasher);
+    }
+}
+
 /// Each case's own text, digested once per sweep (read once per file): in
 /// each of its own module files, the test function it names and the helper
 /// functions beside it; the whole file where no such test is found; and the
@@ -9825,6 +9841,7 @@ pub fn case_digests<'c>(
                 hasher.update(b"\x1c");
                 hasher.update(digest.as_bytes());
             }
+            note_part(case, "ran", &hasher);
             // The test's own text and its module's helpers, from the first source
             // that holds it: what a shared module is reached FROM.
             let (own, unfound) = own_texts(
@@ -9833,6 +9850,7 @@ pub fn case_digests<'c>(
                 (case, depends.derived),
                 &mut parsed,
             );
+            note_part(case, "own", &hasher);
             let reached = crate_part(
                 &mut hasher,
                 (root, package_dirs),
@@ -9848,6 +9866,7 @@ pub fn case_digests<'c>(
             // so the walk's order is the names', and each name's items are hashed
             // once. A case's own text starts the walk too (CLOUD-2904): a `const`
             // a test names directly is in no probe's names.
+            note_part(case, "crate", &hasher);
             let outside = case_outside(
                 root,
                 (own.as_deref(), &unfound, reached.as_ref()),
@@ -9858,6 +9877,7 @@ pub fn case_digests<'c>(
             });
             hasher.update(b"\x1b");
             hasher.update(named.as_bytes());
+            note_part(case, "named", &hasher);
             // AND WHERE ITS OWN UNPROBED TEXT CALLS AN OBSERVER FROM (CLOUD-2904):
             // a test's files are keyed by their text, which a line above the call
             // leaves alone while the location the observer reports moves.
@@ -9868,19 +9888,13 @@ pub fn case_digests<'c>(
                 ran,
                 &defined,
             );
+            note_part(case, "compiled", &hasher);
             let callers = observed || reached.as_ref().is_some_and(|reached| reached.observes);
             if callers {
                 key_callers(&mut hasher, (root, package_dirs), case, shared.get(binary));
             }
-            if let Some(paths) = depends.read.get(case) {
-                for path in paths {
-                    hasher.update(format!("\x1a{path}\x1f").as_bytes());
-                    hasher.update(resource_id(depends.resources, path).as_bytes());
-                }
-            } else {
-                hasher.update(b"\x19");
-                hasher.update(depends.untraced.as_bytes());
-            }
+            note_part(case, "callers", &hasher);
+            key_reads(&mut hasher, depends, case);
             let read = CaseRead {
                 callers,
                 taken: reached.and_then(|reached| reached.taken),
@@ -11668,11 +11682,42 @@ impl Shared {
         }
     }
 
-    /// A `use`: always taken, every leaf takes any item and every segment
+    /// A `use`: taken by a wanted name it binds, or always where it binds a
+    /// type, trait, glob or `_`; every leaf takes any item and every segment
     /// before a leaf a module or type only.
     fn of_use(it: &ast::Use, text: String) -> Self {
         let mut mentions = BTreeSet::new();
         let mut types = BTreeSet::new();
+        // WHAT IT BINDS, WHERE THAT IS SAFE TO KEY BY (#1276, 10 Dec): taken
+        // always, a `use` of one function put every `use` line of a file in
+        // every test's own text there, so moving a function between modules
+        // moved every test of each file whose imports it edited. A use that
+        // binds only lowercase names (functions, modules) answers to a test
+        // wanting one of them; a glob, a `_` rename or a CamelCase leaf (a type
+        // or trait method resolution may need unnamed) is taken always.
+        let mut bound: Option<BTreeSet<String>> = Some(BTreeSet::new());
+        for tree in it.syntax().descendants().filter_map(ast::UseTree::cast) {
+            if tree.use_tree_list().is_some() {
+                continue;
+            }
+            let name = match (tree.star_token(), tree.rename()) {
+                (Some(_), _) => None,
+                (None, Some(rename)) => {
+                    ast::HasName::name(&rename).map(|name| name.text().to_string())
+                }
+                (None, None) => tree
+                    .path()
+                    .and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| name.text().to_string()),
+            };
+            match (name, bound.as_mut()) {
+                (Some(name), Some(names)) if name.starts_with(|c: char| c.is_ascii_lowercase()) => {
+                    names.insert(name);
+                }
+                _ => bound = None,
+            }
+        }
         for tree in it.syntax().descendants().filter_map(ast::UseTree::cast) {
             if tree.use_tree_list().is_some() {
                 // The path a list hangs off names modules and types.
@@ -11695,7 +11740,7 @@ impl Shared {
             }
         }
         Self {
-            names: None,
+            names: bound.filter(|names| !names.is_empty()),
             a_type: false,
             text,
             mentions,
@@ -14866,6 +14911,8 @@ fn case_seconds(state: &std::path::Path) -> anyhow::Result<std::collections::BTr
 /// ([`seal_tested`]): the [`Format`]'s key, a tab, and the digest
 /// [`test_digests`] gave over the tree the case was recorded on.
 const TESTED: &str = "tested";
+/// A sealed record's digest [`Parts`] ([`parts_text`]).
+const PARTS: &str = "parts";
 
 /// The digest [`TESTED`] holds for a record no selection digest can be taken
 /// for: tried, with nothing to take ([`seal_tested`]). No selection stands on
@@ -15383,10 +15430,29 @@ pub fn dependency_index(
 ) -> anyhow::Result<DependencyIndex> {
     let mut index = DependencyIndex::default();
     let none = BTreeSet::new();
+    // A NEW SOURCE OF A PROBED PACKAGE IS PROBED TOO (#1276, 10 Dec): a
+    // function moved whole into a file created after the seal kept its digest
+    // but found no probe, so every case that ran it read unread (5,137 of the
+    // d50ed32 lap's census, after the module cuts moved functions to new
+    // files). A file the format names as refusing probes stays unprobed.
+    let probed_packages: BTreeSet<&str> = format
+        .probed
+        .iter()
+        .filter_map(|file| package_dir_of(file))
+        .collect();
+    let probes_file = |file: &str| {
+        format.probed.contains(file)
+            || (!format.unprobed.contains(file)
+                && package_dir_of(file).is_some_and(|dir| probed_packages.contains(dir))
+                && file
+                    .strip_prefix(&format!("{}/", package_dir_of(file).unwrap_or_default()))
+                    .unwrap_or(file)
+                    .starts_with("src/"))
+    };
     for file in tree_rust_files(root)? {
         let source = crate::fsio::read_to_string(root.join(&file))?;
         let first = index.probes.len();
-        let probe_from = format.probed.contains(&file).then_some(first);
+        let probe_from = probes_file(&file).then_some(first);
         // SELECTION MATCHES BY SPELLING, as it did before scoping: it reads the
         // whole tree, tests included, whose modules no package source says.
         let rendered = render_in(
@@ -15538,6 +15604,76 @@ pub fn tree_ids_digest(resources: &std::collections::BTreeMap<String, String>) -
     hasher.finalize().to_hex().to_string()
 }
 
+/// Each case's selection digest by component, as prefixes of its hash: the
+/// digest of everything hashed up to and including that component. Read
+/// against a sealed record's own, the first prefix that differs names the
+/// component that moved (#1276, 10 Dec: a census that said only "12547 tested
+/// digest moved" took a frozen store, two scratch trees and two probes to
+/// attribute). Collected only inside [`collecting_parts`].
+pub type Parts = Vec<(&'static str, String)>;
+
+thread_local! {
+    static PART_LOG: std::cell::RefCell<Option<std::collections::BTreeMap<Case, Parts>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body`, collecting each case's [`Parts`] its digests are taken with.
+pub fn collecting_parts<T>(
+    body: impl FnOnce() -> T,
+) -> (T, std::collections::BTreeMap<Case, Parts>) {
+    PART_LOG.with(|parts| *parts.borrow_mut() = Some(std::collections::BTreeMap::new()));
+    let out = body();
+    let parts = PART_LOG
+        .with(|parts| parts.borrow_mut().take())
+        .unwrap_or_default();
+    (out, parts)
+}
+
+/// Note `case`'s prefix after component `name`, where parts are collected.
+fn note_part(case: &Case, name: &'static str, hasher: &blake3::Hasher) {
+    PART_LOG.with(|parts| {
+        if let Some(parts) = parts.borrow_mut().as_mut() {
+            parts
+                .entry(case.clone())
+                .or_default()
+                .push((name, hasher.clone().finalize().to_hex().to_string()));
+        }
+    });
+}
+
+/// [`Parts`] as a record stores them: one `name\tprefix` line each.
+#[must_use]
+pub fn parts_text(parts: &Parts) -> String {
+    use std::fmt::Write as _;
+    parts
+        .iter()
+        .fold(String::new(), |mut text, (name, prefix)| {
+            let _ = writeln!(text, "{name}\t{prefix}");
+            text
+        })
+}
+
+/// The first component whose prefix differs between a record's stored
+/// `recorded` parts ([`parts_text`]) and `now`, or `None` where all agree or
+/// none were recorded.
+#[must_use]
+pub fn first_moved_part(recorded: &str, now: &Parts) -> Option<String> {
+    let recorded: Vec<(&str, &str)> = recorded
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    if recorded.is_empty() {
+        return None;
+    }
+    for (at, (name, prefix)) in now.iter().enumerate() {
+        match recorded.get(at) {
+            Some((was, held)) if was == name && held == prefix => {}
+            _ => return Some((*name).to_owned()),
+        }
+    }
+    (recorded.len() != now.len()).then(|| String::from("count"))
+}
+
 /// What one case's selection digest is taken from: the functions it ran by
 /// digest, and the tree paths it touched, `None` when it was not traced.
 pub type Ran = (BTreeSet<String>, Option<BTreeSet<String>>);
@@ -15676,6 +15812,7 @@ fn selection_digest(
     // the label only says so in the census.
     hasher.update(b"tc1\x1f");
     hasher.update(base?.as_bytes());
+    note_part(case, "base", &hasher);
     let mut includes: BTreeSet<String> = BTreeSet::new();
     let mut include = |held: Option<&Option<BTreeSet<String>>>| match held {
         Some(None) => false,
@@ -15698,12 +15835,14 @@ fn selection_digest(
             hasher.update(index.keyed.get(*id).map_or("", String::as_str).as_bytes());
         }
     }
+    note_part(case, "names", &hasher);
     for definition in graph.defined(&nodes) {
         let key = graph.definitions[definition];
         for digest in index.items.get(key).into_iter().flatten() {
             hasher.update(format!("\x1b{key}\x1f{digest}").as_bytes());
         }
     }
+    note_part(case, "items", &hasher);
     for id in &probes {
         if index.gated_probes.contains(id) || !include(index.probe_includes.get(id)) {
             return None;
@@ -15713,6 +15852,7 @@ fn selection_digest(
         hasher.update(format!("\x17{path}\x1f").as_bytes());
         hasher.update(resource_id(resources, &path).as_bytes());
     }
+    note_part(case, "includes", &hasher);
     Some(hasher.finalize().to_hex().to_string())
 }
 
@@ -15727,6 +15867,9 @@ pub struct Sealed {
     pub format: String,
     /// Its selection digest over the tree it was recorded on.
     pub tested: String,
+    /// Its digest's [`Parts`] as the seal stored them ([`parts_text`]), empty
+    /// for a record sealed before they were.
+    pub parts: String,
 }
 
 /// Remove every record under `base` that can never be read again: its
@@ -15803,6 +15946,7 @@ pub fn sealed_cases(base: &std::path::Path) -> Vec<Sealed> {
             ran: (record.functions, touched),
             format: format.to_owned(),
             tested: tested.to_owned(),
+            parts: read(PARTS).unwrap_or_default(),
         });
     }
     out.sort_by(|a, b| a.case.cmp(&b.case));
@@ -15868,7 +16012,8 @@ pub fn seal_tested(
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
         .collect();
-    let digests = test_digests(root, &index, &format.dirs, &cases, resources);
+    let (digests, parts) =
+        collecting_parts(|| test_digests(root, &index, &format.dirs, &cases, resources));
     let from = Provenance::taken("seal_tested", resources);
     let mut sealed = 0;
     for (dir, case, _) in &todo {
@@ -15878,6 +16023,10 @@ pub fn seal_tested(
         // Its tree (`OVER`) and record are what the digest is taken from, so
         // while they stand it has none to take.
         let digest = digests.get(case).cloned().flatten();
+        // THE PARTS FIRST, SO A TESTED LINE NEVER STANDS WITHOUT THEM.
+        if let Some(parts) = parts.get(case) {
+            CaseRecord::at(dir).write(PARTS, parts_text(parts))?;
+        }
         CaseRecord::at(dir).write(
             TESTED,
             tested_line(&key, digest.as_deref().unwrap_or(UNTAKEN), &from),
@@ -27034,38 +27183,40 @@ mod tests {
         assert!(!function.answers(&none, &wanted("shape")));
     }
 
-    /// Every `use` is taken, a named one too: a trait it imports is called by
-    /// method with no name of it written (CLOUD-2904's soundness review). Its
-    /// leaf takes any item, and its path before the leaf a module or type
-    /// only; a glob has no leaf, so its whole path is a module's.
+    /// A `use` that may bind a trait is taken always: a trait it imports is
+    /// called by method with no name of it written (CLOUD-2904's soundness
+    /// review). So is a glob and a `_` rename. A `use` binding only lowercase
+    /// names (functions, modules, macros), which code reaches only by writing
+    /// them, answers to those names (#1276, 10 Dec: taken always, one moved
+    /// function's import moved every test of its file). Its leaf takes any
+    /// item, and its path before the leaf a module or type only.
     ///
-    /// Replaces shard 3/8's `a_use_answers_to_its_bindings_and_a_glob_is_always_taken`
-    /// (CLOUD-2789), which pinned a named `use` taken only when its bound name
-    /// was wanted: the under-invalidation the review found.
-    ///
-    /// Fails by: a named `use` taken only by its bound name, a leaf read as a
-    /// module (so a function it imports is never taken), or a path segment
-    /// read as any item (so `use batten::x` takes `fn batten`).
+    /// Fails by: a CamelCase, glob or `_` use taken only by name (the
+    /// under-invalidation the review found), a lowercase one taken always, a
+    /// leaf read as a module, or a path segment read as any item.
     #[test]
-    fn a_use_is_always_taken_by_its_leaves_and_its_path() {
+    fn a_use_is_taken_by_what_it_binds_unless_it_may_bind_a_trait() {
         /// What one `use` answers to, takes by any item and takes by a type.
         type Taken = (Option<BTreeSet<String>>, BTreeSet<String>, BTreeSet<String>);
-        let shared: Vec<Taken> = items_of("use a::b;\nuse a::*;\nuse a::c as _;\n")
-            .iter()
-            .map(|item| {
-                let it = Shared::of(item);
-                (it.names, it.mentions, it.types)
-            })
-            .collect();
+        let shared: Vec<Taken> =
+            items_of("use a::b;\nuse a::*;\nuse a::c as _;\nuse a::Trait;\nuse a::{d, e as f};\n")
+                .iter()
+                .map(|item| {
+                    let it = Shared::of(item);
+                    (it.names, it.mentions, it.types)
+                })
+                .collect();
         let set = |names: &[&str]| -> BTreeSet<String> {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
         assert_eq!(
             shared,
             [
-                (None, set(&["b"]), set(&["a"])),
+                (Some(set(&["b"])), set(&["b"]), set(&["a"])),
                 (None, set(&[]), set(&["a"])),
                 (None, set(&["c"]), set(&["a"])),
+                (None, set(&["Trait"]), set(&["a"])),
+                (Some(set(&["d", "f"])), set(&["d", "e"]), set(&["a"])),
             ]
         );
     }
