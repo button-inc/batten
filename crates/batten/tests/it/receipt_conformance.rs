@@ -8230,17 +8230,7 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
     // is killed at its first push, which a lap's graph makes as each node
     // passes (A8), so whatever ran before it holds its receipt locally.
     let owed = UNITS.len() - from;
-    let left = procs_left(&mark);
-    let held = next.status.success() && ran_now == owed && published && left == 0;
-    if !held {
-        eprintln!(
-            "X6b {point}: success={} ran_now={ran_now} owed={owed} published={published} \
-             procs_left={left}\n{}",
-            next.status.success(),
-            stderr(&next)
-        );
-    }
-    held
+    next.status.success() && ran_now == owed && published && procs_left(&mark) == 0
 }
 
 #[cfg(not(target_os = "linux"))]

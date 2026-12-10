@@ -3854,12 +3854,14 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
     };
     Ok(
         if session_setup::run(
-            here,
             &git_dir,
-            &handlers,
-            &mut fire_actions,
             &resolved.startup,
-            resolved.mcp.as_ref(),
+            &mut SessionSteps {
+                root: here,
+                handlers: &handlers,
+                fire: &mut fire_actions,
+                mcp: resolved.mcp.as_ref(),
+            },
         ) {
             ExitCode::Success
         } else {
@@ -27188,7 +27190,133 @@ fn surface_session_setup(envelope: &hook::Envelope, advice: &mut Vec<advisory::A
         return;
     };
     for finding in session_setup::surface(&git_dir) {
-        push_finding(advice, severity::AdvisoryTier::Warning, finding);
+        push_finding(
+            advice,
+            severity::AdvisoryTier::Warning,
+            session_refusal(&finding),
+        );
+    }
+}
+
+/// The refusal a recorded setup finding is said as: the one the inline
+/// dispatch built from the same inputs.
+fn session_refusal(finding: &session_setup::Finding) -> crate::refusal::Refusal {
+    match finding {
+        session_setup::Finding::Report { id, text } => handler::report_refusal(id, text),
+        session_setup::Finding::Broken { id, token } => handler::broken_refusal(id, token),
+        session_setup::Finding::Workspace {
+            name,
+            reason,
+            subjects,
+        } => doctor::workspace_finding(name, reason, subjects),
+    }
+}
+
+/// [`session_setup::Steps`] over the rest of the crate: the hook handlers,
+/// `startup`, `doctor` and the session server, reached from here so that
+/// `session_setup` stays plumbing (the `module_closure` ratchet).
+pub(crate) struct SessionSteps<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) handlers: &'a [crate::config_model::Handler],
+    pub(crate) fire: &'a mut dyn FnMut(&str),
+    pub(crate) mcp: Option<&'a crate::config_model::McpConfig>,
+}
+
+impl session_setup::Steps for SessionSteps<'_> {
+    fn read_parent(&mut self) -> Option<serde_json::Value> {
+        // The transport is reached only with a listener, the bound
+        // `tests/it/mcp_dispatch.rs` states for every dispatch (CLOUD-2888).
+        let config = self.mcp?;
+        let server = config.session_server.as_deref()?;
+        let wiring = mcp::wiring(config, self.root, server).ok()?;
+        let params = serde_json::json!({ "name": "get_session", "arguments": {} });
+        let result = mcp::dispatch(&wiring, "tools/call", &params).ok()?;
+        Some(mcp::payload(&result).value)
+    }
+
+    fn install(&mut self, rows: &[crate::config_model::Startup]) -> bool {
+        startup::repair(self.root, rows).iter().all(|row| row.ok)
+    }
+
+    fn handlers(&mut self, payload: &Path) -> (Vec<session_setup::Finding>, bool) {
+        let payload = handler::Payload::Spooled(payload.to_path_buf());
+        let dispatched = handler::dispatch(
+            self.root,
+            self.handlers,
+            crate::config_model::Event::SessionStart,
+            "",
+            None,
+            &payload,
+        );
+        // ADVICE IS NOT FAILURE (CLOUD-2840): a handler that exits `0` and
+        // speaks is said once on the next call, and the task still ends `ok`.
+        let failed = dispatched.ran.iter().any(|ran| {
+            matches!(
+                ran.outcome,
+                handler::Outcome::Reported(_)
+                    | handler::Outcome::Deny(_)
+                    | handler::Outcome::Broke(_)
+            )
+        });
+        let said = dispatched
+            .ran
+            .iter()
+            .filter_map(|ran| match &ran.outcome {
+                // A REFUSAL AT `SessionStart` WAS ALWAYS ADVICE (`dispatch_handlers`):
+                // the moment carries no verdict, so a deny is recorded as a report.
+                handler::Outcome::Advise(text)
+                | handler::Outcome::Reported(text)
+                | handler::Outcome::Deny(text) => Some(session_setup::Finding::Report {
+                    id: ran.id.clone(),
+                    text: text.trim_end().to_owned(),
+                }),
+                handler::Outcome::Broke(violation) => Some(session_setup::Finding::Broken {
+                    id: ran.id.clone(),
+                    token: violation.token(),
+                }),
+                _ => None,
+            })
+            .collect();
+        (said, !failed)
+    }
+
+    fn fire_actions(&mut self, session: &str) {
+        (self.fire)(session);
+    }
+
+    fn repair(&mut self, rows: &[crate::config_model::Startup]) {
+        let _ = crate::pinned::refresh(self.root);
+        // The built-in harness registration first, as `startup --repair` runs
+        // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
+        let _ = startup::registration(self.root, true);
+        let _ = startup::repair(self.root, rows);
+    }
+
+    fn health(
+        &mut self,
+        rows: &[crate::config_model::Startup],
+        findings: &mut Vec<session_setup::Finding>,
+    ) -> bool {
+        let report = doctor::diagnose(self.root);
+        for check in report.checks.iter().filter(|check| !check.ok) {
+            findings.push(session_setup::Finding::Workspace {
+                name: check.name.to_owned(),
+                reason: check.reason.unwrap_or("failed").to_owned(),
+                subjects: check.subjects.clone(),
+            });
+        }
+        let mut rows_passed = true;
+        for outcome in startup::evaluate(self.root, rows) {
+            if !outcome.ok {
+                rows_passed = false;
+                findings.push(session_setup::Finding::Workspace {
+                    name: outcome.id,
+                    reason: outcome.reason.unwrap_or("failed").to_owned(),
+                    subjects: Vec::new(),
+                });
+            }
+        }
+        rows_passed
     }
 }
 

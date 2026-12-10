@@ -5885,6 +5885,38 @@ fn spawn_node(
 /// so the red list can tell a row that ran and failed from one that never ran.
 const SKIPPED: i32 = -1;
 
+/// A keyed node answered in this process: its code and pointer, or `None`
+/// when it must spawn.
+///
+/// A HIT IS ANSWERED IN THIS PROCESS (2026-12-05): the child `step run` asks
+/// `answer_before_running` first and exits on a hit, so spawning it bought a
+/// second engine start, config load and tree read per row (6 execve on an
+/// all-hit pre-push, 269.6 ms measured). Only a miss spawns.
+fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, Option<String>)> {
+    let Ok(Resolved::Run(command)) = resolve_command(&row.id, narrowed.unwrap_or_default()) else {
+        return None;
+    };
+    let mut said = Vec::new();
+    let done = answer_before_running(&row.id, &[], &command, None, &mut said)?;
+    let _ = std::io::stderr().write_all(&said);
+    let code = match done {
+        Ok(code) => code.code(),
+        Err(error) => error
+            .downcast_ref::<crate::error::Passthrough>()
+            .map_or(ExitCode::Internal.code(), |carried| carried.0),
+    };
+    if code == 0 {
+        record_pass(&row.id);
+        return Some((code, None));
+    }
+    // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a failure
+    // receipt names the streams of the run that failed, and `say_failure`
+    // wrote them into `said`. Returning `None` here left the verdict line `-`,
+    // so a lap's red named no log at all. `verdict_line` keeps only the
+    // `<stream>:<handle>` fields.
+    Some((code, Some(String::from_utf8_lossy(&said).into_owned())))
+}
+
 /// One group of [`run_graph`]: its rows, run as child processes, against the
 /// codes every earlier group left in `done`.
 fn graph_phase(
@@ -5921,35 +5953,10 @@ fn graph_phase(
             record_pass(&row.id);
             return (0, Some(String::from(NO_FILES)));
         }
-        // A HIT IS ANSWERED IN THIS PROCESS (2026-12-05): the child `step run`
-        // asks `answer_before_running` first and exits on a hit, so spawning
-        // it bought a second engine start, config load and tree read per row
-        // (6 execve on an all-hit pre-push, 269.6 ms measured). Only a miss
-        // spawns.
         if row.is_keyed()
-            && let Ok(Resolved::Run(command)) =
-                resolve_command(&row.id, narrowed.as_deref().unwrap_or_default())
+            && let Some(answered) = answered_in_process(row, narrowed.as_deref())
         {
-            let mut said = Vec::new();
-            if let Some(done) = answer_before_running(&row.id, &[], &command, None, &mut said) {
-                let _ = std::io::stderr().write_all(&said);
-                let code = match done {
-                    Ok(code) => code.code(),
-                    Err(error) => error
-                        .downcast_ref::<crate::error::Passthrough>()
-                        .map_or(ExitCode::Internal.code(), |carried| carried.0),
-                };
-                if code == 0 {
-                    record_pass(&row.id);
-                    return (code, None);
-                }
-                // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a
-                // failure receipt names the streams of the run that failed, and
-                // `say_failure` wrote them into `said`. Returning `None` here
-                // left the verdict line `-`, so a lap's red named no log at all.
-                // `verdict_line` keeps only the `<stream>:<handle>` fields.
-                return (code, Some(String::from_utf8_lossy(&said).into_owned()));
-            }
+            return answered;
         }
         let engine = || {
             std::env::current_exe()
