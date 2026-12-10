@@ -470,6 +470,39 @@ fn an_unstamped_format_is_judged_by_its_digests() {
     );
 }
 
+/// A SEALED DIGEST IS PINNED (10 Dec): `0acb7d1` hashed the version label in
+/// place of the bytes every record was sealed with, and all 12,547 records
+/// sealed at 12:51 read as moved, though nothing they read had changed (lap on
+/// `d50ed32`). A seal and a census by the same engine always agree, so only a
+/// recorded value catches a change to the digest's bytes. A change that is
+/// meant to re-key every record updates this literal and says which records
+/// it invalidates and why.
+///
+/// Fails by: any change to what a selection digest hashes, a label among them.
+#[test]
+fn a_sealed_selection_digest_is_the_recorded_one() {
+    let repo = selected_repo("step-select-pinned-digest");
+    let base = batten::state::repo_state_dir(&repo)
+        .expect("the state dir")
+        .join("mutate")
+        .join("schema")
+        .join("reach");
+    let sealed: std::collections::BTreeMap<String, String> =
+        batten::mutate::schema::sealed_cases(&base)
+            .into_iter()
+            .map(|record| (record.case.0, record.tested))
+            .collect();
+    assert_eq!(
+        sealed.get("tests::uses_alpha").map(String::as_str),
+        Some(PINNED_ALPHA),
+        "{sealed:?}"
+    );
+}
+
+/// `uses_alpha`'s selection digest over [`SELECTED`], sealed by the `tc1`
+/// bytes every record before `0acb7d1` carried.
+const PINNED_ALPHA: &str = "d34d45f663f2b730d87fb5c5aca460d3777f15a325e51b7fb159141c8dd0efb1";
+
 /// The census is written to the branch's lap record the moment it is taken,
 /// where restarts and reseals cannot erase it (#1276, 10 Dec: a census on
 /// stderr alone was resealed over before anyone attributed it).
