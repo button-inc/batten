@@ -164,8 +164,12 @@ const PLUMBING: &[&str] = &[
 /// 93 since the lap rows: `land` now reaches `lap_tree` (CLOUD-2971), `since`
 /// (CLOUD-2973), `lap_counts` (CLOUD-2982) and `owner_marker` (CLOUD-2968), four
 /// modules added on purpose, and nothing else — 93 less those four is the 89
-/// recorded before them.
-const DEEPEST_CLOSURE: usize = 93;
+/// recorded before them. 95 since #1276's cuts (10 Dec): `artifact` (a built
+/// artifact's digest, below `perf` and `step`) and `step_state` (where step
+/// and mutate state lives, below `collect`, `step` and `mutate`), two leaves
+/// added on purpose so `perf` and `collect` stop reaching `step`; measured
+/// against 49b4af480, `land` gained those two and nothing else.
+const DEEPEST_CLOSURE: usize = 95;
 
 /// The crate root's own recorded worst (CLOUD-2789): `lib` dispatches every
 /// verb, so its closure is every module it can reach and [`DEEPEST_CLOSURE`]
@@ -179,7 +183,8 @@ const DEEPEST_CLOSURE: usize = 93;
 /// dead, is another, reached from `lib`'s `session watch` verb. 124 since the
 /// lap rows: the four [`DEEPEST_CLOSURE`] names, plus `subagent_report`, each
 /// added on purpose; 124 less those five is the 119 recorded before them.
-const ROOT_CLOSURE: usize = 124;
+/// 126 since `artifact` and `step_state` ([`DEEPEST_CLOSURE`]'s two leaves).
+const ROOT_CLOSURE: usize = 126;
 
 /// Every top-level module of the library, mapped to the modules it reaches.
 ///

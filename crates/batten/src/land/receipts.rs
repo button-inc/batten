@@ -1752,7 +1752,15 @@ pub fn export_now(root: &Path) {
 /// in flight coalesce into the drainer's next pass, never one push each.
 pub fn export_soon(root: &Path) {
     EXPORTS.store(true, std::sync::atomic::Ordering::SeqCst);
-    drop(crate::record::open_units(root));
+    // ARMED HERE, NOT ONLY BY THE STORE'S OPEN HOOK (conformance F6, 10 Dec):
+    // a journaled case's wrapper returns from `main` before `record::ON_OPEN`
+    // is installed, so its store open armed nothing and each case's export
+    // pushed nothing; a killed lap lost every pass it had (`published=0`,
+    // 300 re-run). Installing the hook earlier would arm every wrapper outside
+    // a lap too, one push each. `arm` is once per process.
+    if let Some(units) = crate::record::open_units(root) {
+        arm(root, &units);
+    }
     wake_leftovers();
 }
 

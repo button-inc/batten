@@ -29,6 +29,7 @@ pub mod admission;
 pub mod advisory;
 pub mod agent;
 pub use batten_base::arm;
+pub mod artifact;
 pub mod asked;
 pub mod attestation;
 pub mod attribution;
@@ -243,6 +244,7 @@ pub use batten_core::state;
 /// The step cache (CLOUD-424): a step answered from its receipt when its exact
 /// declared inputs, arguments and tools already passed.
 pub mod step;
+pub mod step_state;
 /// The `[[step]]` row and its load-time validator: a leaf the loader reaches
 /// without reaching the cache (CLOUD-843).
 pub use batten_core::step_table;
