@@ -332,12 +332,7 @@ fn archived_inputs(
         })
         .map(|(path, id)| (path.clone(), id.clone()))
         .collect();
-    Ok(run_key(
-        &non_rust,
-        &rustless,
-        &build,
-        &flags_digest(&schema::build_flags()),
-    ))
+    Ok(run_key(&non_rust, &rustless, &build, &run_variables(root)))
 }
 
 /// A journaled run's progress as its own directories hold it (CLOUD-2970 part
@@ -635,12 +630,22 @@ pub fn build_inputs(
 ) -> Result<String> {
     let non_rust = schema::resource_digest(root)?;
     let build = build_digest(root, resources).context("the compiler cannot be asked")?;
-    Ok(run_key(
-        &non_rust,
-        resources,
-        &build,
-        &flags_digest(&schema::build_flags()),
-    ))
+    Ok(run_key(&non_rust, resources, &build, &run_variables(root)))
+}
+
+/// The variables a run's journal is a function of: the code-generation
+/// variables ([`flags_digest`]) and the row's declared environment
+/// ([`env_digest`] over [`journal_env`]), as a case's dependency key reads it
+/// ([`expected`]). KEYED HERE TOO (#1276, 10 Dec): a case's pass is found by
+/// its target in the run's journal before its dependency key, so with the
+/// declared environment out of this key, another value of a declared variable
+/// held every pass (`step_journal::key_a_declared_variable_reruns_every_case`).
+fn run_variables(root: &Path) -> String {
+    format!(
+        "{}\x1f{}",
+        flags_digest(&schema::build_flags()),
+        env_digest(std::env::vars_os(), &journal_env(root))
+    )
 }
 
 /// The digest of the code-generation variables `flags` ([`schema::build_flags`]).
@@ -856,14 +861,13 @@ pub fn held_census(
             census.flags += records.len();
             continue;
         }
-        // A FORMAT WRITTEN BEFORE THE STAMP (`""`) IS JUDGED BY ITS DIGESTS:
-        // dropped whole, lap 8a65bc2 reran all 12547 records the current
-        // formula reproduced. A record keyed under an older formula still
-        // reads as moved below.
-        if !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION {
-            census.version += records.len();
-            continue;
-        }
+        // EVERY FORMAT IS JUDGED BY ITS DIGESTS (#1276, 10 Dec): a label names
+        // HOW a digest was taken and is no input of one, so a format stamped
+        // with another label over digests the current formula reproduces holds
+        // its records. Dropped whole by label, the 12,547 records sealed at
+        // 12:51 would read as another version though the formula took them.
+        // A record that moved under another label is counted as that version.
+        let relabelled = !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION;
         let index = schema::dependency_index(root, &format)?;
         let folds = unprobed_folds(root, resources, &format);
         let cases: std::collections::BTreeMap<(String, String), schema::Ran> = records
@@ -871,7 +875,12 @@ pub fn held_census(
             .map(|record| (record.case.clone(), record.ran.clone()))
             .collect();
         let keyed = keyed_resources(resources, &format);
-        let now = schema::test_digests(root, &index, &format.dirs, &cases, &keyed);
+        let (now, parts) = schema::collecting_parts(|| {
+            schema::test_digests(root, &index, &format.dirs, &cases, &keyed)
+        });
+        if let Some(dump) = std::env::var_os(CENSUS_DUMP) {
+            dump_census(std::path::Path::new(&dump), &records, &now, &parts);
+        }
         for record in records {
             // A MOVED CASE IS KEYED TOO (F6, crash-only): its key is what its
             // recorded reach reads NOW, as a held case's is, so the pass it
@@ -884,7 +893,11 @@ pub fn held_census(
                 continue;
             };
             if tested != record.tested.as_str() {
-                census.moved += 1;
+                if relabelled {
+                    census.version += 1;
+                } else {
+                    census.moved += 1;
+                }
                 keyed_moved += 1;
             }
             let (name, binary) = &record.case;
@@ -905,6 +918,44 @@ pub fn held_census(
     }
     census.held = held.len() - keyed_moved;
     Ok((held, census))
+}
+
+/// The variable naming a file the census appends one line per record to:
+/// `<class>\t<first moved part>\t<name>\t<binary>`, the class `held`,
+/// `moved` or `unread`, the part `-` where none moved or none was recorded
+/// (#1276, 10 Dec: a drop names its component, never only a count).
+pub const CENSUS_DUMP: &str = "BATTEN_CENSUS_DUMP";
+
+/// Append the census of `records` against `now` to `dump` ([`CENSUS_DUMP`]).
+/// An economy: a dump that cannot be written is skipped.
+fn dump_census(
+    dump: &Path,
+    records: &[&schema::Sealed],
+    now: &std::collections::BTreeMap<(String, String), Option<String>>,
+    parts: &std::collections::BTreeMap<(String, String), schema::Parts>,
+) {
+    use std::fmt::Write as _;
+    let mut lines = String::new();
+    for record in records {
+        let (class, part) = match now.get(&record.case).and_then(Option::as_deref) {
+            None => ("unread", String::from("ran")),
+            Some(tested) if tested == record.tested => ("held", String::from("-")),
+            Some(_) => (
+                "moved",
+                parts
+                    .get(&record.case)
+                    .and_then(|parts| schema::first_moved_part(&record.parts, parts))
+                    .unwrap_or_else(|| String::from("-")),
+            ),
+        };
+        let (name, binary) = &record.case;
+        let _ = writeln!(lines, "{class}\t{part}\t{name}\t{binary}");
+    }
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dump)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
 }
 
 /// The resources a format's records are keyed against: the index's, plus
