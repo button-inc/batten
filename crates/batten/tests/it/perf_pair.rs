@@ -704,10 +704,13 @@ fn a_measurement_times_every_path_off_its_release_build() {
         .filter(|line| line.starts_with("hyperfine "))
         .collect();
     assert_eq!(timed.len(), 15, "{argv}");
-    // A multi-word argument reaches hyperfine quoted, or it splits the rule
-    // name into three words and the arm measures a usage error.
+    // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): the arm that
+    // timed `batten enforce --rule …` now times `step run
+    // merge-conflict-markers -- <file>`, as `hk.pkl` runs it. Quoting a
+    // multi-word argument is proven where it is implemented
+    // (`perf::tests::a_word_with_a_space_or_quote_is_quoted_for_the_runner`).
     assert!(
-        argv.contains("enforce --rule 'source carry broken'"),
+        argv.contains("step run merge-conflict-markers -- crates/batten/src/hookcost.rs"),
         "{argv}"
     );
     // The steps that moved to `slow` are no commit-time arm (CLOUD-2852).
@@ -814,15 +817,25 @@ fn a_commit_arm_times_the_row_the_hook_calls() {
             .lines()
             .find(|line| line.trim_start().starts_with("check ="))
             .unwrap_or_default();
-        if check.contains(&format!("step run {id}\"")) {
+        // The row bare, or with the staged files the hook passes after `--`.
+        let with_files = check.contains(&format!("step run {id} -- {{{{files}}}}\""));
+        if check.contains(&format!("step run {id}\"")) || with_files {
             seen += 1;
             // Compared as the command line it is: this case times nothing and
             // spawns nothing, so it reaches no tracer.
-            assert_eq!(
-                argv[1..].join(" "),
-                format!("step run {id}"),
-                "the `{id}` arm times what the hook runs"
-            );
+            let line = argv[1..].join(" ");
+            if with_files {
+                assert!(
+                    line.starts_with(&format!("step run {id} -- ")),
+                    "the `{id}` arm times what the hook runs, with a file: {line}"
+                );
+            } else {
+                assert_eq!(
+                    line,
+                    format!("step run {id}"),
+                    "the `{id}` arm times what the hook runs"
+                );
+            }
         }
     }
     assert!(seen > 0, "no commit arm's step calls a row: {arms:?}");

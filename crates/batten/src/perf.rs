@@ -1936,7 +1936,8 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
         // 5.5 s runner through under an 837 ms arm.
         (
             "merge-conflict-markers",
-            batten(&["step", "run", "merge-conflict-markers"]),
+            // With the staged file, as `hk.pkl` passes `{{files}}`.
+            batten(&["step", "run", "merge-conflict-markers", "--", COMMIT_SOURCE]),
         ),
         (
             "conventional-commit",
