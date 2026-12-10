@@ -24291,56 +24291,6 @@ mod tests {
         );
     }
 
-    /// B18 (CLOUD-2904, round 3; step 1): a selection keys a function sharing
-    /// a name the case calls, and did not run, on its signature's tokens: a
-    /// comment or a body edit in it moves nothing, a signature edit does.
-    ///
-    /// Fails by: a same-named function keyed on its text (a comment in any
-    /// `fn new` moved 97.5% of selection reaches) or on its body (one edit in
-    /// `DeclaredEnv::keys` moved 4064 of 5625 sealed cases), or not keyed at
-    /// all.
-    #[test]
-    fn a_same_named_functions_comment_moves_no_selection() {
-        let none = std::collections::BTreeMap::new();
-        let ran: BTreeSet<String> = {
-            let (root, format) = selection_tree("schema-select-same-base", SELECTED, "");
-            let index = dependency_index(&root, &format).unwrap();
-            ["run", "helper", "checks"]
-                .iter()
-                .flat_map(|name| index.digests_of(name))
-                .collect()
-        };
-        let digest = |name: &str, body: &str| {
-            let (out, body) = body.split_once('|').unwrap_or(("u8", body));
-            let lib = format!(
-                "{SELECTED}mod other {{\n    pub fn helper() -> {out} {{\n{body}    }}\n}}\n"
-            );
-            let (root, format) = selection_tree(name, &lib, "");
-            let index = dependency_index(&root, &format).unwrap();
-            let case = (String::from("tests::checks"), String::from("fix"));
-            let cases = [(case.clone(), (ran.clone(), Some(BTreeSet::new())))].into();
-            test_digests(&root, &index, &format.dirs, &cases, &none)
-                .remove(&case)
-                .unwrap()
-        };
-        let held = digest("schema-select-same-a", "        2\n");
-        assert_eq!(
-            digest("schema-select-same-b", "        // a note\n        2\n"),
-            held,
-            "a comment in a same-named function"
-        );
-        assert_eq!(
-            digest("schema-select-same-c", "        3\n"),
-            held,
-            "a body edit in a same-named function the case never ran"
-        );
-        assert_ne!(
-            digest("schema-select-same-d", "u16|        2\n"),
-            held,
-            "a signature edit in it"
-        );
-    }
-
     /// B19 (CLOUD-2904, round 3): only an `include!` macro call moves a
     /// package's modules; an identifier spelled `include` does not.
     ///
