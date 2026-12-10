@@ -1323,8 +1323,12 @@ fn a_long_step_prints_progress_before_it_ends() {
         .lines()
         .find(|line| line.starts_with("stage suite reused "))
         .unwrap_or_else(|| panic!("no progress line\n{err}"));
+    // NO COUNT THE RUN CANNOT KNOW (#1276, 10 Dec): `remaining` was taken from
+    // the cases the census held, so a run holding none read `remaining 0` from
+    // its first line while 12809 cases ran (lap 8a65bc2). The selection's
+    // total is nextest's; the line says only what the journal counts.
     assert!(
-        line.contains(", ran ") && line.contains(", remaining "),
+        line.contains(", ran ") && !line.contains("remaining"),
         "{line}"
     );
 }
