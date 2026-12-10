@@ -637,6 +637,17 @@ impl Units {
         Ok(out)
     }
 
+    /// This store's identity among the stores sharing one clone: 16 hex of
+    /// the BLAKE3 of its file's canonical path. A pull's "already read this
+    /// slot" marker is per store (CLOUD-3044 D14, conformance A3b): two stores
+    /// in one git directory each pull what the other published.
+    #[must_use]
+    pub fn store_id(&self) -> String {
+        let path = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let hash = blake3::hash(path.as_os_str().as_encoded_bytes());
+        hash.to_hex()[..16].to_owned()
+    }
+
     /// One row's value, or `None` when the table has no such key.
     ///
     /// # Errors

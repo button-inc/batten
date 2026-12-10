@@ -1471,6 +1471,17 @@ pub fn compiler_version(root: &Path) -> Option<Vec<u8>> {
 /// and still ran all 300, and ran 1 once the engine's variables were out.
 pub const DEFAULT_ENV: [&str; 4] = ["RUST*", "CARGO_*", "CI", "HOME"];
 
+/// The job count, which a wildcard pattern never keys (conformance C11: "the
+/// job count" changes, `ran=0`). How many jobs build or run a unit is the
+/// container's, not the unit's input; `CARGO_*` and `RUST*` would otherwise
+/// sweep these in and re-run every unit on a host with another core count.
+/// A row that declares one BY NAME still keys it.
+pub const JOB_COUNT: [&str; 3] = [
+    "CARGO_BUILD_JOBS",
+    "RUST_TEST_THREADS",
+    "NEXTEST_TEST_THREADS",
+];
+
 /// The tool line a step declares its keyed environment with (CLOUD-2786):
 /// `batten step env [--exclude NAME]... -- PATTERN...`, an entry of the row's
 /// committed `tools` array, answered in-process by the step cache as
@@ -1493,8 +1504,10 @@ impl DeclaredEnv {
     /// exclusion names it.
     #[must_use]
     pub fn keys(&self, name: &str) -> bool {
-        self.env.iter().any(|pattern| env_matches(name, pattern))
-            && !self.exclude.iter().any(|excluded| excluded == name)
+        let by_name = self.env.iter().any(|pattern| pattern == name);
+        let by_pattern =
+            !JOB_COUNT.contains(&name) && self.env.iter().any(|pattern| env_matches(name, pattern));
+        (by_name || by_pattern) && !self.exclude.iter().any(|excluded| excluded == name)
     }
 
     /// [`DEFAULT_ENV`], excluding nothing.
@@ -3340,6 +3353,23 @@ mod tests {
         assert_eq!(declared, DeclaredEnv::fallback());
         assert!(!declared.keys("PATH"));
         assert!(declared.keys("CARGO_HOME"));
+    }
+
+    /// Fails by: `CARGO_*` or `RUST*` sweeping in the job count, which re-runs
+    /// every unit when only the core count moved (conformance C11), or an
+    /// exact declaration of it no longer keying it.
+    #[test]
+    fn a_wildcard_never_keys_the_job_count_and_a_name_still_does() {
+        let fallback = DeclaredEnv::fallback();
+        for name in JOB_COUNT {
+            assert!(!fallback.keys(name), "{name} keyed by a wildcard");
+        }
+        assert!(fallback.keys("CARGO_PROFILE_DEV_OPT_LEVEL"));
+        let named = DeclaredEnv {
+            env: vec![String::from("CARGO_BUILD_JOBS")],
+            exclude: Vec::new(),
+        };
+        assert!(named.keys("CARGO_BUILD_JOBS"));
     }
 
     /// Fails by: a set `$CARGO_TARGET_DIR` ignored, or an empty one taken as
