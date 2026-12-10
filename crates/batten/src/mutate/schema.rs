@@ -425,7 +425,7 @@ pub struct Rendered {
     /// Each probed function's byte range in the source, in probe-id order.
     pub fn_spans: Vec<Range<usize>>,
     /// Each probed function's keyed-text digest, in probe-id order: what a
-    /// selection keys a same-named function on ([`keyed_text`]).
+    /// selection keys a same-named function on ([`signature_text`]).
     pub keyed: Vec<String>,
     /// What the file reads at compile time, by probe ids from its first
     /// ([`Compiled`]).
@@ -1450,7 +1450,7 @@ fn probe_one(
         .push(blake3::hash(keyed.as_bytes()).to_hex().to_string());
     probed.names.push(mentions_in(function.syntax(), place));
     probed.keyed.push(
-        blake3::hash(keyed_text(function.syntax()).as_bytes())
+        blake3::hash(signature_text(function).as_bytes())
             .to_hex()
             .to_string(),
     );
@@ -3226,6 +3226,32 @@ fn visible_from(mention: &str, definition: &str) -> bool {
 /// ([`position_sensitive`]); and inside a macro's token tree, where spacing is
 /// what the macro reads (`m!(a += b)` is not `m!(a + = b)`), a gap between
 /// two tokens is kept as a line of its own (CLOUD-2904).
+/// A function's [`keyed_text`] without its body: what a selection keys a
+/// same-named function on ([`DependencyIndex::keyed`]).
+///
+/// WHERE A CALL LANDS IS NEVER IN A CALLEE'S BODY (CLOUD-2904, step 1): name
+/// resolution and dispatch read the call site, the impl headers and the
+/// signatures, never what a candidate does. A same-named function the case
+/// RAN is keyed whole through its probe digest; one it did not run can only
+/// move the key by becoming where the call lands, which its signature says.
+/// Keyed whole, one token edit in `DeclaredEnv::keys` moved every case that
+/// calls any `.keys()`: 4064 of 5625 sealed cases at `a52495a`.
+fn signature_text(function: &ast::Fn) -> String {
+    let body = function.body().map(|body| body.syntax().text_range());
+    function
+        .syntax()
+        .children_with_tokens()
+        .filter(|child| Some(child.text_range()) != body)
+        .map(|child| match child {
+            ra_ap_syntax::NodeOrToken::Node(node) => keyed_text(&node),
+            ra_ap_syntax::NodeOrToken::Token(token) if !unkeyed_token(&token) => {
+                format!("{}\n", token.text())
+            }
+            ra_ap_syntax::NodeOrToken::Token(_) => String::new(),
+        })
+        .collect()
+}
+
 fn keyed_text(node: &SyntaxNode) -> String {
     let whole = node.to_string();
     if position_sensitive(&code_text(node)) {
@@ -24265,12 +24291,14 @@ mod tests {
         );
     }
 
-    /// B18 (CLOUD-2904, round 3): a selection keys a function sharing a name
-    /// the case calls on its tokens, so a comment in it moves nothing and a
-    /// token edit does.
+    /// B18 (CLOUD-2904, round 3; step 1): a selection keys a function sharing
+    /// a name the case calls, and did not run, on its signature's tokens: a
+    /// comment or a body edit in it moves nothing, a signature edit does.
     ///
     /// Fails by: a same-named function keyed on its text (a comment in any
-    /// `fn new` moved 97.5% of selection reaches), or not keyed at all.
+    /// `fn new` moved 97.5% of selection reaches) or on its body (one edit in
+    /// `DeclaredEnv::keys` moved 4064 of 5625 sealed cases), or not keyed at
+    /// all.
     #[test]
     fn a_same_named_functions_comment_moves_no_selection() {
         let none = std::collections::BTreeMap::new();
@@ -24283,8 +24311,10 @@ mod tests {
                 .collect()
         };
         let digest = |name: &str, body: &str| {
-            let lib =
-                format!("{SELECTED}mod other {{\n    pub fn helper() -> u8 {{\n{body}    }}\n}}\n");
+            let (out, body) = body.split_once('|').unwrap_or(("u8", body));
+            let lib = format!(
+                "{SELECTED}mod other {{\n    pub fn helper() -> {out} {{\n{body}    }}\n}}\n"
+            );
             let (root, format) = selection_tree(name, &lib, "");
             let index = dependency_index(&root, &format).unwrap();
             let case = (String::from("tests::checks"), String::from("fix"));
@@ -24299,10 +24329,15 @@ mod tests {
             held,
             "a comment in a same-named function"
         );
-        assert_ne!(
+        assert_eq!(
             digest("schema-select-same-c", "        3\n"),
             held,
-            "a token edit in it"
+            "a body edit in a same-named function the case never ran"
+        );
+        assert_ne!(
+            digest("schema-select-same-d", "u16|        2\n"),
+            held,
+            "a signature edit in it"
         );
     }
 
