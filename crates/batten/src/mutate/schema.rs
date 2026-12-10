@@ -6528,6 +6528,9 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
     if args.first().map(String::as_str) != Some(RECORD_ARG) {
         return None;
     }
+    // A SIGKILLED SEED ENDS THIS SUITE (F7): the recorder, not the case
+    // wrapper, is what nextest runs while reach is recorded.
+    super::watch_owner_as("record");
     let code = match record(args.get(1..).unwrap_or_default()) {
         Ok(code) => code,
         Err(why) => {

@@ -4281,6 +4281,30 @@ fn kill_group(pid: u32) {
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
 }
 
+/// A [`Watch`] on every live process whose environment names `owner` as its
+/// suite's owner (`BATTEN_SUITE_OWNER`): what a sweep or seed with pid `owner`
+/// started. One gone before its pidfd opened is not listed.
+fn suite_of(owner: u32) -> Vec<Watch> {
+    let named = format!("BATTEN_SUITE_OWNER={owner}");
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| {
+                environ
+                    .split(|byte| *byte == 0)
+                    .any(|var| var == named.as_bytes())
+            })
+        })
+        .filter_map(rustix::process::Pid::from_raw)
+        .filter_map(|pid| {
+            rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+        })
+        .collect()
+}
+
 /// The held lap's pid once its held unit has reported on `report`, whichever
 /// comes first of that report and the lap's exit: a lap that never reached the
 /// hold panics with its `record` rather than leaving the read blocked.
@@ -4536,6 +4560,13 @@ fn case_f7(case: &Case) -> Outcome {
     let pid = held_or_ended(child, &report, &record);
     let _ = seal.recv();
     kill_group(pid);
+    // A SIGKILLED SEED ENDS ITS SUITE (watch_owner_as): its nextest leads a
+    // group of its own, so the kill above misses it, and eight runs left eight
+    // under init holding the held case for hours. Each process naming the seed
+    // as its suite's owner must exit; one that never does times the case out.
+    for left in suite_of(pid) {
+        await_gone(&left);
+    }
     commit_file(&dir, "units/u/0.txt", "changed\n");
     let from = ran(&ledger, 0).len();
     let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);

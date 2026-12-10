@@ -2283,7 +2283,11 @@ fn spawn_suite(
     bound: std::time::Duration,
     said: Said,
 ) -> Result<Ran> {
-    spawn_scrubbed(dir, program, args, env, bound, said, suite_scrubbed)
+    // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
+    // too ([`watch_owner_as`]).
+    let mut env = env.to_vec();
+    env.push((SUITE_OWNER.to_owned(), std::process::id().to_string()));
+    spawn_scrubbed(dir, program, args, &env, bound, said, suite_scrubbed)
 }
 
 /// Which inherited variables a spawn removes, given the names it inherited
@@ -2979,20 +2983,79 @@ pub(crate) fn watch_parent_as(verb: &'static str) {
                 // GONE BEFORE THE PIDFD, OR REPARENTED SINCE: no wait owed.
                 if let Ok(pidfd) = pidfd
                     && rustix::process::getppid() == Some(parent)
+                    && !exited(&pidfd)
                 {
-                    let mut fds = [rustix::event::PollFd::new(
-                        &pidfd,
-                        rustix::event::PollFlags::IN,
-                    )];
-                    loop {
-                        match rustix::event::poll(&mut fds, None) {
-                            Ok(_) => break,
-                            Err(rustix::io::Errno::INTR) => {}
-                            Err(_) => return,
-                        }
-                    }
+                    return;
                 }
                 orphaned(verb, parent);
+            });
+    }
+}
+
+/// Whether the process `pidfd` names has exited: blocks until it has, and
+/// `false` only when the wait itself failed, so no exit is claimed unseen.
+#[cfg(target_os = "linux")]
+fn exited(pidfd: &rustix::fd::OwnedFd) -> bool {
+    let mut fds = [rustix::event::PollFd::new(
+        pidfd,
+        rustix::event::PollFlags::IN,
+    )];
+    loop {
+        match rustix::event::poll(&mut fds, None) {
+            Ok(_) => return true,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// The variable a suite run carries naming the pid it runs FOR ([`spawn_suite`]):
+/// the sweep or reach seed that started it, which its case wrappers watch
+/// ([`watch_owner_as`]).
+pub(crate) const SUITE_OWNER: &str = "BATTEN_SUITE_OWNER";
+
+/// End this case's whole suite once the process it runs for is gone (#1276,
+/// conformance F7).
+///
+/// A sweep or seed sent `SIGKILL` can end nothing, and its nextest leads a group of
+/// its own, so a kill of the seed's group missed it: eight F7 runs left eight
+/// nextests under init for hours, the held case waiting on a hold nobody would
+/// release, holding the build the collector would not touch while the disk
+/// fell to 2.2 GB. The parent watch above cannot see it: nextest, the parent,
+/// is alive. So each case wrapper also waits on the OWNER [`SUITE_OWNER`] names
+/// and, once it exits (or was gone already), sends its nextest `SIGTERM`, which
+/// ends every case group it leads; each other wrapper's parent watch then ends
+/// that wrapper. Unset (a suite no sweep started), nothing is watched.
+pub(crate) fn watch_owner_as(verb: &'static str) {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(owner) = std::env::var(SUITE_OWNER)
+            .ok()
+            .and_then(|pid| pid.parse::<i32>().ok())
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return;
+        };
+        let pidfd = rustix::process::pidfd_open(owner, rustix::process::PidfdFlags::empty());
+        let _ = std::thread::Builder::new()
+            .name("owner-watch".to_owned())
+            .spawn(move || {
+                match pidfd {
+                    Ok(pidfd) if !exited(&pidfd) => return,
+                    Err(why) if why != rustix::io::Errno::SRCH => return,
+                    _ => {}
+                }
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!(
+                        "{verb}: suite owner {} is gone; could not look, ending its suite\n",
+                        owner.as_raw_nonzero()
+                    ),
+                );
+                if let Some(suite) = rustix::process::getppid() {
+                    let _ = rustix::process::kill_process(suite, rustix::process::Signal::TERM);
+                }
+                std::process::exit(crate::ExitCode::Internal.code())
             });
     }
 }
