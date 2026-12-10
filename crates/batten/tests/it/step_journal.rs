@@ -450,6 +450,26 @@ fn records_keyed_under_another_digest_version_are_counted_as_that() {
     assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
 }
 
+/// A format written before the digest stamp (`""`) is judged by its digests,
+/// never dropped whole: records it holds that the current formula reproduces
+/// are held (#1276, 10 Dec: lap 8a65bc2's census dropped all 12547 as `other
+/// digest version`, every one keyed under the current formula, the A/B at
+/// 53c156e had held all of them).
+///
+/// Fails by: an unstamped format's records dropped as another version.
+#[test]
+fn an_unstamped_format_is_judged_by_its_digests() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo_keyed("step-select-unstamped", SELECTED, "");
+    let log = common::scratch("step-select-unstamped-log");
+    let (passed, err) = selected_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert!(
+        err.contains("held 3 of 3 sealed") && err.contains("0 other digest version"),
+        "{err}"
+    );
+}
+
 /// The census is written to the branch's lap record the moment it is taken,
 /// where restarts and reseals cannot erase it (#1276, 10 Dec: a census on
 /// stderr alone was resealed over before anyone attributed it).
