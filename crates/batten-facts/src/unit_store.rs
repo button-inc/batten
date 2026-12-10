@@ -1759,6 +1759,33 @@ mod tests {
         }
     }
 
+    /// A READER OPEN BEFORE ANOTHER PROCESS WRITES SEES WHAT IT COMMITS
+    /// (conformance F7): a reach seed opens its record store at carry, and its
+    /// in-flight watcher counts the rows each case's recorder — another
+    /// process — commits while the suite runs.
+    ///
+    /// Fails by: a handle that answers from the file as it was when it was
+    /// opened, so the watcher counted none of 299 finished records and never
+    /// sealed (F7 red, 10 Dec).
+    #[test]
+    fn a_reader_open_before_another_process_writes_sees_its_commits() {
+        let dir = crate::scratch::scratch(
+            "unit-store-a_reader_open_before_another_process_writes_sees_its_commits",
+        );
+        let path = dir.join("units.redb");
+        let reader = open(&path).expect("open the reader first");
+        assert_eq!(reader.get(STEP, &key(0)).expect("an empty read"), None);
+        let mut writer = child("child_writes_small_records", &path);
+        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
+        assert_eq!(read_committed(&mut out, 50), 50);
+        writer.kill().expect("a unit-store fixture step");
+        writer.wait().expect("a unit-store fixture step");
+        let seen = (0..50)
+            .filter(|n| matches!(reader.get(STEP, &key(*n)), Ok(Some(_))))
+            .count();
+        assert_eq!(seen, 50, "the open reader saw {seen} of 50 committed rows");
+    }
+
     /// A TRUNCATED STORE IS TORN, NEVER OPENED (conformance X7): redb opens a
     /// file cut short and answers from what survived, so the length the last
     /// durable commit recorded refuses it. A store at or past that length opens.
