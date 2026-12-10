@@ -716,9 +716,9 @@ fn cache_ref(name: &str) -> String {
 /// on it left a reader sharing the writer's clone without the writer's rows,
 /// and an import that failed under contention stranded its rows the same way,
 /// until the slot next moved.
-fn pulled_ref(name: &str) -> String {
+fn pulled_ref(store: &str, name: &str) -> String {
     format!(
-        "refs/batten/pulled/{}",
+        "refs/batten/pulled/{store}/{}",
         name.strip_prefix("refs/heads/").unwrap_or(name)
     )
 }
@@ -1108,7 +1108,7 @@ fn attempt(
 /// content-keyed, so a path the slot already holds takes this checkout's bytes,
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
-    (remote, repo, name): (&str, &Path, &str),
+    (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
@@ -1121,7 +1121,9 @@ fn publish_slot(
     // to the observed path, whose answer is the authoritative one.
     match crate::git::resolve_ref(repo, &cache_ref(name)) {
         Ok(Some(cached)) => {
-            if let Ok(Ok(moved)) = publish_over((remote, repo, name), entries, seconds, &cached) {
+            if let Ok(Ok(moved)) =
+                publish_over((remote, repo, name, store), entries, seconds, &cached)
+            {
                 return Ok(Ok(moved));
             }
         }
@@ -1131,7 +1133,7 @@ fn publish_slot(
         // the caller takes the next slot (conformance P4), as it would after
         // a fresh listing; the absence is spent, so the next push lists.
         Ok(None) if take_listed_absent(remote, name) => {
-            return publish_over((remote, repo, name), entries, seconds, ZERO);
+            return publish_over((remote, repo, name, store), entries, seconds, ZERO);
         }
         _ => {}
     }
@@ -1139,7 +1141,7 @@ fn publish_slot(
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     publish_over(
-        (remote, repo, name),
+        (remote, repo, name, store),
         entries,
         seconds,
         advertised.head_of(name),
@@ -1164,7 +1166,7 @@ fn take_listed_absent(remote: &str, name: &str) -> bool {
 /// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
 /// patch, the commit and the swap that expects `observed`.
 fn publish_over(
-    (remote, repo, name): (&str, &Path, &str),
+    (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
     observed: &str,
@@ -1247,7 +1249,7 @@ fn publish_over(
                 // clone's own rows, so the next lap's pull skips the slot.
                 // Left behind, it read the clone's own push as news and spent
                 // a second listing on it.
-                let pulled = crate::git::resolve_ref(repo, &pulled_ref(name))
+                let pulled = crate::git::resolve_ref(repo, &pulled_ref(store, name))
                     .ok()
                     .flatten();
                 let caught_up = match pulled {
@@ -1255,7 +1257,7 @@ fn publish_over(
                     None => update.old == ZERO,
                 };
                 if caught_up {
-                    let _ = crate::gitwrite::set_ref(repo, &pulled_ref(name), &new);
+                    let _ = crate::gitwrite::set_ref(repo, &pulled_ref(store, name), &new);
                 }
             }
             Ok(Ok(Moved {
@@ -1445,7 +1447,7 @@ fn publish_batch(
     only: Option<&Batch>,
 ) -> Result<Moved> {
     let (entries, marks) = unexported_entries(units, only)?;
-    let refused = match publish_entries(remote, repo, &entries, seconds)? {
+    let refused = match publish_entries((remote, repo, &units.store_id()), &entries, seconds)? {
         Ok(moved) => {
             // ONE WRITE PER TABLE, NEVER ONE PER ROW: each write transaction
             // costs a sync to the latest commit, and a push of N rows marked
@@ -1526,7 +1528,7 @@ fn publish_batch(
         if subset.is_empty() {
             continue;
         }
-        match publish_entries(remote, repo, &subset, seconds)? {
+        match publish_entries((remote, repo, &units.store_id()), &subset, seconds)? {
             Ok(pushed) => {
                 moved.count += pushed.count;
                 moved.reference = pushed.reference;
@@ -1588,8 +1590,7 @@ fn pushed_receipt(key: &[u8]) {
 ///
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
-    remote: &str,
-    repo: &Path,
+    (remote, repo, store): (&str, &Path, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
 ) -> Result<std::result::Result<Moved, String>> {
@@ -1607,7 +1608,7 @@ fn publish_entries(
         }
         // A SLOT WHOSE TIP MOVED UNDER ITS FETCH IS A LOST SWAP (conformance
         // P4): the next slot is tried, within the same bound.
-        match publish_slot((remote, repo, &name), entries, seconds) {
+        match publish_slot((remote, repo, &name, store), entries, seconds) {
             Ok(Ok(moved)) => return Ok(Ok(moved)),
             Ok(Err(reason)) => refused = Some(reason),
             Err(error) => failed = Some(error),
@@ -1912,8 +1913,7 @@ pub fn join() {
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
 /// the absent slots are noted for [`LISTED_ABSENT`] on the way.
 fn moved_slots(
-    remote: &str,
-    repo: &Path,
+    (remote, repo, store): (&str, &Path, &str),
     advertised: &lease::Advertisement,
 ) -> Vec<(String, String)> {
     if let Ok(mut listed) = LISTED_ABSENT.lock() {
@@ -1929,7 +1929,7 @@ fn moved_slots(
         .map(slot_ref)
         .filter_map(|name| {
             let tip = advertised.head_of(&name).to_owned();
-            let held = crate::git::resolve_ref(repo, &pulled_ref(&name))
+            let held = crate::git::resolve_ref(repo, &pulled_ref(store, &name))
                 .ok()
                 .flatten();
             (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
@@ -1954,7 +1954,7 @@ pub fn pull_rows(
     crate::recorder::record_wait_entry(repo, "read receipts");
     let advertised = lease::advertise(remote, Service::UploadPack)?;
     let mut count = 0;
-    let moved = moved_slots(remote, repo, &advertised);
+    let moved = moved_slots((remote, repo, &units.store_id()), &advertised);
     // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
     // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
     // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
@@ -2049,7 +2049,7 @@ pub fn pull_rows(
         // not read or import leaves the ref where it was, so the next pull
         // lists the slot again rather than skipping a row it never took.
         if unread == 0 && imported == missing {
-            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(name), tip);
+            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(&units.store_id(), name), tip);
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
