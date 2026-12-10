@@ -717,11 +717,12 @@ fn a_measurement_times_every_path_off_its_release_build() {
     for retired in ["config lint", "test cover missing"] {
         assert!(!argv.contains(retired), "{argv}");
     }
-    // The formatter arms run rustfmt over ONE file each, children skipped: the
-    // median staged file, and the largest as the unbudgeted worst case.
+    // The formatter arms run the `cargo-fmt` row over ONE file each, as the
+    // hook does: the median staged file, and the largest as the unbudgeted
+    // worst case.
     for file in ["crates/batten/src/hookcost.rs", "crates/batten/src/lib.rs"] {
         assert!(
-            argv.contains(&format!("--config skip_children=true {file}")),
+            argv.contains(&format!("step run cargo-fmt -- {file}")),
             "{argv}"
         );
     }
