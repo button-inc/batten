@@ -2971,6 +2971,9 @@ pub(crate) fn watch_parent() {
 /// refused until a hand `pkill`. Crash-only, so ending is all it owes: the next
 /// land's boundary reaps what its stages left.
 pub(crate) fn watch_parent_as(verb: &'static str) {
+    // THE VERB NAMES ONLY THE LINUX ARM'S LINE (cross-check): used there alone.
+    #[cfg(not(target_os = "linux"))]
+    let _ = verb;
     #[cfg(target_os = "linux")]
     {
         let Some(parent) = rustix::process::getppid() else {
@@ -3027,6 +3030,9 @@ pub(crate) const SUITE_OWNER: &str = "BATTEN_SUITE_OWNER";
 /// ends every case group it leads; each other wrapper's parent watch then ends
 /// that wrapper. Unset (a suite no sweep started), nothing is watched.
 pub(crate) fn watch_owner_as(verb: &'static str) {
+    // THE VERB NAMES ONLY THE LINUX ARM'S LINE (cross-check): used there alone.
+    #[cfg(not(target_os = "linux"))]
+    let _ = verb;
     #[cfg(target_os = "linux")]
     {
         let Some(owner) = std::env::var(SUITE_OWNER)
@@ -3037,6 +3043,15 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
             return;
         };
         let pidfd = rustix::process::pidfd_open(owner, rustix::process::PidfdFlags::empty());
+        // THE SUITE THIS PROCESS STARTED UNDER, held by a pidfd taken now (10
+        // Dec): read at the owner's end, `getppid()` named whoever this process
+        // had been reparented to, and a recorder orphaned with its seed's
+        // nextest sent its `SIGTERM` to the lap's child subreaper, ending the
+        // lap's own suites (143). A pidfd names one process for good; once that
+        // process is gone, signalling it reaches nobody.
+        let suite = rustix::process::getppid().and_then(|parent| {
+            rustix::process::pidfd_open(parent, rustix::process::PidfdFlags::empty()).ok()
+        });
         let _ = std::thread::Builder::new()
             .name("owner-watch".to_owned())
             .spawn(move || {
@@ -3052,8 +3067,9 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
                         owner.as_raw_nonzero()
                     ),
                 );
-                if let Some(suite) = rustix::process::getppid() {
-                    let _ = rustix::process::kill_process(suite, rustix::process::Signal::TERM);
+                if let Some(suite) = &suite {
+                    let _ =
+                        rustix::process::pidfd_send_signal(suite, rustix::process::Signal::TERM);
                 }
                 std::process::exit(crate::ExitCode::Internal.code())
             });

@@ -1662,8 +1662,8 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     let identical = !options.null
         && !suspect
         && match (
-            crate::step::artifact_digest(&base_bin),
-            crate::step::artifact_digest(&head_bin),
+            crate::artifact::artifact_digest(&base_bin),
+            crate::artifact::artifact_digest(&head_bin),
         ) {
             (Ok(base), Ok(head)) => identical_arms(&base, &head),
             _ => false,
@@ -2317,9 +2317,9 @@ fn arms(
     // ONE PATH IS ONE UNIT (CLOUD-2784): a path whose two binaries and id
     // match a stored pair is not measured again, and a gate killed after some
     // paths keeps theirs, so the next run measures the rest.
-    let binaries = crate::step::artifact_digest(base_bin)
+    let binaries = crate::artifact::artifact_digest(base_bin)
         .ok()
-        .zip(crate::step::artifact_digest(head_bin).ok());
+        .zip(crate::artifact::artifact_digest(head_bin).ok());
     let mut records = Vec::new();
     for (id, input, base_cmd, head_cmd) in plan {
         records.extend(measured(repo, binaries.as_ref(), id, || {

@@ -1740,7 +1740,7 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
     // A KILLED STEP'S TRACE FIRST (CLOUD-2783): it is no build output, so no
     // tree walk below reaches it, and it can be the largest thing on the disk.
     if let Some(git_dir) = request.traces {
-        let (traces, bytes) = crate::step::sweep_orphaned_traces(git_dir);
+        let (traces, bytes) = crate::step_state::sweep_orphaned_traces(git_dir);
         removed += traces;
         freed += bytes;
     }
@@ -1864,7 +1864,7 @@ pub fn collect_if_pressed(
 /// and the hand-backs'. Measured 2026-10-11:
 /// a sibling worktree's `target/` filled the volume, and nothing the main
 /// checkout collected could see it. The mirror is the same case, measured on
-/// #1276 (`mutate::schema::mirror_target`).
+/// #1276 (`step_state::mirror_target`).
 ///
 /// A RUNNING LAP'S OWN TARGET COMES FIRST (CLOUD-3018). The lap builds into
 /// `lap_tree::lap_target`, outside every checkout, which no tree here named, so
@@ -1882,8 +1882,8 @@ pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
                 &crate::lap_tree::owner_of(repo),
                 &prune.root,
             ))
-            .chain(crate::mutate::schema::mirror_target(repo).ok())
-            .chain(crate::mutate::schema::handback_mirror_target(repo).ok())
+            .chain(crate::step_state::mirror_target(repo).ok())
+            .chain(crate::step_state::handback_mirror_target(repo).ok())
             .filter(|tree| tree.is_dir()),
     )
 }
@@ -3187,8 +3187,8 @@ mod tests {
     #[test]
     fn the_schema_mirror_build_is_a_tree_the_collector_ranks() {
         let repo = scratch("trees-mirror");
-        let mirror = crate::mutate::schema::mirror_target(&repo).expect("state dir");
-        let handback = crate::mutate::schema::handback_mirror_target(&repo).expect("state dir");
+        let mirror = crate::step_state::mirror_target(&repo).expect("state dir");
+        let handback = crate::step_state::handback_mirror_target(&repo).expect("state dir");
         std::fs::create_dir_all(&mirror).expect("mkdir");
         std::fs::create_dir_all(&handback).expect("mkdir");
         let trees = super::trees(&repo, &band(None));

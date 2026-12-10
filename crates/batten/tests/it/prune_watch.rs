@@ -385,7 +385,12 @@ fn a_unit_a_running_program_executes_is_never_collected() {
         reason = "stays, and test-only: the case needs a process executing the unit's own binary, which `common::batten` cannot be"
     )]
     let mut command = std::process::Command::new(&binary);
+    // THE RUNNER RUNS AS ITSELF (`BATTEN_ENGINE=local`): since a checkout's
+    // build follows the pin (9 Dec), the copy spawned the pinned engine and sat
+    // in `do_wait` while that child read the pipe, so the wait below never
+    // ended (10 Dec: 1,200 s, nextest's timeout).
     command
+        .env(batten::engine::LOCAL_ENV, "local")
         .current_dir(&root)
         .args([
             "payload",

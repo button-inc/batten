@@ -178,7 +178,7 @@ fn the_reach_store_writes_no_file_per_case() {
         "{}",
         common::stderr(&output)
     );
-    let target = batten::mutate::schema::mirror_target(&repo).expect("the mirror's target");
+    let target = batten::step_state::mirror_target(&repo).expect("the mirror's target");
     let reach = target
         .parent()
         .and_then(std::path::Path::parent)

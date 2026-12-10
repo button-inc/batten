@@ -394,7 +394,7 @@ pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
     // stage's row: `ledger test:cargo receipts=105 reused=103 run=2` in 14
     // laps whose stage ran 12809 cases. Conformance F3 reads the seed's
     // counts under the stage's name and fails on any.
-    let step = if std::env::var_os(crate::mutate::resume::SEED_ENV).is_some() {
+    let step = if std::env::var_os(batten_facts::unit_store::SEED_ENV).is_some() {
         format!("{step}:seed")
     } else {
         step

@@ -826,6 +826,7 @@ static OUTPUT_WAIT: std::sync::OnceLock<fn(&Path, &str)> = std::sync::OnceLock::
 
 /// Whether this process has recorded its output-stall wait: ONCE A PROCESS,
 /// never once a chunk (CLOUD-1544 T9, the case author's ruling).
+#[cfg(unix)]
 static OUTPUT_STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Install where this process's recorded waits go (the output stall, a
@@ -2092,6 +2093,19 @@ pub(crate) fn keep_env_only(patterns: Vec<String>) {
     let _ = ENV_ONLY.set(patterns);
 }
 
+/// Whether `name` is `pattern`, or begins with what precedes its `*`.
+///
+/// HERE, NOT IN `mutate::resume` (#1276, 10 Dec): `exec` naming `mutate` for
+/// it (b5f330d) put `mutate`, `step`, `land`, `replay` and six more in the
+/// closure of every module reaching `exec`, and `startup` reached 96 modules
+/// past the recorded worst of 93 (`module_closure`).
+#[must_use]
+pub fn env_matches(name: &str, pattern: &str) -> bool {
+    pattern
+        .strip_suffix('*')
+        .map_or(name == pattern, |prefix| name.starts_with(prefix))
+}
+
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
 #[expect(
     clippy::disallowed_types,
@@ -2103,11 +2117,10 @@ fn keep_only_declared(builder: &mut Command) {
     };
     builder.env_clear();
     for (name, value) in std::env::vars_os() {
-        if name.to_str().is_some_and(|name| {
-            patterns
-                .iter()
-                .any(|pattern| crate::mutate::resume::env_matches(name, pattern))
-        }) {
+        if name
+            .to_str()
+            .is_some_and(|name| patterns.iter().any(|pattern| env_matches(name, pattern)))
+        {
             builder.env(name, value);
         }
     }

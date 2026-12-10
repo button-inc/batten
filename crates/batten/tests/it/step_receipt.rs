@@ -1042,6 +1042,47 @@ fn only_common_names_the_engines_compile_time_path() {
     );
 }
 
+/// Every row that runs this branch's suites from the mutation sweep's staged
+/// copy runs them as the local engine (CLOUD-2232). The copy keeps its own
+/// `.git` and builds into the lap's target, so no arm of `engine::built_in`
+/// admits its binaries: without `BATTEN_ENGINE=local` each case that loads
+/// this repository's authority in process is refused the pin, and every mutant
+/// such a case judges reads `caught` by that refusal (10 Dec, `owner_ruling`
+/// `case-already-red` in the `dfc4445` lap's `mutant-sweep`).
+#[test]
+fn every_staged_suite_row_runs_the_local_engine() {
+    let mut staged = Vec::new();
+    for row in common::committed_steps() {
+        let id = row
+            .get("id")
+            .and_then(|id| id.as_str())
+            .unwrap_or("?")
+            .to_owned();
+        let words: Vec<&str> = row
+            .get("run")
+            .and_then(|run| run.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str())
+            .collect();
+        let sweeps = words
+            .windows(3)
+            .any(|three| matches!(three, ["batten", "mutate", "sweep" | "cargo"]));
+        if sweeps {
+            assert!(
+                words.contains(&"BATTEN_ENGINE=local"),
+                "row `{id}` runs the staged copy's suites without `BATTEN_ENGINE=local`"
+            );
+            staged.push(id);
+        }
+    }
+    assert_eq!(
+        staged,
+        ["mutant-sweep", "mutant-changed"],
+        "the premise: both sweep rows are read"
+    );
+}
+
 /// Every `mise tasks info <task>` a row's `tools` probe names is a task the
 /// manifest still declares.
 ///

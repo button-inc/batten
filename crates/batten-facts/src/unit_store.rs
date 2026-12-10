@@ -54,6 +54,19 @@ pub const GROUP: &str = "group";
 /// step a row's origin records. Here, below both the lap's counters and the
 /// record, so neither crate module reaches the other for it.
 pub const STEP_ENV: &str = "BATTEN_STEP";
+/// The environment variable that makes `batten mutate cargo` the reach seed
+/// (CLOUD-2842). Here for the reason [`STEP_ENV`] is: the lap's counters read
+/// it (a seed reports under its own name) and must not reach `mutate` for it,
+/// which grew startup's module reach from 93 to 96 (#1276, 10 Dec).
+pub const SEED_ENV: &str = "BATTEN_REACH_SEED";
+/// The pid of the lap whose gate a process runs under (CLOUD-2783), and the
+/// store that lap runs over: `land`'s, here so the journal's case code reads
+/// them without naming `land` (#1276, 10 Dec: that edge, from a9a2e1e, put
+/// `land`'s closure in every module reaching `mutate`, past `module_closure`'s
+/// recorded worst of 93).
+pub const LAP_PID_ENV: &str = "BATTEN_LAND_LAP";
+/// See [`LAP_PID_ENV`].
+pub const LAP_STORE_ENV: &str = "BATTEN_LAND_STORE";
 /// One measured perf path (CLOUD-2784): key the digest of the base binary's
 /// digest, the head binary's digest and the path's id; value the pair's
 /// records. A path whose two binaries and id match is not measured again.

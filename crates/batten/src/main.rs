@@ -52,6 +52,14 @@ fn main() -> ExitCode {
         refresh: batten::land::receipts::refresh,
         join: batten::land::receipts::join,
     });
+    // THE JOURNAL REACHES ITS LAP through these, so `mutate` never names
+    // `land` (#1276, 10 Dec; `module_closure`).
+    batten::mutate::resume::install_lap_calls(batten::mutate::resume::LapCalls {
+        in_this_lap: batten::land::in_this_lap,
+        export_soon: batten::land::receipts::export_soon,
+        export_now: batten::land::receipts::export_now,
+        join_if_written: batten::land::receipts::join_if_written,
+    });
     // A SCHEMA SWEEP OVER A LISTING FILE (CLOUD-2253), and AS NEXTEST'S
     // `run-wrapper` while the sweep records reach: everything after the marker
     // is the listing, or the case's argv.

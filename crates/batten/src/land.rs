@@ -2042,15 +2042,15 @@ pub const LAP_GATE: &str = "BATTEN_LAND_GATE";
 /// call is exempt only from ITS OWN lap. Not a marker but an identity: a suite
 /// case that takes the singleton with its own pid is still held by it, and the
 /// suite's scrub of [`LAP_GATE`] (CLOUD-2707) does not reach it.
-pub const LAP_PID: &str = "BATTEN_LAND_LAP";
+pub const LAP_PID: &str = batten_facts::unit_store::LAP_PID_ENV;
 
 /// The store a `land` runs over, published with [`LAP_PID`] to every step it
 /// dispatches: the git dir its receipts live in.
-pub const LAP_STORE: &str = "BATTEN_LAND_STORE";
+pub const LAP_STORE: &str = batten_facts::unit_store::LAP_STORE_ENV;
 
 /// Whether this process runs under a lap over its own store, read once per
 /// process: [`in_lap_for`] over the environment and the store at `.`.
-pub(crate) fn in_this_lap() -> bool {
+pub fn in_this_lap() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HERE.get_or_init(|| {
         let here = crate::git::store_git_dir(Path::new(".")).ok();

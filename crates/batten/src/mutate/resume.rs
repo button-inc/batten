@@ -179,8 +179,39 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
     // THE PASS LEAVES WITH THE CASE (F6, crash-only): the wrapper is a process
     // per case and ended before its drainer pushed, so every pass a killed
     // lap had earned stayed in that container's store.
-    crate::land::receipts::join_if_written();
+    if let Some(calls) = LAP_CALLS.get() {
+        (calls.join_if_written)();
+    }
     Some(std::process::ExitCode::from(code))
+}
+
+/// What the journal needs of the lap it runs under, installed by the binary
+/// so this module never names `land` (#1276, 10 Dec; CLOUD-2821's pattern for
+/// `step`): named (a9a2e1e), the edge put `land`'s closure in every module
+/// reaching `mutate`, and `module_closure` read 96 past the recorded worst of
+/// 93. Uninstalled, a process is outside any lap: nothing exported or joined.
+#[derive(Debug, Clone, Copy)]
+pub struct LapCalls {
+    /// Whether this process runs under a lap over its own store.
+    pub in_this_lap: fn() -> bool,
+    /// Queue an export of the store at the root, pushed on the drainer.
+    pub export_soon: fn(&Path),
+    /// Export the store at the root now.
+    pub export_now: fn(&Path),
+    /// Wait for this process's queued writes, where it wrote any.
+    pub join_if_written: fn(),
+}
+
+static LAP_CALLS: std::sync::OnceLock<LapCalls> = std::sync::OnceLock::new();
+
+/// Install [`LapCalls`] for this process. A second install is ignored.
+pub fn install_lap_calls(calls: LapCalls) {
+    let _ = LAP_CALLS.set(calls);
+}
+
+/// Whether this process runs under a lap over its own store ([`LapCalls`]).
+fn in_this_lap() -> bool {
+    LAP_CALLS.get().is_some_and(|calls| (calls.in_this_lap)())
 }
 
 /// `command`, a `cargo nextest run`, with every case journaled: the config that
@@ -1546,7 +1577,11 @@ impl DeclaredEnv {
         let plumbing = JOB_COUNT.contains(&name)
             || crate::step::LAP_PLUMBING.contains(&name)
             || crate::step::PASSED_UNKEYED.contains(&name);
-        let by_pattern = !plumbing && self.env.iter().any(|pattern| env_matches(name, pattern));
+        let by_pattern = !plumbing
+            && self
+                .env
+                .iter()
+                .any(|pattern| crate::exec::env_matches(name, pattern));
         (by_name || by_pattern) && !self.exclude.iter().any(|excluded| excluded == name)
     }
 
@@ -1558,14 +1593,6 @@ impl DeclaredEnv {
             exclude: Vec::new(),
         }
     }
-}
-
-/// Whether `name` is `pattern`, or begins with what precedes its `*`.
-#[must_use]
-pub fn env_matches(name: &str, pattern: &str) -> bool {
-    pattern
-        .strip_suffix('*')
-        .map_or(name == pattern, |prefix| name.starts_with(prefix))
 }
 
 /// Whether `name` is `^[A-Z_][A-Z0-9_]*$`.
@@ -1780,9 +1807,10 @@ pub fn wake_promoter() {
                     // arms one drainer for the step; its wakes coalesce, so the
                     // pushes follow the push round trip, never one per case.
                     if promote_passed(&tree).is_ok_and(|promoted| promoted > 0)
-                        && crate::land::in_this_lap()
+                        && in_this_lap()
+                        && let Some(calls) = LAP_CALLS.get()
                     {
-                        crate::land::receipts::export_soon(tree.path());
+                        (calls.export_soon)(tree.path());
                     }
                 }
             }
@@ -1826,7 +1854,7 @@ const SEED_PENDING: &str = "seed-pending";
 
 /// The variable that makes `batten mutate cargo` the reach seed: the reach
 /// phase over every workspace package, not a change's (CLOUD-2842).
-pub const SEED_ENV: &str = "BATTEN_REACH_SEED";
+pub const SEED_ENV: &str = batten_facts::unit_store::SEED_ENV;
 
 /// The singleton and registry name a running seed holds, so two never stack
 /// and a lap can find the one to preempt.
@@ -1858,7 +1886,9 @@ pub enum Seeded {
 /// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
 pub(crate) fn lap_stage_here(git_dir: &Path) -> bool {
     seeds_inline(
-        std::env::var(crate::land::LAP_PID).ok().as_deref(),
+        std::env::var(batten_facts::unit_store::LAP_PID_ENV)
+            .ok()
+            .as_deref(),
         batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
     )
 }
@@ -2386,7 +2416,7 @@ const PUBLISHED: &str = "published";
 /// step's promoter keeps the pass for the tree it was made on.
 fn publish_own_pass(state: &Path, key: &str) {
     use batten_facts::lock_wait::{Mode, Taken, acquire};
-    if !crate::land::in_this_lap() {
+    if !in_this_lap() {
         return;
     }
     let published = state.join(PUBLISHED);
@@ -2428,7 +2458,9 @@ fn publish_own_pass(state: &Path, key: &str) {
     let Ok(root) = crate::git::repo_root(Path::new(".")) else {
         return;
     };
-    crate::land::receipts::export_now(&root);
+    if let Some(calls) = LAP_CALLS.get() {
+        (calls.export_now)(&root);
+    }
     let _ = std::fs::create_dir_all(&published);
     for name in moved {
         let _ = crate::durable::replace(published.join(name), "");
@@ -3520,7 +3552,7 @@ mod tests {
         for name in crate::step::LAP_PLUMBING {
             assert!(!pattern.keys(name), "{name} keyed by a pattern");
         }
-        assert!(!pattern.keys(crate::land::LAP_STORE));
+        assert!(!pattern.keys(batten_facts::unit_store::LAP_STORE_ENV));
         assert!(
             !pattern.keys("XDG_DATA_HOME"),
             "a passed-through location keyed"
@@ -3531,10 +3563,10 @@ mod tests {
         );
         assert!(pattern.keys("HOME"), "an exact name lost its key");
         let named = DeclaredEnv {
-            env: vec![crate::land::LAP_STORE.to_owned()],
+            env: vec![batten_facts::unit_store::LAP_STORE_ENV.to_owned()],
             exclude: Vec::new(),
         };
-        assert!(named.keys(crate::land::LAP_STORE));
+        assert!(named.keys(batten_facts::unit_store::LAP_STORE_ENV));
     }
 
     /// Fails by: a set `$CARGO_TARGET_DIR` ignored, or an empty one taken as
