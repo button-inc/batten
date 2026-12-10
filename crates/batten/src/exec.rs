@@ -2095,7 +2095,7 @@ pub(crate) fn keep_env_only(patterns: Vec<String>) {
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
 #[expect(
     clippy::disallowed_types,
-    reason = "a filter on the builder each sanctioned spawn here already holds; it spawns nothing itself"
+    reason = "stays: a filter on the builder each sanctioned spawn here already holds; it spawns nothing itself"
 )]
 fn keep_only_declared(builder: &mut Command) {
     let Some(patterns) = ENV_ONLY.get() else {

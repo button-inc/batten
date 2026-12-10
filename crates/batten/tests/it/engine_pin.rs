@@ -259,7 +259,7 @@ fn pinned_checkout(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 /// as `BATTEN_ENGINE_UPDATED` when given.
 #[expect(
     clippy::disallowed_types,
-    reason = "test-only: the case runs private COPIES of the binary, which `common::batten` cannot target"
+    reason = "stays: the case runs private COPIES of the binary, which `common::batten` cannot target"
 )]
 fn run_on_path(
     binary: &Path,

@@ -1345,7 +1345,7 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
 #[test]
 #[expect(
     clippy::disallowed_types,
-    reason = "the parent shell IS the case: it is killed by its real pid"
+    reason = "stays: the parent shell IS the case: it is killed by its real pid"
 )]
 fn a_lapping_land_ends_when_its_parent_is_killed() {
     let repo = repo("land-lap-orphaned");

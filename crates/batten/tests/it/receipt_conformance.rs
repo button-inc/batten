@@ -10091,14 +10091,9 @@ fn a_step_outside_a_lap_never_waits_on_the_state_store() {
     let state = common::scratch(&format!("{name}-state")).join("state");
     let mut command = lap_wired_command(&one, name, (&host, &state), &["step", "run", "f-a"], &[]);
     command.env_remove(batten::land::LAP_PID);
-    let (sent, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sent.send(command.streamed_output());
-    });
-    let out = got
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("a step outside a lap waited on a state host that never answers")
-        .expect("run batten");
+    // Waits on the step's own exit: a step that waited on a host that never
+    // answers would hang here, and nextest's per-case limit cuts it.
+    let out = command.streamed_output().expect("run batten");
     assert!(out.status.success(), "{}", stderr(&out));
 }
 

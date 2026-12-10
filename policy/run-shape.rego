@@ -325,7 +325,7 @@ sleeps if {
 # `read -t N` IS A SLEEP UNDER ANOTHER NAME (CLOUD-3080): reading a source that
 # never yields a line (`</dev/zero`) blocks for exactly its timeout, and an
 # agent ran a dozen foreground poll loops of that shape that `sleep` never caught.
-#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|test_a_foreground_read_with_a_timeout_is_a_sleep
+#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|a_foreground_read_with_a_timeout_is_a_sleep
 sleeps if {
 	some segment in input.call.segments
 	basename(segment.words[words_program_index(segment.words)]) == "read"
@@ -336,7 +336,7 @@ sleeps if {
 # `tail --pid` IS A WAKE-UP TIMER TOO (CLOUD-3080): `timeout 90 tail --pid=N -f
 # /dev/null` waits out a process the harness already reports, whatever the
 # background flag; an agent ran it the turn after the `read -t` rule landed.
-#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|test_a_tail_waiting_on_a_pid_is_a_sleep
+#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|a_tail_waiting_on_a_pid_is_a_sleep
 sleeps if {
 	some segment in input.call.segments
 	basename(segment.words[words_program_index(segment.words)]) == "tail"
