@@ -1568,6 +1568,99 @@ fn lap_sweep(repo: &std::path::Path, base: &str, log: &std::path::Path) -> (bool
     (output.status.success(), said)
 }
 
+/// A JOURNALED CASE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276, 10 Dec): 17
+/// laps' records read `ledger test:cargo receipts=105 reused=103 run=2` beside
+/// `mutants 2`. That is `schema::tests`' 105-mutant `judge_all` case, run in
+/// process by `test:cargo` with the lap's `BATTEN_TASK_PID` and `BATTEN_STEP`
+/// inherited, writing its own sweep's counts over the stage's keys wherever
+/// the stage was cut before its fold. Here a case of a journaled step records
+/// which of the two it can see.
+///
+/// Fails by: a case started with either variable, so whatever it runs counts
+/// toward the lap.
+#[test]
+fn a_journaled_case_never_sees_its_supervisors_counters() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let peeking = SELECTED.replace(
+        "#[test]\n    fn unrecorded() {",
+        "    #[test]\n    fn peeks() {\n        \
+         let dir = std::path::PathBuf::from(std::env::var(\"FIXTURE_LOG\").unwrap());\n        \
+         let seen: Vec<String> = [\"BATTEN_TASK_PID\", \"BATTEN_STEP\"].iter()\
+         .filter(|name| std::env::var_os(name).is_some()).map(|name| name.to_string()).collect();\n        \
+         std::fs::write(dir.join(\"peeks\"), seen.join(\",\")).unwrap();\n    }\n    \
+         #[test]\n    fn unrecorded() {",
+    );
+    let repo = selected_repo_with("step-case-counters", &peeking);
+    let log = common::scratch("step-case-counters-log");
+    let output = common::batten()
+        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
+        .current_dir(&repo)
+        .env("FIXTURE_LOG", &log)
+        .env("BATTEN_TASK_PID", "4242")
+        .env(batten::lap_counts::STEP, "suite")
+        .env_remove("CI")
+        .streamed_output()
+        .expect("run batten");
+    let err = common::stderr(&output);
+    assert!(output.status.success(), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(log.join("peeks")).expect("the case ran"),
+        "",
+        "{err}"
+    );
+}
+
+/// A LAP STAGE'S LEDGER ROW COUNTS ITS CASES (#1276, 10 Dec): a journaled stage
+/// of a lap that seeds inline reports its four cases and nothing the seed did.
+///
+/// Fails by: the seed's counts in the stage's row.
+#[test]
+fn a_laps_inline_seed_counts_under_its_own_row() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = seedable_repo("step-seed-counts", SELECTED);
+    let log = common::scratch("step-seed-counts-log");
+    let land = std::process::id();
+    hold(&repo, "land", land);
+    let supervisor = land.wrapping_add(1_000_000);
+    let mut command = common::batten();
+    command
+        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
+        .current_dir(&repo)
+        .env("FIXTURE_LOG", &log)
+        .env(batten_facts::unit_store::LAP_PID_ENV, land.to_string())
+        .env("BATTEN_TASK_PID", supervisor.to_string())
+        .env(batten::lap_counts::STEP, "suite")
+        .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
+        .env("MUTANT_JOB_DISK_MB", "6200")
+        .env("MUTANT_JOB_MEMORY_MB", "4000")
+        .env("MUTANT_JUDGE_MEMORY_MB", "1")
+        .env_remove("CI")
+        .env_remove("BATTEN_LAP_BASE");
+    for nested in [
+        batten::mutate::resume::SEED_ENV,
+        batten::mutate::schema::REACH,
+        batten::mutate::schema::RECORD,
+        batten::mutate::schema::ACTIVE,
+    ] {
+        command.env_remove(nested);
+    }
+    let output = command.streamed_output().expect("run batten");
+    let err = common::stderr(&output);
+    assert!(output.status.success(), "{err}");
+    assert!(
+        err.contains("reach seed: inline"),
+        "the seed ran inline\n{err}"
+    );
+    let git_dir = batten::git::found_store_git_dir(&repo).expect("the fixture's git dir");
+    let ledger = batten::lap_counts::read_ledger(&git_dir, supervisor);
+    let row = ledger.get("suite").expect("the stage's row");
+    assert_eq!(
+        (row.receipts, row.run),
+        (4, 4),
+        "the stage's row is its four cases\n{ledger:?}\n{err}"
+    );
+}
+
 /// THE LAP'S OWN MUTANT STEP IS THE ONE PRODUCER (CLOUD-2789): a suite run at
 /// one head, then that lap's sweep over the same tree, and the next head's run
 /// holds every case the edit cannot reach, with no reach seed ever run. A lap

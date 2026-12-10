@@ -3437,6 +3437,26 @@ fn scrubbed(inherited: impl IntoIterator<Item = String>, env: &[(String, String)
         .collect()
 }
 
+/// The supervising lap's counter variables, which a journaled case never
+/// inherits ([`case_scrubbed`]).
+pub const CASE_UNSUPERVISED: [&str; 2] = [crate::step::TASK_PID, crate::lap_counts::STEP];
+
+/// [`scrubbed`], and every [`CASE_UNSUPERVISED`] variable: a case is no stage.
+/// INHERITED, THEY COUNTED A TEST'S OWN SWEEP AS THE LAP'S (#1276, 10 Dec):
+/// `schema::tests`' 105-mutant `judge_all` case ran in process under
+/// `test:cargo` and wrote `receipts 105 reused 103 mutants 2` over the stage's
+/// own keys, which 17 cut laps then recorded as `test:cargo`'s row.
+fn case_scrubbed(inherited: std::vec::IntoIter<String>, env: &[(String, String)]) -> Vec<String> {
+    let inherited: Vec<String> = inherited.collect();
+    let mut out = scrubbed(inherited.clone(), env);
+    out.extend(
+        inherited
+            .into_iter()
+            .filter(|key| CASE_UNSUPERVISED.contains(&key.as_str())),
+    );
+    out
+}
+
 /// The prefixes of the variables a suite run never inherits ([`suite_scrubbed`]).
 pub const SUITE_SCRUBBED: [&str; 2] = ["NEXTEST_", "MUTANT_"];
 

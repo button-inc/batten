@@ -2662,13 +2662,14 @@ fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String
 /// Run one case: its exit code, and whether the case itself said it (an
 /// exit, never a signal or a timeout).
 fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
-    let ran = super::spawn_as(
+    let ran = super::spawn_scrubbed(
         &std::env::current_dir()?,
         super::Program::Test(program),
         rest,
         &[],
         super::runner_bound(),
         super::Said::Streamed,
+        super::case_scrubbed,
     )?;
     Ok(match ran.outcome {
         super::Outcome::Passed => (0, true),
