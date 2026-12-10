@@ -3856,7 +3856,10 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
          run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"CARGO_TARGET_DIR={}\", \"cargo\", \
          \"nextest\", \"run\", \"--manifest-path\", \"units/Cargo.toml\", \"--no-tests=fail\"]\n\
          inputs = [\"Cargo.toml\", \"Cargo.lock\", \"units\", \".cargo\"]\n\
-         tools = [[\"cargo\", \"--version\"]]\n\n",
+         tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \
+         \"--exclude\", \"CONFORMANCE_HOLD_UNIT\", \"--exclude\", \"CONFORMANCE_REPORT\", \
+         \"--exclude\", \"CONFORMANCE_GO\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \
+         \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \"CONFORMANCE_GO\"]]\n\n",
         ledger.display(),
         dir.with_file_name("units-target").display()
     );
