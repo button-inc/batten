@@ -930,9 +930,10 @@ fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -
 /// that engine, wherever it lies; `None` when no candidate is.
 #[must_use]
 pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
-    let mut candidates = std::env::current_exe()
-        .map(|exe| install_targets(&exe, std::env::var_os("PATH").as_deref(), root))
-        .unwrap_or_default();
+    let mut candidates = std::env::current_exe().map_or_else(
+        |_| Vec::new(),
+        |exe| install_targets(&exe, std::env::var_os("PATH").as_deref(), root),
+    );
     candidates.extend(own_build(root));
     stamped_engine(digest, candidates)
 }

@@ -26,7 +26,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::refusal::Refusal;
 use crate::task;
 
 /// Whether `event`'s declared rows run in the setup task rather than inline:
@@ -384,28 +383,45 @@ pub fn installed(git_dir: &Path) -> bool {
     )
 }
 
-/// Read this session's parent through the declared `[mcp] session_server`
-/// and record it (CLOUD-2888). Silent on every failure: no record is the
-/// `unverified` verdict, the safe direction. The transport is reached only
-/// with a listener, the bound `tests/it/mcp_dispatch.rs` states for every
-/// dispatch; [`record_parent`] is the part a case drives.
-fn read_parent(root: &Path, git_dir: &Path, mcp: Option<&crate::config_model::McpConfig>) {
-    let Some((config, server)) =
-        mcp.and_then(|config| Some((config, config.session_server.as_deref()?)))
-    else {
-        return;
-    };
+/// The steps of a setup run that reach the rest of the crate: the hook
+/// handlers, the `[[startup]]` repairs and checks, `doctor`, the session
+/// server. THE CALLER RUNS THEM, NOT THIS MODULE (the `module_closure`
+/// ratchet): `lib` already reaches all of them, and a reach from here made
+/// this module the deepest in the crate (97 modules). This module keeps the
+/// order, the records and the task's phases.
+pub trait Steps {
+    /// `get_session` through the declared `[mcp] session_server`: its
+    /// payload, or `None` on every failure (CLOUD-2888).
+    fn read_parent(&mut self) -> Option<serde_json::Value>;
+    /// Run the install rows; whether every one passed.
+    fn install(&mut self, rows: &[crate::config_model::Startup]) -> bool;
+    /// Dispatch the `SessionStart` handlers over the spooled `payload`: what
+    /// they said, and whether none FAILED (advice is not failure).
+    fn handlers(&mut self, payload: &Path) -> (Vec<Finding>, bool);
+    /// Fire the session-start actions for `session`.
+    fn fire_actions(&mut self, session: &str);
+    /// The repair phase: the pinned tools, the built-in registration, then
+    /// the non-install rows.
+    fn repair(&mut self, rows: &[crate::config_model::Startup]);
+    /// The health report after the repairs, pushed onto `findings`; whether
+    /// every `[[startup]]` row passed.
+    fn health(
+        &mut self,
+        rows: &[crate::config_model::Startup],
+        findings: &mut Vec<Finding>,
+    ) -> bool;
+}
+
+/// Read this session's parent ([`Steps::read_parent`]) and record it
+/// (CLOUD-2888). Silent on every failure: no record is the `unverified`
+/// verdict, the safe direction. [`record_parent`] is the part a case drives.
+fn read_parent(git_dir: &Path, steps: &mut dyn Steps) {
     let Some(session) = spooled_session(git_dir) else {
         return;
     };
-    let Ok(wiring) = crate::mcp::wiring(config, root, server) else {
-        return;
-    };
-    let params = serde_json::json!({ "name": "get_session", "arguments": {} });
-    let Ok(result) = crate::mcp::dispatch(&wiring, "tools/call", &params) else {
-        return;
-    };
-    let _ = record_parent(git_dir, &session, &crate::mcp::payload(&result).value);
+    if let Some(payload) = steps.read_parent() {
+        let _ = record_parent(git_dir, &session, &payload);
+    }
 }
 
 /// The `session_id` of the `SessionStart` payload the hook spooled.
@@ -448,7 +464,7 @@ pub fn parent_record(git_dir: &Path, session: &str) -> Option<serde_json::Value>
 /// What one finding is, recorded as the inputs its refusal is built from.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Finding {
+pub enum Finding {
     /// A handler spoke: `hook report now` over its row and its words.
     Report { id: String, text: String },
     /// A handler broke the contract: `hook answer broken` over its token.
@@ -461,37 +477,16 @@ enum Finding {
     },
 }
 
-impl Finding {
-    fn refusal(&self) -> Refusal {
-        match self {
-            Finding::Report { id, text } => crate::handler::report_refusal(id, text),
-            Finding::Broken { id, token } => crate::handler::broken_refusal(id, token),
-            Finding::Workspace {
-                name,
-                reason,
-                subjects,
-            } => crate::doctor::workspace_finding(name, reason, subjects),
-        }
-    }
-}
-
 /// Run the session's setup: what `SessionStart` used to run inline.
 ///
-/// `fire_actions` fires the session-start actions for the session it is
-/// handed. THE CALLER FIRES THEM, NOT THIS MODULE (CLOUD-2789): the caller
-/// already reaches `action`, and a reach from here was the one edge that put
-/// `crates/batten/src`'s propagation over its `modules.lock` record.
+/// `steps` runs each phase's work ([`Steps`]). THE CALLER RUNS THEM, NOT THIS
+/// MODULE (CLOUD-2789): the caller already reaches `action`, the handlers and
+/// `doctor`, and a reach from here was an edge that put `crates/batten/src`'s
+/// propagation over its `modules.lock` record.
 ///
 /// Returns whether every step passed — the phase the task leaves behind.
 #[must_use]
-pub fn run(
-    root: &Path,
-    git_dir: &Path,
-    handlers: &[crate::config_model::Handler],
-    fire_actions: &mut dyn FnMut(&str),
-    rows: &[crate::config_model::Startup],
-    mcp: Option<&crate::config_model::McpConfig>,
-) -> bool {
+pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dyn Steps) -> bool {
     let pid = std::process::id().to_string();
     // THE SINGLETON BEFORE THE RECORD: a second dispatch while one runs leaves
     // no record of its own, so the gate reads the one task that is installing.
@@ -524,7 +519,7 @@ pub fn run(
         PARENT_PHASE,
         crate::clock::now_unix(),
     );
-    read_parent(root, git_dir, mcp);
+    read_parent(git_dir, steps);
 
     // THE ENVIRONMENT MANAGER'S INSTALL FIRST (CLOUD-2840). A `[[startup]]` row
     // naming a `preset` runs that preset's declared install, and every later
@@ -539,7 +534,7 @@ pub fn run(
         "install",
         crate::clock::now_unix(),
     );
-    install(root, git_dir, &installs, &session);
+    install(git_dir, &installs, &session, steps);
 
     task::push(
         git_dir,
@@ -548,20 +543,11 @@ pub fn run(
         "handlers",
         crate::clock::now_unix(),
     );
-    let payload = crate::handler::Payload::Spooled(payload_path(git_dir));
-    let dispatched = crate::handler::dispatch(
-        root,
-        handlers,
-        crate::config_model::Event::SessionStart,
-        "",
-        None,
-        &payload,
-    );
-    findings.extend(handler_findings(&dispatched));
-    let handlers_passed = !failed_any(&dispatched);
+    let (said, handlers_passed) = steps.handlers(&payload_path(git_dir));
+    findings.extend(said);
     // THE SESSION-START ACTIONS, which the hook used to fire inline: fire and
     // forget, as they always were, but from this task (CLOUD-2840).
-    fire_actions(&session);
+    steps.fire_actions(&session);
 
     task::push(
         git_dir,
@@ -570,11 +556,7 @@ pub fn run(
         "repair",
         crate::clock::now_unix(),
     );
-    let _ = crate::pinned::refresh(root);
-    // The built-in harness registration first, as `startup --repair` runs it
-    // (CLOUD-2953): this is the path rows run on since CLOUD-2840.
-    let _ = crate::startup::registration(root, true);
-    let _ = crate::startup::repair(root, &rest);
+    steps.repair(&rest);
 
     task::push(
         git_dir,
@@ -583,7 +565,7 @@ pub fn run(
         "health",
         crate::clock::now_unix(),
     );
-    let rows_passed = health_findings(root, rows, &mut findings);
+    let rows_passed = steps.health(rows, &mut findings);
 
     let body: String = findings
         .iter()
@@ -607,11 +589,13 @@ pub fn run(
 
 /// Run the install rows and record how the install phase ended for `session`
 /// ([`INSTALLED`]): the one outcome the install gate's hold keys on.
-fn install(root: &Path, git_dir: &Path, installs: &[crate::config_model::Startup], session: &str) {
-    let outcome = if crate::startup::repair(root, installs)
-        .iter()
-        .all(|row| row.ok)
-    {
+fn install(
+    git_dir: &Path,
+    installs: &[crate::config_model::Startup],
+    session: &str,
+    steps: &mut dyn Steps,
+) {
+    let outcome = if steps.install(installs) {
         task::OK
     } else {
         task::FAILED
@@ -622,81 +606,14 @@ fn install(root: &Path, git_dir: &Path, installs: &[crate::config_model::Startup
     );
 }
 
-/// Whether a handler FAILED: reported a violation, refused, or broke the
-/// contract. ADVICE IS NOT FAILURE (CLOUD-2840): a handler that exits `0` and
-/// speaks is said once on the next call, and the task still ends `ok`, so the
-/// install gate does not hold the session over a sentence.
-fn failed_any(dispatched: &crate::handler::Dispatched) -> bool {
-    dispatched.ran.iter().any(|ran| {
-        matches!(
-            ran.outcome,
-            crate::handler::Outcome::Reported(_)
-                | crate::handler::Outcome::Deny(_)
-                | crate::handler::Outcome::Broke(_)
-        )
-    })
-}
-
-/// What the handlers said, as the findings the inline dispatch reported.
-fn handler_findings(dispatched: &crate::handler::Dispatched) -> Vec<Finding> {
-    dispatched
-        .ran
-        .iter()
-        .filter_map(|ran| match &ran.outcome {
-            // A REFUSAL AT `SessionStart` WAS ALWAYS ADVICE (`dispatch_handlers`):
-            // the moment carries no verdict, so a deny is recorded as a report.
-            crate::handler::Outcome::Advise(text)
-            | crate::handler::Outcome::Reported(text)
-            | crate::handler::Outcome::Deny(text) => Some(Finding::Report {
-                id: ran.id.clone(),
-                text: text.trim_end().to_owned(),
-            }),
-            crate::handler::Outcome::Broke(violation) => Some(Finding::Broken {
-                id: ran.id.clone(),
-                token: violation.token(),
-            }),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The health report re-decided after the repairs: every failing doctor check
-/// and `[[startup]]` row, pushed onto `findings`. Returns whether every row
-/// passed, which is what the task's phase answers for.
-fn health_findings(
-    root: &Path,
-    rows: &[crate::config_model::Startup],
-    findings: &mut Vec<Finding>,
-) -> bool {
-    let report = crate::doctor::diagnose(root);
-    for check in report.checks.iter().filter(|check| !check.ok) {
-        findings.push(Finding::Workspace {
-            name: check.name.to_owned(),
-            reason: check.reason.unwrap_or("failed").to_owned(),
-            subjects: check.subjects.clone(),
-        });
-    }
-    let mut rows_passed = true;
-    for outcome in crate::startup::evaluate(root, rows) {
-        if !outcome.ok {
-            rows_passed = false;
-            findings.push(Finding::Workspace {
-                name: outcome.id,
-                reason: outcome.reason.unwrap_or("failed").to_owned(),
-                subjects: Vec::new(),
-            });
-        }
-    }
-    rows_passed
-}
-
-/// The task's findings, ONCE, for the call that carries them.
+/// The task's findings, ONCE, for the call that carries them; the caller
+/// builds each one's refusal.
 ///
 /// Empty while the task runs (its findings are not yet a state), once they have
 /// been surfaced, and where nothing was recorded. A task that died without
 /// recording is itself a finding, said once too.
 #[must_use]
-pub fn surface(git_dir: &Path) -> Vec<Refusal> {
+pub fn surface(git_dir: &Path) -> Vec<Finding> {
     let here = dir(git_dir);
     let outcome = here.join(OUTCOME);
     let surfaced = here.join(SURFACED);
@@ -717,7 +634,11 @@ pub fn surface(git_dir: &Path) -> Vec<Refusal> {
         // A CRASH IS A STATE (task.rs's header): a task gone with no outcome and
         // no terminal phase is said once, keyed by the surfaced marker.
         if !surfaced.exists() && crate::durable::replace(&surfaced, "").is_ok() {
-            return vec![crate::doctor::workspace_finding(TASK, "crashed", &[])];
+            return vec![Finding::Workspace {
+                name: TASK.to_owned(),
+                reason: "crashed".to_owned(),
+                subjects: Vec::new(),
+            }];
         }
         return Vec::new();
     }
@@ -729,7 +650,6 @@ pub fn surface(git_dir: &Path) -> Vec<Refusal> {
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<Finding>(line).ok())
-        .map(|finding| finding.refusal())
         .collect()
 }
 
@@ -848,7 +768,7 @@ mod tests {
         let back: Option<Finding> = serde_json::from_str(&line).ok();
         assert_eq!(back.as_ref(), Some(&report));
         assert_eq!(
-            report.refusal(),
+            crate::session_refusal(&report),
             crate::handler::report_refusal("step", "said")
         );
         let broken = Finding::Broken {
@@ -856,7 +776,7 @@ mod tests {
             token: crate::handler::Violation::Signalled.token(),
         };
         assert_eq!(
-            broken.refusal(),
+            crate::session_refusal(&broken),
             crate::handler::violation_refusal("step", &crate::handler::Violation::Signalled)
         );
         let workspace = Finding::Workspace {
@@ -869,7 +789,7 @@ mod tests {
             ok: false,
             reason: Some(crate::startup::REPAIR_FAILED),
         };
-        assert_eq!(Some(workspace.refusal()), inline.finding());
+        assert_eq!(Some(crate::session_refusal(&workspace)), inline.finding());
     }
 
     /// Write what a task leaves for `session` under `git_dir`: the session
@@ -1089,7 +1009,11 @@ mod tests {
         left(&git_dir, "s1", "999999999", None);
         assert_eq!(
             surface(&git_dir),
-            vec![crate::doctor::workspace_finding(TASK, "crashed", &[])]
+            vec![Finding::Workspace {
+                name: TASK.to_owned(),
+                reason: "crashed".to_owned(),
+                subjects: Vec::new(),
+            }]
         );
         assert!(surface(&git_dir).is_empty(), "said once");
         Ok(())
@@ -1125,7 +1049,7 @@ mod tests {
         let line = serde_json::to_string(&report).unwrap_or_default();
         std::fs::write(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
         std::fs::write(dir(&git_dir).join(SURFACED), "")?;
-        assert_eq!(surface(&git_dir), vec![report.refusal()]);
+        assert_eq!(surface(&git_dir), vec![report]);
         assert!(surface(&git_dir).is_empty(), "said once");
         Ok(())
     }
@@ -1148,19 +1072,18 @@ mod tests {
                 .iter()
                 .any(|f| matches!(f, Finding::Workspace { name, .. } if name == id))
         };
+        let mut no_actions = |_: &str| {};
+        let mut steps = crate::SessionSteps {
+            root: &root,
+            handlers: &[],
+            fire: &mut no_actions,
+            mcp: None,
+        };
         let mut findings = Vec::new();
-        assert!(health_findings(
-            &root,
-            &[row("passes", "true")],
-            &mut findings
-        ));
+        assert!(steps.health(&[row("passes", "true")], &mut findings));
         assert!(!named(&findings, "passes"));
         let mut findings = Vec::new();
-        assert!(!health_findings(
-            &root,
-            &[row("fails", "false")],
-            &mut findings
-        ));
+        assert!(!steps.health(&[row("fails", "false")], &mut findings));
         assert!(named(&findings, "fails"));
     }
 
@@ -1182,24 +1105,23 @@ mod tests {
         let root = crate::scratch::scratch("session-setup-run-passes");
         let git_dir = root.join(".git");
         let mut no_actions = |_: &str| {};
-        assert!(run(
-            &root,
-            &git_dir,
-            &[],
-            &mut no_actions,
-            &[row("passes", "true")],
-            None
-        ));
+        let mut steps =
+            |root: &std::path::PathBuf, git_dir: &Path, rows: &[crate::config_model::Startup]| {
+                run(
+                    git_dir,
+                    rows,
+                    &mut crate::SessionSteps {
+                        root,
+                        handlers: &[],
+                        fire: &mut no_actions,
+                        mcp: None,
+                    },
+                )
+            };
+        assert!(steps(&root, &git_dir, &[row("passes", "true")]));
         let root = crate::scratch::scratch("session-setup-run-fails");
         let git_dir = root.join(".git");
-        assert!(!run(
-            &root,
-            &git_dir,
-            &[],
-            &mut no_actions,
-            &[row("fails", "false")],
-            None
-        ));
+        assert!(!steps(&root, &git_dir, &[row("fails", "false")]));
     }
 
     /// Fails by: a parent record believed by a session that did not write it
