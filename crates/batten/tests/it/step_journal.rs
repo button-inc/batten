@@ -752,6 +752,117 @@ fn key_a_rebuilt_engine_of_the_same_source_moves_nothing() {
     );
 }
 
+/// The fixture's reach store, as [`selected_repo_keyed`] seeded it.
+fn reach_of(repo: &std::path::Path) -> std::path::PathBuf {
+    batten::state::repo_state_dir(repo)
+        .expect("the state dir")
+        .join("mutate")
+        .join("schema")
+        .join("reach")
+}
+
+/// Re-seal the fixture's records over its tree as it stands, as
+/// [`selected_repo_keyed`] did.
+fn reseal(repo: &std::path::Path) {
+    use batten::mutate::schema;
+    let format = schema::Format {
+        dirs: [(String::from("fix"), String::new())].into(),
+        probed: [String::from("src/lib.rs")].into(),
+        flags: schema::build_flags(),
+        digest: schema::DIGEST_VERSION.to_owned(),
+        ..schema::Format::default()
+    };
+    let resources =
+        schema::resource_ids(&batten::git::WorktreeRoot::at(repo).expect("the fixture's tree"))
+            .expect("the fixture's content ids");
+    schema::seal_tested(&reach_of(repo), repo, &resources, &format).expect("reseal");
+}
+
+/// KEY MODEL 2f (#1276, 10 Dec): a file a ran item holds by an include moves
+/// the case at its compiled part, which keys the includes of what it ran and
+/// defined.
+///
+/// Fails by: the include's content read by no part, so the case holds over a
+/// rebuilt constant.
+#[test]
+fn key_an_included_file_moves_the_case_including_it() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-key-include");
+    let log = common::scratch("step-key-include-log");
+    common::write(&repo, "tpl.txt", "the template moved\n");
+    let (passed, lines, err) = dumped_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        lines,
+        dumped("moved\tcompiled", "held\t-", "held\t-"),
+        "{err}"
+    );
+}
+
+/// KEY MODEL 2j (#1276, 10 Dec): a file held by an include in a function the
+/// case names but did not run moves it at its includes part: the compiled
+/// part keys only what ran and what it defined.
+///
+/// Fails by: the reached names' includes read by no part, so the case holds
+/// over a constant its other branch compiles.
+#[test]
+fn key_an_include_in_a_named_unran_function_moves_its_case() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let source = SELECTED
+        .replace(
+            "pub fn beta() -> u8 { 2 }\n",
+            "pub fn beta() -> u8 { 2 }\n    \
+             pub fn epsilon() -> &'static str { include_str!(\"../eps.txt\") }\n",
+        )
+        .replace(
+            "assert_eq!(super::alpha(), 1);",
+            "if super::alpha() == 0 { let _ = super::epsilon(); }\n        \
+             assert_eq!(super::alpha(), 1);",
+        );
+    let repo = selected_repo_with("step-key-named-include", &source);
+    let log = common::scratch("step-key-named-include-log");
+    common::write(&repo, "eps.txt", "an include no run reached\n");
+    let (passed, lines, err) = dumped_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        lines,
+        dumped("moved\tincludes", "held\t-", "held\t-"),
+        "{err}"
+    );
+}
+
+/// KEY MODEL 2h (#1276, 10 Dec): a sealed record with no traced reads keys on
+/// the whole tree, so a byte no case reads moves it, and it alone.
+///
+/// Fails by: the tree's ids read by no part of an untraced record's key.
+#[test]
+fn key_an_untraced_record_moves_on_any_byte() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = selected_repo("step-key-untraced");
+    let log = common::scratch("step-key-untraced-log");
+    // Untraced, and its digest dropped so the seal takes it again: a record
+    // whose digest stands is never re-sealed.
+    let alpha = reach_of(&repo).join("uses_alpha");
+    std::fs::remove_file(alpha.join("read")).expect("untrace alpha's record");
+    std::fs::remove_file(alpha.join("tested")).expect("drop alpha's digest");
+    // AN UNTRACED RECORD HOLDS OVER ITS OWN TREE.
+    common::write(&repo, "unread.txt", "the tree it was sealed over\n");
+    common::git_in(&repo, &["add", "-A"]);
+    common::git_in(&repo, &["commit", "-qm", "the sealed tree"]);
+    reseal(&repo);
+    let (passed, lines, err) = dumped_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+    common::write(&repo, "unread.txt", "no case read this\n");
+    let (passed, lines, err) = dumped_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(
+        lines,
+        dumped("moved\tuntraced", "held\t-", "held\t-"),
+        "{err}"
+    );
+}
+
 /// KEY MODEL 4 (#1276, 10 Dec): a variable the row declares is every case's
 /// input, so another value reruns every case while the census holds them
 /// all: the variable keys the pass, never the selection digest.
