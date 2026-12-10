@@ -310,16 +310,16 @@ fn archived_inputs(
 }
 
 /// A journaled run's progress as its own directories hold it (CLOUD-2970 part
-/// 11): cases reported from a pass, cases run, and cases selected. `None` when
-/// the run state cannot be named.
+/// 11): cases reported from a pass and cases run. `None` when the run state
+/// cannot be named.
 #[must_use]
-pub fn progress(root: &Path) -> Option<(usize, usize, usize)> {
+pub fn progress(root: &Path) -> Option<(usize, usize)> {
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
         .ok()?
         .join("test-run");
     let count =
         |name: &str| std::fs::read_dir(state.join(name)).map_or(0, std::iter::Iterator::count);
-    Some((count(HIT), count(SPAWNED), count(EXPECT)))
+    Some((count(HIT), count(SPAWNED)))
 }
 
 /// The two directories a case's finish is written into, created so a watch
@@ -335,11 +335,16 @@ pub fn progress_dirs(root: &Path) -> Option<[std::path::PathBuf; 2]> {
         .then_some(dirs)
 }
 
-/// The line a journaled step prints as it runs: reused, ran, remaining.
+/// The line a journaled step prints as it runs: reused and ran, the counts
+/// the journal holds.
+///
+/// NO `remaining` (#1276, 10 Dec): it was taken from [`EXPECT`], the cases
+/// the census held, so a run holding none read `remaining 0` from its first
+/// line while 12809 cases ran (lap 8a65bc2, CLOUD-3108). The selection's total
+/// is nextest's, which its own `( n/total)` lines already carry.
 #[must_use]
-pub fn progress_line(step: &str, (hit, spawned, expect): (usize, usize, usize)) -> String {
-    let remaining = expect.saturating_sub(hit + spawned);
-    format!("stage {step} reused {hit}, ran {spawned}, remaining {remaining}")
+pub fn progress_line(step: &str, (hit, spawned): (usize, usize)) -> String {
+    format!("stage {step} reused {hit}, ran {spawned}")
 }
 
 /// Under the run state: each path's content id as the run started
