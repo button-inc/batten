@@ -15668,8 +15668,13 @@ fn selection_digest(
     reached.dedup();
     let mut probes: BTreeSet<usize> = ids.clone();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(DIGEST_VERSION.as_bytes());
-    hasher.update(b"\x1f");
+    // THE BYTES EVERY SEALED RECORD WAS HASHED WITH, NEVER THE LABEL (10 Dec):
+    // `0acb7d1` hashed `DIGEST_VERSION` here, so naming a formula change
+    // (`tc2`) moved all 12,547 records sealed at 12:51 under the very formula
+    // it named (lap on `d50ed32`: held 0 of 12547, measured against the
+    // sealed tree). A formula change moves the digests it changes by itself;
+    // the label only says so in the census.
+    hasher.update(b"tc1\x1f");
     hasher.update(base?.as_bytes());
     let mut includes: BTreeSet<String> = BTreeSet::new();
     let mut include = |held: Option<&Option<BTreeSet<String>>>| match held {
