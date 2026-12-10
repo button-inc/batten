@@ -1897,20 +1897,18 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
             .chain(args.iter().map(|word| (*word).to_owned()))
             .collect::<Vec<_>>()
     };
-    let rustfmt = |file: &str| {
-        words(&[
-            "rustfmt",
-            "--check",
-            "--edition",
-            "2024",
-            "--config",
-            "skip_children=true",
-            file,
-        ])
-    };
     vec![
-        ("cargo-fmt", rustfmt(COMMIT_SOURCE)),
-        ("cargo-fmt-worst", rustfmt(COMMIT_WORST)),
+        // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): `hk.pkl`
+        // runs `batten step run cargo-fmt -- {{files}}`, so the arm pays the
+        // row's runner as a commit does, over the median and the largest file.
+        (
+            "cargo-fmt",
+            batten(&["step", "run", "cargo-fmt", "--", COMMIT_SOURCE]),
+        ),
+        (
+            "cargo-fmt-worst",
+            batten(&["step", "run", "cargo-fmt", "--", COMMIT_WORST]),
+        ),
         // Both taplo steps skip the schema-bound `batten.toml` at the commit
         // (`taplo-schema` and `taplo-format-schema` run it in `slow`,
         // CLOUD-2852), so their staged set is the unbound TOML.
