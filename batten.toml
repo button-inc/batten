@@ -14923,6 +14923,14 @@ question than the stage and is not this class. Tasks are judged by the programs 
 they reach, so a task that runs a stage is a stage whatever it is called.
 """
 
+# #1276 (10 Dec): with only the lap named, a single check (`batten policy
+# budget`) read as unrunnable before a push; its receipted step runs it and
+# keeps the receipt the lap then hits, which duplicates nothing.
+[[verdict.route]]
+id = "step run first"
+kind = "command"
+target = "batten step run <the step whose run is this program>, backgrounded: the same check, receipted, so the lap reuses it"
+
 [[verdict.route]]
 id = "task run first"
 kind = "command"
