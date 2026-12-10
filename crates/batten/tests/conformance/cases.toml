@@ -721,6 +721,12 @@ given = "setup: fresh container; a 300-unit step whose base record lists one uni
 expect = "`keys=1`; `bytes_read` within one push round (1,024 bytes) of B2's, a bound independent of the unit count"
 
 [[case]]
+id = "F7"
+section = "F. Scale"
+given = "setup: a 300-unit step's green lap; its reach seed is killed with every case recorded but the last, held open — action: change one unit, lap again"
+expect = "the changed unit and the held one run, and at most the cases finished after the last in-flight seal (`2 + 299 − REACH_PUBLISH_FLOOR`); never all 300"
+
+[[case]]
 id = "G1"
 section = "G. By unit kind"
 kinds = ["M"]

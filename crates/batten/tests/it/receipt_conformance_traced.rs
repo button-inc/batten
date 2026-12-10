@@ -132,6 +132,15 @@ fn f6() {
     crate::receipt_conformance::judge_one("F6");
 }
 
+/// F7: a reach seed killed with one case open keeps what it recorded; the
+/// next lap after a one-unit change runs that unit and the open one. It
+/// reaches a tracer: the seed is a `mutate cargo` reach run.
+#[test]
+#[cfg(target_os = "linux")]
+fn f7() {
+    crate::receipt_conformance::judge_one("F7");
+}
+
 /// G5: a change in package `a` runs `a`'s test and those of the packages
 /// depending on it, and no other. It reaches a tracer: the seed is a
 /// `mutate cargo` reach run.
