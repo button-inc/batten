@@ -8217,7 +8217,17 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
     // K4's first lap ran every unit, so its next run owes none; K5's was
     // killed before its units, so its next run owes both.
     let owed = if point == "K4" { 0 } else { UNITS.len() };
-    next.status.success() && ran_now == owed && published && procs_left(&mark) == 0
+    let left = procs_left(&mark);
+    let held = next.status.success() && ran_now == owed && published && left == 0;
+    if !held {
+        eprintln!(
+            "X6b {point}: success={} ran_now={ran_now} owed={owed} published={published} \
+             procs_left={left}\n{}",
+            next.status.success(),
+            stderr(&next)
+        );
+    }
+    held
 }
 
 #[cfg(not(target_os = "linux"))]
