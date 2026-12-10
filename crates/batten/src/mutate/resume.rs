@@ -2296,8 +2296,11 @@ fn case(args: &[String]) -> Result<u8> {
         return Ok(0);
     }
     tally(SPAWNED);
-    let code = spawn_case(program, rest)?;
-    if code != 0 {
+    let (code, said) = spawn_case(program, rest)?;
+    // ONLY A CASE'S OWN EXIT IS A VERDICT: one killed by a signal (its run
+    // stopped, CLOUD-2970) or a timeout answered nothing about this binary,
+    // so it is run again, never replayed red.
+    if code != 0 && said {
         // An economy: a red that cannot be kept is run again next time.
         let _ = crate::durable::replace(&red, code.to_string());
     }
@@ -2456,7 +2459,9 @@ fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String
     Some(case_key(Key::Dep(&expected), test))
 }
 
-fn spawn_case(program: &str, rest: &[String]) -> Result<u8> {
+/// Run one case: its exit code, and whether the case itself said it (an
+/// exit, never a signal or a timeout).
+fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
     let ran = super::spawn_as(
         &std::env::current_dir()?,
         super::Program::Test(program),
@@ -2466,9 +2471,9 @@ fn spawn_case(program: &str, rest: &[String]) -> Result<u8> {
         super::Said::Streamed,
     )?;
     Ok(match ran.outcome {
-        super::Outcome::Passed => 0,
-        super::Outcome::Failed(Some(code)) => u8::try_from(code).unwrap_or(101),
-        super::Outcome::Failed(None) | super::Outcome::TimedOut => 101,
+        super::Outcome::Passed => (0, true),
+        super::Outcome::Failed(Some(code)) => (u8::try_from(code).unwrap_or(101), true),
+        super::Outcome::Failed(None) | super::Outcome::TimedOut => (101, false),
     })
 }
 

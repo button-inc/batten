@@ -717,7 +717,11 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
         common::batten_as(&binary)
             .args(args)
             .current_dir(&root)
-            .env_remove("BATTEN_ENGINE")
+            // THE SUITE'S SANCTIONED LOCAL ENGINE (6bf4d3086): a build inside
+            // the tree is no longer admitted as the pinned release, so it
+            // follows the pin and fetches. The case's subject (CLOUD-2986) is
+            // which config `case` resolves, not the pin, so it runs local.
+            .env("BATTEN_ENGINE", "local")
             .env_remove("CI")
             .env_remove("BATTEN_STEP_RECEIPT_BYPASS")
             .env_remove("MUTANT_GATES")
