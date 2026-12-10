@@ -140,7 +140,10 @@ fn the_agents_own_answers_alone_never_spend() {
     let (code, said) = spend(&dir, &admission, subject);
     assert_eq!(code, Some(3), "no owner answer is could-not-look: {said}");
     assert!(
-        said.contains("ask the owner: one yes/no naming `protected-mutation guarded.txt`"),
+        said.contains(
+            "after this admission was issued: one yes/no whose question names \
+             `protected-mutation`, `path write refused` and `guarded.txt`"
+        ),
         "the refusal names the owner's question: {said}"
     );
     // STILL ISSUED: the refused spend consumed nothing, so the owner's later
