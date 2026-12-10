@@ -896,6 +896,17 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
         .collect()
 }
 
+/// Whether `unit` is a profile's incremental cache ([`caches_in`]): no
+/// artifacts, and its directory under `incremental/`.
+fn is_cache(unit: &Unit) -> bool {
+    unit.artifacts.is_empty()
+        && unit
+            .fingerprint
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "incremental")
+}
+
 /// Does a live run read this unit with no build lock held: the test scratch it
 /// writes, or an executable it may launch (a file with no extension, or `.exe`)?
 /// Libraries, metadata and caches are read only by a compile, under the lock.
@@ -1590,7 +1601,14 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         // BELOW THE FLOOR, PAST A HELD LOCK: a unit outside every current
         // graph is one no live build reads (#1276, 8 Dec: with one shared
         // `target/debug` the lock is always held, and the disk ran to 0 MB).
-        let (bytes, units) = if request.below_min {
+        //
+        // AN INCREMENTAL CACHE IS NEVER TAKEN PAST THE LOCK (10 Dec, lap on
+        // `f46c3d7`): it carries no graph mark, so a pass below the floor took
+        // `incremental/batten-…` past the held `debug/.cargo-lock` while rustc
+        // wrote its session into it, and `test:traced:lib` failed copying a
+        // `.dwo` (101). A compile reads its crate's cache whatever the graph
+        // says; only the lock tells a live one from an idle one.
+        let (bytes, units) = if request.below_min && !is_cache(&unit) {
             take_stale(&unit, request, &mut why, &mut held)
         } else {
             take(&unit, request, &mut why, &mut held)
@@ -2699,6 +2717,54 @@ mod tests {
         // AND THE 8 DEC FLOOR STILL HOLDS: a unit outside every graph goes past
         // the held lock, or one shared `debug` collects nothing again.
         assert!(!stale.exists(), "the unit outside the graph went: {pass:?}");
+    }
+
+    /// BELOW THE FLOOR, A HELD PROFILE'S INCREMENTAL CACHE STANDS (10 Dec, lap on
+    /// `f46c3d7`): `incremental/batten-…` went past the held lock while rustc
+    /// wrote its session there, and `test:traced:lib` failed copying a `.dwo`.
+    /// With the lock free, the same cache goes.
+    ///
+    /// Fails by: an incremental cache taken past a held `.cargo-lock`, or one
+    /// kept with the lock free.
+    #[test]
+    fn below_the_floor_a_held_profiles_incremental_cache_stands() {
+        let tree = scratch("cache-held-below-min");
+        let _stale = unit(
+            &tree.join("debug"),
+            "fff",
+            "6666666666666666",
+            7200,
+            "libfff-6666666666666666.rlib",
+            4096,
+        );
+        let cache = tree.join("debug/incremental/eee-1ug2nq7oosdrr");
+        let session = cache.join("s-hoynlr1wxk").join("query-cache.bin");
+        std::fs::create_dir_all(session.parent().expect("a session dir"))
+            .expect("make the session");
+        std::fs::write(&session, vec![0u8; 4096]).expect("write the session");
+        aged(&session, 7200, 7210);
+        let trees = vec![tree.clone()];
+        let pass = |held: bool| {
+            let lock =
+                std::fs::File::create(tree.join("debug/.cargo-lock")).expect("create the lock");
+            if held {
+                lock.try_lock().expect("hold the build lock");
+            }
+            let mut request = ask(&trees, &[], u64::MAX);
+            request.below_min = true;
+            request.live_since =
+                Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+            let pass = super::collect(&request);
+            drop(lock);
+            pass
+        };
+        let held = pass(true);
+        assert!(cache.exists(), "the held profile's cache stood: {held:?}");
+        let free = pass(false);
+        assert!(
+            !cache.exists(),
+            "with the lock free the cache went: {free:?}"
+        );
     }
 
     /// A KILLED RUN'S EXTRACTION IS REAPED (plan G2/D3), and nothing else in
