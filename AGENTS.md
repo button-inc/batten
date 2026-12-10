@@ -154,7 +154,10 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    without a runnable gate is half a change. **A green gate says "nothing it can
    SEE is wrong", never "nothing is wrong"** — reason until you can say why no
    case escapes it, which `mutate` SHOWS and a surviving mutant refutes; an
-   escape found later is owed to the gate, not to a note.
+   escape found later is owed to the gate, not to a note. **The testing trophy
+   proves a fix**: a seconds-fast integration case that fails without it and
+   kills the mutant removing it — never a lap, restart or smoke run, which only
+   confirm.
 3. **Gates decide, never estimate** — a command and an exit code over an object,
    never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
 4. **Output is a pointer, never the payload** — a count, `path:line`, or boolean,
