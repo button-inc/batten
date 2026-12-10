@@ -370,7 +370,8 @@ fn unit_row(unit: &Unit, ledger: &Path) -> String {
          inputs = [\"{}\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"], \
          [\"batten\", \"step\", \"env\", \"--exclude\", \"CONFORMANCE_HOLD\", \
          \"--exclude\", \"CONFORMANCE_HOLD_AFTER\", \"--exclude\", \"CONFORMANCE_HOLD_UNIT\", \
-         \"--exclude\", \"CONFORMANCE_REPORT\", \"--exclude\", \"CONFORMANCE_GO\", \"--\", \
+         \"--exclude\", \"CONFORMANCE_REPORT\", \"--exclude\", \"CONFORMANCE_GO\", \
+         \"--exclude\", \"HOME\", \"--\", \
          \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"CONFORMANCE_HOLD\", \
          \"CONFORMANCE_HOLD_AFTER\", \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \
          \"CONFORMANCE_GO\"]]\n\
@@ -1622,9 +1623,9 @@ fn case_c1(case: &Case) -> Outcome {
     std::fs::write(&version, "judge 1.0\n").expect("write the version");
     let judge = version_tool(&root, &version);
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let declaring = format!(
-        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]]"#,
+        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]"#,
         judge.display().to_string()
     );
     assert!(config.contains(probe), "the fixture's rows carry the probe");
@@ -1873,8 +1874,8 @@ fn case_d8(case: &Case) -> Outcome {
 fn case_c3(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
-    let reading = r#"tools = [["batten", "step", "config", "--", "version", "update_notice"]]"#;
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
+    let reading = r#"tools = [["batten", "step", "config", "--", "version", "update_notice"]"#;
     assert!(config.contains(probe), "the fixture's rows carry the probe");
     let config = config
         .replacen("version = 1\n", "version = 1\nupdate_notice = true\n", 1)
@@ -2004,8 +2005,8 @@ fn case_c12b(case: &Case) -> Outcome {
 fn case_c5(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
-    let declaring = r#"tools = [["batten", "step", "config", "--", "version"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]]"#;
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
+    let declaring = r#"tools = [["batten", "step", "config", "--", "version"], ["batten", "step", "env", "--", "CONFORMANCE_DECLARED"]"#;
     assert!(config.contains(probe), "the fixture's rows carry the probe");
     commit_file(&dir, "batten.toml", &config.replacen(probe, declaring, 1));
     let first = lap_env(&dir, "C5", None, &[("CONFORMANCE_DECLARED", "one")]);
@@ -6566,9 +6567,9 @@ fn tooled(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::write(&value, "value 1\n").expect("write the value");
     let judge = version_tool(&ledger.with_file_name("judge-root"), &value);
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    let probe = r#"tools = [["batten", "step", "config", "--", "version"]]"#;
+    let probe = r#"tools = [["batten", "step", "config", "--", "version"]"#;
     let declaring = format!(
-        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]]"#,
+        r#"tools = [["batten", "step", "config", "--", "version"], [{:?}, "--version"]"#,
         judge.display().to_string()
     );
     assert!(config.contains(probe), "the fixture's rows carry the probe");
@@ -9534,12 +9535,14 @@ fn case_c17(case: &Case) -> Outcome {
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
     // AN UNRECEIPTED ROW DECLARES NEITHER `inputs` NOR `tools`: a row with
     // one alone is refused at load.
-    let keyed =
-        "inputs = [\"b.txt\"]\ntools = [[\"batten\", \"step\", \"config\", \"--\", \"version\"]]\n";
-    assert!(
-        config.contains(keyed),
-        "the fixture's `f-b` row declares b.txt"
-    );
+    // The `inputs` line and the whole `tools` line after it, whatever tools
+    // the fixture declares (the env tool joined them, C6b).
+    let start = "inputs = [\"b.txt\"]\ntools = ";
+    let at = config
+        .find(start)
+        .expect("the fixture's `f-b` row declares b.txt");
+    let end = at + start.len() + config[at + start.len()..].find('\n').expect("a tools line") + 1;
+    let keyed = &config[at..end];
     let first = lap(&dir, "C17");
     assert!(first.status.success(), "{}", stderr(&first));
     commit_file(&dir, "batten.toml", &config.replacen(keyed, "", 1));
