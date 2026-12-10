@@ -820,7 +820,11 @@ pub fn held_census(
             census.flags += records.len();
             continue;
         }
-        if format.digest != schema::DIGEST_VERSION {
+        // A FORMAT WRITTEN BEFORE THE STAMP (`""`) IS JUDGED BY ITS DIGESTS:
+        // dropped whole, lap 8a65bc2 reran all 12547 records the current
+        // formula reproduced. A record keyed under an older formula still
+        // reads as moved below.
+        if !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION {
             census.version += records.len();
             continue;
         }
