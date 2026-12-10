@@ -1741,10 +1741,19 @@ fn lapping(in_lap: bool, lap_running: bool) -> bool {
 /// Push every row the local store holds unexported, in one pass, and wait for
 /// it: the step graph's export after each group, inside a lap.
 pub fn export_now(root: &Path) {
+    export_soon(root);
+    join();
+}
+
+/// [`export_now`] without the wait: the drainer is woken to push every
+/// unexported row and the caller goes on. A lap's graph calls it as each node
+/// passes (conformance A8), so a receipt reaches a second container laping
+/// the same head while its group still runs; wakes that land while a push is
+/// in flight coalesce into the drainer's next pass, never one push each.
+pub fn export_soon(root: &Path) {
     EXPORTS.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(crate::record::open_units(root));
     wake_leftovers();
-    join();
 }
 
 /// Set once this process has put a row (CLOUD-1544 A6b): arming alone wakes

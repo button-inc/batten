@@ -6015,6 +6015,15 @@ fn graph_phase(
         // nodes included: they take no receipt, and `step cover` reads this.
         if code == 0 {
             record_pass(&row.id);
+            // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
+            // another container laping this head reuses it while this group
+            // still runs. The drainer coalesces the wakes; the group end's
+            // `export_now` below still waits for every row to be pushed.
+            if crate::land::in_this_lap()
+                && let Ok(root) = crate::git::repo_root(Path::new("."))
+            {
+                crate::land::receipts::export_soon(&root);
+            }
         }
         (code, logged_or_said(&row.id, code, &report))
     };
