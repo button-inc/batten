@@ -258,8 +258,6 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// Whether a receipt may be minted.
-    ///
     /// The one remedy a refused verdict names.
     ///
     /// NAMING WHICH HALF REFUSED, because the remedies are different and offering
@@ -286,6 +284,8 @@ impl Verdict {
         }
     }
 
+    /// Whether a receipt may be minted.
+    ///
     /// A [`Kind::Sequence`] or [`Kind::Unheld`] refusal survives a takeover,
     /// which is the arm that makes this module's header true rather than merely
     /// stated.
