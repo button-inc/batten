@@ -442,7 +442,7 @@ mod tests {
         assert!(report_problems(report).is_clean());
         assert_eq!(
             problems(report).missing,
-            ["identifiers", "period", "instructions", "read"]
+            ["identifiers", "period", "instructions", "read", "check"]
         );
         let bare = "## Result\nlanded\n\n## Evidence\nit passed\n";
         let found = report_problems(bare);
