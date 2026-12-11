@@ -1750,10 +1750,14 @@ pub(crate) const CORPUS_AGAINST: FlagDecl = FlagDecl::valued(
 );
 
 /// The fixture runner on `land corpus`, after `--`: handed the matched case ids.
-pub(crate) const CORPUS_RUNNER: FlagDecl = FlagDecl::trailing(
-    "runner",
-    "The consumer's fixture runner, after `--`; it is handed the matched case ids",
-);
+/// OPTIONAL: an untriggered lap needs none, and `--write` runs none.
+pub(crate) const CORPUS_RUNNER: FlagDecl = FlagDecl {
+    required: false,
+    ..FlagDecl::trailing(
+        "runner",
+        "The consumer's fixture runner, after `--`; it is handed the matched case ids",
+    )
+};
 
 /// `--resolve <path>`: a path whose conflict the caller merged in the worktree.
 ///
