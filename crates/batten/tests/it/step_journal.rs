@@ -212,8 +212,22 @@ fn selected_repo_with(name: &str, source: &str) -> std::path::PathBuf {
 /// [`selected_repo_with`] with its records sealed under a format stamped with
 /// the selection-digest version `digest`.
 fn selected_repo_keyed(name: &str, source: &str, digest: &str) -> std::path::PathBuf {
+    selected_repo_in(name, source, digest, &[])
+}
+
+/// [`selected_repo_keyed`] with `extra` files written beside the fixture before
+/// it is committed and sealed.
+fn selected_repo_in(
+    name: &str,
+    source: &str,
+    digest: &str,
+    extra: &[(&str, &str)],
+) -> std::path::PathBuf {
     use batten::mutate::schema;
     let repo = common::scratch_repo(name);
+    for (path, text) in extra {
+        common::write(&repo, path, text);
+    }
     common::write(
         &repo,
         "Cargo.toml",
@@ -993,6 +1007,58 @@ fn a_sealed_selection_digest_is_the_recorded_one() {
 /// `uses_alpha`'s selection digest over [`SELECTED`], sealed by the `tc1`
 /// bytes every record before `0acb7d1` carried.
 const PINNED_ALPHA: &str = "d34d45f663f2b730d87fb5c5aca460d3777f15a325e51b7fb159141c8dd0efb1";
+
+/// THE FORMULA IS PINNED WHERE IT BRANCHES (#1276, 11 Dec): `f46c3d7` keyed a
+/// `use` by what it binds and probed a new source of a probed package, which
+/// moved 11,977 of the 12,547 records sealed at 12:51 over their own tree,
+/// while [`PINNED_ALPHA`]'s fixture (no `use`, one file) held, and
+/// [`batten::mutate::schema::DIGEST_VERSION`] stayed `tc2`, so the census
+/// called a formula change 11,977 code edits. This fixture has both. A change
+/// that fails it moves the label (see `DIGEST_VERSION`), then re-pins.
+///
+/// Fails by: a change to how a `use` or an unlisted source file is keyed,
+/// made without re-pinning.
+#[test]
+fn a_selection_digest_over_uses_and_files_is_the_recorded_one() {
+    let source = SELECTED
+        .replace(
+            "#[cfg(test)]\nmod tests {\n",
+            "mod extra;\n#[cfg(test)]\nmod tests {\n    use super::extra::delta;\n",
+        )
+        .replace(
+            "assert_eq!(super::beta(), 2);",
+            "assert_eq!(super::beta(), 2);\n        assert_eq!(delta(), 4);",
+        );
+    assert_ne!(source, SELECTED, "the fixture carries a use and a module");
+    let repo = selected_repo_in(
+        "step-select-pinned-uses",
+        &source,
+        batten::mutate::schema::DIGEST_VERSION,
+        &[("src/extra.rs", "pub fn delta() -> u8 { 4 }\n")],
+    );
+    let base = batten::state::repo_state_dir(&repo)
+        .expect("the state dir")
+        .join("mutate")
+        .join("schema")
+        .join("reach");
+    let sealed: std::collections::BTreeMap<String, String> =
+        batten::mutate::schema::sealed_cases(&base)
+            .into_iter()
+            .map(|record| (record.case.0, record.tested))
+            .collect();
+    assert_eq!(
+        (
+            sealed.get("tests::uses_alpha").map(String::as_str),
+            sealed.get("tests::uses_beta").map(String::as_str),
+        ),
+        (Some(PINNED_ALPHA), Some(PINNED_USES)),
+        "a use alpha never names moves it not; beta names the new module\n{sealed:?}"
+    );
+}
+
+/// `uses_beta`'s selection digest over [`SELECTED`] with a `use` of a second
+/// module that only it calls, under `tc3`.
+const PINNED_USES: &str = "7b63c77f6e5f31d0cd14b053c3543fb9075ab46337f6c4afb1231ba66f35403c";
 
 /// The census is written to the branch's lap record the moment it is taken,
 /// where restarts and reseals cannot erase it (#1276, 10 Dec: a census on
