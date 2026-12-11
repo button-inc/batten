@@ -3762,10 +3762,14 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
     // THE FIXTURE ROOT IS ITS OWN WORKSPACE (F3): `mutate cargo` reads the
     // workspace at the repository root, and with none there cargo walked up
     // out of the fixture to this repository's own and listed 31,540 mutants.
+    // NO DEBUG INFO AND NO INCREMENTAL STATE (CLOUD-2904): the fixture's every
+    // container builds the crate cold, and no case reads a symbol or rebuilds
+    // it warm; the link of 300 tests' debug info was most of each build.
     common::write(
         dir,
         "Cargo.toml",
-        "[workspace]\nmembers = [\"units\"]\nresolver = \"3\"\n",
+        "[workspace]\nmembers = [\"units\"]\nresolver = \"3\"\n\n\
+         [profile.dev]\ndebug = 0\nincremental = false\n",
     );
     common::write(
         dir,
@@ -3833,8 +3837,13 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
 /// same kinds of published row (`rows`), and under one byte per added unit
 /// read and written (`bytes_read`, `bytes_written`).
 fn journaled_at(case: &Case, units: usize) -> Outcome {
-    let (big, traffic) = journaled_lap(case, units, "-big");
-    let (small_outcome, small) = journaled_lap(case, units / 10, "-small");
+    // THE TWO SIZES AT ONCE (CLOUD-2904): each is its own fixture, host and
+    // store under its own suffix, so neither's traffic is the other's.
+    let ((big, traffic), (small_outcome, small)) = std::thread::scope(|scope| {
+        let small = scope.spawn(|| journaled_lap(case, units / 10, "-small"));
+        let big = journaled_lap(case, units, "-big");
+        (big, small.join().expect("the small lap"))
+    });
     let mut outcome = big;
     outcome
         .counters
@@ -5565,13 +5574,26 @@ fn scenario_p4() -> Outcome {
         "scenario-p4",
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
-    let writers: Vec<(PathBuf, PathBuf)> = (0..WRITERS)
-        .map(|n| {
-            let dir = wired_clone(&format!("scenario-p4-w{n}"), &host);
-            let state = common::scratch(&format!("scenario-p4-w{n}-state")).join("state");
-            (dir, state)
-        })
-        .collect();
+    // THE WRITERS' SETUP AT ONCE (CLOUD-2904): each clones into, and later
+    // mints in, a directory and a state of its own, so no writer's setup reads
+    // another's. The concurrent publish below is the case's subject and is
+    // unchanged; the 32 clones and 64 mints before it ran one after another.
+    let writers: Vec<(PathBuf, PathBuf)> = std::thread::scope(|scope| {
+        let host = &host;
+        let started: Vec<_> = (0..WRITERS)
+            .map(|n| {
+                scope.spawn(move || {
+                    let dir = wired_clone(&format!("scenario-p4-w{n}"), host);
+                    let state = common::scratch(&format!("scenario-p4-w{n}-state")).join("state");
+                    (dir, state)
+                })
+            })
+            .collect();
+        started
+            .into_iter()
+            .map(|writer| writer.join().expect("a writer's setup"))
+            .collect()
+    });
     // EVERY ROW ACROSS THE SLOTS THE STORE HOLDS, by path: listed by the
     // refs that exist, so a store with no slot yet holds none.
     let rows = |bare: &Path| -> usize {
@@ -5592,10 +5614,14 @@ fn scenario_p4() -> Outcome {
     };
     let mut broken = false;
     for wave in 0..2 {
-        for (n, (dir, state)) in writers.iter().enumerate() {
-            commit_file(dir, "own.txt", &format!("writer {n}, wave {wave}\n"));
-            mint(dir, state, "verify");
-        }
+        std::thread::scope(|scope| {
+            for (n, (dir, state)) in writers.iter().enumerate() {
+                scope.spawn(move || {
+                    commit_file(dir, "own.txt", &format!("writer {n}, wave {wave}\n"));
+                    mint(dir, state, "verify");
+                });
+            }
+        });
         let before = rows(&state_git);
         let receive = |host: &crate::common::state_host::Host| {
             host.requests()
@@ -9250,12 +9276,11 @@ fn operations_fail(case: &Case) -> Outcome {
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let mut manual = 0;
     let mut broken = false;
-    for (label, fault) in [
-        ("fail", Fault::Fail),
-        ("rate", Fault::RateLimited),
-        ("expired", Fault::Expired),
-        ("reset", Fault::Reset),
-    ] {
+    // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host, clone
+    // and state under a name of its own, and its laps are processes with their
+    // own environment, so no kind reads another's. Each kind's verdict is the
+    // same.
+    let remote = |label: &str, fault: Fault| -> (bool, bool) {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
@@ -9268,21 +9293,18 @@ fn operations_fail(case: &Case) -> Outcome {
         host.fault_on("/git-receive-pack", fault);
         let _ = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
         let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
-        if !again.status.success() {
-            manual += 1;
-        }
-        if engine_counters(&again).get("unpushed").map(String::as_str) != Some("0") {
-            broken = true;
-        }
-    }
+        (
+            !again.status.success(),
+            engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
+        )
+    };
     // THE LOCAL KINDS: the lap's own command runs out of file handles
     // (`prlimit`), or with its local store on a 16 KiB tmpfs in a mount
     // namespace of its own (disk full). The same command again, unwrapped,
     // is green with nothing unpushed. A local I/O error is the engine's stop
     // seam in its fail mode: the unit store's `put` (K3) returns one.
     let bin = common::batten_exe();
-    let mut unbitten = Vec::new();
-    for label in ["handles", "full", "io"] {
+    let local = |label: &'static str| -> (bool, bool, Option<&'static str>) {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
@@ -9292,8 +9314,13 @@ fn operations_fail(case: &Case) -> Outcome {
         units_into(&one, &ledger);
         let records = one.join(".git").join("batten-records");
         std::fs::create_dir_all(&records).expect("the local store's directory");
+        // FOUR HANDLES, NOT TWENTY (CLOUD-2904): twenty ran out only in the
+        // units, which ran the whole test binary; the fixture's unit program
+        // needs a few, and a lap then fit in twenty (and, by timing, in eight)
+        // and the kind never bit. Four is the standard three and one more, so
+        // the lap's own first opens run out.
         let wrapped = if label == "handles" {
-            format!("prlimit --nofile=20 {bin} step graph run lap")
+            format!("prlimit --nofile=4 {bin} step graph run lap")
         } else if label == "io" {
             format!("{bin} step graph run lap")
         } else {
@@ -9326,22 +9353,48 @@ fn operations_fail(case: &Case) -> Outcome {
         let faulted_err = stderr(&faulted);
         let unminted = faulted_err.contains("step counters records=0")
             && !faulted_err.contains("step counters records=1");
-        if faulted.status.success() && !(label == "io" && unminted) {
-            unbitten.push(label);
+        (
+            !again.status.success(),
+            engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
+            (faulted.status.success() && !(label == "io" && unminted)).then_some(label),
+        )
+    };
+    let mut unbitten = Vec::new();
+    std::thread::scope(|scope| {
+        let remotes: Vec<_> = [
+            ("fail", Fault::Fail),
+            ("rate", Fault::RateLimited),
+            ("expired", Fault::Expired),
+            ("reset", Fault::Reset),
+        ]
+        .into_iter()
+        .map(|(label, fault)| scope.spawn(move || remote(label, fault)))
+        .collect();
+        // THE LOCAL KINDS ONE AT A TIME, beside the remote ones: each bites
+        // the lap's own process (its handles, its mount, its store's stop
+        // seam), and run beside each other one of them did not bite.
+        for label in ["handles", "full", "io"] {
+            let (red, unpushed, unbit) = local(label);
+            manual += usize::from(red);
+            broken |= unpushed;
+            unbitten.extend(unbit);
         }
-        if !again.status.success() {
-            manual += 1;
+        for handle in remotes {
+            let (red, unpushed) = handle.join().expect("a remote kind");
+            manual += usize::from(red);
+            broken |= unpushed;
         }
-        if engine_counters(&again).get("unpushed").map(String::as_str) != Some("0") {
-            broken = true;
-        }
-    }
+    });
     let mut outcome = measured(&[("manual", &manual.to_string())]);
     if broken {
         outcome.broken.insert(String::from("behaviour"));
     }
     if !unbitten.is_empty() {
         outcome.broken.insert(String::from("scenario"));
+        // WHICH KIND RIDES THE VERDICT, as D13's round does.
+        outcome
+            .counters
+            .insert(String::from("unbitten"), unbitten.join(","));
     }
     outcome
 }
@@ -9493,18 +9546,101 @@ fn d4_partial(compared: &[&str], outcome: &mut Outcome) {
 fn partial_clones(case: &Case) -> Outcome {
     let compared = ["ran", "keys", "diffs", "diff_base", "records"];
     let mut outcome = measured(&[]);
-    for change in [false, true] {
-        let full = off_target_over(case, change, (&format!("-full-{change}"), &[]), |_, _| {});
-        for (label, how) in [
-            ("depth", &["--depth", "1"][..]),
-            ("blobless", &["--filter=blob:none"][..]),
-        ] {
-            let other = off_target_over(
-                case,
-                change,
-                (&format!("-{label}-{change}"), how),
-                |_, _| {},
-            );
+    let kinds: [(&str, &[&str]); 2] = [
+        ("depth", &["--depth", "1"]),
+        ("blobless", &["--filter=blob:none"]),
+    ];
+    // EVERY SCENARIO AT ONCE (CLOUD-2904): each builds its own fixture under a
+    // suffix of its own and shares nothing with another, so running them side
+    // by side changes no counter; the comparisons below are the same.
+    let a2_over = |row: &str, extend: Option<fn(&Path, &Path)>, label: &str, how: &[&str]| {
+        scenario_a2_over(
+            case,
+            &[],
+            (&format!("-{row}{label}"), how),
+            |dir, ledger| {
+                if let Some(extend) = extend {
+                    extend(dir, ledger);
+                }
+            },
+            |_, _| {},
+        )
+    };
+    let scale: fn(&Path, &Path) = scale_into;
+    let (off, a2) = std::thread::scope(|scope| {
+        let off: Vec<_> = [false, true]
+            .into_iter()
+            .map(|change| {
+                let full = scope.spawn(move || {
+                    off_target_over(case, change, (&format!("-full-{change}"), &[]), |_, _| {})
+                });
+                let others: Vec<_> = kinds
+                    .into_iter()
+                    .map(|(label, how)| {
+                        (
+                            label,
+                            scope.spawn(move || {
+                                off_target_over(
+                                    case,
+                                    change,
+                                    (&format!("-{label}-{change}"), how),
+                                    |_, _| {},
+                                )
+                            }),
+                        )
+                    })
+                    .collect();
+                (change, full, others)
+            })
+            .collect();
+        let a2: Vec<_> = [("a2", None), ("f5", Some(scale))]
+            .into_iter()
+            .map(|(row, extend)| {
+                let full = scope.spawn(move || a2_over(row, extend, "-full", &[]));
+                let others: Vec<_> = kinds
+                    .into_iter()
+                    .map(|(label, how)| {
+                        (
+                            label,
+                            scope.spawn(move || a2_over(row, extend, &format!("-{label}"), how)),
+                        )
+                    })
+                    .collect();
+                (row, full, others)
+            })
+            .collect();
+        let join =
+            |handle: std::thread::ScopedJoinHandle<'_, Outcome>| handle.join().expect("a scenario");
+        let off: Vec<_> = off
+            .into_iter()
+            .map(|(change, full, others)| {
+                (
+                    change,
+                    join(full),
+                    others
+                        .into_iter()
+                        .map(|(l, h)| (l, join(h)))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let a2: Vec<_> = a2
+            .into_iter()
+            .map(|(row, full, others)| {
+                (
+                    row,
+                    join(full),
+                    others
+                        .into_iter()
+                        .map(|(l, h)| (l, join(h)))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        (off, a2)
+    });
+    for (change, full, others) in off {
+        for (label, other) in others {
             if compared
                 .iter()
                 .any(|name| full.counters.get(*name) != other.counters.get(*name))
@@ -9520,26 +9656,9 @@ fn partial_clones(case: &Case) -> Outcome {
     }
     // A2 and F5 the same way: a fresh container at H after a pull, on the
     // fixture's own branch and on the 2,000-commit one, runs nothing.
-    for (row, extend) in [("a2", None), ("f5", Some(scale_into as fn(&Path, &Path)))] {
-        let over = |label: &str, how: &[&str]| {
-            scenario_a2_over(
-                case,
-                &[],
-                (&format!("-{row}{label}"), how),
-                |dir, ledger| {
-                    if let Some(extend) = extend {
-                        extend(dir, ledger);
-                    }
-                },
-                |_, _| {},
-            )
-        };
-        let full = over("-full", &[]);
-        for (label, how) in [
-            ("-depth", &["--depth", "1"][..]),
-            ("-blobless", &["--filter=blob:none"][..]),
-        ] {
-            let other = over(label, how);
+    for (row, full, others) in a2 {
+        for (label, other) in others {
+            let label = format!("-{label}");
             outcome.counters.insert(
                 format!("objects_{row}{label}"),
                 other.counters.get("objects").cloned().unwrap_or_default(),
