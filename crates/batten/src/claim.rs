@@ -40,6 +40,15 @@
 //! CLOUD-431. Measured on a payload with no competitor at all: without the flag
 //! the gate refused on the sequence rule; with it the gate exited 0 and minted a
 //! receipt.
+//!
+//! ## And a third: before the queue is not held
+//!
+//! [`Unrefined`] answers neither question. A row whose declared status type says
+//! it sits BEFORE the ready queue has nobody on it and was never refined, so it
+//! is not a competitor and has no session to sequence against (CLOUD-3121). It
+//! was refused as a competitor, which named "someone is already on it" and let
+//! `--takeover` claim a row nobody had refined. No flag clears it: the remedy is
+//! the refinement, then the move to the ready queue.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -64,7 +73,7 @@ pub struct Refusal {
     pub id: String,
     /// The rule id plus its parenthesised detail.
     pub rule: String,
-    /// Whether a takeover clears it. [`Sequence`] rules do not.
+    /// Whether a takeover clears it. Only [`Competitor`] refusals do.
     pub kind: Kind,
 }
 
@@ -76,6 +85,10 @@ pub enum Kind {
     /// The story was not refined before the session implementing it. **Never**
     /// cleared by a takeover — that flag answers a different question.
     Sequence,
+    /// The row sits BEFORE the ready queue: nobody can be on it, because it was
+    /// never refined (CLOUD-3121). **Never** cleared by a takeover or a sequence
+    /// bypass — the remedy is the refinement, then the move to the ready queue.
+    Unrefined,
 }
 
 /// One issue, as much of it as this gate reads.
@@ -97,6 +110,9 @@ pub struct Issue {
     pub id: String,
     /// The column it sits in.
     pub status: String,
+    /// The tracker's TYPE for that column, when the payload carries one — what
+    /// tells a row before the ready queue from a retired one (CLOUD-3121).
+    pub status_type: Option<String>,
     /// Whether anyone's name is on it.
     ///
     /// Deliberately NOT "assigned to someone else", because in this workspace it
@@ -168,6 +184,7 @@ impl Issue {
         Ok(Self {
             id,
             status,
+            status_type: field("statusType").map(str::to_owned),
             assigned: value.get("assignee").is_some_and(|value| !value.is_null()),
             live_pr: live_pull_request(value),
             description: value
@@ -236,8 +253,9 @@ pub struct Verdict {
 impl Verdict {
     /// Whether a receipt may be minted.
     ///
-    /// A [`Kind::Sequence`] refusal survives a takeover, which is the arm that
-    /// makes this module's header true rather than merely stated.
+    /// A [`Kind::Sequence`] or [`Kind::Unrefined`] refusal survives a takeover,
+    /// which is the arm that makes this module's header true rather than merely
+    /// stated.
     #[must_use]
     pub fn pullable(&self, request: &Request) -> bool {
         self.refusals
@@ -260,6 +278,8 @@ impl Verdict {
 /// [`UsageError`] when an issue reaches the readiness rule carrying no body.
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
+//MUTANT-SUITE crates/batten/src/claim.rs
+//MUTANT unrefined-taken-over|s@^            let kind = if unrefined \{$@            let kind = if false {@|a_row_before_the_ready_queue_is_unrefined_and_takeover_cannot_claim_it
 pub fn judge(
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
@@ -287,12 +307,26 @@ pub fn judge(
         let before = verdict.refusals.len();
 
         if issue.status != ready_column {
+            // BEFORE THE QUEUE IS NOT HELD (CLOUD-3121). A row whose declared
+            // type says it was never refined has nobody on it, so it is refused
+            // as unrefined: the remedy is the refinement, and no takeover clears
+            // it. Every other non-ready row — started, retired, or untyped —
+            // keeps the held refusal it always had.
+            let unrefined = issue
+                .status_type
+                .as_ref()
+                .is_some_and(|kind| columns.unrefined_types.contains(kind));
+            let kind = if unrefined {
+                Kind::Unrefined
+            } else {
+                Kind::Competitor
+            };
             verdict.refusals.push(Refusal {
                 id: issue.id.clone(),
                 // The token carries the consumer's word for the queue, so a
                 // reader is told which column their row failed to be in.
                 rule: format!("not-{} (in {})", ready_column.to_lowercase(), issue.status),
-                kind: Kind::Competitor,
+                kind,
             });
             continue;
         }
@@ -939,6 +973,7 @@ mod tests {
                 "In Review".to_owned(),
                 "Done".to_owned(),
             ],
+            unrefined_types: vec!["backlog".to_owned(), "triage".to_owned()],
         }
     }
 
@@ -947,11 +982,57 @@ mod tests {
         Issue {
             id: id.to_owned(),
             status: status.to_owned(),
+            status_type: None,
             assigned: false,
             live_pr: None,
             description: None,
             created_at: None,
         }
+    }
+
+    /// A tracker row carrying the status TYPE beside its column name.
+    fn typed(id: &str, status: &str, status_type: &str) -> Issue {
+        Issue {
+            status_type: Some(status_type.to_owned()),
+            ..issue(id, status)
+        }
+    }
+
+    /// A ROW BEFORE THE READY QUEUE IS UNREFINED, NOT HELD (CLOUD-3121). It was a
+    /// competitor refusal, so the remedy said "someone is already on it" and a
+    /// takeover cleared it — claiming a row nobody had refined. Fails by: the
+    /// Backlog row refused as `Competitor`, or pullable under a takeover. A
+    /// started row and a retired one keep the held refusal they had.
+    #[test]
+    fn a_row_before_the_ready_queue_is_unrefined_and_takeover_cannot_claim_it() {
+        let grammar = crate::ready::Grammar::committed();
+        let takeover = Request {
+            takeover: true,
+            ..Request::default()
+        };
+        let judged = |row: Issue| {
+            judge(
+                &grammar,
+                &test_columns(),
+                &[row],
+                &takeover,
+                Path::new("."),
+                None,
+            )
+            .expect("a non-ready row needs no body")
+        };
+        let backlog = judged(typed("CLOUD-1", "Backlog", "backlog"));
+        assert_eq!(backlog.refusals[0].kind, Kind::Unrefined);
+        assert!(
+            !backlog.pullable(&takeover),
+            "a takeover cannot claim an unrefined row"
+        );
+        let held = judged(typed("CLOUD-2", "In Progress", "started"));
+        assert_eq!(held.refusals[0].kind, Kind::Competitor);
+        let retired = judged(typed("CLOUD-3", "Canceled", "canceled"));
+        assert_eq!(retired.refusals[0].kind, Kind::Competitor);
+        let untyped = judged(issue("CLOUD-4", "Backlog"));
+        assert_eq!(untyped.refusals[0].kind, Kind::Competitor);
     }
 
     /// A payload as `Issue::parse` reads one, so the field under test comes

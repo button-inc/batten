@@ -297,6 +297,27 @@ fn a_status_that_is_not_todo_is_not_pullable() {
 }
 
 #[test]
+fn a_row_before_the_ready_queue_is_unrefined_and_the_takeover_cannot_claim_it() {
+    // CLOUD-3121: a Backlog row has nobody on it, so "someone is already on it"
+    // and its `--takeover` hatch were both false. The refusal names the groom,
+    // and the hatch that would claim an unrefined row does not clear it.
+    let (dir, _) = ready_to_pull("claim-unrefined");
+    let mut payload = issue("CLOUD-1", "Backlog");
+    payload["statusType"] = serde_json::json!("backlog");
+    for flags in [&[][..], &["--takeover"][..]] {
+        let output = check(&dir, &payload, flags);
+        assert_eq!(code(&output), 2, "{flags:?}: {}", stderr(&output));
+        let text = stderr(&output);
+        assert!(text.contains("not refined yet"), "{flags:?}: {text}");
+        assert!(!text.contains("already on it"), "{flags:?}: {text}");
+    }
+    assert!(
+        claim_receipt(&dir).is_none(),
+        "an unrefined row mints no claim"
+    );
+}
+
+#[test]
 fn a_todo_issue_someone_has_already_assigned_is_flagged() {
     // `assigned` deliberately does NOT say "assigned to someone else", because in
     // this workspace it cannot: every agent authenticates as the same tracker

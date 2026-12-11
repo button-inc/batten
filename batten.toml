@@ -11922,6 +11922,15 @@ review = "In Review"
 # unwritable.
 started = ["In Progress", "In Review", "Done"]
 
+# THE STATUS TYPES OF A ROW BEFORE THE READY QUEUE (CLOUD-3121), read by `batten
+# claim check`. By name, `Backlog` and `Canceled` give the same answer (neither is
+# `ready` nor in `started`), but the remedies are opposite. So the tracker's type
+# decides: `backlog` and `triage` are unrefined, and a claim over one is refused
+# as unrefined. That refusal names the refinement, and no takeover clears it.
+# Measured 2026-12-11: CLOUD-3120 in Backlog was refused as "someone is already
+# on it", and `--takeover` would have claimed it unrefined.
+unrefined_types = ["backlog", "triage"]
+
 # THE BOARD CHECK'S VOCABULARY (CLOUD-1221), read by `batten board check` and
 # declared by `crates/batten/src/board.rs`. Each is this consumer's word for a
 # fact the `tracker-hygiene` preset decides with; the preset itself names none.

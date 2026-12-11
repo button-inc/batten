@@ -8373,6 +8373,7 @@ fn run_claim_check(
                         "kind": match refusal.kind {
                             claim::Kind::Competitor => "competitor",
                             claim::Kind::Sequence => "sequence",
+                            claim::Kind::Unrefined => "unrefined",
                         },
                     }))
                     .collect::<Vec<_>>(),
@@ -8393,7 +8394,19 @@ fn run_claim_check(
             .refusals
             .iter()
             .any(|refusal| matches!(refusal.kind, claim::Kind::Sequence));
-        let message = if sequence {
+        // UNREFINED FIRST (CLOUD-3121): a row before the ready queue has nobody
+        // on it, so "someone is already on it" and --takeover were both false
+        // there, and the takeover would have claimed it. The refusal lines above
+        // name each issue's rule; this line names the one remedy that applies.
+        let unrefined = verdict
+            .refusals
+            .iter()
+            .any(|refusal| matches!(refusal.kind, claim::Kind::Unrefined));
+        let message = if unrefined {
+            "claim check: not refined yet — a row before the ready queue has nobody on it. \
+             Refine it until `batten ready lint --issue <KEY>` passes, move it to the ready \
+             queue, and claim again. --takeover does not apply."
+        } else if sequence {
             "claim check: a refinement-sequence refusal above, and --takeover does not clear it. \
              If the honest answer is that you refined this yourself, that decision is \
              --bypass-sequence, which says so in the receipt."

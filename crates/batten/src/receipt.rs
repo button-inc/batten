@@ -2878,6 +2878,7 @@ mod tests {
         let issues = [crate::claim::Issue {
             id: "CLOUD-1".to_owned(),
             status: "Todo".to_owned(),
+            status_type: None,
             assigned: false,
             live_pr: None,
             description: None,
@@ -3185,6 +3186,7 @@ mod tests {
         let issues = [crate::claim::Issue {
             id: "CLOUD-1".to_owned(),
             status: "Todo".to_owned(),
+            status_type: None,
             assigned: false,
             live_pr: None,
             description: None,
