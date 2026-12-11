@@ -244,6 +244,50 @@ fn label_of(line: &str) -> Option<String> {
 /// brief always produces the same report (§6).
 #[must_use]
 pub fn problems(text: &str) -> Report {
+    problems_against(text, SCHEMA)
+}
+
+/// The report schema: what a session's reply to the session that dispatched it
+/// must carry. A REPLY IS NOT A DISPATCH: a report run through [`SCHEMA`]
+/// was refused for lacking `instructions` and `read`, sections that mean nothing
+/// to a reader receiving a result, and passed only once padded with them. Its
+/// reader needs what came of the work, where it is, the proof it can rerun, and
+/// what is left.
+pub const REPORT_SCHEMA: &[Section] = &[
+    Section {
+        // What came of the work: landed, pushed, blocked.
+        id: "result",
+        labels: &["result", "outcome", "status"],
+        runnable: false,
+    },
+    Section {
+        // Where the work is: commits, branch, the issue key.
+        id: "commits",
+        labels: &["commits", "commit", "where", "landed at"],
+        runnable: false,
+    },
+    Section {
+        // The proof, as a command the reader can rerun rather than take on trust.
+        id: "evidence",
+        labels: &["evidence", "proof", "check", "verification"],
+        runnable: true,
+    },
+    Section {
+        // What remains, so a stop is never read as done. "none" is an answer.
+        id: "open",
+        labels: &["open", "left", "remaining", "not done", "blockers"],
+        runnable: false,
+    },
+];
+
+/// Every way a reply to the dispatching session fails [`REPORT_SCHEMA`].
+#[must_use]
+pub fn report_problems(text: &str) -> Report {
+    problems_against(text, REPORT_SCHEMA)
+}
+
+/// Every way `text` fails `schema`: [`problems`] over any section set.
+fn problems_against(text: &str, schema: &'static [Section]) -> Report {
     let lines: Vec<&str> = text.lines().collect();
 
     // Fence state first, over the whole document, so a label quoted inside a code
@@ -269,7 +313,7 @@ pub fn problems(text: &str) -> Report {
     // Where each section's label sits. `SCHEMA` order is preserved by iterating
     // the schema rather than the labels found, so the report never depends on the
     // order the author wrote the sections in.
-    let mut label_lines: Vec<Option<usize>> = vec![None; SCHEMA.len()];
+    let mut label_lines: Vec<Option<usize>> = vec![None; schema.len()];
     // Every label line in document order, so a section's body can end at the next
     // one — including at a label for a section this schema does not require.
     let mut boundaries: Vec<usize> = Vec::new();
@@ -280,7 +324,7 @@ pub fn problems(text: &str) -> Report {
         let Some(normalized) = label_of(line) else {
             continue;
         };
-        let Some(position) = SCHEMA
+        let Some(position) = schema
             .iter()
             .position(|section| section.labels.contains(&normalized.as_str()))
         else {
@@ -296,7 +340,7 @@ pub fn problems(text: &str) -> Report {
 
     let mut missing = Vec::new();
     let mut unrunnable = Vec::new();
-    for (position, section) in SCHEMA.iter().enumerate() {
+    for (position, section) in schema.iter().enumerate() {
         let Some(start) = label_lines[position] else {
             missing.push(section.id);
             continue;
@@ -387,6 +431,25 @@ mod tests {
     fn a_row_line_holding_two_words_names_none() {
         assert_eq!(row_of("row: CLOUD-1 CLOUD-2\n"), None);
         assert_eq!(row_of("row:\n"), None);
+    }
+
+    /// Fails by: a reply to the dispatching session judged as a dispatch, so a
+    /// report must be padded with `instructions` and `read` to pass, or a reply
+    /// with no result or no rerunnable proof let through.
+    #[test]
+    fn a_reply_is_judged_as_a_report_not_a_dispatch() {
+        let report = "## Result\nlanded\n\n## Commits\nabc123\n\n## Evidence\n```sh\ncargo test x\n```\n\n## Open\nnone\n";
+        assert!(report_problems(report).is_clean());
+        assert_eq!(
+            problems(report).missing,
+            ["identifiers", "period", "instructions", "read"]
+        );
+        let bare = "## Result\nlanded\n\n## Evidence\nit passed\n";
+        let found = report_problems(bare);
+        assert_eq!(
+            (found.missing, found.unrunnable),
+            (vec!["commits", "open"], vec!["evidence"])
+        );
     }
 
     /// A brief satisfying every row of `SCHEMA`, built *from* the schema so the
