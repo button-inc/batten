@@ -6758,6 +6758,7 @@ impl SuiteProgram {
     /// Desugar and compile, with batten's refusals of regorus's known
     /// miscompiles and the `:=` guard, exactly as a verdict program
     /// ([`Compiled::compile_unchecked`]).
+    #[cfg(test)]
     fn compile(engine: &regorus::Engine) -> std::result::Result<Self, (Fallback, String)> {
         Self::compile_with(engine, Ast::of(engine).as_ref())
     }

@@ -349,7 +349,7 @@ pub fn judge(
         // attached the PR (CLOUD-2697, owner's ruling 2026-12-11). A row carrying
         // ANOTHER live PR is never this branch's by that route.
         let own = if issue.live_prs.is_empty() {
-            request.branch_keys.iter().any(|key| *key == issue.id)
+            request.branch_keys.contains(&issue.id)
         } else {
             issue
                 .live_prs
