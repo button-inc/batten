@@ -10519,6 +10519,11 @@ struct OwnText {
     text: String,
     names: BTreeSet<String>,
     mentions: BTreeSet<String>,
+    /// The file it sits in, set where a case's own texts are gathered
+    /// ([`own_texts`]): a private item answers only to its module's names
+    /// ([`reached_indices_from`]).
+    #[serde(default)]
+    file: String,
 }
 
 /// Each test of `source` by name, its own texts parsed for what they name and
@@ -10537,6 +10542,7 @@ fn own_file(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
                         names: names_in(&node),
                         mentions: mentions_in(&node, &FileScope::unscoped()),
                         text,
+                        file: String::new(),
                     }
                 })
                 .collect();
@@ -10734,7 +10740,10 @@ fn own_texts(
                 hasher.update(b"\x1e");
             }
             own.get_or_insert_with(Vec::new)
-                .extend(bodies.iter().cloned());
+                .extend(bodies.iter().cloned().map(|mut body| {
+                    body.file.clone_from(&file);
+                    body
+                }));
         } else {
             hasher.update(bytes);
             unfound.push(file.clone());
@@ -10820,7 +10829,7 @@ impl TestCrate {
             let mut keyed = format!("{file}\x1f").into_bytes();
             keyed.extend(source.as_bytes());
             let (text, shared): (String, Vec<Shared>) =
-                derived(store, "crate", &keyed, || crate_file(file, &source));
+                derived(store, "crate-scoped", &keyed, || crate_file(file, &source));
             whole.extend(text.as_bytes());
             items.extend(shared);
         }
@@ -10865,6 +10874,8 @@ fn shared_items(item: &ast::Item, file: &str, out: &mut Vec<Shared>) {
         }
     }
     let mut shared = Shared::of(item);
+    file.clone_into(&mut shared.file);
+    shared.private = module_private(item);
     shared.includes = includes_in(item.syntax(), file);
     shared.outside = mentions_in(item.syntax(), &FileScope::unscoped());
     shared.observes = observes(&code_text(item.syntax()));
@@ -11023,7 +11034,8 @@ fn crate_part(
     // THE INCLUDES OF WHAT THE CASE REACHES, NEVER THE CRATE'S UNION (round 4b
     // #5): one edit to any file a test anywhere in `tests/it` includes re-keyed
     // all ~6,524 of its cases.
-    let positions = own.map(|texts| reached_indices(&test_crate.items, own_text_names(texts)));
+    let positions =
+        own.map(|texts| reached_indices_from(&test_crate.items, own_text_starts(texts)));
     let taken: Vec<&Shared> = if let Some(positions) = &positions {
         let taken: Vec<&Shared> = positions.iter().map(|at| &test_crate.items[*at]).collect();
         hasher.update(texts_digest(&taken).as_bytes());
@@ -11046,6 +11058,20 @@ fn crate_part(
         observes: taken.iter().any(|item| item.observes),
         taken: positions,
     })
+}
+
+/// The names a case's own texts start its crate walk with, by the file each
+/// sits in ([`crate_part`]).
+fn own_text_starts(texts: &[OwnText]) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    let mut starts: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for own in texts {
+        starts
+            .entry(own.file.clone())
+            .or_default()
+            .extend(own.names.iter().cloned());
+    }
+    starts
 }
 
 /// The names a case's own texts start its crate walk with ([`crate_part`]).
@@ -11551,6 +11577,99 @@ fn reached_indices(items: &[Shared], mut wanted: BTreeSet<String>) -> Vec<usize>
         .collect()
 }
 
+/// Whether `item` is private to its module: a named item with no visibility.
+/// An `impl`, a `macro_rules!` or a macro call answers wherever its names are
+/// used, so it is never scoped.
+fn module_private(item: &ast::Item) -> bool {
+    use ast::HasVisibility as _;
+    match item {
+        ast::Item::Fn(it) => it.visibility().is_none(),
+        ast::Item::Const(it) => it.visibility().is_none(),
+        ast::Item::Static(it) => it.visibility().is_none(),
+        ast::Item::Struct(it) => it.visibility().is_none(),
+        ast::Item::Enum(it) => it.visibility().is_none(),
+        ast::Item::Union(it) => it.visibility().is_none(),
+        ast::Item::Trait(it) => it.visibility().is_none(),
+        ast::Item::TypeAlias(it) => it.visibility().is_none(),
+        ast::Item::Module(it) => it.visibility().is_none(),
+        ast::Item::Use(it) => it.visibility().is_none(),
+        _ => false,
+    }
+}
+
+/// Whether a private item of `file` is visible from `from`: its own module and
+/// every module under it. A crate root's (`main.rs`, `lib.rs`, a single-file
+/// `tests/`, `benches/`, `examples/` or `bin/` target) is visible from all, as
+/// is one whose wanting file is unknown.
+fn file_visible_from(file: &str, from: &str) -> bool {
+    if from.is_empty() || file.is_empty() || file == from {
+        return true;
+    }
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let parent = dir.rsplit('/').next().unwrap_or(dir);
+    if matches!(name, "main.rs" | "lib.rs")
+        || matches!(parent, "tests" | "benches" | "examples" | "bin")
+    {
+        return true;
+    }
+    let module = match name {
+        "mod.rs" => format!("{dir}/"),
+        _ => format!("{}/", file.trim_end_matches(".rs")),
+    };
+    from.starts_with(&module)
+}
+
+/// [`reached_indices`] with each name wanted from the file that wants it
+/// (#1276, 11 Dec): a private item ([`Shared::private`]) answers only to a
+/// name wanted inside its module ([`file_visible_from`]), every other item to a
+/// name wanted anywhere. One line added to `prune_watch`'s private `fn
+/// request` moved all 3,175 `batten::it` cases, since every case whose walk
+/// named any `request` took it.
+fn reached_indices_from(
+    items: &[Shared],
+    starts: std::collections::BTreeMap<String, BTreeSet<String>>,
+) -> Vec<usize> {
+    let mut wanted: std::collections::BTreeMap<String, BTreeSet<String>> = starts;
+    let mut wanted_types: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut taken = vec![false; items.len()];
+    // BOUNDED BY THE ITEM COUNT, as [`reached_indices`] is.
+    for _ in 0..=items.len() {
+        let mut grew = false;
+        for (at, item) in items.iter().enumerate() {
+            if taken[at] {
+                continue;
+            }
+            let answers = wanted.iter().any(|(from, names)| {
+                (!item.private || file_visible_from(&item.file, from))
+                    && item.answers(names, wanted_types.get(from).unwrap_or(&BTreeSet::new()))
+            });
+            if !answers {
+                continue;
+            }
+            taken[at] = true;
+            wanted
+                .entry(item.file.clone())
+                .or_default()
+                .extend(item.mentions.iter().cloned());
+            wanted_types
+                .entry(item.file.clone())
+                .or_default()
+                .extend(item.types.iter().cloned());
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+    taken
+        .iter()
+        .enumerate()
+        .filter(|(_, taken)| **taken)
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// One item of a shared test module as [`common_reached`] takes it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Shared {
@@ -11573,6 +11692,13 @@ struct Shared {
     outside: BTreeSet<String>,
     /// Whether it reads where it is called from ([`observes`]).
     observes: bool,
+    /// The file it sits in ([`shared_items`]).
+    #[serde(default)]
+    file: String,
+    /// Whether it is private to its module ([`module_private`]): only a name
+    /// wanted inside that module takes it ([`reached_indices_from`]).
+    #[serde(default)]
+    private: bool,
 }
 
 impl Shared {
@@ -11587,6 +11713,8 @@ impl Shared {
             includes: [String::from("?")].into(),
             outside: BTreeSet::new(),
             observes: true,
+            file: file.to_owned(),
+            private: false,
         }
     }
 
@@ -11679,6 +11807,8 @@ impl Shared {
             includes: BTreeSet::new(),
             outside: BTreeSet::new(),
             observes: false,
+            file: String::new(),
+            private: false,
         }
     }
 
@@ -11748,6 +11878,8 @@ impl Shared {
             includes: BTreeSet::new(),
             outside: BTreeSet::new(),
             observes: false,
+            file: String::new(),
+            private: false,
         }
     }
 
@@ -15081,8 +15213,9 @@ pub struct Format {
 /// is a formula change: raise this, then re-pin. `tc4` (#1276, 11 Dec): only
 /// a probe the case ran gives the selection its includes, never a same-named
 /// one it did not (`Derived::at` keyed `schema.rs` for every case reaching any
-/// `at`).
-pub const DIGEST_VERSION: &str = "tc4";
+/// `at`). `tc5` (#1276, 11 Dec): a test crate's private item answers only to
+/// the names its own module wants (`reached_indices_from`).
+pub const DIGEST_VERSION: &str = "tc5";
 
 impl Default for Format {
     fn default() -> Self {
@@ -24577,6 +24710,52 @@ mod tests {
             other_build, parsed,
             "another build derives every file afresh"
         );
+    }
+
+    /// A test crate's private item answers only to its own module (#1276, 11
+    /// Dec): the census of the `ae42ca7` lap moved all 3,175 `batten::it`
+    /// cases in their crate part over one line added to `prune_watch`'s
+    /// private `fn request`, which no other module can call, since every case
+    /// whose walk named any `request` took it.
+    ///
+    /// Fails by: `u`, which only binds a local `request`, moved by an edit to
+    /// `a`'s private one (spelling alone), or `t`, which calls it, held.
+    #[test]
+    fn a_private_helper_of_another_test_module_moves_no_case() {
+        let root = crate::scratch::scratch("schema-private-helper");
+        let write = |path: &str, text: &str| {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        write("src/lib.rs", "pub fn f() {}\n");
+        write("tests/it/main.rs", "mod a;\nmod b;\n");
+        write(
+            "tests/it/b.rs",
+            "#[test]\nfn u() { let request = 1; fix::f(); assert_eq!(request, 1); }\n",
+        );
+        let (t, u) = (
+            (String::from("a::t"), String::from("fix::it")),
+            (String::from("b::u"), String::from("fix::it")),
+        );
+        let cases: BTreeSet<Case> = [t.clone(), u.clone()].into();
+        let executed = [(t.clone(), BTreeSet::new()), (u.clone(), BTreeSet::new())].into();
+        let dirs = [(String::from("fix"), String::new())].into();
+        let keyed = |body: &str| {
+            write(
+                "tests/it/a.rs",
+                &format!(
+                    "fn request() -> u8 {{ {body} }}\n#[test]\nfn t() {{ assert!(request() > 0); }}\n"
+                ),
+            );
+            case_digests(&root, &cases, &dirs, &executed, &depends(&[]))
+        };
+        let (held, edited) = (keyed("1"), keyed("2"));
+        assert_eq!(
+            edited[&u], held[&u],
+            "`b` cannot call `a`'s private `request`"
+        );
+        assert_ne!(edited[&t], held[&t], "`t` calls it");
     }
 
     /// The reach line counts the cases a run starts: none under `none()`, the
