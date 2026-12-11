@@ -1892,7 +1892,7 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
             .collect::<Vec<_>>()
     };
     vec![
-        // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): `hk.pkl`
+        // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): the hook
         // runs `batten step run cargo-fmt -- {{files}}`, so the arm pays the
         // row's runner as a commit does, over the median and the largest file.
         (
@@ -1917,7 +1917,7 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
         // 5.5 s runner through under an 837 ms arm.
         (
             "merge-conflict-markers",
-            // With the staged file, as `hk.pkl` passes `{{files}}`.
+            // With the staged file, as the hook passes `{{files}}`.
             batten(&["step", "run", "merge-conflict-markers", "--", COMMIT_SOURCE]),
         ),
         (
