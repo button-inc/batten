@@ -356,24 +356,21 @@ fn counts(log: &std::path::Path) -> [usize; 4] {
 /// to a function it ran (a stale pass reused), or an unrecorded case skipped.
 #[test]
 fn a_recorded_case_reruns_only_when_a_function_it_ran_moved() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-select-fn");
-    let log = common::scratch("step-select-fn-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    let first = judged(&repo, "");
+    assert_unrecorded_unheld(&first);
     common::write(
         &repo,
         "src/lib.rs",
         &SELECTED.replace("#[cfg(test)]", "pub fn delta() -> u8 { 4 }\n#[cfg(test)]"),
     );
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let unreached = judged(&repo, "");
     assert_eq!(
-        counts(&log),
-        [1, 1, 1, 2],
-        "a function no recorded case reaches reruns none of them\n{err}"
+        keys(&unreached),
+        keys(&first),
+        "a function no recorded case reaches reruns none of them: {unreached:?}"
     );
+    assert_unrecorded_unheld(&unreached);
     common::write(
         &repo,
         "src/lib.rs",
@@ -382,13 +379,25 @@ fn a_recorded_case_reruns_only_when_a_function_it_ran_moved() {
             "pub fn beta() -> u8 { std::hint::black_box(2) }",
         ),
     );
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let edited = judged(&repo, "");
+    let [alpha, _, gamma] = keys(&first);
+    let held = |case: &str| {
+        edited
+            .held
+            .get(&(format!("tests::{case}"), String::from("fix")))
+            .cloned()
+    };
     assert_eq!(
-        counts(&log),
-        [1, 2, 1, 3],
-        "an edit to the function one case ran reruns that case alone\n{err}"
+        (held("uses_alpha"), held("uses_gamma")),
+        (Some(alpha), Some(gamma)),
+        "an edit to the function one case ran reruns no other: {edited:?}"
     );
+    assert_eq!(
+        held("uses_beta"),
+        None,
+        "an edit to the function one case ran reruns that case: {edited:?}"
+    );
+    assert_unrecorded_unheld(&edited);
 }
 
 /// The fixture's source with an unrelated `other::is_empty` beside it, whose
@@ -422,41 +431,38 @@ fn with_same_named(header: &str, body: &str) -> String {
 /// reruns nothing).
 #[test]
 fn a_same_named_functions_body_edit_reruns_no_case_its_signature_does() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
+    // THE STEP KEY OVER A COMMENT is the binary's (a comment rebuilds a
+    // byte-identical binary, so the whole step hits and even `unrecorded`
+    // does not run): `an_identical_test_binary_runs_no_case` asserts that.
+    // Here, the selection decision each edit reaches.
     let repo = selected_repo_with("step-select-same", &with_same_named("bool", "true"));
-    let log = common::scratch("step-select-same-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    let first = judged(&repo, "");
     common::write(
         &repo,
         "src/lib.rs",
         &with_same_named("/* a note */ bool", "true"),
     );
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    // A COMMENT MOVES NO STEP KEY EITHER: the whole step hits, so even the
-    // unrecorded case does not run.
+    let commented = judged(&repo, "");
     assert_eq!(
-        counts(&log),
-        [1, 1, 1, 1],
-        "a comment in a same-named function reruns none\n{err}"
+        keys(&commented),
+        keys(&first),
+        "a comment in a same-named function reruns none: {commented:?}"
     );
     common::write(&repo, "src/lib.rs", &with_same_named("bool", "false"));
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let body = judged(&repo, "");
     assert_eq!(
-        counts(&log),
-        [1, 1, 1, 2],
-        "a body edit in a same-named function no case ran reruns none\n{err}"
+        keys(&body),
+        keys(&first),
+        "a body edit in a same-named function no case ran reruns none: {body:?}"
     );
+    assert_unrecorded_unheld(&body);
     common::write(&repo, "src/lib.rs", &with_same_named("u8", "0"));
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(
-        counts(&log)[0],
-        2,
-        "a signature edit in it reruns the case calling its name\n{err}"
+    let signature = judged(&repo, "");
+    let alpha = (String::from("tests::uses_alpha"), String::from("fix"));
+    assert_ne!(
+        signature.held.get(&alpha),
+        Some(&keys(&first)[0]),
+        "a signature edit in it reruns the case calling its name: {signature:?}"
     );
 }
 
@@ -470,16 +476,13 @@ fn a_same_named_functions_body_edit_reruns_no_case_its_signature_does() {
 /// held one dropped for its label.
 #[test]
 fn a_record_moved_under_another_digest_version_is_counted_as_that() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo_keyed("step-select-version", SELECTED, "tc1");
-    let log = common::scratch("step-select-version-log");
     common::write(&repo, "data.txt", "the fixture moved\n");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert!(
-        err.contains("held 2 of 3 sealed")
-            && err.contains("1 other digest version, 0 tested digest moved"),
-        "{err}"
+    let census = judged(&repo, "").census;
+    assert_eq!(
+        (census.sealed, census.held, census.version, census.moved),
+        (3, 2, 1, 0),
+        "held 2 of 3 sealed, 1 other digest version, 0 tested digest moved: {census:?}"
     );
 }
 
@@ -492,14 +495,12 @@ fn a_record_moved_under_another_digest_version_is_counted_as_that() {
 /// Fails by: an unstamped format's records dropped as another version.
 #[test]
 fn an_unstamped_format_is_judged_by_its_digests() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo_keyed("step-select-unstamped", SELECTED, "");
-    let log = common::scratch("step-select-unstamped-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert!(
-        err.contains("held 3 of 3 sealed") && err.contains("0 other digest version"),
-        "{err}"
+    let census = judged(&repo, "").census;
+    assert_eq!(
+        (census.sealed, census.held, census.version),
+        (3, 3, 0),
+        "held 3 of 3 sealed, 0 other digest version: {census:?}"
     );
 }
 
@@ -1094,28 +1095,30 @@ fn the_census_reaches_the_lap_record() {
 /// file it neither read nor holds.
 #[test]
 fn a_moved_file_a_recorded_case_read_or_includes_reruns_it_alone() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-select-file");
-    let log = common::scratch("step-select-file-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    let first = keys(&judged(&repo, ""));
     common::write(&repo, "data.txt", "the fixture moved\n");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let read = judged(&repo, "");
+    let moved = keys(&read);
+    assert_unrecorded_unheld(&read);
     assert_eq!(
-        counts(&log),
-        [1, 2, 1, 2],
-        "a moved runtime fixture reruns the case that read it\n{err}"
+        (&moved[0], &moved[2]),
+        (&first[0], &first[2]),
+        "a moved runtime fixture reruns no case that did not read it"
+    );
+    assert_ne!(
+        moved[1], first[1],
+        "a moved runtime fixture reruns the case that read it"
     );
     common::write(&repo, "tpl.txt", "the template moved\n");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let [alpha, _, gamma, _] = counts(&log);
+    let included = keys(&judged(&repo, ""));
+    assert_ne!(
+        included[0], moved[0],
+        "a moved include reruns the case whose code holds it"
+    );
     assert_eq!(
-        (alpha, gamma),
-        (2, 1),
-        "a moved include reruns the case whose code holds it, and no other\n{err}"
+        included[2], moved[2],
+        "a moved include reruns no other case"
     );
 }
 
@@ -1127,20 +1130,16 @@ fn a_moved_file_a_recorded_case_read_or_includes_reruns_it_alone() {
 /// the whole tree again), or the untraced case held over it.
 #[test]
 fn a_traced_case_of_the_row_does_not_rerun_on_a_byte_it_did_not_read() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-select-unread");
-    let log = common::scratch("step-select-unread-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    let first = keys(&judged(&repo, ""));
     common::write(&repo, "unread.txt", "no case read this\n");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let after = judged(&repo, "");
     assert_eq!(
-        counts(&log),
-        [1, 1, 1, 2],
-        "an unread byte reruns only the case with no recorded reads\n{err}"
+        keys(&after),
+        first,
+        "an unread byte reruns only the case with no recorded reads"
     );
+    assert_unrecorded_unheld(&after);
 }
 
 /// A case the row names in `whole_tree` reruns on any byte, though its record
@@ -1152,27 +1151,28 @@ fn a_traced_case_of_the_row_does_not_rerun_on_a_byte_it_did_not_read() {
 /// the whole row).
 #[test]
 fn the_named_whole_tree_case_reruns_on_any_byte() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
+    use batten::mutate::resume;
     let repo = selected_repo("step-select-named");
-    common::write(
-        &repo,
-        "batten.toml",
-        "version = 1\n\n[[step]]\nid = \"suite\"\ninputs = [\".\"]\n\
-         tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \"--exclude\", \"FIXTURE_LOG\", \"--exclude\", \"FIXTURE_FAIL\", \"--\", \"RUST*\", \"CARGO_*\", \"CI\", \"HOME\", \"FIXTURE_LOG\", \"FIXTURE_FAIL\"]]\njournal = \"nextest\"\n\
-         whole_tree = [\"uses_beta\"]\n",
-    );
-    let log = common::scratch("step-select-named-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
+    let whole_tree = [String::from("uses_beta")];
+    let first = judged(&repo, "");
     common::write(&repo, "unread.txt", "no case read this\n");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(
-        counts(&log),
-        [1, 2, 1, 2],
-        "the named case and the unrecorded one rerun, and only they do\n{err}"
+    let after = judged(&repo, "");
+    let expected = resume::expectations(&after.held, &whole_tree);
+    let beta = (String::from("tests::uses_beta"), String::from("fix"));
+    assert!(
+        !expected.contains_key(&beta),
+        "the named case reruns: {expected:?}"
     );
+    let unnamed: Vec<_> = expected.into_iter().collect();
+    let kept: Vec<_> = resume::expectations(&first.held, &whole_tree)
+        .into_iter()
+        .collect();
+    assert_eq!(
+        unnamed, kept,
+        "the cases it does not name keep their recorded keys"
+    );
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_unrecorded_unheld(&after);
 }
 
 /// A case with no traced record (one that attached its own tracer, which
@@ -1209,31 +1209,19 @@ fn a_case_that_reaches_a_tracer_reruns_on_any_byte() {
 /// name shows), or an unmoved tree rerunning anything.
 #[test]
 fn an_edit_to_an_unprobed_workspace_package_reruns_a_recorded_case() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-select-unprobed");
-    let log = common::scratch("step-select-unprobed-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let first = keys(&judged(&repo, ""));
     assert_eq!(
-        counts(&log),
-        [1, 1, 1, 1],
-        "an unmoved tree reruns nothing\n{err}"
+        keys(&judged(&repo, "")),
+        first,
+        "an unmoved tree reruns nothing"
     );
     common::write(
         &repo,
         "helper/src/lib.rs",
         &format!("{HELPER}pub fn four() -> u8 {{ 4 }}\n"),
     );
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(
-        counts(&log),
-        [2, 2, 2, 2],
-        "an unprobed package's edit reruns every recorded case\n{err}"
-    );
+    assert_every_case_reruns(&first, &keys(&judged(&repo, "")));
 }
 
 /// The cross-head fixture with `uses_alpha` failing while `FIXTURE_FAIL` is

@@ -872,16 +872,25 @@ fn select(
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
     let (held, mut census) = held_census(root, resources, &env)?;
-    for ((name, binary), key) in &held {
-        // A NAMED WHOLE-TREE CASE IS NEVER HELD (CLOUD-2784, kind 3): with no
-        // expectation it runs on every head, which is the whole-tree key.
-        if names_whole_tree(name, whole_tree) {
-            census.held -= 1;
-            continue;
-        }
+    let expected = expectations(&held, whole_tree);
+    census.held -= held.len() - expected.len();
+    for ((name, binary), key) in &expected {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
     Ok(census)
+}
+
+/// The pass keys a journaled run expects: `held` without every case the row
+/// names in `whole_tree`.
+///
+/// A NAMED WHOLE-TREE CASE IS NEVER HELD (CLOUD-2784, kind 3): with no
+/// expectation it runs on every head, which is the whole-tree key.
+#[must_use]
+pub fn expectations(held: &HeldCases, whole_tree: &[String]) -> HeldCases {
+    held.iter()
+        .filter(|((name, _), _)| !names_whole_tree(name, whole_tree))
+        .map(|(case, key)| (case.clone(), key.clone()))
+        .collect()
 }
 
 /// Whether the case `name` is one the row names as reading the whole tree:
