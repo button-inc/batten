@@ -2448,6 +2448,21 @@ pub fn is_shallow(dir: &Path) -> Result<bool> {
     Ok(repo.is_shallow().unwrap_or(true))
 }
 
+/// [`is_shallow`] with its unreadable case named: `Ok(true)` only for a clone
+/// whose `shallow` file is present, and the open or read failure as the error,
+/// so a refusal can say WHICH of the two it hit (CLOUD-2904: a complete clone
+/// was refused as "shallow (or unreadable)" with nothing naming the cause).
+///
+/// # Errors
+///
+/// `dir` will not open as a repository, or its shallow file's path will not
+/// resolve.
+pub fn shallow(dir: &Path) -> Result<bool> {
+    let repo = open(dir).map_err(|error| anyhow::anyhow!("open {}: {error:#}", dir.display()))?;
+    repo.is_shallow()
+        .map_err(|error| anyhow::anyhow!("read the shallow file of {}: {error}", dir.display()))
+}
+
 /// The commit messages on `base..HEAD`, as one blob (CLOUD-446).
 ///
 /// One string rather than a list because every caller asks the same question of
