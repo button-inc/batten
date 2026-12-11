@@ -655,6 +655,40 @@ pub fn run(
     structural: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
+    run_over(root, base, (json, structural), None, out)
+}
+
+/// The union run and the control run a replay asks, each over the spliced
+/// files by path: `(code, output)` as `cargo nextest` answered, or `None`
+/// where it could not be run.
+pub type Runner<'a> =
+    &'a dyn Fn(&BTreeMap<String, (String, Vec<Modified>)>) -> Option<(i32, String)>;
+
+/// [`run`] with each union run and its control answered by `runners`, never
+/// by `cargo nextest`: the replay's decisions over the outcomes a real run
+/// gives, the build handed in as data.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_with(
+    root: &Path,
+    base: &str,
+    (json, structural): (bool, bool),
+    runners: (Runner<'_>, Runner<'_>),
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    run_over(root, base, (json, structural), Some(runners), out)
+}
+
+/// [`run`], its union runs `runners`' where given.
+fn run_over(
+    root: &Path,
+    base: &str,
+    (json, structural): (bool, bool),
+    runners: Option<(Runner<'_>, Runner<'_>)>,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let fork = crate::git::merge_base(root, base)?.unwrap_or_else(|| base.to_owned());
     let before = rust_files(root, &fork)?;
     let after = rust_files(root, "HEAD")?;
@@ -762,7 +796,13 @@ pub fn run(
     // only a modified test's run waits for the build.
     if !structural && !splices.is_empty() {
         let worktree = crate::git::WorktreeRoot::at(root)?;
-        findings.extend(replay(&worktree, &base_lines(&before), &after, &splices)?);
+        findings.extend(replay(
+            &worktree,
+            &base_lines(&before),
+            &after,
+            &splices,
+            runners,
+        )?);
     }
 
     admit(root, base, &findings, (json, structural), out)
@@ -877,6 +917,7 @@ fn replay(
     base: &str,
     after: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
+    runners: Option<(Runner<'_>, Runner<'_>)>,
 ) -> Result<Vec<Finding>> {
     let root = worktree.path();
     let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("replay");
@@ -925,12 +966,17 @@ fn replay(
     // missing `nextest` reads as every base expectation broken — measured on the
     // musl lane, where the refusing cases passed while running nothing.
     let probe = ["cargo", "nextest", "--version"].map(String::from);
-    match crate::exec::piped_argv(
-        &tree,
-        &probe,
-        "",
-        crate::exec::Diagnostics::Keep,
-        &published,
+    match runners.map_or_else(
+        || {
+            crate::exec::piped_argv(
+                &tree,
+                &probe,
+                "",
+                crate::exec::Diagnostics::Keep,
+                &published,
+            )
+        },
+        |_| Some((0, String::new())),
     ) {
         Some((0, _)) => {}
         outcome => bail!(
@@ -980,7 +1026,10 @@ fn replay(
         splices,
         &journal,
         &|still| {
-            let outcome = run_union(&tree, still, &published, wrapped.as_ref());
+            let outcome = match runners {
+                Some((union, _)) => union(still),
+                None => run_union(&tree, still, &published, wrapped.as_ref()),
+            };
             if let Some((code, output)) = outcome.as_ref() {
                 if *code == BUILD_FAILED {
                     let _ = crate::durable::append(&kept, output);
@@ -993,7 +1042,10 @@ fn replay(
         &|failed| {
             // UNWRAPPED: the run-wrapper journals passes under a key over the
             // SPLICED bodies, and a HEAD body's pass is not one of them.
-            run_union(&tree, failed, &published, None)
+            match runners {
+                Some((_, control)) => control(failed),
+                None => run_union(&tree, failed, &published, None),
+            }
         },
     )
 }
