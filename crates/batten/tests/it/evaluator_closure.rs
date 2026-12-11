@@ -463,30 +463,39 @@ fn a_resolution_that_would_rewrite_the_lockfile_is_could_not_look() {
     );
 }
 
+/// THE WALK ITSELF, IN-PROCESS (CLOUD-2904): from the evaluator's node, an
+/// activated dependency is reached and a dormant optional one, or a
+/// dev-dependency, is not. The real graph's answer is the `layer reach unsafe`
+/// gate's, asked on every check over `mise run evaluator-closure-record`.
+///
+/// Fails by: the walk crossing an edge the build never compiles, or stopping
+/// short of one it does.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: resolving the REAL graph is the whole of this case, and it is the only evidence that the fixtures above agree with the tree `Cargo.toml`'s pin comment makes its claim about. The spawn is `cargo metadata` — the producer's own effect, which house-style §5 keeps outside the engine — and never a reading this tier re-implements"
-)]
-fn the_repos_real_graph_is_clean_today() {
-    // The anti-vacuity arm, against the tree as it actually resolves. Every case
-    // above drives a fixture; this one is the only evidence that the pair agrees
-    // with reality, which is the claim `Cargo.toml`'s pin comment rests on.
-    let metadata = std::process::Command::new("cargo")
-        .args(["metadata", "--locked", "--format-version", "1"])
-        .current_dir("../..")
-        .streamed_output()
-        .expect("cargo metadata runs");
-    assert!(metadata.status.success(), "the lockfile is current");
-
-    let dir = repo("real-graph");
-    let reached = walk(&dir, &String::from_utf8_lossy(&metadata.stdout));
+fn the_closure_walk_reaches_only_what_the_evaluator_builds() {
+    use batten::cargo_graph::Graph;
+    let reached = |document: &str| -> Vec<String> {
+        let meta: serde_json::Value = serde_json::from_str(document).expect("a metadata document");
+        let graph = Graph::from_metadata(&meta);
+        let roots = graph.roots_matching(|name| name == "batten");
+        assert!(!roots.is_empty(), "the evaluator is in the graph");
+        let ids = graph.reachable(roots);
+        graph
+            .named_in_order(&ids)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|n| n == name);
+    let activated = reached(&chain("reqwest", "null", true, r#""std", "http""#));
     assert!(
-        reached.contains("closure "),
-        "the evaluator is in the graph\n{reached}"
+        has(&activated, "regorus") && has(&activated, "reqwest"),
+        "{activated:?}"
     );
+    let dormant = reached(&chain("reqwest", "null", true, r#""std""#));
     assert!(
-        !reached.contains("crate "),
-        "and none of the nine IO crates is in its closure\n{reached}"
+        has(&dormant, "regorus") && !has(&dormant, "reqwest"),
+        "{dormant:?}"
     );
+    let dev = reached(&chain("reqwest", r#""dev""#, false, r#""std""#));
+    assert!(!has(&dev, "reqwest"), "{dev:?}");
 }
