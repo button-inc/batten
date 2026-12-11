@@ -3074,7 +3074,7 @@ pub(crate) struct RunTables<'a> {
     /// The `[[register]]` table a `reference` row resolves against.
     registers: &'a [crate::register::DeclaredRegister],
     /// The `[[pattern]]` table, compiled once for the run.
-    patterns: BTreeMap<String, regex::Regex>,
+    patterns: crate::pattern::CompiledPatterns,
     /// Each declared traversal's answer, keyed id -> seed.
     traversals: serde_json::Value,
     /// The working tree the shell fact reads past a row's `line_sources`
@@ -9608,7 +9608,7 @@ fn push_tokens(
 /// registers before a run's [`RunInputs`] exists.
 struct RegisterInputs<'a> {
     files: &'a [String],
-    patterns: &'a BTreeMap<String, regex::Regex>,
+    patterns: &'a crate::pattern::CompiledPatterns,
 }
 
 /// Every tracked path one of `declared`'s globs selects, unioned, in order.
@@ -9691,7 +9691,7 @@ fn walk_traversals(
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     files: &[String],
-    patterns: &BTreeMap<String, regex::Regex>,
+    patterns: &crate::pattern::CompiledPatterns,
 ) -> anyhow::Result<serde_json::Value> {
     if vocabulary.traversals.is_empty() {
         return Ok(serde_json::Value::Null);
@@ -11466,7 +11466,7 @@ mod tests {
 
     static NO_TABLES: super::RunTables<'static> = super::RunTables {
         registers: &[],
-        patterns: BTreeMap::new(),
+        patterns: crate::pattern::CompiledPatterns::empty(),
         traversals: serde_json::Value::Null,
         shell: None,
     };
@@ -17801,7 +17801,7 @@ violation contains {
         let registers = register_tables();
         let tables = RunTables {
             registers: &registers,
-            patterns: BTreeMap::new(),
+            patterns: crate::pattern::CompiledPatterns::default(),
             traversals: serde_json::Value::Null,
             shell: None,
         };
@@ -17865,7 +17865,7 @@ violation contains {
         let registers = register_tables();
         let tables = RunTables {
             registers: &registers,
-            patterns: BTreeMap::new(),
+            patterns: crate::pattern::CompiledPatterns::default(),
             traversals: serde_json::Value::Null,
             shell: None,
         };
@@ -17943,7 +17943,7 @@ violation contains {
             String::from("b.txt"),
             String::from("reg.md"),
         ];
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let inputs = RegisterInputs {
             files: &files,
             patterns: &patterns,
@@ -18112,7 +18112,13 @@ violation contains {
             traversals: &traversals,
             ..crate::policy::Vocabulary::EMPTY
         };
-        let walked = walk_traversals(vocabulary, &dir, &files, &BTreeMap::new()).expect("walks");
+        let walked = walk_traversals(
+            vocabulary,
+            &dir,
+            &files,
+            &crate::pattern::CompiledPatterns::default(),
+        )
+        .expect("walks");
         let outcome = |seed: &str| walked["t"][seed]["outcome"].clone();
         assert_eq!(outcome("s1.md"), serde_json::json!("exhausted"), "{walked}");
         assert_eq!(outcome("s2.md"), serde_json::json!("exhausted"), "{walked}");
@@ -18145,8 +18151,13 @@ violation contains {
             traversals: &traversals,
             ..crate::policy::Vocabulary::EMPTY
         };
-        let refused = walk_traversals(vocabulary, &dir, &[], &BTreeMap::new())
-            .expect_err("an undeclared register is refused");
+        let refused = walk_traversals(
+            vocabulary,
+            &dir,
+            &[],
+            &crate::pattern::CompiledPatterns::default(),
+        )
+        .expect_err("an undeclared register is refused");
         assert!(refused.to_string().contains("`missing`"), "{refused}");
     }
 }
