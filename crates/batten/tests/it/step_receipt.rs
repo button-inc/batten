@@ -3604,7 +3604,7 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 18] = [
+const WHOLE_TREE: [(&str, &str); 19] = [
     (
         "hook-profile-check",
         "its rule reads `tree.plan`, which runs hk with `--all` over every tracked file: the lap traced 2,163 reads outside the two entries it once declared (8 Dec)",
@@ -3628,6 +3628,10 @@ const WHOLE_TREE: [(&str, &str); 18] = [
     (
         "test:cargo",
         "its suite reads the repository's own files: a trace of its run touched 1,736 tracked paths in every top-level entry; its cases are held per case instead",
+    ),
+    (
+        "test:cargo-flagged",
+        "it reads the report test:cargo writes, so it is keyed as test:cargo is: a narrower key would hold a receipt over a tree whose suite reran and flagged more (CLOUD-2904)",
     ),
     (
         "test-replay",

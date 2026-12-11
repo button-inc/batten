@@ -737,7 +737,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
                 rows.len()
             )?;
         }
-        return flag_ratchet(root, &profile, write, out, err);
+        return flag_ratchet(root, &profile, write, err);
     }
     let (rows, text) = crate::suites::derive(root, &tracked)?;
     if !write {
@@ -766,14 +766,16 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
 /// run flagging fewer is lowered into the file under `--write`. An absent file is
 /// no ratchet yet, and `--write` establishes it; `policy/nextest-slow.rego`
 /// refuses a tree that drops it once committed.
-fn flag_ratchet(
-    root: &Path,
-    profile: &str,
-    write: bool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<ExitCode> {
+fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) -> Result<ExitCode> {
     const CONFIG: &str = ".config/nextest.toml";
+    let path = root.join(crate::suites::FLAGGED);
+    let committed = crate::fsio::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok());
+    // NO RATCHET AND NOTHING TO ESTABLISH: the table above is the whole answer.
+    if committed.is_none() && !write {
+        return Ok(ExitCode::Success);
+    }
     let config = crate::fsio::read_to_string(root.join(CONFIG)).unwrap_or_default();
     let Some(period) = crate::suites::slow_period(&config, profile) else {
         return Err(UsageError::raise(format!(
@@ -789,11 +791,11 @@ fn flag_ratchet(
     let report = crate::fsio::read_to_string(root.join(&relative))
         .with_context(|| format!("record suites: read {relative}"))?;
     let now = crate::suites::flagged(&report, period);
-    writeln!(out, "- cases flagged slow (>= {period}s): {now}")?;
-    let path = root.join(crate::suites::FLAGGED);
-    let committed = crate::fsio::read_to_string(&path)
-        .ok()
-        .and_then(|text| text.trim().parse::<usize>().ok());
+    // STDERR, so the printed table stays the bytes its readers compare.
+    writeln!(
+        err,
+        "record suites: {now} case(s) flagged slow (>= {period}s)"
+    )?;
     match committed {
         Some(bound) if now > bound => {
             writeln!(
