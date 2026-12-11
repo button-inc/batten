@@ -286,6 +286,107 @@ fn a_rerun_over_the_same_head_and_base_reads_every_verdict_back() {
     );
 }
 
+/// The spliced files a union run is asked over, by path.
+type Splices = std::collections::BTreeMap<String, (String, Vec<batten::replay::Modified>)>;
+
+/// How a body fares in a union run: compiled and passed, compiled and
+/// failed, or refused by the compiler.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fares {
+    Passes,
+    Fails,
+    DoesNotCompile,
+}
+
+/// A union run over `splices` as `cargo nextest` answers it, each body judged
+/// by `fares` over the spliced file's HEAD text: what a real build of this
+/// fixture gives, handed to the replay as data. With `control`, the HEAD
+/// bodies run, as the replay's control does; otherwise the spliced base ones.
+fn nextest_over(
+    splices: &Splices,
+    control: bool,
+    fares: &dyn Fn(&str, &str) -> Fares,
+) -> Option<(i32, String)> {
+    let mut lines = String::new();
+    let mut refused = String::new();
+    let mut failed = false;
+    for (path, (head_text, modified)) in splices {
+        let spans = batten::replay::spliced_lines(head_text, modified);
+        for test in modified {
+            let body = if control {
+                &head_text[test.head_body.0..test.head_body.1]
+            } else {
+                test.base_body.as_str()
+            };
+            match fares(head_text, body) {
+                Fares::Passes => {
+                    lines.push_str(&format!("        PASS [   0.001s] fix {}\n", test.inner));
+                }
+                Fares::Fails => {
+                    failed = true;
+                    lines.push_str(&format!("        FAIL [   0.001s] fix {}\n", test.inner));
+                }
+                Fares::DoesNotCompile => {
+                    let line = spans
+                        .iter()
+                        .find(|(inner, _, _)| *inner == test.inner)
+                        .map_or(1, |(_, first, _)| *first);
+                    refused.push_str(&format!(
+                        "error[E0425]: cannot find function\n  --> {path}:{line}:9\n"
+                    ));
+                }
+            }
+        }
+    }
+    if !refused.is_empty() {
+        return Some((101, format!("{refused}error: could not compile `fix`\n")));
+    }
+    Some((if failed { 100 } else { 0 }, lines))
+}
+
+/// `test replay --base base` over `dir`, in-process, each union run answered
+/// by [`nextest_over`] under `fares`: the exit and what it printed.
+fn replayed(
+    dir: &Path,
+    base: &str,
+    structural: bool,
+    fares: &dyn Fn(&str, &str) -> Fares,
+) -> (batten::ExitCode, String) {
+    let _ = common::scratch_state_root();
+    let union = |splices: &Splices| nextest_over(splices, false, fares);
+    let control = |splices: &Splices| nextest_over(splices, true, fares);
+    let mut out = Vec::new();
+    let code = batten::replay::run_with(
+        dir,
+        base.trim(),
+        (false, structural),
+        (&union, &control),
+        &mut out,
+    )
+    .expect("the replay decides");
+    (code, String::from_utf8(out).expect("UTF-8"))
+}
+
+/// How [`BASE`]'s `sums` fares over a HEAD `lib.rs`: `add(2, 2)` is 5 where
+/// HEAD narrowed it, and a body naming `add` does not compile where HEAD
+/// renamed it.
+fn sums_fares(head: &str, body: &str) -> Fares {
+    let add_is = if head.contains("if a == 2 { 5 }") {
+        5
+    } else {
+        4
+    };
+    if body.contains("super::add(") && !head.contains("pub fn add(") {
+        return Fares::DoesNotCompile;
+    }
+    let holds = if body.contains("assert_eq!(super::add(2, 2), 4)") {
+        add_is == 4
+    } else {
+        true
+    };
+    if holds { Fares::Passes } else { Fares::Fails }
+}
+
 /// The kept tree is HEAD's: a HEAD that moves rematerialises it, and the test
 /// whose base body is unchanged but whose HEAD moved is judged again, here to
 /// a different verdict.
@@ -293,8 +394,8 @@ fn a_rerun_over_the_same_head_and_base_reads_every_verdict_back() {
 fn a_moved_head_judges_again() {
     let (dir, base) = repo("replay-moved-head");
     narrowed(&dir);
-    let first = replay(&dir, &base);
-    assert_eq!(first.status.code(), Some(2), "{}", text(&first));
+    let (code, said) = replayed(&dir, &base, false, &sums_fares);
+    assert_eq!(code, batten::ExitCode::Violation, "{said}");
     head(
         &dir,
         &BASE.replace(
@@ -302,9 +403,9 @@ fn a_moved_head_judges_again() {
             "assert!(super::add(2, 2) > 3);",
         ),
     );
-    let second = replay(&dir, &base);
-    assert!(second.status.success(), "{}", text(&second));
-    assert!(second.stdout.is_empty(), "{}", text(&second));
+    let (code, said) = replayed(&dir, &base, false, &sums_fares);
+    assert_eq!(code, batten::ExitCode::Success, "{said}");
+    assert!(said.is_empty(), "{said}");
 }
 
 /// A FAILED UNION BUILD NAMES WHERE ITS COMPILER OUTPUT IS KEPT (#1276), in
@@ -336,15 +437,6 @@ fn a_union_build_that_failed_names_its_kept_output() {
 /// Fails by: a kept log's pointer printed on a structural run.
 #[test]
 fn a_structural_run_names_no_kept_log() {
-    let structural = |dir: &Path, base: &str| {
-        common::batten()
-            .state_dir(&data_dir(dir))
-            .env_remove("NEXTEST_PROFILE")
-            .args(["test", "replay", "--structural", "--base", base])
-            .current_dir(dir)
-            .streamed_output()
-            .expect("run batten")
-    };
     let (built, base) = repo("replay-structural-build-log");
     head(
         &built,
@@ -359,18 +451,10 @@ fn a_structural_run_names_no_kept_log() {
         (&built, &base, "did not compile against HEAD"),
         (&ran, &ran_base, "a union test run failed"),
     ] {
-        let full = replay(dir, base);
-        assert!(
-            String::from_utf8_lossy(&full.stdout).contains(log),
-            "premise: {}",
-            text(&full)
-        );
-        let after = structural(dir, base);
-        assert!(
-            !String::from_utf8_lossy(&after.stdout).contains(log),
-            "{}",
-            text(&after)
-        );
+        let (_, full) = replayed(dir, base, false, &sums_fares);
+        assert!(full.contains(log), "premise: {full}");
+        let (_, after) = replayed(dir, base, true, &sums_fares);
+        assert!(!after.contains(log), "{after}");
     }
 }
 
@@ -634,17 +718,23 @@ fn a_test_moved_by_a_crate_cut_replays_clean() {
 fn a_test_moved_by_a_crate_cut_with_a_changed_assertion_is_refused() {
     let (dir, base) = uncut("replay-cut-changed");
     cut(&dir, &git_rs("2", "2"), &other_rs("two::git::run()", "2"));
-    let output = replay(&dir, base.trim());
-    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    // HEAD's `two::git::run` returns 2: a body holds where it expects 2.
+    let cut_fares = |_: &str, body: &str| {
+        if body.contains(", 2);") {
+            Fares::Passes
+        } else {
+            Fares::Fails
+        }
+    };
+    let (code, said) = replayed(&dir, &base, false, &cut_fares);
+    assert_eq!(code, batten::ExitCode::Violation, "{said}");
     for test in [
         "two/src/git.rs::tests::moved",
         "one/src/other.rs::tests::uses",
     ] {
         assert!(
-            stdout.contains(&format!("test-expectation-changed {test}")),
-            "{}",
-            text(&output)
+            said.contains(&format!("test-expectation-changed {test}")),
+            "{said}"
         );
     }
 }
