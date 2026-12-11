@@ -250,6 +250,36 @@ fn look_up_of(answer: Option<crate::rest::Answer>) -> Lookup {
         .map_or(Lookup::Unreadable(answer.status), Lookup::Found)
 }
 
+/// [`look_up_pull_request`] with the open pull request's body beside it.
+///
+/// One request, two readings (CLOUD-2697): the body names every row a bundle
+/// closes before any commit does, so `claim check` can tell a row a sibling
+/// session on this branch moved from a rival's. The body is `None` wherever
+/// the number is not `Found`.
+#[must_use]
+pub fn look_up_pull_request_with_body(repo: &str, branch: &str) -> (Lookup, Option<String>) {
+    let owner = repo.split('/').next().unwrap_or(repo);
+    let answer = crate::rest::get(
+        &format!("repos/{repo}/pulls?head={owner}:{branch}&state=open&per_page=1"),
+        None,
+    );
+    let body = body_of(answer.as_ref());
+    (look_up_of(answer), body)
+}
+
+/// The body of the open pull request a [`look_up_pull_request`] answer names:
+/// `None` for no answer, a non-`200`, no entry, or a null body.
+fn body_of(answer: Option<&crate::rest::Answer>) -> Option<String> {
+    let answer = answer.filter(|answer| answer.is_reading())?;
+    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+    document
+        .as_array()?
+        .first()?
+        .get("body")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// What the lap needs to ask, and to recognise the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
@@ -813,6 +843,26 @@ mod tests {
             assert_eq!(refusal(&ask("13")), None);
             assert_eq!(refusal(&ask("14")), None);
         });
+    }
+
+    /// CLOUD-2697: the open PR's body names every row the branch closes before
+    /// any commit does. Fails by: the body dropped, or an unreadable answer or
+    /// a null body read as text.
+    #[test]
+    fn the_open_pull_requests_body_is_read_with_its_number() {
+        assert_eq!(body_of(None), None);
+        assert_eq!(body_of(Some(&reading(404, "[]"))), None);
+        assert_eq!(
+            body_of(Some(&reading(200, r#"[{"number": 7, "body": null}]"#))),
+            None
+        );
+        assert_eq!(
+            body_of(Some(&reading(
+                200,
+                r#"[{"number": 7, "body": "Closes CLOUD-1"}]"#
+            ))),
+            Some(String::from("Closes CLOUD-1"))
+        );
     }
 
     #[test]
