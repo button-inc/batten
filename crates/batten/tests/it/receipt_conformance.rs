@@ -318,48 +318,15 @@ const UNITS: [Unit; 2] = [
 ];
 
 /// One `[[step]]` row of group `lap` for `unit`: one argv, no shell. The row
-/// runs this test binary as [`unit_program`] through the unit's own ignored
-/// test, so the program is Rust the harness compiles anyway. The ledger's path
-/// rides as a second libtest filter, `ledger=<path>`, which `--exact` matches to
-/// no test name.
-/// This test binary, hard-linked into this process's scratch on first use.
-///
-/// A REBUILD MUST NOT KILL A RUNNING CASE: a fixture's units run this binary,
-/// and cargo replaces it by unlinking the old file. A row naming
-/// `current_exe()` then fails every unit with `strace: Cannot stat '… (deleted)'`
-/// (E11's F5 sweep, 7 Dec, 78 red). A hard link keeps the inode this process
-/// runs, at no copy, for as long as the scratch lives. Where no link can be
-/// made, the binary's own path is used, as before.
-fn held_exe() -> PathBuf {
-    static HELD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    HELD.get_or_init(|| {
-        let exe = std::env::current_exe().expect("this test binary");
-        let held = common::target_tmp().join("held-exe");
-        // ALREADY REPLACED BEFORE THIS FIRST USE (a lap's build shares the
-        // target): the path is gone, so the running image is copied from
-        // `/proc/self/exe`, which still reads it.
-        if held.is_file()
-            || std::fs::hard_link(&exe, &held).is_ok()
-            || std::fs::copy("/proc/self/exe", &held).is_ok()
-        {
-            held
-        } else {
-            exe
-        }
-    })
-    .clone()
-}
-
+/// runs [`unit_exe`], its step, file and ledger in its argv.
 fn unit_row(unit: &Unit, ledger: &Path) -> String {
-    let exe = held_exe();
     let argv = [
-        exe.display().to_string(),
-        format!("receipt_conformance::unit_{}", unit.step.replace('-', "_")),
+        unit_exe().display().to_string(),
+        format!("step={}", unit.step),
+        format!("unit={}", unit.file),
         format!("{LEDGER_FILTER}{}", ledger.display()),
+        // A MARKER [`scale_into`] inserts its `file=` argument before.
         String::from("--exact"),
-        String::from("--ignored"),
-        String::from("--quiet"),
-        String::from("--test-threads=1"),
     ];
     // THE HOLDS REACH THE UNIT UNKEYED (C6b): a unit runs with its declared
     // variables alone, so undeclared the `CONFORMANCE_*` hold never fired and
@@ -406,10 +373,10 @@ fn input_of(file: &str) -> String {
     }
 }
 
-/// The libtest filter that carries a unit's ledger path in [`unit_row`]'s argv.
+/// The argument that carries a unit's ledger path in [`unit_row`]'s argv.
 const LEDGER_FILTER: &str = "ledger=";
 
-/// The libtest filter that names the file a scaled row's unit reads in place
+/// The argument that names the file a scaled row's unit reads in place
 /// of its program's own ([`scale_into`]): 77 rows share `f-a`'s program and
 /// each must read the one file it declares.
 const FILE_FILTER: &str = "file=";
@@ -419,89 +386,107 @@ const FILE_FILTER: &str = "file=";
 /// its file read (a read that fails is the unit's red), then held again when
 /// `CONFORMANCE_HOLD_AFTER` names it. A hold reports this process's id to
 /// `CONFORMANCE_REPORT` and waits for a line on the `CONFORMANCE_GO` FIFO.
-fn unit_program(unit: &Unit) {
-    use std::io::{BufRead as _, Write as _};
-    let hold = |var: &str| {
-        if std::env::var(var).ok().as_deref() != Some(unit.step) {
+/// The program's source. Its argv carries the unit: `step=<id>`,
+/// `unit=<file>`, [`LEDGER_FILTER`] and, on a scaled row, [`FILE_FILTER`].
+/// A failed read panics, which is the unit's red.
+fn unit_source() -> String {
+    format!(
+        r#"use std::io::{{BufRead as _, Write as _}};
+fn arg(prefix: &str) -> Option<String> {{
+    std::env::args().find_map(|arg| arg.strip_prefix(prefix).map(str::to_owned))
+}}
+fn main() {{
+    let step = arg("step=").expect("the row names its step");
+    let file = arg("unit=").expect("the row names its unit's file");
+    let ledger = std::path::PathBuf::from(arg({ledger:?}).expect("the row names its ledger"));
+    let hold = |var: &str| {{
+        if std::env::var(var).ok().as_deref() != Some(step.as_str()) {{
             return;
-        }
+        }}
         let report = std::env::var_os("CONFORMANCE_REPORT").expect("a hold's report path");
-        std::fs::write(report, format!("{}\n", std::process::id())).expect("report the hold");
+        std::fs::write(report, format!("{{}}\n", std::process::id())).expect("report the hold");
         let go = std::env::var_os("CONFORMANCE_GO").expect("a hold's FIFO");
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
             .read_line(&mut line)
             .expect("wait on the FIFO");
-    };
+    }};
     hold("CONFORMANCE_HOLD");
-    let ledger = std::env::args()
-        .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
-        .expect("the row names its ledger");
     writeln!(
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&ledger)
-            .expect("open the ledger"),
-        "{}",
-        unit.step
+        std::fs::OpenOptions::new().create(true).append(true).open(&ledger).expect("open the ledger"),
+        "{{step}}"
     )
     .expect("append to the ledger");
-    if let Some(listed) = unit.file.strip_suffix('/') {
-        // A LISTING UNIT: what it reads is the directory's entries.
-        let _ = std::fs::read_dir(listed)
-            .expect("the unit lists its directory")
-            .count();
-    } else if let Some(read) = unit.file.strip_prefix('%') {
-        // A FLAKY UNIT: its key is its file, its verdict is a sentinel beside
-        // the ledger, outside the tree, so one key can hold both verdicts.
+    if let Some(listed) = file.strip_suffix('/') {{
+        let _ = std::fs::read_dir(listed).expect("the unit lists its directory").count();
+    }} else if let Some(read) = file.strip_prefix('%') {{
         std::fs::read(read).expect("the unit reads its file");
-        let ledger = std::env::args()
-            .find_map(|arg| arg.strip_prefix(LEDGER_FILTER).map(PathBuf::from))
-            .expect("the row names its ledger");
         assert!(
-            !ledger.with_file_name(FLAKY_SENTINEL).exists(),
+            !ledger.with_file_name({flaky:?}).exists(),
             "the flaky unit fails while its sentinel stands"
         );
-    } else if let Some(variable) = unit.file.strip_prefix('$') {
-        // AN ENVIRONMENT-READING UNIT: its result depends on a variable no row
-        // declares, then it reads the file every unit reads. A read whose
-        // value is ignored could not tell an undeclared variable reaching the
-        // unit from one kept out (C6, C6b): this one fails when it is kept out.
+    }} else if let Some(variable) = file.strip_prefix('$') {{
         assert!(
             std::env::var_os(variable).is_some(),
-            "the unit depends on {variable}, which its row never declared"
+            "the unit depends on {{variable}}, which its row never declared"
         );
-        std::fs::read(UNITS[0].file).expect("the unit reads its file");
-    } else if let Some(pointer) = unit.file.strip_prefix('@') {
-        // A POINTING UNIT: what it reads next is named by what it reads first,
-        // so a change to the pointer changes the paths it reads.
+        std::fs::read({first:?}).expect("the unit reads its file");
+    }} else if let Some(pointer) = file.strip_prefix('@') {{
         let named = std::fs::read_to_string(pointer).expect("the unit reads its pointer");
         std::fs::read(named.trim()).expect("the unit reads the file its pointer names");
-    } else if let Some(pair) = unit.file.strip_prefix('^') {
-        // A TURNING UNIT: green either way, it reads the first file while
-        // [`TURN_SENTINEL`] is absent beside the ledger and the second while
-        // it stands, so one tree yields two read sets.
+    }} else if let Some(pair) = file.strip_prefix('^') {{
         let (first, second) = pair.split_once('|').expect("two files");
-        let turned = ledger.with_file_name(TURN_SENTINEL).exists();
-        std::fs::read(if turned { second } else { first }).expect("the unit reads its file");
-    } else if let Some(probed) = unit.file.strip_prefix('?') {
-        // A PROBING UNIT: it asks whether the path exists and is green
-        // either way, so absence is an input it read.
+        let turned = ledger.with_file_name({turn:?}).exists();
+        std::fs::read(if turned {{ second }} else {{ first }}).expect("the unit reads its file");
+    }} else if let Some(probed) = file.strip_prefix('?') {{
         let _ = std::fs::metadata(probed).is_ok();
-    } else {
-        let file = std::env::args()
-            .find_map(|arg| arg.strip_prefix(FILE_FILTER).map(str::to_owned))
-            .unwrap_or_else(|| unit.file.to_owned());
-        std::fs::read(file).expect("the unit reads its file");
-        // A COMPILING UNIT READS ITS BUILD CONFIGURATION, as cargo does: a
-        // row is keyed by what its run read (CLOUD-2784), so a unit that never
-        // opened `.cargo/config.toml` is rightly not reached by its change.
-        if unit.step == COMPILING.step {
+    }} else {{
+        let read = arg({file_filter:?}).unwrap_or_else(|| file.clone());
+        std::fs::read(read).expect("the unit reads its file");
+        if step == {compiling:?} {{
             std::fs::read(".cargo/config.toml").expect("the unit reads its build configuration");
-        }
-    }
+        }}
+    }}
     hold("CONFORMANCE_HOLD_AFTER");
+}}
+"#,
+        ledger = LEDGER_FILTER,
+        flaky = FLAKY_SENTINEL,
+        first = UNITS[0].file,
+        turn = TURN_SENTINEL,
+        file_filter = FILE_FILTER,
+        compiling = COMPILING.step,
+    )
+}
+
+/// [`unit_source`] compiled, once per source: kept beside the scratch parent
+/// as F4's seed is, named by a digest of the source, written to a unique path
+/// and renamed into place. A STANDALONE PROGRAM, NOT THIS TEST BINARY: a unit
+/// runs under the lap's tracer, and loading the whole suite there cost ~0.5 s
+/// a unit, which D13's hundred laps and F2's 79 steps paid in full.
+fn unit_exe() -> PathBuf {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        use std::hash::{Hash as _, Hasher as _};
+        let source = unit_source();
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut digest);
+        let root = common::scratch_parent()
+            .parent()
+            .expect("the target directory")
+            .join("conformance-unit");
+        std::fs::create_dir_all(&root).expect("the unit's directory");
+        let exe = root.join(format!("unit-{:016x}", digest.finish()));
+        if !exe.is_file() {
+            let building = root.join(format!("building-{}", std::process::id()));
+            std::fs::create_dir_all(&building).expect("the build's directory");
+            let built = compiled(&building, "unit", &source);
+            std::fs::rename(&built, &exe).expect("publish the unit program");
+            std::fs::remove_dir_all(&building).unwrap_or_default();
+        }
+        exe
+    })
+    .clone()
 }
 
 /// A unit the fixture does not start with: B16 adds it, its file and its row
@@ -512,13 +497,6 @@ const LATE_UNIT: Unit = Unit {
     after: &[],
 };
 
-/// [`LATE_UNIT`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_c() {
-    unit_program(&LATE_UNIT);
-}
-
 /// A unit that lists directory `k`: B4 adds it.
 const LISTER: Unit = Unit {
     step: "f-l",
@@ -526,26 +504,12 @@ const LISTER: Unit = Unit {
     after: &[],
 };
 
-/// [`LISTER`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_l() {
-    unit_program(&LISTER);
-}
-
 /// A unit that reads `ptr.txt`, then the file `ptr.txt` names: B14 adds it.
 const POINTER: Unit = Unit {
     step: "f-r",
     file: "@ptr.txt",
     after: &[],
 };
-
-/// [`POINTER`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_r() {
-    unit_program(&POINTER);
-}
 
 /// A unit that reads `CONFORMANCE_UNDECLARED`, which its row never declares:
 /// C6b adds it.
@@ -555,13 +519,6 @@ const ENV_READER: Unit = Unit {
     after: &[],
 };
 
-/// [`ENV_READER`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_e() {
-    unit_program(&ENV_READER);
-}
-
 /// A unit that reads `ignored.txt`, a path the fixture's `.gitignore` names:
 /// A11 adds it.
 const IGNORED: Unit = Unit {
@@ -569,13 +526,6 @@ const IGNORED: Unit = Unit {
     file: "ignored.txt",
     after: &[],
 };
-
-/// [`IGNORED`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_i() {
-    unit_program(&IGNORED);
-}
 
 /// The file whose presence beside the ledger turns [`TURNER`] to `b.txt`.
 const TURN_SENTINEL: &str = "turned";
@@ -586,13 +536,6 @@ const TURNER: Unit = Unit {
     file: "^a.txt|b.txt",
     after: &[],
 };
-
-/// [`TURNER`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_t() {
-    unit_program(&TURNER);
-}
 
 /// The file whose presence beside the ledger turns [`FLAKY`] red.
 const FLAKY_SENTINEL: &str = "flaky-fails";
@@ -605,40 +548,12 @@ const FLAKY: Unit = Unit {
     after: &[],
 };
 
-/// [`FLAKY`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_x() {
-    unit_program(&FLAKY);
-}
-
 /// A unit that probes `maybe.txt`, absent when it first runs: B5 adds it.
 const PROBE: Unit = Unit {
     step: "f-p",
     file: "?maybe.txt",
     after: &[],
 };
-
-/// [`PROBE`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_p() {
-    unit_program(&PROBE);
-}
-
-/// [`UNITS`]' `f-a`, run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_a() {
-    unit_program(&UNITS[0]);
-}
-
-/// [`UNITS`]' `f-b`, run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_b() {
-    unit_program(&UNITS[1]);
-}
 
 /// C7's unit that COMPILES: it reads the lockfile and the build configuration
 /// and names the compiler as a tool, where [`UNITS`] read text and run none.
@@ -647,13 +562,6 @@ const COMPILING: Unit = Unit {
     file: "Cargo.lock",
     after: &[],
 };
-
-/// [`COMPILING`], run by its row; never run by the suite itself.
-#[test]
-#[ignore = "a fixture unit: its `[[step]]` row runs it, the suite never does"]
-fn unit_f_d() {
-    unit_program(&COMPILING);
-}
 
 /// C7: a lockfile, a build configuration and a compiler version change, each
 /// in turn, reaches every unit that compiles ([`COMPILING`]) and no other.
