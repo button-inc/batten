@@ -1280,10 +1280,14 @@ fn base_answer(
                 usize::from(moved)
             ),
         );
-        if moved {
-            return None;
-        }
-        return answer_for(step, here.key.as_deref()?);
+        let answer = if moved {
+            None
+        } else {
+            answer_for(step, here.key.as_deref()?)
+        };
+        let commit = crate::lap_corpus::Base::Commit;
+        bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
+        return answer;
     }
     let config = crate::resolve::committed_here(root).ok()?;
     let target = crate::worktree::land_target(root, config.must_land_on().as_deref())
@@ -1323,7 +1327,25 @@ fn base_answer(
                     .map(|record| (record, DiffBase::Target))
             })
     };
-    let inputs = row.inputs.clone()?;
+    // WHICH BASES HELD A RECORD (CLOUD-3123): judged against availability,
+    // never reuse share alone.
+    let (held_branch, held_last, held_merge) = (
+        on_branch.is_some(),
+        named().is_some(),
+        on_target().is_some(),
+    );
+    let held: Vec<crate::lap_corpus::Base> = [
+        (held_branch, crate::lap_corpus::Base::Branch),
+        (held_last, crate::lap_corpus::Base::Last),
+        (held_merge, crate::lap_corpus::Base::MergeBase),
+    ]
+    .into_iter()
+    .filter_map(|(held, base)| held.then_some(base))
+    .collect();
+    let Some(inputs) = row.inputs.clone() else {
+        bases_to_supervisor(step, &held, None);
+        return None;
+    };
     let tree = crate::git::tree_of(root, &at.head).ok()?;
     // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
     // (its commit pruned, or never fetched) moves the lookup to the next base,
@@ -1349,10 +1371,44 @@ fn base_answer(
         step,
         &format!("step counters diffs=1 diff_base={label} keys={candidates}"),
     );
-    if candidates > 0 {
-        return None;
-    }
-    answer_for(step, record.key.as_deref()?)
+    let answer = if candidates > 0 {
+        None
+    } else {
+        answer_for(step, record.key.as_deref()?)
+    };
+    // THE BASE THAT ANSWERED: the one whose record the comparison used.
+    let same = |found: Option<(&StepRecord, DiffBase)>| {
+        found.is_some_and(|(found, _)| std::ptr::eq(found, record))
+    };
+    let base = if same(on_branch) {
+        crate::lap_corpus::Base::Branch
+    } else if same(named()) {
+        crate::lap_corpus::Base::Last
+    } else {
+        crate::lap_corpus::Base::MergeBase
+    };
+    bases_to_supervisor(step, &held, answer.is_some().then_some(base));
+    answer
+}
+
+/// A whole-step stage's bases to the supervising lap (CLOUD-3123): which held
+/// a record, and which one answered.
+fn bases_to_supervisor(
+    step: &str,
+    held: &[crate::lap_corpus::Base],
+    answered: Option<crate::lap_corpus::Base>,
+) {
+    use crate::lap_counts::{Field, to_supervisor};
+    to_supervisor(
+        Some(step),
+        Field::Bases,
+        crate::lap_corpus::Base::mask(held),
+    );
+    to_supervisor(
+        Some(step),
+        Field::BaseAnswer,
+        answered.map_or(0, |base| crate::lap_corpus::Base::mask(&[base])),
+    );
 }
 
 /// The commits a target lookup tries, newest first: the target's merge base

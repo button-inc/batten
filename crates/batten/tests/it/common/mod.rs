@@ -973,6 +973,11 @@ pub(crate) fn case_scrubbed() -> Vec<&'static str> {
         // `a_miss_compares_to_the_merge_target` took `diff_base=record` in
         // every lap while it passed bare.
         "BATTEN_LAP_BRANCH",
+        // NOR WHAT A LAP PUBLISHES FOR `land corpus` (CLOUD-3123): a fixture's
+        // corpus step that inherited them read the host lap's scenario.
+        batten::lap_corpus::SCENARIO_ENV,
+        batten::lap_corpus::RATES_ENV,
+        batten::lap_corpus::CHANGE_ENV,
         // NOR THE STEP THIS SUITE RUNS UNDER (lap 0173a91): `step run
         // test:cargo` exports it, and a fixture's `land` that inherited it
         // stamped its own counters as `test:cargo`, so a cold fixture lap

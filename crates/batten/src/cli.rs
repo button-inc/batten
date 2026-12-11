@@ -1032,6 +1032,19 @@ pub enum LandCommand {
         /// trunk.
         reference: Option<String>,
     },
+    /// Hold this lap's per-stage metrics to their ratchets; a lap worse than
+    /// one is checked against the real conformance fixtures (CLOUD-3123).
+    /// APPENDED LAST, for the reason every enum here records.
+    Corpus {
+        /// Commit this lap's metrics, tightening each ratchet.
+        write: bool,
+        /// The consumer's conformance cases file.
+        cases: Option<String>,
+        /// The trunk reference a ratchet may not loosen against.
+        against: Option<String>,
+        /// The consumer's fixture runner.
+        runner: Vec<String>,
+    },
 }
 
 /// Subcommands of `mutate`.
@@ -3242,6 +3255,14 @@ fn land_of(matches: &ArgMatches) -> Option<LandCommand> {
         }),
         ("linear", matches) => Some(LandCommand::Linear {
             reference: reference_of(matches),
+        }),
+        ("corpus", matches) => Some(LandCommand::Corpus {
+            write: matches.get_flag("write"),
+            cases: matches.get_one::<String>("cases").cloned(),
+            against: matches.get_one::<String>("against").cloned(),
+            runner: matches
+                .get_many::<String>("runner")
+                .map_or_default(|found| found.cloned().collect()),
         }),
         _ => None,
     }
