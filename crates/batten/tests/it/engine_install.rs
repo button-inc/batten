@@ -332,7 +332,7 @@ fn a_named_version_disagreeing_with_the_ref_is_refused() {
     let named = home.join("bin");
     let (_host, served) = ref_release_host(&home);
     let named_str = named.display().to_string();
-    let running = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let running = concat!("v", env!("BATTEN_BUILD_IDENTITY")).to_owned();
     let mut env = served_env(&served);
     env.push(("BATTEN_INSTALL_DIR", &named_str));
     env.push(("BATTEN_VERSION_FROM_REF", "main"));
@@ -471,7 +471,7 @@ fn a_named_version_never_overrides_the_worktree_pin() {
     pin_worktree(&home, WANTED);
     let named = home.join("bin");
     let named_str = named.display().to_string();
-    let running = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let running = concat!("v", env!("BATTEN_BUILD_IDENTITY")).to_owned();
     let (_host, served) = ref_release_host(&home);
     let mut env = with_named(&served, &named_str);
     env.push(("BATTEN_VERSION", &running));
@@ -520,7 +520,7 @@ fn the_ref_outranks_the_worktree_pin() {
 #[test]
 fn the_bootstrap_places_a_running_pin() {
     let home = common::scratch_repo("engine-install-running-pin");
-    let running = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let running = concat!("v", env!("BATTEN_BUILD_IDENTITY")).to_owned();
     pin_worktree(&home, &running);
     let named = home.join("bin");
     let named_str = named.display().to_string();
@@ -1216,7 +1216,7 @@ fn a_stale_engine_fresh_record_fails_check() {
     }
     let home = common::scratch("engine-fresh-consumer");
     common::init_repo(&home);
-    let running = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let running = concat!("v", env!("BATTEN_BUILD_IDENTITY")).to_owned();
     common::write(
         &home,
         "batten.toml",
@@ -1294,7 +1294,7 @@ fn an_update_clears_the_engine_fresh_record() {
         &format!(
             "version = 1\nengine = {{ release = \"v{}\" }}\n\n[[record]]\nrecord = \"engine-fresh\"\n\
              writer = \"batten engine outdated --record engine-fresh --max-releases 0 --max-days 0\"\n",
-            env!("CARGO_PKG_VERSION")
+            env!("BATTEN_BUILD_IDENTITY")
         ),
     );
     common::git_in(&home, &["add", "batten.toml"]);

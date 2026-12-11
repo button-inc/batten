@@ -3532,7 +3532,7 @@ struct CensusGap {
 /// it would pass on this branch, and a row carrying no `requires_key` cannot
 /// claim the keyless site to avoid saying what it bans here.
 fn census_gaps(config: &str, cases: &[ShapeCase]) -> Vec<CensusGap> {
-    let parsed = batten::config::parse(config, "batten.toml").expect("parse the config");
+    let parsed = batten::config::parse(config, COMMITTED_PATH).expect("parse the config");
     let rows: Vec<&batten::rules::Rule> = parsed
         .rules
         .iter()
@@ -3630,10 +3630,15 @@ fn committed_policy_modules(dir: &Path) {
     }
 }
 
+/// The committed authority's path, and the source a parse of it names: the
+/// engine judges its release pin by where the config sits (CLOUD-3120), and a
+/// bare `batten.toml` resolves against this test's working directory, the crate,
+/// which is not the tree the pin is about.
+const COMMITTED_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml");
+
 /// The committed authority, read once per case that needs its bytes.
 fn committed_config() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    fs::read_to_string(&path).expect("read the committed batten.toml")
+    fs::read_to_string(COMMITTED_PATH).expect("read the committed batten.toml")
 }
 
 /// A fixture carrying the **committed** `batten.toml`, naming no tracker key.
@@ -3664,7 +3669,7 @@ fn marked_committed_config_fixture(name: &str) -> PathBuf {
     // The family is READ OFF THE ROW, never written into the case, for the reason
     // `census_gaps` decides the site from the row: a case naming its own marker
     // would keep passing after the row's `while_marker` moved underneath it.
-    let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::config::parse(&committed_config(), COMMITTED_PATH).expect("parse");
     let family = parsed
         .rules
         .iter()
@@ -3708,7 +3713,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
     // changed severity underneath it, which is the drift this census exists to
     // catch. A `warn` row is silent at default strictness (see
     // `run_hook_in_promoted`), so it is judged with promotion on.
-    let parsed = batten::config::parse(&committed_config(), "batten.toml").expect("parse");
+    let parsed = batten::config::parse(&committed_config(), COMMITTED_PATH).expect("parse");
     let promoted_rows: std::collections::BTreeSet<&str> = parsed
         .rules
         .iter()

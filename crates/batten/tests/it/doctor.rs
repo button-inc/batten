@@ -105,6 +105,10 @@ fn doctor(dir: &Path, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
+        // THE BINARY UNDER TEST IS THE FIXTURE'S ENGINE (CLOUD-3120): the
+        // mediator fixtures pin a source, and a binary that cannot prove it is
+        // that source follows the pin — a build, never the verb under test.
+        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor")
 }

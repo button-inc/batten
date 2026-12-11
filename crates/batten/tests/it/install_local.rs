@@ -1,6 +1,5 @@
 //! The engine a session runs is the pinned release, never this clone's build,
-//! unless the tree pins a source (CLOUD-2840, which retired `setup.sh` under
-//! CLOUD-2739).
+//! unless the tree pins a source (CLOUD-2840, back-ported by CLOUD-3120).
 //!
 //! `setup.sh` superseded the downloaded musl artifact with `mise run
 //! install:local`: a cold `cargo build --release` (224.87 s measured) on every
@@ -17,10 +16,8 @@
 
 use crate::common;
 
-/// The `[[startup]]` rows that repair the engine. `mediator-matches-the-tree`
-/// joins it again at step 14; until then it is withheld (`batten.toml`), because
-/// the pinned engine answers it `mediator-unbuilt` on every cold container.
-const ENGINE_ROWS: [&str; 1] = ["engine-resolves-every-row"];
+/// The `[[startup]]` rows that repair the engine.
+const ENGINE_ROWS: [&str; 2] = ["mediator-matches-the-tree", "engine-resolves-every-row"];
 
 /// The pinned-release install, as a row's `repair` spells it.
 const RELEASE_INSTALL: [&str; 3] = ["batten", "engine", "install"];
