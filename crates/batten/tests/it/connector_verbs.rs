@@ -75,8 +75,14 @@ use std::path::PathBuf;
 use common::{run, stderr};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
+/// This repository's three decided rows, as committed — copied out of
+/// `batten.toml` by id, never a fixture rewriting them (CLOUD-2904).
 fn repo(name: &str) -> PathBuf {
-    common::committed_policy_repo(name, "", "main")
+    let rows: Vec<(&str, &str, &str)> = DECIDED
+        .iter()
+        .map(|(_, rule)| ("rule", "id", *rule))
+        .collect();
+    common::rows_repo(name, &common::committed_rows(&rows), "main", &[])
 }
 
 fn payload(tool: &str) -> String {
@@ -207,9 +213,16 @@ fn each_refusal_names_its_own_remedy() {
         // off the line rather than guessed from word positions.
         let id = crate::common::refusing_rule(&text)
             .unwrap_or_else(|| panic!("{verb}: a deny labels its rule: {text}"));
-        let explained = run(&repo, &["policy", "rule", &id]);
-        assert_eq!(explained.status.code(), Some(0), "{verb}: the row resolves");
-        let explained_text = String::from_utf8_lossy(&explained.stdout);
+        // The row's own text, as the resolved authority carries it (what
+        // `policy rule <id>` prints), read in process.
+        let resolved = batten::loader::resolve::resolve(&repo, &Default::default())
+            .expect("the fixture resolves");
+        let explained_text = resolved
+            .rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .and_then(|rule| rule.reason.clone())
+            .unwrap_or_else(|| panic!("{verb}: the row {id} resolves with a reason"));
         assert!(
             explained_text.contains(remedy),
             "{verb}'s refusal must reach its own remedy ({remedy}), got: {explained_text}"

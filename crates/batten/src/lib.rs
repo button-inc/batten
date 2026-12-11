@@ -4184,6 +4184,28 @@ fn run_hk(
         }
         return Ok(ExitCode::Success);
     }
+    // ONE SURFACE'S PLAN, AS THE RUNNER EMITS IT (CLOUD-2904): no projection,
+    // so a fixture captured here is the runner's answer and not this build's.
+    if let HkCommand::Plan { surface } = &command {
+        let Some(argv) = hk::SURFACES
+            .iter()
+            .find(|argv| argv.last().is_some_and(|word| word == surface))
+        else {
+            return Err(UsageError::raise(format!(
+                "hk plan: `{surface}` is not a runner surface (check, fix, pre-commit)"
+            )));
+        };
+        let facts::Look::Is(value) = hk::plan_of(root, argv) else {
+            writeln!(
+                err,
+                "::error:: hk: the pinned `{tool}` produced no readable plan for `{surface}`",
+                tool = hk::TOOL
+            )?;
+            return Ok(ExitCode::Internal);
+        };
+        writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?;
+        return Ok(ExitCode::Success);
+    }
     let facts::Look::Is(current) = hk::resolve(root) else {
         writeln!(
             err,
@@ -4207,8 +4229,8 @@ fn run_hk(
             )?;
             Ok(ExitCode::Success)
         }
-        // Answered above, before the probe it must not pay for.
-        HkCommand::Observe { .. } => Ok(ExitCode::Success),
+        // Answered above, before the probe they must not pay for.
+        HkCommand::Observe { .. } | HkCommand::Plan { .. } => Ok(ExitCode::Success),
         HkCommand::Drift => {
             let Ok(text) = crate::fsio::read_to_string(&artifact) else {
                 writeln!(

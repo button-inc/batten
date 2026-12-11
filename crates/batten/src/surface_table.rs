@@ -314,6 +314,25 @@ pub(crate) const RANGE: FlagDecl = FlagDecl {
     value: ValueDecl::Str,
 };
 
+/// The plan surface `hk plan` prints, as `batten hk` spells it (CLOUD-2904):
+/// `check`, `fix` or `pre-commit`, one per entry of the contract's surfaces.
+///
+/// Positional and required for `TAG`'s reason: the surface is the verb's
+/// object, and printing a default one would answer a question nobody asked.
+pub(crate) const HK_SURFACE: FlagDecl = FlagDecl {
+    id: "surface",
+    long: None,
+    short: None,
+    help: "The runner surface whose plan to print: check, fix or pre-commit",
+    env: EnvDecl::None,
+    global: false,
+    positional: true,
+    required: true,
+    hidden: false,
+    rung: Rung::None,
+    value: ValueDecl::Str,
+};
+
 /// The tag `attribution tagger` judges (CLOUD-1794).
 ///
 /// Positional and REQUIRED, which is `RANGE`'s reasoning taken one step further.
@@ -5482,6 +5501,18 @@ pub const SURFACE: &[CommandDecl] = &[
         // the plan is modified.
         effect: Effect::Write,
         flags: &[SESSION],
+    },
+    CommandDecl {
+        path: "hk plan",
+        id: "hk.plan",
+        about: "Print the pinned runner's plan for one surface, as the runner emits it",
+        // NO DATA CHANNEL: the bytes are the runner's own JSON, not a Batten
+        // document, and a `-J` envelope around them would be a second shape. A
+        // runner that produced no readable plan exits 3 with nothing on stdout.
+        data_channel: false,
+        exits: EXITS_STANDARD,
+        effect: Effect::Read,
+        flags: &[HK_SURFACE],
     },
     CommandDecl {
         path: "hk drift",

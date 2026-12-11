@@ -640,58 +640,6 @@ fn every_nested_cargo_workspace_is_excluded_from_the_root_clippy_step() {
     }
 }
 
-/// The whole point of the row: the committed projection still matches the
-/// pinned runner.
-///
-/// Exit `0` from the real gate at the real root. A `2` here means the artifact
-/// is stale and `mise run hk-contract` is the remedy; a `3` means the pinned
-/// runner could not be reached, which is a provisioning fault rather than a
-/// drifted contract, and the two are deliberately different codes.
-#[test]
-fn the_committed_contract_is_the_one_the_binary_derives() {
-    let root = common::committed_repo_whole().to_path_buf();
-    let output = common::run(&root, &["hk", "drift"]);
-    assert_eq!(
-        code(&output),
-        Some(0),
-        "the committed contract drifted from the pinned runner; run `mise run hk-contract` and read the diff.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// **And it is the same contract from a caller that suppresses steps** — the
-/// arm CI found and this file could not, because every case here ran from a
-/// shell that sets nothing.
-///
-/// `.github/workflows/ci.yml`'s `ci` job hands the runner
-/// `HK_SKIP_STEPS: batten-check`, so that step runs in its own lane — and it
-/// carved the shell suite out beside it until CLOUD-843 retired that suite.
-/// Measured on `478a8482`: `hk drift` there reported both steps restatused on
-/// two surfaces and exited `2`, over an artifact and a config that had not
-/// moved. A contract that varied by caller could not be committed at all, so the
-/// plan spawn scrubs the variable ([`hk::CALLER_SKIP`]) and this is the case
-/// that says so.
-///
-/// Set on the CHILD rather than on this process: the subject is what the
-/// spawned runner's environment carries, and mutating the harness's own would
-/// leak into every other case in the binary.
-#[test]
-fn a_caller_suppressing_steps_does_not_drift_the_contract() {
-    let root = common::committed_repo_whole().to_path_buf();
-    let output = common::batten()
-        .args(["hk", "drift"])
-        .current_dir(&root)
-        .env(hk::CALLER_SKIP, "sbom-check,batten-check")
-        .streamed_output()
-        .expect("run batten");
-    assert_eq!(
-        code(&output),
-        Some(0),
-        "a caller's step suppression is not the config's plan.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// The committed artifact is a projection this build can read back.
 ///
 /// Separate from the gate above because they fail for different reasons: this
@@ -918,5 +866,56 @@ fn a_drifted_contract_exits_two_and_names_the_class() {
     assert!(
         !stderr.contains("\"steps\":") && !stderr.contains("orderIndex"),
         "the refusal quoted a plan instead of pointing at one: {stderr}"
+    );
+}
+
+/// THE COMMITTED CONTRACT IS WHAT THIS BUILD DERIVES FROM THE RUNNER'S OWN PLANS
+/// (CLOUD-2904). Replaces `the_committed_contract_is_the_one_the_binary_derives`,
+/// `a_caller_suppressing_steps_does_not_drift_the_contract` and
+/// `hk_observation::this_session_can_observe_the_pinned_runner`: the live-runner
+/// half of all three is the `hk-drift` gate (`batten step run hk-drift`, and its
+/// `HK_SKIP_STEPS` leg `hk-drift-caller-skip`), run once per verify. This keeps the
+/// DERIVATION in process and mutation-tested: each surface's plan, as `batten hk
+/// plan <surface>` captured it from the pinned runner, projects to exactly the
+/// committed surface, and the capability a session would record is `available`.
+#[test]
+fn the_committed_contract_is_what_the_runners_plans_project_to() {
+    let committed = hk::Contract::parse(
+        &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
+    )
+    .expect("the committed contract is this build's shape");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hk-plan");
+    let surfaces = hk::SURFACES
+        .iter()
+        .map(|argv| {
+            let name = argv.last().expect("a surface names itself");
+            let text = fs::read_to_string(fixtures.join(format!("{name}.json")))
+                .unwrap_or_else(|_| panic!("the {name} plan fixture is committed"));
+            let value: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
+            match hk::project(&value) {
+                batten::facts::Look::Is(surface) => surface,
+                _ => panic!("the {name} plan projects"),
+            }
+        })
+        .collect();
+    // The committed version and pin, with the surfaces this build derives: the
+    // comparison is then about the projection alone.
+    let mut derived = committed.clone();
+    derived.surfaces = surfaces;
+    assert_eq!(
+        derived.version,
+        hk::SHAPE,
+        "the contract is this build's shape"
+    );
+    let drifts = hk::compare(&committed, &derived);
+    assert!(
+        drifts.is_empty(),
+        "the committed contract is not what the plans project to — regenerate with `mise run hk-contract`: {:?}",
+        drifts.iter().map(hk::Drift::render).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        hk::capability(Some(&committed), Some(&derived)),
+        hk::Capability::Available,
+        "a session observing this runner records it available"
     );
 }

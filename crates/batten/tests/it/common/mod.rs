@@ -5061,3 +5061,96 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
         },
     )
 }
+
+
+/// The committed `batten.toml`'s array-of-tables blocks selected by key, copied
+/// byte for byte (CLOUD-2904): each `(table, key, value)` takes every
+/// `[[table]]` whose `key = "value"`, with the sub-tables that follow it
+/// (`[[table.x]]`, `[table.x]`). A case resolves a config of only the rows it
+/// is about, so it pays for those rows and not for the whole authority, while
+/// a change to a committed row still changes what the case decides.
+pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
+    // COMPILED IN, read by no syscall: the committed file is a build input of
+    // this binary, so a case scanning it pays no read and no decode.
+    const TEXT: &str = include_str!("../../../../../batten.toml");
+    let spelled: Vec<String> = selected
+        .iter()
+        .map(|(_, key, value)| format!("{key} = \"{value}\""))
+        .collect();
+    let mut out = String::from("version = 1\nmust_land_on = \"origin/main\"\n\n");
+    let mut found = vec![false; selected.len()];
+    // One pass: each top-level `[[table]]` block is the run of lines up to the
+    // next header that is not its own sub-table.
+    let mut block: Vec<&str> = Vec::new();
+    let mut table: Option<&str> = None;
+    let mut flush = |table: Option<&str>, block: &[&str], out: &mut String| {
+        let Some(table) = table else { return };
+        let mut taken = false;
+        for (slot, (want, _, _)) in selected.iter().enumerate() {
+            if *want == table && block.iter().any(|row| row.trim() == spelled[slot]) {
+                found[slot] = true;
+                taken = true;
+            }
+        }
+        if taken {
+            for row in block {
+                // Comments carry no meaning to the loader; the rows do.
+                if !row.trim_start().starts_with('#') {
+                    out.push_str(row);
+                    out.push('\n');
+                }
+            }
+            out.push('\n');
+        }
+    };
+    for line in TEXT.lines() {
+        if line.starts_with('[') {
+            let name = line.trim_start_matches('[').trim_end_matches(']');
+            let nested = table.is_some_and(|table| {
+                name.len() > table.len()
+                    && name.starts_with(table)
+                    && name.as_bytes()[table.len()] == b'.'
+            });
+            if !nested {
+                flush(table, &block, &mut out);
+                block.clear();
+                table = line
+                    .starts_with("[[")
+                    .then_some(name)
+                    .filter(|name| !name.contains('.'));
+            }
+        }
+        if table.is_some() {
+            block.push(line);
+        }
+    }
+    flush(table, &block, &mut out);
+    drop(flush);
+    for (slot, hit) in found.iter().enumerate() {
+        assert!(*hit, "the committed config declares {:?}", selected[slot]);
+    }
+    out
+}
+
+/// A gix-written repository holding `config` and `files` alone, HEAD on
+/// `branch`, `origin/main` pinned at its one commit (CLOUD-2904): the fixture
+/// for a case resolving only [`committed_rows`].
+pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = scratch(name);
+    let mut all: Vec<(String, String)> = vec![("batten.toml".to_owned(), config.to_owned())];
+    all.extend(
+        files
+            .iter()
+            .map(|(path, body)| ((*path).to_owned(), (*body).to_owned())),
+    );
+    for (path, body) in &all {
+        write(&dir, path, body);
+    }
+    let repo = GixRepo::init(&dir);
+    let root = repo.nested(&all);
+    let init = repo.commit_tree(None, root, "base policy\n");
+    repo.point("refs/heads/main", init);
+    repo.point("refs/remotes/origin/main", init);
+    repo.checkout(branch, init);
+    dir
+}

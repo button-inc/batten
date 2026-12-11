@@ -892,6 +892,12 @@ pub enum HkCommand {
         /// The host's session identifier, where it supplies one.
         session: Option<String>,
     },
+    /// Print the runner's plan for one surface (CLOUD-2904): the bytes a
+    /// fixture of the runner's own answer is captured from.
+    Plan {
+        /// `check`, `fix` or `pre-commit`.
+        surface: String,
+    },
     /// Report how the committed projection and the live plan differ.
     ///
     /// No data channel: the answer is a pointer per drifted step, one per line,
@@ -3535,6 +3541,9 @@ fn hk_of(matches: &ArgMatches) -> Option<HkCommand> {
             session: matches.get_one::<String>("session").cloned(),
         }),
         ("drift", _) => Some(HkCommand::Drift),
+        ("plan", matches) => Some(HkCommand::Plan {
+            surface: matches.get_one::<String>("surface").cloned()?,
+        }),
         _ => None,
     }
 }

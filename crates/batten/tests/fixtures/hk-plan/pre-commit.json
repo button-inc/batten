@@ -1,0 +1,860 @@
+{
+  "generatedAt": "2026-12-11T23:48:53.753807297+00:00",
+  "groups": [
+    {
+      "id": "group_0",
+      "stepIds": [
+        "hk-version",
+        "mcp-timeout-budget",
+        "no-docs-tree",
+        "no-armed-ripcord",
+        "hook-profile-check",
+        "hk-contract-check",
+        "hk-contract-caller-skip",
+        "mutant-census",
+        "mutant:changed",
+        "rules-drift",
+        "hooks-wiring-check",
+        "token-bench-check",
+        "config-lint",
+        "renovate-config-validator",
+        "sbom-check",
+        "install-check",
+        "release-tracking-check",
+        "lock-complete",
+        "policy-budget",
+        "macos-link-check",
+        "ntia-check",
+        "shfmt",
+        "shellcheck",
+        "taplo",
+        "taplo-schema",
+        "taplo-format",
+        "taplo-format-schema",
+        "pkl",
+        "pkl-format",
+        "prettier",
+        "deno-fmt",
+        "engine-pin",
+        "rego",
+        "actionlint",
+        "cargo-fmt",
+        "cargo-clippy",
+        "test",
+        "signing-posture-record",
+        "batten-check",
+        "policy-test",
+        "config-lint-pinned",
+        "cfg-gated-test-pinned",
+        "module-census-pinned",
+        "reference-check",
+        "schema-check",
+        "skill-check",
+        "merge-conflict-markers"
+      ]
+    }
+  ],
+  "hook": "pre-commit",
+  "profiles": [
+    "slow"
+  ],
+  "runType": "check",
+  "steps": [
+    {
+      "fileCount": 2,
+      "name": "hk-version",
+      "orderIndex": 0,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 2,
+      "name": "mcp-timeout-budget",
+      "orderIndex": 1,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 1567,
+      "name": "no-docs-tree",
+      "orderIndex": 2,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1567 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 1567,
+      "name": "no-armed-ripcord",
+      "orderIndex": 3,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1567 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 2,
+      "name": "hook-profile-check",
+      "orderIndex": 4,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "hk-contract-check",
+      "orderIndex": 5,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "hk-contract-caller-skip",
+      "orderIndex": 6,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 126,
+      "name": "mutant-census",
+      "orderIndex": 7,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "126 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "test"
+      ],
+      "fileCount": 892,
+      "name": "mutant:changed",
+      "orderIndex": 8,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "892 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 34,
+      "name": "rules-drift",
+      "orderIndex": 9,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "34 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 6,
+      "name": "hooks-wiring-check",
+      "orderIndex": 10,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "6 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 19,
+      "name": "token-bench-check",
+      "orderIndex": 11,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "19 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "config-lint",
+      "orderIndex": 12,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 1,
+      "name": "renovate-config-validator",
+      "orderIndex": 13,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1 file matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 33,
+      "name": "sbom-check",
+      "orderIndex": 14,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "33 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 6,
+      "name": "install-check",
+      "orderIndex": 15,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "6 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "release-tracking-check",
+      "orderIndex": 16,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 34,
+      "name": "lock-complete",
+      "orderIndex": 17,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "34 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "policy-budget",
+      "orderIndex": 18,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 9,
+      "name": "macos-link-check",
+      "orderIndex": 19,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "9 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 13,
+      "name": "ntia-check",
+      "orderIndex": 20,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "13 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "shfmt",
+      "orderIndex": 21,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "shfmt"
+      ],
+      "fileCount": 3,
+      "name": "shellcheck",
+      "orderIndex": 22,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 29,
+      "name": "taplo",
+      "orderIndex": 23,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "29 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 3,
+      "name": "taplo-schema",
+      "orderIndex": 24,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "taplo"
+      ],
+      "fileCount": 29,
+      "name": "taplo-format",
+      "orderIndex": 25,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "29 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "taplo-schema"
+      ],
+      "fileCount": 3,
+      "name": "taplo-format-schema",
+      "orderIndex": 26,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 2,
+      "name": "pkl",
+      "orderIndex": 27,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "pkl"
+      ],
+      "fileCount": 2,
+      "name": "pkl-format",
+      "orderIndex": 28,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 74,
+      "name": "prettier",
+      "orderIndex": 29,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "74 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 97,
+      "name": "deno-fmt",
+      "orderIndex": 30,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "97 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 970,
+      "name": "engine-pin",
+      "orderIndex": 31,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "970 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 187,
+      "name": "rego",
+      "orderIndex": 32,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "187 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 32,
+      "name": "actionlint",
+      "orderIndex": 33,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "32 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 751,
+      "name": "cargo-fmt",
+      "orderIndex": 34,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "751 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "cargo-fmt",
+        "rego",
+        "taplo",
+        "pkl",
+        "config-lint"
+      ],
+      "fileCount": 745,
+      "name": "cargo-clippy",
+      "orderIndex": 35,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "745 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "cargo-clippy"
+      ],
+      "fileCount": 916,
+      "name": "test",
+      "orderIndex": 36,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "916 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 1567,
+      "name": "signing-posture-record",
+      "orderIndex": 37,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1567 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "test",
+        "pkl",
+        "signing-posture-record"
+      ],
+      "fileCount": 1567,
+      "name": "batten-check",
+      "orderIndex": 38,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1567 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "test"
+      ],
+      "fileCount": 1092,
+      "name": "policy-test",
+      "orderIndex": 39,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1092 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 2,
+      "name": "config-lint-pinned",
+      "orderIndex": 40,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 751,
+      "name": "cfg-gated-test-pinned",
+      "orderIndex": 41,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "751 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 251,
+      "name": "module-census-pinned",
+      "orderIndex": 42,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "251 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 4,
+      "name": "reference-check",
+      "orderIndex": 43,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "4 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 26,
+      "name": "schema-check",
+      "orderIndex": 44,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "26 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 13,
+      "name": "skill-check",
+      "orderIndex": 45,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "13 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 1567,
+      "name": "merge-conflict-markers",
+      "orderIndex": 46,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "1567 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    }
+  ]
+}
