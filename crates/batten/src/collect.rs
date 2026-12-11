@@ -1468,6 +1468,11 @@ pub struct Request<'a> {
     /// own removal (10 Dec: the `collect` cases failed 2 runs in 3 in
     /// parallel, `removed` 1 to 2 over).
     pub dead_scratch: Option<&'a Path>,
+    /// The trees of OTHER worktrees than the one this pass runs for: below the
+    /// floor their current graph yields, where the pass's own stays warm
+    /// (CLOUD-2789) (#1276, 11 Dec). Run for a lap, the checkout's `target` is
+    /// one: the developer's recent builds held the lap's floor for an hour.
+    pub foreign: &'a [PathBuf],
 }
 
 impl Request<'_> {
@@ -1651,9 +1656,21 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             // ONE REASON PER UNIT (CLOUD-2782): a graph unit the live build
             // used is already counted under `graph`, and one this loop takes
             // is no longer skipped at all.
-            if request
-                .live_window(&unit)
-                .is_some_and(|since| unit.last_use >= since)
+            // A FOREIGN TREE'S WARM GRAPH YIELDS (#1276, 11 Dec): the live window
+            // is one time for the whole pass, the earliest start of any build
+            // on the host, so the lap's own hour-long suite kept the checkout's
+            // recently used graph warm; the `18c542b` lap's passes each skipped
+            // `graph 2037` down to the floor stop, and 5,662 MB went once its
+            // builds ended. Another worktree's graph goes unless its lock is
+            // held (`take` refuses that below); this pass's own stays warm.
+            let foreign = request
+                .foreign
+                .iter()
+                .any(|tree| unit.tree.starts_with(tree) || tree.starts_with(&unit.tree));
+            if !foreign
+                && request
+                    .live_window(&unit)
+                    .is_some_and(|since| unit.last_use >= since)
             {
                 continue;
             }
@@ -2038,6 +2055,14 @@ pub(crate) fn collect_toward_max_in(
     let (min, max) = prune.free_band()?;
     let started = Instant::now();
     let trees = trees(repo, prune);
+    // OTHER WORKTREES' TREES ARE FOREIGN TO THIS PASS (#1276, 11 Dec): run for a
+    // lap, the checkout's `target` is one, and its warm graph yields below the
+    // floor rather than stopping the lap.
+    let own = crate::git::canonical(&repo.join(&prune.root));
+    let foreign: Vec<PathBuf> = worktree_trees(&crate::lap_tree::owner_of(repo), &prune.root)
+        .into_iter()
+        .filter(|tree| crate::git::canonical(tree) != own)
+        .collect();
     let caches: Vec<PathBuf> = prune.caches.iter().map(|cache| repo.join(cache)).collect();
     let need_bytes = max.saturating_sub(free).saturating_mul(1024 * 1024);
     // THE CHECKOUT'S OWN BUILD IS A ROOT (CLOUD-2232): the installed engine
@@ -2078,6 +2103,7 @@ pub(crate) fn collect_toward_max_in(
         caches: &caches,
         below_min: free < min,
         dead_scratch: Some(temp),
+        foreign: &foreign,
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -2610,6 +2636,7 @@ mod tests {
             caches: &[],
             below_min: false,
             dead_scratch: None,
+            foreign: &[],
         }
     }
 
@@ -2758,6 +2785,48 @@ mod tests {
         // AND THE 8 DEC FLOOR STILL HOLDS: a unit outside every graph goes past
         // the held lock, or one shared `debug` collects nothing again.
         assert!(!stale.exists(), "the unit outside the graph went: {pass:?}");
+    }
+
+    /// BELOW THE FLOOR, A FOREIGN TREE'S WARM GRAPH YIELDS AND THE PASS'S OWN
+    /// STAYS (#1276, 11 Dec): run for a lap, the `18c542b` lap's passes each
+    /// skipped `graph 2037` down to the floor stop because the checkout's
+    /// recently built graph counted as warm, and 5,662 MB went once the builds
+    /// ended. Another worktree's graph goes; the pass's own keeps CLOUD-2789.
+    ///
+    /// Fails by: a foreign tree's recent graph kept below the floor, or the
+    /// pass's own recent graph taken.
+    #[test]
+    fn below_the_floor_a_foreign_trees_warm_graph_yields_and_its_own_stays() {
+        let root = scratch("graph-foreign-below-min");
+        let (own, other) = (root.join("lap"), root.join("checkout"));
+        let mut units = Vec::new();
+        for (tree, name, hash) in [
+            (&own, "ooo", "8888888888888888"),
+            (&other, "fff", "9999999999999999"),
+        ] {
+            units.push(graph_unit(&tree.join("debug"), name, hash, 60));
+            aged(
+                &tree
+                    .join("debug/.fingerprint")
+                    .join(format!("{name}-{hash}"))
+                    .join(format!("lib-{name}.json")),
+                60,
+                70,
+            );
+        }
+        let trees = vec![own, other.clone()];
+        let foreign = vec![other];
+        let mut request = ask(&trees, &[], u64::MAX);
+        request.below_min = true;
+        request.foreign = &foreign;
+        request.live_since =
+            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+        let pass = super::collect(&request);
+        assert!(
+            units[0].exists(),
+            "the pass's own warm graph stood: {pass:?}"
+        );
+        assert!(!units[1].exists(), "the foreign warm graph went: {pass:?}");
     }
 
     /// BELOW THE FLOOR, A HELD PROFILE'S INCREMENTAL CACHE STANDS (10 Dec, lap on
