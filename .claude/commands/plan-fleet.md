@@ -3,7 +3,7 @@ description: Dispatch sibling sessions over the ready queue in bundles, each pla
 ---
 
 Dispatch a fleet of sibling sessions over the ready queue. Each gets a **bundle**
-— an ordered chain of tickets in one file domain — which it plans and lands one
+— an ordered chain of dependent tickets — which it plans and lands one
 ticket at a time.
 
 `$ARGUMENTS` may name tickets or bundles. If empty, compute the frontier
@@ -35,21 +35,22 @@ Three independent sources, all necessary:
   (`git diff --name-only origin/main...origin/<head>`), not their titles.
 - `In Progress` assignees on the board.
 
-## 3. Bundle by file domain, and order within the bundle
+## 3. Bundle by dependency, and order within the bundle
 
-Group tickets into chains where **one session owns one file domain end to end**.
-Two tickets that read as unrelated but both edit `mise-tasks/land.sh` belong in the
-same bundle, sequenced — never in two, racing.
+Group tickets into chains by real dependency: tickets whose work builds on each
+other go to one session, in order.
 
 Order within a bundle by real dependency, cheapest-enabling-first: the ticket
 that makes the next one's gate exist goes first; the ticket that replaces what
 an earlier one fixed goes last. Say in the prompt _why_ the order is what it is,
 so the child does not silently reorder it.
 
-Name the domain explicitly in each prompt as files the session **owns**, plus
-the neighbouring files it must **not** touch because a sibling holds them. Where
-a domain collides with an open PR, say so and tell the child to expect a rebase
-rather than engineer around one.
+**Never partition files between sessions, and never tell a session which files
+it may not touch.** Sessions sharing a branch or a tree is the normal case: a
+conflict is met on a rebase and resolved there, inside the commit that caused it
+(`rules/commits.md`), by the session that meets it. Ownership rules, "ask the
+parent before touching a shared file" and collision-avoidance planning cost a
+model turn every time; a conflict costs one only when it happens.
 
 Report what you held back and why. A silently dropped ticket reads as "the queue
 was empty" when it was not.
@@ -68,7 +69,7 @@ the reasoning from nothing.
 heads: one PR is one matrix, N PRs are N.
 
 - **One PR per bundle** when the bundle is a single unit of build work — its
-  tickets share a file domain, each one's gate or config is what the next one
+  each ticket's gate or config is what the next one
   extends, and none of them is worth landing without the others. `agent-fanout`
   already argues this for the rebase cost ("amortises several commits over one
   rebase cost instead of paying that cost per ticket"); the matrix is the same
@@ -227,12 +228,12 @@ exist.
 
 Three costs are real, and each has its own control:
 
-| Cost                                  | Control                                             |
-| ------------------------------------- | --------------------------------------------------- |
-| a rebase **conflict** (needs a human) | file-domain partitioning — step 3                   |
-| **CI minutes** on a run `main` voids  | the `land-lock` lease — `mem:workflow/landing-loop` |
-| **CI minutes** per readied head       | the bundle's PR shape — step 3b                     |
-| **tokens**                            | bundles, and `land` lapping without a model turn    |
+| Cost                                 | Control                                             |
+| ------------------------------------ | --------------------------------------------------- |
+| a rebase **conflict**                | resolved on the rebase by the session that meets it |
+| **CI minutes** on a run `main` voids | the `land-lock` lease — `mem:workflow/landing-loop` |
+| **CI minutes** per readied head      | the bundle's PR shape — step 3b                     |
+| **tokens**                           | bundles, and `land` lapping without a model turn    |
 
 So the objective is pace of landed work per token, not collision avoidance.
 There is exactly one coordination primitive — `land-lock`, a CAS lease on
