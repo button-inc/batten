@@ -39,7 +39,7 @@ fn a_hand_written_ready_mutation_is_refused_and_a_plain_api_read_is_not() {
     let dir = repo("ready-route-graphql");
     let mutation = "gh api graphql -f query='mutation{markPullRequestReadyForReview(input:{pullRequestId:\"PR_x\"}){clientMutationId}}'";
     assert_eq!(
-        refusing(&dir, mutation).as_deref(),
+        refusing(dir, mutation).as_deref(),
         Some("review reach loose")
     );
     for read in [
@@ -47,7 +47,7 @@ fn a_hand_written_ready_mutation_is_refused_and_a_plain_api_read_is_not() {
         "gh api graphql -f query='{repository(owner:\"o\",name:\"r\"){pullRequest(number:1){timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],first:5){nodes{... on ReadyForReviewEvent{createdAt}}}}}}'",
     ] {
         assert_ne!(
-            refusing(&dir, read).as_deref(),
+            refusing(dir, read).as_deref(),
             Some("review reach loose"),
             "{read}"
         );

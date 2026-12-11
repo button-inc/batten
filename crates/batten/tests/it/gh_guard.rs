@@ -116,7 +116,7 @@ fn decision(command: &str) -> String {
     // IN-PROCESS (CLOUD-2904): the committed policy's own decision, rendered as
     // `"deny"` and its finding line, empty for an allow. The host document's
     // shape is `cli.rs`' golden corpus.
-    common::decide(&bash_payload(command)).expect("the payload decodes")
+    common::decide_rows(&LIFECYCLE, &bash_payload(command)).expect("the payload decodes")
 }
 
 fn denied_by(command: &str, rule: &str) {
@@ -162,7 +162,8 @@ fn allowed(command: &str) {
 /// property is something else entirely — wrapper look-through, here — has to
 /// carry the posture or it measures that row instead of its own.
 fn allowed_backgrounded(command: &str) {
-    let out = common::decide(&bash_payload_backgrounded(command)).expect("the payload decodes");
+    let out = common::decide_rows(&LIFECYCLE, &bash_payload_backgrounded(command))
+        .expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow a backgrounded: {command}\n{out}"

@@ -13269,17 +13269,24 @@ fn run_land(
         runner,
     } = command
     {
-        return lap_corpus::run(
-            root,
-            &lap_corpus::Ask {
-                write: *write,
-                cases: cases.as_deref(),
-                against: against.as_deref(),
-                runner,
-            },
-            out,
-        );
+        let ask = lap_corpus::Ask {
+            write: *write,
+            cases: cases.as_deref(),
+            against: against.as_deref(),
+            runner,
+        };
+        return lap_corpus::run(root, &ask, out);
     }
+    let Some(branch) = land_branch(root, err) else {
+        writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
+        return Ok(ExitCode::Internal);
+    };
+    run_land_on(command, root, &branch, out, err)
+}
+
+/// The branch every land arm keys by, or `None` for a detached `HEAD` that is
+/// neither a lap worktree nor a cloud checkout one fast-forward from its tip.
+fn land_branch(root: &Path, err: &mut dyn Write) -> Option<String> {
     // THE BRANCH IS EVERY ARM'S, so it is resolved once and ahead of the split:
     // the record is keyed by it, the push names it, and the pull request is found
     // by it. A detached HEAD can answer none of those, and that is a statement
@@ -13290,7 +13297,7 @@ fn run_land(
     // put back first; any other detached `HEAD` is refused as before.
     // A LAP WORKTREE IS DETACHED BY DESIGN (CLOUD-3013): its branch is the
     // owner's, named in its admin directory, and never attached here.
-    let branch = match git::current_branch(root) {
+    match git::current_branch(root) {
         Ok(Some(branch)) => Some(branch),
         Ok(None) if lap_tree::lap_branch(root).is_some() => lap_tree::lap_branch(root),
         Ok(None) => crate::gitwrite::attach_detached(root)
@@ -13300,12 +13307,18 @@ fn run_land(
                 let _ = writeln!(err, "land: attached HEAD to {branch} (fast-forward)");
             }),
         Err(_) => None,
-    };
-    let Some(branch) = branch else {
-        writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
-        return Ok(ExitCode::Internal);
-    };
+    }
+}
 
+/// [`run_land`]'s arms that key by `branch`.
+fn run_land_on(
+    command: &cli::LandCommand,
+    root: &Path,
+    branch: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let branch = branch.to_owned();
     // ONE EXHAUSTIVE MATCH, on `run_lease`'s shape rather than on the cascade of
     // `matches!` blocks this replaced. A cascade is a shape a new sub-verb has to
     // EXTEND — read the guards, work out which preamble it needs, insert it in the

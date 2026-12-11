@@ -222,10 +222,13 @@ impl Counts {
                 Field::Pushed => &mut counts.pushed,
                 // PER STAGE ONLY: the lap total is the critical path, never a
                 // sum ([`ledger`]), and a lap-wide receipt count mixes kinds.
-                Field::Red | Field::Millis | Field::Receipts | Field::Reused => continue,
                 // THE CORPUS PROBES ARE PER STAGE TOO (CLOUD-3123), read by
                 // [`probes`], never summed into the lap's closing line.
-                Field::Seen
+                Field::Red
+                | Field::Millis
+                | Field::Receipts
+                | Field::Reused
+                | Field::Seen
                 | Field::Dropped
                 | Field::Held
                 | Field::HeldStarts

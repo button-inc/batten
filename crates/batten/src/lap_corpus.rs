@@ -604,11 +604,10 @@ pub fn run(
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
     let probes = var(crate::step::TASK_PID)
         .zip(crate::git::found_store_git_dir(root))
-        .map(|(pid, git_dir)| crate::lap_counts::read_probes(&git_dir, &pid))
-        .unwrap_or_default();
-    let rates = var(RATES_ENV)
-        .map(|line| Rates::parse(&line))
-        .unwrap_or_default();
+        .map_or_else(Default::default, |(pid, git_dir)| {
+            crate::lap_counts::read_probes(&git_dir, &pid)
+        });
+    let rates = var(RATES_ENV).map_or_else(Rates::default, |line| Rates::parse(&line));
     let change = var(CHANGE_ENV).and_then(|text| parse_change(&text));
     let observed: BTreeMap<&String, BTreeMap<Metric, u64>> = probes
         .iter()

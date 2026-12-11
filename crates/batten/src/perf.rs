@@ -1970,6 +1970,28 @@ fn command_line(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// The release binary [`invocation`] measures, built at `repo`'s head.
+fn release_head(repo: &Path) -> Result<PathBuf> {
+    // WHY A RELEASE BUILD: the published figure is about the binary users
+    // install. A debug build's startup is dominated by unoptimised code and is
+    // not the number being defended, so measuring one would publish a claim
+    // about an artifact that ships nowhere.
+    build(repo, None, "head", "release")?;
+    // THE SAME NAMER THE BUILD OBEYED (CLOUD-2376). `build(repo, None, …)`
+    // publishes no target directory, so the cargo child inherits this
+    // process's `CARGO_TARGET_DIR` — and a literal here would read where cargo
+    // was not told to write, which is the pairing that issue closed between
+    // the engine's own install and lookup.
+    let head_bin = crate::engine::release_build(repo);
+    if !head_bin.is_file() {
+        bail!(
+            "perf: {} is missing after a successful build — refusing to measure something else.",
+            head_bin.display()
+        );
+    }
+    Ok(head_bin)
+}
+
 /// One absolute measurement per invocation path (CLOUD-207), ported off
 /// `mise-tasks/perf.sh` under CLOUD-1753.
 ///
@@ -2009,24 +2031,7 @@ pub fn invocation(repo: &Path) -> Result<Vec<Record>> {
     let repo = &repo
         .canonicalize()
         .with_context(|| format!("perf: could not resolve {}", repo.display()))?;
-
-    // WHY A RELEASE BUILD: the published figure is about the binary users
-    // install. A debug build's startup is dominated by unoptimised code and is
-    // not the number being defended, so measuring one would publish a claim
-    // about an artifact that ships nowhere.
-    build(repo, None, "head", "release")?;
-    // THE SAME NAMER THE BUILD OBEYED (CLOUD-2376). `build(repo, None, …)`
-    // publishes no target directory, so the cargo child inherits this
-    // process's `CARGO_TARGET_DIR` — and a literal here would read where cargo
-    // was not told to write, which is the pairing that issue closed between
-    // the engine's own install and lookup.
-    let head_bin = crate::engine::release_build(repo);
-    if !head_bin.is_file() {
-        bail!(
-            "perf: {} is missing after a successful build — refusing to measure something else.",
-            head_bin.display()
-        );
-    }
+    let head_bin = release_head(repo)?;
 
     let out = perf_dir(repo);
     let _ = std::fs::remove_dir_all(&out);

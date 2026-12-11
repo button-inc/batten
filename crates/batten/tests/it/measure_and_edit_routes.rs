@@ -42,9 +42,9 @@ fn said(repo: &str, command: &str) -> String {
 #[test]
 fn a_profiler_is_sent_to_the_skill() {
     let repo = repo("measure-first");
-    let refused = said(&repo, "mise exec -- hyperfine 'true'");
+    let refused = said(repo, "mise exec -- hyperfine 'true'");
     assert!(refused.contains("program measure first"), "{refused}");
-    let other = said(&repo, "cargo --version");
+    let other = said(repo, "cargo --version");
     assert!(!other.contains("program measure first"), "{other}");
 }
 
@@ -54,12 +54,12 @@ fn a_profiler_is_sent_to_the_skill() {
 fn callgrind_on_a_release_binary_is_refused() {
     let repo = repo("measure-unread");
     let refused = said(
-        &repo,
+        repo,
         "valgrind --tool=callgrind target/release/batten adjudicate",
     );
     assert!(refused.contains("program measure unread"), "{refused}");
     let symbols = said(
-        &repo,
+        repo,
         "valgrind --tool=callgrind target/profiling/batten adjudicate",
     );
     assert!(!symbols.contains("program measure unread"), "{symbols}");
@@ -70,17 +70,17 @@ fn callgrind_on_a_release_binary_is_refused() {
 #[test]
 fn a_line_addressed_in_place_edit_is_refused() {
     let repo = repo("edit-unsafe");
-    let refused = said(&repo, "sed -i 52s/a/b/ src/x.rs");
+    let refused = said(repo, "sed -i 52s/a/b/ src/x.rs");
     assert!(refused.contains("path edit unsafe"), "{refused}");
-    let pattern = said(&repo, "sed -i /fn x/s/a/b/ src/x.rs");
+    let pattern = said(repo, "sed -i /fn x/s/a/b/ src/x.rs");
     assert!(!pattern.contains("path edit unsafe"), "{pattern}");
 }
 
 #[test]
 fn an_in_place_edit_under_an_unread_script_is_refused() {
     let repo = repo("edit-unread");
-    let later = said(&repo, "sed -i -e 's/a/b/;52d' src/x.rs");
+    let later = said(repo, "sed -i -e 's/a/b/;52d' src/x.rs");
     assert!(later.contains("path edit unsafe"), "{later}");
-    let file = said(&repo, "sed -i -f x.sed src/x.rs");
+    let file = said(repo, "sed -i -f x.sed src/x.rs");
     assert!(file.contains("path edit unsafe"), "{file}");
 }
