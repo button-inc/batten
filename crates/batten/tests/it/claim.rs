@@ -323,6 +323,54 @@ fn a_todo_issue_someone_has_already_assigned_is_flagged() {
     );
 }
 
+/// CLOUD-2697, the owner's ruling of 2026-12-11: two sessions on one branch are
+/// not rivals. The first session claimed the row, moved it to In Progress,
+/// assigned it (the same tracker identity every session shares) and committed
+/// naming its key; no PR is attached yet. A SECOND session on that branch, in a
+/// fresh container, holds no receipt and must mint with no `--takeover`. A
+/// branch whose commits name another key is still refused. Fails by: the
+/// second session refused `not-todo`, which is what forced `--takeover`.
+#[test]
+fn a_second_session_on_the_branch_claims_a_row_the_first_moved_without_takeover() {
+    let (dir, _) = ready_to_pull("claim-sibling-session");
+    let base = git_in(&dir, &["rev-parse", "HEAD"]);
+    git_in(
+        &dir,
+        &["update-ref", "refs/remotes/origin/main", base.trim()],
+    );
+    let mut moved = issue("CLOUD-1", "In Progress");
+    moved["assignee"] = serde_json::json!("the shared tracker identity");
+
+    git_in(
+        &dir,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "feat: another row's work (CLOUD-2)",
+        ],
+    );
+    let rival = check(&dir, &moved, &[]);
+    assert_eq!(code(&rival), 2, "{}", stderr(&rival));
+    assert!(stderr(&rival).contains("not-todo"), "{}", stderr(&rival));
+
+    git_in(
+        &dir,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "feat: the first session's work (CLOUD-1)",
+        ],
+    );
+    let sibling = check(&dir, &moved, &[]);
+    assert_eq!(code(&sibling), 0, "{}", stderr(&sibling));
+    let receipt = claim_receipt(&dir).expect("the second session's claim receipt");
+    assert!(!receipt.contains("takeover"), "{receipt}");
+}
+
 /// One attachment, and whether the `has-pr` rule refuses on it.
 struct Attachment {
     value: serde_json::Value,
