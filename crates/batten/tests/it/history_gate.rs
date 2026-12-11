@@ -62,11 +62,7 @@ fn edit(repo: &Path, session: &str, old: &str, new: &str) -> String {
     });
     // Claude Code's adapter, whose tool vocabulary names `Edit` as a write; the
     // refusal travels in its decision document on stdout.
-    let run = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload.to_string(),
-    );
+    let run = common::adjudicate_output(repo, &["--harness", "claude-code"], &payload.to_string());
     format!("{}{}", common::stdout(&run), stderr(&run))
 }
 
@@ -84,11 +80,7 @@ fn read_history(repo: &Path, session: &str) {
         "tool_input": { "command": format!("batten policy explain '{ROW}' --history") },
         "tool_response": { "stdout": "the history", "stderr": "", "interrupted": false },
     });
-    let _ = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload.to_string(),
-    );
+    let _ = common::adjudicate_output(repo, &["--harness", "claude-code"], &payload.to_string());
 }
 
 fn refused(line: &str) -> bool {
@@ -182,11 +174,7 @@ fn a_history_read_with_no_result_does_not_admit() {
         "tool_name": "Bash",
         "tool_input": { "command": format!("batten policy explain '{ROW}' --history") },
     });
-    let _ = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload.to_string(),
-    );
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &payload.to_string());
     let line = edit_row(&repo, "s1");
     assert!(
         refused(&line),
@@ -237,11 +225,7 @@ fn a_compaction_drops_the_history_receipt() {
         "session_id": common::session_id("s1"),
         "source": "compact",
     });
-    let _ = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &start.to_string(),
-    );
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &start.to_string());
     let line = edit_row(&repo, "s1");
     assert!(refused(&line), "what was read left the window: {line}");
     // RESUME KEEPS IT: the window carried over.
@@ -251,11 +235,7 @@ fn a_compaction_drops_the_history_receipt() {
         "session_id": common::session_id("s1"),
         "source": "resume",
     });
-    let _ = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &resume.to_string(),
-    );
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &resume.to_string());
     assert!(!refused(&edit_row(&repo, "s1")), "a resume keeps the read");
 }
 

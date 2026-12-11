@@ -14,7 +14,7 @@ use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run_with_stdin, stderr};
+use common::{Fixture, stderr};
 
 /// Carries a `/`, because the marker's filename replaces it.
 const BRANCH: &str = "claude/one-pr-probe";
@@ -79,9 +79,9 @@ fn envelope(event: &str, extra: &str) -> String {
 }
 
 fn open_a_pr(dir: &Path) -> std::process::Output {
-    run_with_stdin(
+    common::adjudicate_output(
         dir,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &envelope("PreToolUse", ""),
     )
 }
@@ -95,9 +95,9 @@ fn open_a_pr(dir: &Path) -> std::process::Output {
 #[test]
 fn a_second_pr_while_the_first_is_unlanded_is_refused() {
     let dir = repo("one-pr-second");
-    let _ = run_with_stdin(
+    let _ = common::adjudicate_output(
         &dir,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &envelope(
             "PostToolUse",
             ",\"tool_response\":{\"id\":\"1\",\"url\":\"https://github.com/o/r/pull/1\"}",
@@ -117,34 +117,6 @@ fn a_second_pr_while_the_first_is_unlanded_is_refused() {
     );
 }
 
-/// The `PostToolUse` of an `update_pull_request` setting `state`, answered.
-fn update_a_pr(dir: &Path, state: &str) {
-    let _ = run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &format!(
-            "{{\"hook_event_name\":\"PostToolUse\",\
-             \"tool_name\":\"mcp__github__update_pull_request\",\
-             \"tool_input\":{{\"owner\":\"o\",\"repo\":\"r\",\"pullNumber\":1,\
-             \"state\":\"{state}\"}},\
-             \"tool_response\":{{\"id\":\"1\",\"url\":\"https://github.com/o/r/pull/1\"}}}}"
-        ),
-    );
-}
-
-/// Plant the marker the way an opened PR does.
-fn plant(dir: &Path) {
-    let _ = run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope(
-            "PostToolUse",
-            ",\"tool_response\":{\"id\":\"1\",\"url\":\"https://github.com/o/r/pull/1\"}",
-        ),
-    );
-    assert!(marker(dir).exists(), "an opened PR mints the branch marker");
-}
-
 /// A PR CLOSED UNMERGED FREES ITS BRANCH (CLOUD-2083). Before the `clear` row
 /// only landing swept the marker, so a superseded PR left its branch name refused
 /// forever and the marker was deleted by hand.
@@ -153,15 +125,14 @@ fn plant(dir: &Path) {
 /// survives the close.
 #[test]
 fn a_pull_request_closed_unmerged_frees_its_branch_for_the_next_one() {
-    let dir = repo_with("one-pr-closed", CLEAR_ROW);
-    plant(&dir);
-    update_a_pr(&dir, "closed");
-    assert!(!marker(&dir).exists(), "a close clears the marker");
-    let decided = open_a_pr(&dir);
+    let dir = fast_repo("one-pr-closed");
+    fast_plant(&dir);
+    fast_update(&dir, "closed");
+    assert!(!fast_marker(&dir).exists(), "a close clears the marker");
+    let (_, text) = fast_open(&dir);
     assert!(
-        !stderr(&decided).contains("review open twice"),
-        "the branch may open another PR: {}",
-        stderr(&decided)
+        !text.contains("review open twice"),
+        "the branch may open another PR: {text}"
     );
 }
 
@@ -169,15 +140,15 @@ fn a_pull_request_closed_unmerged_frees_its_branch_for_the_next_one() {
 /// refusal standing, so the `clear` row is not a sweep on every update.
 #[test]
 fn an_update_that_does_not_close_leaves_the_marker() {
-    let dir = repo_with("one-pr-reopened", CLEAR_ROW);
-    plant(&dir);
-    update_a_pr(&dir, "open");
+    let dir = fast_repo("one-pr-reopened");
+    fast_plant(&dir);
+    fast_update(&dir, "open");
     assert!(
-        marker(&dir).exists(),
+        fast_marker(&dir).exists(),
         "a non-closing update keeps the marker"
     );
-    let refusal = open_a_pr(&dir);
-    assert_eq!(refusal.status.code(), Some(2), "{}", stderr(&refusal));
+    let (code, text) = fast_open(&dir);
+    assert_eq!(code, Some(2), "{text}");
 }
 
 /// ANTI-VACUITY: a branch with no open PR is not refused, so the row is not a
@@ -191,5 +162,51 @@ fn a_branch_with_no_open_pr_may_open_one() {
         !stderr(&decided).contains("review open twice"),
         "the first PR on a branch is allowed: {}",
         stderr(&decided)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// In process (CLOUD-2904): the committed rows and modules over a gix-written
+// fixture, each call handed to the library's `adjudicate`.
+// ---------------------------------------------------------------------------
+
+fn fast_repo(name: &str) -> PathBuf {
+    common::committed_policy_repo(name, CLEAR_ROW, BRANCH)
+}
+
+fn fast_marker(dir: &Path) -> PathBuf {
+    dir.join(".git/batten-receipts")
+        .join(format!("pr-open.{}", BRANCH.replace('/', "-")))
+}
+
+fn fast_open(dir: &Path) -> (Option<i32>, String) {
+    let (code, _, err) = common::adjudicate_in(dir, &envelope("PreToolUse", ""));
+    (code, err)
+}
+
+fn fast_plant(dir: &Path) {
+    let _ = common::adjudicate_in(
+        dir,
+        &envelope(
+            "PostToolUse",
+            ",\"tool_response\":{\"id\":\"1\",\"url\":\"https://github.com/o/r/pull/1\"}",
+        ),
+    );
+    assert!(
+        fast_marker(dir).exists(),
+        "an opened PR mints the branch marker"
+    );
+}
+
+fn fast_update(dir: &Path, state: &str) {
+    let _ = common::adjudicate_in(
+        dir,
+        &format!(
+            "{{\"hook_event_name\":\"PostToolUse\",\
+             \"tool_name\":\"mcp__github__update_pull_request\",\
+             \"tool_input\":{{\"owner\":\"o\",\"repo\":\"r\",\"pullNumber\":1,\
+             \"state\":\"{state}\"}},\
+             \"tool_response\":{{\"id\":\"1\",\"url\":\"https://github.com/o/r/pull/1\"}}}}"
+        ),
     );
 }
