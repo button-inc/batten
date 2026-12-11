@@ -18309,22 +18309,21 @@ repair = ["mise", "run", "session:git-hooks"]
 # tree move MID-session and needs `command_matcher`, which is unlanded. This is the
 # session-start half, needs no new mechanism, and covers the moment a container
 # comes up already stale — which is how this one came up.
-# WITHHELD UNTIL THE PIN CARRIES THE SOURCE-PIN GATE (CLOUD-3120, back-ported
-# from CLOUD-2840). The pinned v0.0.223's `doctor mediator` compares the PATH
-# batten with `target/release/batten` whatever the pin's kind, so in a cold
-# container it answered `mediator-unbuilt`; its old repair, `install:local`,
-# then compiled the engine for 4m13s at session start and rewrote this file's
-# release pin to a source pin. Its repair now is the pinned release, never a
-# build, which cannot change that answer. This tree's engine asks only under a
-# source pin (`diagnose_mediator`), so under the release pin it answers
-# `not-applicable`. The commit that bumps the pin past v0.0.223 restores the
-# row verbatim:
 #
-# [[startup]]
-# id = "mediator-matches-the-tree"
-# gloss = "the engine adjudicating this tree was built from it, so a declared gate is not silently dropped"
-# check = ["batten", "doctor", "mediator"]
-# repair = ["batten", "engine", "install"]
+# KEPT, NOT WITHHELD, WHILE THE PIN PREDATES THE SOURCE-PIN GATE (CLOUD-3120).
+# The pinned v0.0.223's `doctor mediator` compares the PATH batten with
+# `target/release/batten` whatever the pin's kind, so in a cold container it
+# answers `mediator-unbuilt` until the pin moves past it. That is a failed row,
+# never a build: the old repair, `install:local`, compiled the engine for 4m13s
+# at session start and rewrote this file's release pin to a source pin, and the
+# repair now cannot compile. A row withheld to quiet it would drop a gate the
+# next release answers correctly; a row failing loudly for one release costs a
+# report line.
+[[startup]]
+id = "mediator-matches-the-tree"
+gloss = "the engine adjudicating this tree was built from it, so a declared gate is not silently dropped"
+check = ["batten", "doctor", "mediator"]
+repair = ["batten", "engine", "install"]
 
 # AND THE ENGINE ON `PATH` MUST RESOLVE EVERY ROW OF THIS CONFIG.
 #
