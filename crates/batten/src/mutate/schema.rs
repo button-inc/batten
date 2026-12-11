@@ -15078,8 +15078,11 @@ pub struct Format {
 /// probed package probed (`f46c3d7`), which moved 11,977 of the 12,547 records
 /// sealed at 12:51 over their own tree. A change failing
 /// `step_journal::a_selection_digest_over_uses_and_files_is_the_recorded_one`
-/// is a formula change: raise this, then re-pin.
-pub const DIGEST_VERSION: &str = "tc3";
+/// is a formula change: raise this, then re-pin. `tc4` (#1276, 11 Dec): only
+/// a probe the case ran gives the selection its includes, never a same-named
+/// one it did not (`Derived::at` keyed `schema.rs` for every case reaching any
+/// `at`).
+pub const DIGEST_VERSION: &str = "tc4";
 
 impl Default for Format {
     fn default() -> Self {
@@ -15848,8 +15851,18 @@ fn selection_digest(
         }
     }
     note_part(case, "items", &hasher);
+    // A SAME-NAMED FUNCTION THE CASE NEVER RAN IS KEYED BY ITS SIGNATURE,
+    // ITS BODY NEVER (`tc2`), AND A FILE ITS BODY INCLUDES IS ITS BODY (#1276,
+    // 11 Dec): taken for every same-named probe, `Derived::at`'s
+    // `include_str!("schema.rs")` keyed every case reaching any `at`, 283
+    // records moved by a `schema.rs` edit none of them ran, and one such
+    // include no tree could place made the case unreadable. Only what the case
+    // ran gives its includes here.
     for id in &probes {
-        if index.gated_probes.contains(id) || !include(index.probe_includes.get(id)) {
+        if index.gated_probes.contains(id) {
+            return None;
+        }
+        if ids.contains(id) && !include(index.probe_includes.get(id)) {
             return None;
         }
     }
