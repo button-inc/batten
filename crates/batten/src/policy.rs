@@ -1718,33 +1718,12 @@ fn asks_library(sources: &[(String, String)]) -> bool {
         .any(|(_, source)| source.contains("data.batten.library"))
 }
 
-/// Compose `sources` into **one** bundle: one engine, one compile, one smoke
-/// query (CLOUD-837).
-///
-/// This is the composition half of [`load`], split from its I/O so the property
-/// that matters can be tested without a filesystem — and so the loop that adds
-/// modules to an engine has exactly one implementation.
-///
-/// `sources` is `(path, text)`. The path is the pointer a parse diagnostic
-/// names; the text is dropped after `add_policy`, which is what keeps a policy
-/// body out of reach of a log (rule 4).
-///
-/// # Errors
-///
-/// A [`UsageError`] (exit `1`) when any module fails to compile — **a malformed
-/// module fails its whole bundle**, which is correct: a bundle is one rule set,
-/// and half of one decides nothing coherent — when the bundle faults answering
-/// the smoke query, when `rules` answers a shape that is not a set of ids, or
-/// when a `violation` reachable on an empty document raises an id the bundle
-/// does not declare.
-pub fn compile(
-    id: &str,
-    sources: &[(String, String)],
-    // The declared pattern table as a `data` document (CLOUD-885). Handed in
-    // rather than read here, so `compile` stays a pure function of what it is
-    // given and the one authority for the table remains `Config`.
-    data: &serde_json::Value,
-) -> Result<Bundle> {
+/// The engine [`compile`] evaluates: `data` added, the library where the
+/// sources ask for it, then each source, with the modules and packages they
+/// name. Everything [`compile`] does before its smoke query.
+type Prepared = (regorus::Engine, Vec<Module>, BTreeSet<Vec<String>>);
+
+fn prepared(sources: &[(String, String)], data: &serde_json::Value) -> Result<Prepared> {
     // ONE ENGINE FOR THE WHOLE BUNDLE. `add_policy` once per file into it, so
     // the bundle compiles once and a helper defined in one module is callable
     // from another. This is how Conftest and OPA load a policy directory, and
@@ -1806,6 +1785,66 @@ pub fn compile(
     // because regorus's own diagnostics already name the offending file and this
     // is the fallback for the queries below, which are over the composed set
     // rather than over any one module.
+    Ok((engine, modules, packages))
+}
+
+/// [`compile`] over the `test_`-stripped sources of `full`, without a smoke
+/// query of its own (CLOUD-2904): the stripped text is the full text less its
+/// column-zero `test_` rules, so a conflict or recursion its evaluation could
+/// meet, `full`'s smoke already met, and the `rules` it declares, which no
+/// `test_` rule is, are `full`'s. A cold load evaluated every row twice.
+fn compile_stripped(
+    sources: &[(String, String)],
+    data: &serde_json::Value,
+    full: &Bundle,
+) -> Result<Bundle> {
+    let (engine, modules, packages) = prepared(sources, data)?;
+    Ok(Bundle {
+        id: full.id.clone(),
+        modules,
+        declared: full.declared.clone(),
+        packages,
+        severity: crate::severity::RuleSeverity::Deny,
+        predicate_severity: BTreeMap::new(),
+        evaluator: Evaluator::Interpreted {
+            engine: Box::new(engine),
+            why: Fallback::NotOffered,
+            detail: None,
+        },
+        described: std::sync::OnceLock::new(),
+        ast: std::sync::OnceLock::new(),
+        reads: std::sync::OnceLock::new(),
+    })
+}
+
+/// Compose `sources` into **one** bundle: one engine, one compile, one smoke
+/// query (CLOUD-837).
+///
+/// This is the composition half of [`load`], split from its I/O so the property
+/// that matters can be tested without a filesystem — and so the loop that adds
+/// modules to an engine has exactly one implementation.
+///
+/// `sources` is `(path, text)`. The path is the pointer a parse diagnostic
+/// names; the text is dropped after `add_policy`, which is what keeps a policy
+/// body out of reach of a log (rule 4).
+///
+/// # Errors
+///
+/// A [`UsageError`] (exit `1`) when any module fails to compile — **a malformed
+/// module fails its whole bundle**, which is correct: a bundle is one rule set,
+/// and half of one decides nothing coherent — when the bundle faults answering
+/// the smoke query, when `rules` answers a shape that is not a set of ids, or
+/// when a `violation` reachable on an empty document raises an id the bundle
+/// does not declare.
+pub fn compile(
+    id: &str,
+    sources: &[(String, String)],
+    // The declared pattern table as a `data` document (CLOUD-885). Handed in
+    // rather than read here, so `compile` stays a pure function of what it is
+    // given and the one authority for the table remains `Config`.
+    data: &serde_json::Value,
+) -> Result<Bundle> {
+    let (mut engine, modules, packages) = prepared(sources, data)?;
     let pointer = sources
         .first()
         .map_or_else(|| id.to_owned(), |(path, _)| path.clone());
@@ -2574,8 +2613,31 @@ struct Ast(Vec<serde_json::Value>);
 impl Ast {
     /// `engine`'s modules, or `None` where the AST will not serialise.
     fn of(engine: &regorus::Engine) -> Option<Self> {
-        let json = engine.get_ast_as_json().ok()?;
-        serde_json::from_str(&json).ok().map(Self)
+        // THE DOCUMENT `get_ast_as_json` RENDERS, BUILT AS A VALUE (CLOUD-2904):
+        // the same per-module struct it serialises, without its pretty-printed
+        // text and the parse back, which were a fifth of a cold load's samples
+        // (11% skipping whitespace alone). `get_modules` takes `&mut`, so a
+        // clone answers it: the engine's parts are reference-counted.
+        #[derive(serde::Serialize)]
+        struct Policy<'a> {
+            source: &'a regorus::unstable::Source,
+            version: u32,
+            ast: &'a regorus::unstable::Module,
+        }
+        let mut engine = engine.clone();
+        let policies: Vec<Policy<'_>> = engine
+            .get_modules()
+            .iter()
+            .map(|module| Policy {
+                source: &module.package.span.source,
+                version: 1,
+                ast: module,
+            })
+            .collect();
+        match serde_json::to_value(&policies).ok()? {
+            serde_json::Value::Array(modules) => Some(Self(modules)),
+            _ => None,
+        }
     }
 }
 
@@ -2915,7 +2977,7 @@ fn with_bytecode(
         return compiled.into_bundle(bundle, keep_ast);
     }
     let program = if keep_ast {
-        match compile(id, sources, data) {
+        match compile_stripped(sources, data, &bundle) {
             Ok(program) => {
                 program.seed_stripped_from(&bundle);
                 Some(program)
@@ -7671,6 +7733,25 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     }) else {
         return Ok(None);
     };
+    // A NAME THE MODULE DOES NOT DECLARE IS NO CASE, read from the module's
+    // own parse before the load (CLOUD-2904): the suite lists only the
+    // `test_` rules the module has, so one it lacks answers `None` whatever
+    // every other row compiles to, and the load below was all of a miss's
+    // cost. A module that will not parse here goes on to the load, which
+    // reports it as it always did.
+    if let Ok(text) = std::fs::read_to_string(root.join(module)) {
+        let mut engine = new_engine();
+        let name = format!("test_{case}");
+        if engine.add_policy(module.to_owned(), text).is_ok()
+            && let Some(described) = describe(&engine)
+            && !described
+                .iter()
+                .flat_map(|declared| &declared.rules)
+                .any(|declared| declared.name == name)
+        {
+            return Ok(None);
+        }
+    }
     // EVERY ROW LOADED, ONE EVALUATED: the registry check holds the declared
     // verdicts against the raisers among the loaded bundles, so loading the one
     // row would refuse every class another module raises.
@@ -7784,6 +7865,36 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
         Vec<(String, String)>,
         Vec<(String, std::result::Result<String, String>)>,
     );
+
+    /// [`Ast::of`] is the document regorus's own `get_ast_as_json` renders,
+    /// value for value (CLOUD-2904), over every construct a module here uses.
+    ///
+    /// Fails by: a field, a version or a module dropped or renamed in the
+    /// value built without the text, or a regorus upgrade that moves the
+    /// rendered document away from the struct `of` serialises.
+    #[test]
+    fn the_ast_value_is_the_document_regorus_renders() {
+        const MODULE: &str = "package batten.p\nimport rego.v1\n\n\
+            f(x) := input.a\n\nr := 1.5 if { some x in input.xs; x > 2 }\n\n\
+            deny contains msg if { msg := sprintf(\"%v\", [input.b]) }\n";
+        let bundle = bundle_of(
+            "row",
+            &[
+                ("policy/a.rego", MODULE),
+                (
+                    "policy/b.rego",
+                    "package batten.q\nimport rego.v1\n\ns := {\"k\": [1, true, null]}\n",
+                ),
+            ],
+        );
+        let engine = bundle.evaluator.engine().expect("an interpreter");
+        let rendered: Vec<serde_json::Value> =
+            serde_json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
+                .expect("the rendered AST parses");
+        let ast = Ast::of(engine).expect("the AST serialises");
+        assert_eq!(ast.0.len(), 2);
+        assert_eq!(ast.0, rendered);
+    }
 
     /// Fails by: a rule's function head folded into its facts with `&=`, so
     /// no rule is ever recorded as a function.
