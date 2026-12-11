@@ -103,11 +103,12 @@ fn move_to_next_release(scratch: &Path) -> String {
     next
 }
 
-#[test]
-fn the_release_rules_are_clean_one_release_ahead() {
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
+/// The committed config, and the rows this case rehearses, in declaration
+/// order.
+fn selection() -> (
+    batten::config_model::Config,
+    Vec<batten::config_model::Rule>,
+) {
     let config = batten::loader::config::load(&common::committed_config_file("release-rehearsal"))
         .expect("the committed config loads");
     let selected: Vec<batten::config_model::Rule> = config
@@ -127,11 +128,38 @@ fn the_release_rules_are_clean_one_release_ahead() {
         })
         .cloned()
         .collect();
+    (config, selected)
+}
+
+/// The selection carries the row that held v0.0.217, and every selected row
+/// has a slot.
+#[test]
+fn the_selection_carries_the_row_that_held_the_release() {
+    let (_, selected) = selection();
     assert!(
         selected.iter().any(|rule| rule.id == "job check other"),
         "the selection carries the row that held v0.0.217: {:?}",
         selected.iter().map(|rule| &rule.id).collect::<Vec<_>>()
     );
+    crate::policy_rows::hold_slots(selected.len(), "rehearsed rows");
+}
+
+/// ONE CASE PER SELECTED ROW (CLOUD-2904): the whole selection in one process
+/// ran past nextest's kill.
+mod the_release_rules_are_clean_one_release_ahead {
+    crate::policy_rows::per_row!(super::clean_one_release_ahead);
+}
+
+/// The selected row at `slot` refuses nothing on the tree one release ahead.
+fn clean_one_release_ahead(slot: usize) {
+    let (config, selected) = selection();
+    let Some(row) = selected.into_iter().nth(slot) else {
+        return;
+    };
+    let selected = [row];
+    let root = common::at_root(".")
+        .canonicalize()
+        .expect("this checkout is where the manifest says it is");
     let scratch = common::scratch_repo("release-rehearsal");
     copy_tracked(&root, &scratch);
     // COMMITTED, AS THE CHECKOUT'S TREE IS (CLOUD-2904): the scratch is a

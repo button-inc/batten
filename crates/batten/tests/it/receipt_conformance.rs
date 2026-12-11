@@ -1066,13 +1066,18 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
 /// panic standing in for a verdict. A case with no scenario built measured
 /// nothing, a failure of its own (`scenario`) that no owed mark covers.
 pub(crate) fn judge_one(id: &str) {
+    judge_run(id, scenario);
+}
+
+/// Judge case `id` on what `run` measures: the whole case, or a part of it.
+fn judge_run(id: &str, run: impl Fn(&Case) -> Outcome) {
     let cases = cases();
     let case = cases
         .case
         .iter()
         .find(|case| case.id == id)
         .unwrap_or_else(|| panic!("{id} is a case in cases.toml"));
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(case)))
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(case)))
         .unwrap_or_else(|_| Outcome {
             counters: BTreeMap::new(),
             broken: [String::from("panicked")].into(),
@@ -9419,15 +9424,60 @@ fn store_refuses_a_row(case: &Case) -> Outcome {
 /// the local kinds, no file handles and disk full, the same way; a local I/O
 /// error is not replayed here.
 fn operations_fail(case: &Case) -> Outcome {
-    use crate::common::state_host::{Fault, https_host};
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use crate::common::state_host::Fault;
     let mut manual = 0;
     let mut broken = false;
-    // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host, clone
-    // and state under a name of its own, and its laps are processes with their
-    // own environment, so no kind reads another's. Each kind's verdict is the
-    // same.
-    let remote = |label: &str, fault: Fault| -> (bool, bool) {
+    let mut unbitten = Vec::new();
+    std::thread::scope(|scope| {
+        // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host,
+        // clone and state under a name of its own, and its laps are processes
+        // with their own environment, so no kind reads another's. Each kind's
+        // verdict is the same.
+        let remotes: Vec<_> = [
+            ("fail", Fault::Fail),
+            ("rate", Fault::RateLimited),
+            ("expired", Fault::Expired),
+            ("reset", Fault::Reset),
+        ]
+        .into_iter()
+        .map(|(label, fault)| scope.spawn(move || remote_kind(case, label, fault)))
+        .collect();
+        // THE LOCAL KINDS ONE AT A TIME, beside the remote ones: each bites
+        // the lap's own process (its handles, its mount, its store's stop
+        // seam), and run beside each other one of them did not bite.
+        for label in ["handles", "full", "io"] {
+            let (red, unpushed, unbit) = local_kind(case, label);
+            manual += usize::from(red);
+            broken |= unpushed;
+            unbitten.extend(unbit);
+        }
+        for handle in remotes {
+            let (red, unpushed) = handle.join().expect("a remote kind");
+            manual += usize::from(red);
+            broken |= unpushed;
+        }
+    });
+    let mut outcome = measured(&[("manual", &manual.to_string())]);
+    if broken {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    if !unbitten.is_empty() {
+        outcome.broken.insert(String::from("scenario"));
+        // WHICH KIND RIDES THE VERDICT, as D13's round does.
+        outcome
+            .counters
+            .insert(String::from("unbitten"), unbitten.join(","));
+    }
+    outcome
+}
+
+/// One X15 network kind: a lap whose first store read and first push fail by
+/// `fault`, then the same command again. Whether the second is red, and
+/// whether it left anything unpushed.
+fn remote_kind(case: &Case, label: &str, fault: crate::common::state_host::Fault) -> (bool, bool) {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
@@ -9444,14 +9494,21 @@ fn operations_fail(case: &Case) -> Outcome {
             !again.status.success(),
             engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
         )
-    };
-    // THE LOCAL KINDS: the lap's own command runs out of file handles
-    // (`prlimit`), or with its local store on a 16 KiB tmpfs in a mount
-    // namespace of its own (disk full). The same command again, unwrapped,
-    // is green with nothing unpushed. A local I/O error is the engine's stop
-    // seam in its fail mode: the unit store's `put` (K3) returns one.
+    }
+}
+
+/// One X15 local kind: the lap's own command runs out of file handles
+/// (`prlimit`), or with its local store on a 16 KiB tmpfs in a mount
+/// namespace of its own (disk full). The same command again, unwrapped, is
+/// green with nothing unpushed. A local I/O error is the engine's stop seam in
+/// its fail mode: the unit store's `put` (K3) returns one. Whether the second
+/// lap is red, whether it left anything unpushed, and the kind if its fault
+/// never bit.
+fn local_kind(case: &Case, label: &'static str) -> (bool, bool, Option<&'static str>) {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let bin = common::batten_exe();
-    let local = |label: &'static str| -> (bool, bool, Option<&'static str>) {
+    {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
@@ -9505,45 +9562,7 @@ fn operations_fail(case: &Case) -> Outcome {
             engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
             (faulted.status.success() && !(label == "io" && unminted)).then_some(label),
         )
-    };
-    let mut unbitten = Vec::new();
-    std::thread::scope(|scope| {
-        let remotes: Vec<_> = [
-            ("fail", Fault::Fail),
-            ("rate", Fault::RateLimited),
-            ("expired", Fault::Expired),
-            ("reset", Fault::Reset),
-        ]
-        .into_iter()
-        .map(|(label, fault)| scope.spawn(move || remote(label, fault)))
-        .collect();
-        // THE LOCAL KINDS ONE AT A TIME, beside the remote ones: each bites
-        // the lap's own process (its handles, its mount, its store's stop
-        // seam), and run beside each other one of them did not bite.
-        for label in ["handles", "full", "io"] {
-            let (red, unpushed, unbit) = local(label);
-            manual += usize::from(red);
-            broken |= unpushed;
-            unbitten.extend(unbit);
-        }
-        for handle in remotes {
-            let (red, unpushed) = handle.join().expect("a remote kind");
-            manual += usize::from(red);
-            broken |= unpushed;
-        }
-    });
-    let mut outcome = measured(&[("manual", &manual.to_string())]);
-    if broken {
-        outcome.broken.insert(String::from("behaviour"));
     }
-    if !unbitten.is_empty() {
-        outcome.broken.insert(String::from("scenario"));
-        // WHICH KIND RIDES THE VERDICT, as D13's round does.
-        outcome
-            .counters
-            .insert(String::from("unbitten"), unbitten.join(","));
-    }
-    outcome
 }
 
 /// The distinct rows the store at `state_git` holds across every ref, a
@@ -9690,139 +9709,161 @@ fn d4_partial(compared: &[&str], outcome: &mut Outcome) {
     }
 }
 
+/// The parts E11 is judged in, one test each (CLOUD-2904): every part builds
+/// fixtures of its own and shares nothing with another, so judging them apart
+/// changes no counter, and the case holds exactly when every part does.
+#[derive(Clone, Copy)]
+enum E11 {
+    /// E1 (`false`) or E2 (`true`).
+    OffTarget(bool),
+    /// A2 and F5, whose objects fetched are compared with each other.
+    Pulled,
+    /// D4.
+    Rebased,
+    /// E3.
+    Moved,
+}
+
+/// Every part of E11, as one outcome: the case's `RUNS` row.
 fn partial_clones(case: &Case) -> Outcome {
-    let compared = ["ran", "keys", "diffs", "diff_base", "records"];
     let mut outcome = measured(&[]);
-    let kinds: [(&str, &[&str]); 2] = [
-        ("depth", &["--depth", "1"]),
-        ("blobless", &["--filter=blob:none"]),
-    ];
-    // EVERY SCENARIO AT ONCE (CLOUD-2904): each builds its own fixture under a
-    // suffix of its own and shares nothing with another, so running them side
-    // by side changes no counter; the comparisons below are the same.
-    let a2_over = |row: &str, extend: Option<fn(&Path, &Path)>, label: &str, how: &[&str]| {
-        scenario_a2_over(
+    for part in [
+        E11::OffTarget(false),
+        E11::OffTarget(true),
+        E11::Pulled,
+        E11::Rebased,
+        E11::Moved,
+    ] {
+        let one = partial_clones_part(case, part);
+        outcome.counters.extend(one.counters);
+        outcome.broken.extend(one.broken);
+    }
+    outcome
+}
+
+/// One part of E11.
+fn partial_clones_part(case: &Case, part: E11) -> Outcome {
+    let mut outcome = measured(&[]);
+    match part {
+        E11::OffTarget(change) => off_target_partial(case, change, &mut outcome),
+        E11::Pulled => pulled_partial(case, &mut outcome),
+        E11::Rebased => d4_partial(&COMPARED, &mut outcome),
+        E11::Moved => e3_partial(&COMPARED, &mut outcome),
+    }
+    outcome
+}
+
+/// The counters E11 compares across a full clone and a partial one.
+const COMPARED: [&str; 5] = ["ran", "keys", "diffs", "diff_base", "records"];
+
+/// The partial clone kinds E11 runs beside a full clone.
+const CLONE_KINDS: [(&str, &[&str]); 2] = [
+    ("depth", &["--depth", "1"]),
+    ("blobless", &["--filter=blob:none"]),
+];
+
+/// `run` as a full clone and as each partial kind, all at once (CLOUD-2904):
+/// each builds its own fixture under a suffix of its own and shares nothing
+/// with another, so running them side by side changes no counter. The full
+/// clone's outcome, then each partial kind's under its label.
+fn three_ways(
+    run: &(dyn Fn(&str, &[&str]) -> Outcome + Sync),
+) -> (Outcome, Vec<(&'static str, Outcome)>) {
+    std::thread::scope(|scope| {
+        let full = scope.spawn(|| run("full", &[]));
+        let others: Vec<_> = CLONE_KINDS
+            .iter()
+            .map(|&(label, how)| (label, scope.spawn(move || run(label, how))))
+            .collect();
+        (
+            full.join().expect("a scenario"),
+            others
+                .into_iter()
+                .map(|(label, handle)| (label, handle.join().expect("a scenario")))
+                .collect(),
+        )
+    })
+}
+
+/// E1 (`change` false) or E2 (`change` true) in each clone kind: its counters
+/// equal the full clone's, and it breaks nothing.
+fn off_target_partial(case: &Case, change: bool, outcome: &mut Outcome) {
+    let (full, others) = three_ways(&|label, how| {
+        off_target_over(
             case,
-            &[],
-            (&format!("-{row}{label}"), how),
-            |dir, ledger| {
-                if let Some(extend) = extend {
-                    extend(dir, ledger);
-                }
-            },
+            change,
+            (&format!("-{label}-{change}"), how),
             |_, _| {},
         )
-    };
-    let scale: fn(&Path, &Path) = scale_into;
-    let (off, a2) = std::thread::scope(|scope| {
-        let off: Vec<_> = [false, true]
-            .into_iter()
-            .map(|change| {
-                let full = scope.spawn(move || {
-                    off_target_over(case, change, (&format!("-full-{change}"), &[]), |_, _| {})
-                });
-                let others: Vec<_> = kinds
-                    .into_iter()
-                    .map(|(label, how)| {
-                        (
-                            label,
-                            scope.spawn(move || {
-                                off_target_over(
-                                    case,
-                                    change,
-                                    (&format!("-{label}-{change}"), how),
-                                    |_, _| {},
-                                )
-                            }),
-                        )
-                    })
-                    .collect();
-                (change, full, others)
-            })
-            .collect();
-        let a2: Vec<_> = [("a2", None), ("f5", Some(scale))]
-            .into_iter()
-            .map(|(row, extend)| {
-                let full = scope.spawn(move || a2_over(row, extend, "-full", &[]));
-                let others: Vec<_> = kinds
-                    .into_iter()
-                    .map(|(label, how)| {
-                        (
-                            label,
-                            scope.spawn(move || a2_over(row, extend, &format!("-{label}"), how)),
-                        )
-                    })
-                    .collect();
-                (row, full, others)
-            })
-            .collect();
-        let join =
-            |handle: std::thread::ScopedJoinHandle<'_, Outcome>| handle.join().expect("a scenario");
-        let off: Vec<_> = off
-            .into_iter()
-            .map(|(change, full, others)| {
-                (
-                    change,
-                    join(full),
-                    others
-                        .into_iter()
-                        .map(|(l, h)| (l, join(h)))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        let a2: Vec<_> = a2
-            .into_iter()
-            .map(|(row, full, others)| {
-                (
-                    row,
-                    join(full),
-                    others
-                        .into_iter()
-                        .map(|(l, h)| (l, join(h)))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        (off, a2)
     });
-    for (change, full, others) in off {
-        for (label, other) in others {
-            if compared
-                .iter()
-                .any(|name| full.counters.get(*name) != other.counters.get(*name))
-                || !other.broken.is_empty()
-            {
-                outcome.broken.insert(String::from("behaviour"));
-                outcome.counters.insert(
-                    format!("off_target_{label}_{change}"),
-                    differing(&compared, &full, &other),
-                );
-            }
+    for (label, other) in others {
+        if COMPARED
+            .iter()
+            .any(|name| full.counters.get(*name) != other.counters.get(*name))
+            || !other.broken.is_empty()
+        {
+            outcome.broken.insert(String::from("behaviour"));
+            outcome.counters.insert(
+                format!("off_target_{label}_{change}"),
+                differing(&COMPARED, &full, &other),
+            );
         }
     }
-    // A2 and F5 the same way: a fresh container at H after a pull, on the
-    // fixture's own branch and on the 2,000-commit one, runs nothing.
-    for (row, full, others) in a2 {
+}
+
+/// A2 and F5 in each clone kind: a fresh container at H after a pull, on the
+/// fixture's own branch and on the 2,000-commit one, runs nothing, and the
+/// 2,000-commit one fetches no more objects than the fixture's own.
+fn pulled_partial(case: &Case, outcome: &mut Outcome) {
+    type Extend = Option<fn(&Path, &Path)>;
+    let rows: [(&str, Extend); 2] = [("a2", None), ("f5", Some(scale_into))];
+    let pulled: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .into_iter()
+            .map(|(row, extend)| {
+                (
+                    row,
+                    scope.spawn(move || {
+                        three_ways(&|label, how| {
+                            scenario_a2_over(
+                                case,
+                                &[],
+                                (&format!("-{row}-{label}"), how),
+                                |dir, ledger| {
+                                    if let Some(extend) = extend {
+                                        extend(dir, ledger);
+                                    }
+                                },
+                                |_, _| {},
+                            )
+                        })
+                    }),
+                )
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|(row, handle)| (row, handle.join().expect("a scenario")))
+            .collect()
+    });
+    for (row, (full, others)) in pulled {
         for (label, other) in others {
             let label = format!("-{label}");
             outcome.counters.insert(
                 format!("objects_{row}{label}"),
                 other.counters.get("objects").cloned().unwrap_or_default(),
             );
-            if compared
+            if COMPARED
                 .iter()
                 .any(|name| full.counters.get(*name) != other.counters.get(*name))
             {
                 outcome.broken.insert(String::from("behaviour"));
                 outcome
                     .counters
-                    .insert(format!("{row}{label}"), differing(&compared, &full, &other));
+                    .insert(format!("{row}{label}"), differing(&COMPARED, &full, &other));
             }
         }
     }
-    d4_partial(&compared, &mut outcome);
-    e3_partial(&compared, &mut outcome);
     // OBJECTS FETCHED ARE THE ROW'S CONSTANT PLUS `Δ`: A2 and F5 sit at H
     // after a pull (`Δ` = 0), so a partial clone of the 2,000-commit branch
     // fetches no more than one of the fixture's own. A count that grew with
@@ -9841,7 +9882,6 @@ fn partial_clones(case: &Case) -> Outcome {
             }
         }
     }
-    outcome
 }
 
 /// E3: the target moves past its lapped tip by a commit reaching `f-b`
@@ -10024,12 +10064,17 @@ macro_rules! cases {
     (
         $($test:ident => $id:literal, $run:path;)*
         @traced $($traced_id:literal, $traced_run:path;)*
+        @split $($split_id:literal, $split_run:path;)*
     ) => {
         /// One row per case: its id and its own function. An `@traced` row is
         /// judged here too, and its test lives in `receipt_conformance_traced`,
         /// a module the `test:traced` row names: its case spawns `step run`,
         /// which reaches a tracer, and this module must not.
-        const RUNS: &[(&str, Run)] = &[$(($id, $run),)* $(($traced_id, $traced_run),)*];
+        /// A `@split` row is judged in parts, one test per part, written
+        /// beside its function (CLOUD-2904).
+        const RUNS: &[(&str, Run)] = &[
+            $(($id, $run),)* $(($traced_id, $traced_run),)* $(($split_id, $split_run),)*
+        ];
 
         /// One test per built case, each judged alone.
         mod case {
@@ -10106,7 +10151,6 @@ cases! {
     c12b => "C12b", case_c12b;
     c5 => "C5", case_c5;
     p1c => "P1c", case_p1c;
-    e11 => "E11", case_e11;
     e1 => "E1", case_e1;
     e2 => "E2", case_e2;
     e3 => "E3", case_e3;
@@ -10193,6 +10237,42 @@ cases! {
     "G2", case_g2;
     "G3", case_g3;
     "B17", case_b17;
+    @split
+    "E11", case_e11;
+}
+
+/// E11 in its parts, each judged as the whole case is (CLOUD-2904).
+mod case_e11 {
+    use super::{E11, judge_run, partial_clones_part};
+
+    #[test]
+    fn e1_unchanged() {
+        judge_run("E11", |case| {
+            partial_clones_part(case, E11::OffTarget(false))
+        });
+    }
+
+    #[test]
+    fn e2_changed() {
+        judge_run("E11", |case| {
+            partial_clones_part(case, E11::OffTarget(true))
+        });
+    }
+
+    #[test]
+    fn a2_and_f5_pulled() {
+        judge_run("E11", |case| partial_clones_part(case, E11::Pulled));
+    }
+
+    #[test]
+    fn d4_rebased() {
+        judge_run("E11", |case| partial_clones_part(case, E11::Rebased));
+    }
+
+    #[test]
+    fn e3_moved() {
+        judge_run("E11", |case| partial_clones_part(case, E11::Moved));
+    }
 }
 
 /// The cases that do not hold yet: no function measures them, or one does and

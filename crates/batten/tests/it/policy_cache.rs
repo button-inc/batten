@@ -350,19 +350,44 @@ fn bytecode_answers_as_the_interpreter_does() {
 /// The same agreement over every bundle this repository enables on the
 /// mediated surface, so a construct the bytecode compiler reads differently is
 /// found here rather than as a wrong verdict on a tool call.
-#[test]
-fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
-    common::scratch_state_root();
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved =
-        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
-            .expect("this repository's config resolves");
-    let rows: Vec<Rule> = resolved
+///
+/// ONE CASE PER MEDIATED ROW (CLOUD-2904): the loop over all of them ran past
+/// nextest's kill in one process. The corpus floor the loop summed is held
+/// per row: a mediated row whose module writes `with input as` yields case
+/// inputs.
+mod the_repositorys_bundles_answer_alike_compiled_and_interpreted {
+    crate::policy_rows::per_row!(super::mediated_row_answers_alike);
+}
+
+/// The repository's mediated rows, in declaration order.
+fn mediated(resolved: &batten::loader::resolve::Resolved) -> Vec<Rule> {
+    resolved
         .rules
         .iter()
-        .filter(|rule| rule.scope == batten::preset_catalog::RuleScope::MediatedCall)
+        .filter(|rule| {
+            rule.kind == batten::config_model::RuleKind::Policy
+                && rule.scope == batten::preset_catalog::RuleScope::MediatedCall
+        })
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// This repository enables mediated policy, each row with a slot.
+#[test]
+fn every_mediated_row_has_a_slot() {
+    let (_, resolved) = crate::policy_rows::resolved();
+    let count = mediated(&resolved).len();
+    assert!(count > 0, "this repository enables mediated policy");
+    crate::policy_rows::hold_slots(count, "mediated rows");
+}
+
+/// The mediated row at `slot` answers alike compiled and interpreted.
+fn mediated_row_answers_alike(slot: usize) {
+    let (repo, resolved) = crate::policy_rows::resolved();
+    let Some(row) = mediated(&resolved).into_iter().nth(slot) else {
+        return;
+    };
+    let rows = [row];
     let vocabulary = policy::Vocabulary {
         patterns: &resolved.patterns,
         verdicts: &resolved.verdicts,
@@ -422,12 +447,22 @@ fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
     // The fixed calls never reached the input that split the two evaluators
     // over an undefined helper (CLOUD-2696); a module's cases are the inputs
     // its author proved decisions over, so they are the ones both must agree on.
-    let mut corpus = 0;
     for (left, right) in interpreted.iter().zip(&compiled) {
         assert_eq!(left.id(), right.id());
         let cases = policy::case_inputs(left)
             .unwrap_or_else(|| panic!("{}: its case inputs are readable", left.id()));
-        corpus += cases.len();
+        // A corpus that collected nothing compares nothing, so a collector that
+        // silently stopped reading `with input as` fails here rather than
+        // passing.
+        let writes_cases = left.modules().iter().any(|module| {
+            std::fs::read_to_string(repo.join(module.path()))
+                .is_ok_and(|text| text.contains("with input as"))
+        });
+        assert!(
+            !writes_cases || !cases.is_empty(),
+            "{}: its `with input as` cases reach the comparison",
+            left.id()
+        );
         for input in calls.iter().chain(&cases) {
             assert_eq!(
                 decided(right, input),
@@ -437,11 +472,4 @@ fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
             );
         }
     }
-    // A corpus that collected nothing compares nothing, so a collector that
-    // silently stopped reading `with input as` fails here rather than passing.
-    // 283 measured on #1276; the floor sits just under it.
-    assert!(
-        corpus >= 250,
-        "the cases' inputs reach the comparison: {corpus}"
-    );
 }
