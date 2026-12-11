@@ -328,16 +328,16 @@ fn tree_ids(root: &std::path::Path) -> std::collections::BTreeMap<String, String
     ids
 }
 
+/// A format's selection-digest version and code-generation flags, as a seal
+/// stamps them.
+type Stamp<'a> = (&'a str, std::collections::BTreeMap<String, String>);
+
 /// Write the cross-head fixture at `repo`, take its content ids with `ids`,
 /// and seal its three recorded cases into the reach store at `base`.
 fn seed_selected(
     repo: &std::path::Path,
     base: &std::path::Path,
-    (source, stamp, extra): (
-        &str,
-        (&str, std::collections::BTreeMap<String, String>),
-        &[(&str, &str)],
-    ),
+    (source, stamp, extra): (&str, Stamp<'_>, &[(&str, &str)]),
     ids: &dyn Fn(&std::path::Path) -> std::collections::BTreeMap<String, String>,
 ) {
     use batten::mutate::schema;
@@ -382,6 +382,8 @@ fn seed_selected(
         digest: digest.to_owned(),
         ..schema::Format::default()
     };
+    // THE TREE IS TAKEN FIRST: a repository's index reads what is committed.
+    let resources = ids(repo);
     let index = schema::dependency_index(repo, &format).expect("index the fixture");
     common::write(base, "tree", "seed");
     for (case, function, read) in [
@@ -409,7 +411,6 @@ fn seed_selected(
         depends.push_str("Pfrom fixture engine seed 1@1\n");
         common::write(&dir, "depends", &depends);
     }
-    let resources = ids(repo);
     assert_eq!(
         schema::seal_tested(base, repo, &resources, &format).expect("seal"),
         (3, 3),
