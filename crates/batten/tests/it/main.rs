@@ -368,6 +368,7 @@ mod policy_input_narrowing;
 mod policy_input_schema;
 mod policy_parity;
 mod policy_presets;
+mod policy_rows;
 mod policy_severity;
 mod policy_test_suite;
 mod policy_tree;
