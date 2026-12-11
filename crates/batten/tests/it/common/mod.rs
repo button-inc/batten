@@ -4520,3 +4520,12 @@ pub(crate) fn substitution_config() -> String {
     config.push_str(SUBSTITUTION_ROW);
     config
 }
+
+/// The exit-code adapter's reading of [`decided`] (CLOUD-2904): a deny, or an
+/// ask nothing can answer, is `2` with its cause; anything else `0`.
+pub(crate) fn decided_exit(raw: &str) -> (Option<i32>, String) {
+    match decided(raw) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
+}

@@ -110,13 +110,9 @@ fn payload(tool: &str, prompt: &str) -> String {
 }
 
 fn verdict(repo: &Path, tool: &str, prompt: &str) -> Option<i32> {
-    run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(tool, prompt),
-    )
-    .status
-    .code()
+    let _ = repo;
+    // IN-PROCESS (CLOUD-2904): the committed rows and modules' own decision.
+    common::decided_exit(&payload(tool, prompt)).0
 }
 
 /// THE RETIREMENT, PINNED: a prompt naming many tracked paths is not refused
@@ -144,22 +140,18 @@ fn naming_many_tracked_paths_is_not_refused() {
 /// with its own arithmetic.
 #[test]
 fn an_oversize_prompt_is_refused() {
-    let repo = repo("row6-budget");
-    tracked(&repo, &["a.txt"]);
+    // IN-PROCESS (CLOUD-2904): the ceiling reads the prompt alone, so no
+    // tracked tree is staged.
+    let repo = PathBuf::new();
 
     // 6100 characters over four is 1525, past the declared 1500.
     let over = "x".repeat(6100);
-    let refusal = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload("Agent", &over),
-    );
+    let (code, text) = common::decided_exit(&payload("Agent", &over));
     assert_eq!(
-        refusal.status.code(),
+        code,
         Some(2),
         "a prompt past the declared token ceiling is refused"
     );
-    let text = stderr(&refusal);
     assert!(
         text.contains("prompt measure wrong"),
         "and the row that refused is the budget row, not the manifest one: {text}"

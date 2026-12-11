@@ -186,23 +186,20 @@ fn a_destructive_git_call_is_left_to_the_host_in_every_mode() {
         ),
         ("PermissionRequest", Some("auto"), "git clean -fdx"),
     ] {
-        let root = root(&format!("host-decided-{}", mode.unwrap_or("none")));
-        let (code, documents) = adjudicate(&root, &shell(event, mode, command));
-        assert_eq!(code, Some(0), "{command}: {documents:?}");
-        assert!(
-            !allowed(&documents),
-            "{command} is the host's: {documents:?}"
-        );
+        // IN-PROCESS (CLOUD-2904): left to the host is no verdict at all —
+        // neither the grant the allow document renders nor a refusal.
+        let decided =
+            common::decided_with_config(common::substitution_config, &shell(event, mode, command));
+        assert!(decided.is_none(), "{command} is the host's: {decided:?}");
     }
-    let root = root("host-decided-denied");
-    let (code, documents) = adjudicate(
-        &root,
+    // The retry document renders a grant; a forced clean is granted nothing.
+    let decided = common::decided_with_config(
+        common::substitution_config,
         &shell("PermissionDenied", Some("auto"), "git clean -fdx"),
     );
-    assert_eq!(code, Some(0), "{documents:?}");
     assert!(
-        !retried(&documents),
-        "a denied forced clean is not retried: {documents:?}"
+        decided.is_none(),
+        "a denied forced clean is not retried: {decided:?}"
     );
 }
 

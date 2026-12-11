@@ -11,48 +11,23 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-
-use common::{Fixture, run_with_stdin, stderr};
-
-/// This repository's own rows and modules.
-fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(&common::committed_config());
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let path = entry.expect("a policy directory entry").path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
-                .expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+/// This repository's own rows and modules, read where they are committed and
+/// decided in-process (CLOUD-2904); `name` only labels the case.
+fn repo(name: &str) -> &str {
+    name
 }
 
 /// The rule that refused `command`, or `None` when nothing did.
-fn refusing(dir: &Path, command: &str) -> Option<String> {
+fn refusing(dir: &str, command: &str) -> Option<String> {
+    let _ = dir;
     let envelope = serde_json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
     });
-    let output = run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope.to_string(),
-    );
-    match output.status.code() {
-        Some(0) => None,
-        Some(2) => common::refusing_rule(&stderr(&output)),
-        other => panic!("the hook did not judge: {other:?} {}", stderr(&output)),
+    match common::decided(&envelope.to_string()) {
+        Some((word, cause)) if word == "deny" || word == "ask" => common::refusing_rule(&cause),
+        _ => None,
     }
 }
 

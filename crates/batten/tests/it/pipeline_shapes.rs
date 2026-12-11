@@ -30,7 +30,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{run, run_with_stdin, stderr};
+use common::run;
 
 fn root() -> PathBuf {
     // The committed rows plus the retired substitution row (CLOUD-2698): this

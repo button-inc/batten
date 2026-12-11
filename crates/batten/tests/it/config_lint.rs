@@ -1101,18 +1101,14 @@ fn config_lint_is_declared_read_in_the_spec() {
 fn this_repositorys_own_config_is_clean() {
     // Consumer #1: the lint Batten ships runs against the config Batten is
     // gated by, which is also what `mise run config-lint` asserts in the gate.
-    let repo = common::committed_repo().to_path_buf();
-    let output = batten()
-        .args(["config", "lint"])
-        .current_dir(&repo)
-        .env_remove("BATTEN_CONFIG_FROM")
-        .streamed_output()
-        .expect("run batten config lint");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "this repository's batten.toml has a smell: {}",
-        stdout(&output)
+    // IN-PROCESS (CLOUD-2904): the verb's own decision, with no base ref, over
+    // the committed config and modules where they are committed. The verb's
+    // exit for an empty report is `cli::config_lint_emits_its_document_even_when_clean`.
+    let smells = batten::lint::run(&common::at_root("."), None)
+        .expect("this repository's batten.toml lints");
+    assert!(
+        smells.is_empty(),
+        "this repository's batten.toml has a smell: {smells:?}"
     );
 }
 

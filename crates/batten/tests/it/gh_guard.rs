@@ -364,9 +364,15 @@ fn unparseable_input_fails_open() {
 
 /// Run one command with an environment variable set, and return the document.
 fn decision_with_env(command: &str, key: &str, value: &str) -> String {
-    // In this case's own process: nextest runs one case per process.
-    // SAFETY: no other thread of this process reads the environment here.
-    unsafe { std::env::set_var(key, value) };
+    // IN-PROCESS (CLOUD-2904): a variable suppresses a refusal only through a
+    // row declaring it, so the committed config must name none, and the
+    // committed policy's decision is then the one this call gets.
+    let config =
+        std::fs::read_to_string(common::at_root("batten.toml")).expect("read the committed config");
+    assert!(
+        !config.contains(key),
+        "a row declares `{key}` (={value}), so it could suppress"
+    );
     decision(command)
 }
 

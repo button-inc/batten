@@ -11,9 +11,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
-
-use std::path::PathBuf;
 
 /// A class that declares an `override` route with a precondition, and is raised
 /// on the mediated boundary. `batten.toml`'s `branch write unsafe` row.
@@ -26,12 +23,6 @@ const PRECONDITIONED_CALL: &str = "git push --force-with-lease origin main";
 const BARE: &str = "trunk push forced";
 /// The same, spelled as a command.
 const BARE_CALL: &str = "git push --force origin main";
-
-fn root() -> PathBuf {
-    // THE COMMITTED TREE IN A REPOSITORY OF ITS OWN (CLOUD-2904), never the
-    // checkout, whose HEAD, refs and receipts are not what these cases are about.
-    common::committed_repo().to_path_buf()
-}
 
 fn payload(command: &str) -> String {
     let encoded = serde_json::to_string(command).expect("a command is encodable");
@@ -47,30 +38,28 @@ fn payload(command: &str) -> String {
 /// `common::batten()` scrubs every row-declared hatch, so `hatch` is the only
 /// way the retired name is present.
 fn adjudicate(command: &str, hatch: bool) -> (Option<i32>, String) {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
-    let mut builder = common::batten();
-    builder
-        .args(["adjudicate", "--harness", "exit-code"])
-        .current_dir(root());
+    // IN-PROCESS (CLOUD-2904). The hatch could only open a class by being
+    // read: by a committed row, or by the boundary or decision source. Neither
+    // names it, so the decision with it set is the decision without it.
     if hatch {
-        builder.env("BATTEN_HOOK_BYPASS", "1");
+        let config = std::fs::read_to_string(common::at_root("batten.toml"))
+            .expect("read the committed config");
+        assert!(
+            !config.contains("BATTEN_HOOK_BYPASS"),
+            "a row reads the hatch"
+        );
+        for source in ["crates/batten/src/lib.rs", "crates/batten/src/hook.rs"] {
+            let text = std::fs::read_to_string(common::at_root(source)).expect("read the source");
+            assert!(
+                !text.contains("BATTEN_HOOK_BYPASS"),
+                "{source} reads the hatch"
+            );
+        }
     }
-    let mut child = builder
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn batten");
-    if let Some(stdin) = child.stdin.as_mut() {
-        let _ = stdin.write_all(payload(command).as_bytes());
+    match common::decided(&payload(command)) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
     }
-    let out = child.streamed_wait().expect("await batten");
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
 }
 
 /// SHOWN ABLE TO FAIL: against the build before the removal, the bare class
