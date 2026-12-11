@@ -302,6 +302,15 @@ fn a_row_before_the_ready_queue_is_unrefined_and_the_takeover_cannot_claim_it() 
     // and its `--takeover` hatch were both false. The refusal names the groom,
     // and the hatch that would claim an unrefined row does not clear it.
     let (dir, _) = ready_to_pull("claim-unrefined");
+    // The fixture declares the column itself: the committed config cannot carry
+    // a key the pinned engine does not know yet.
+    let config = dir.join("batten.toml");
+    let text = std::fs::read_to_string(&config).expect("the fixture config");
+    std::fs::write(
+        &config,
+        text.replacen("[board]\n", "[board]\nunrefined = [\"Backlog\"]\n", 1),
+    )
+    .expect("declare the unrefined column");
     let payload = issue("CLOUD-1", "Backlog");
     for flags in [&[][..], &["--takeover"][..]] {
         let output = check(&dir, &payload, flags);
