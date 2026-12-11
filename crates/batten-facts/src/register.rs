@@ -314,7 +314,7 @@ pub enum Input<'a> {
 #[must_use]
 pub fn build(
     register: &DeclaredRegister,
-    patterns: &BTreeMap<String, regex::Regex>,
+    patterns: &crate::pattern_table::CompiledPatterns,
     inputs: &[Input<'_>],
 ) -> Built {
     let key_pattern = match &register.source {
@@ -393,7 +393,7 @@ pub fn build(
 /// duplicate defects. [`build`]'s table arm, separate for clippy's line budget.
 fn table_rows(
     source: &Source,
-    patterns: &BTreeMap<String, regex::Regex>,
+    patterns: &crate::pattern_table::CompiledPatterns,
     key_pattern: Option<&regex::Regex>,
     path: &str,
     lines: &[String],
@@ -729,7 +729,7 @@ mod tests {
         let text = lines("| k | v |\n| - | - |\n| a|b | 1 |\n| a\\|b | 1 |");
         let Built::Keys { defects, keys } = build(
             &reg,
-            &BTreeMap::new(),
+            &crate::pattern_table::CompiledPatterns::default(),
             &[Input::Lines {
                 path: "a.md",
                 lines: &text,
@@ -758,7 +758,7 @@ mod tests {
         let b = lines("| k1 | 2 |");
         let built = build(
             &reg,
-            &BTreeMap::new(),
+            &crate::pattern_table::CompiledPatterns::default(),
             &[
                 Input::Lines {
                     path: "a.md",
@@ -785,7 +785,11 @@ mod tests {
     #[test]
     fn no_inputs_is_could_not_look_never_empty() {
         assert!(matches!(
-            build(&table(2, false), &BTreeMap::new(), &[]),
+            build(
+                &table(2, false),
+                &crate::pattern_table::CompiledPatterns::default(),
+                &[]
+            ),
             Built::CouldNotLook { .. }
         ));
     }
@@ -822,7 +826,7 @@ mod tests {
         ]);
         let built = build(
             &reg,
-            &BTreeMap::new(),
+            &crate::pattern_table::CompiledPatterns::default(),
             &[
                 Input::Document {
                     path: "att/1.md",
@@ -851,7 +855,7 @@ mod tests {
         assert_eq!(
             build(
                 &reg,
-                &BTreeMap::new(),
+                &crate::pattern_table::CompiledPatterns::default(),
                 &[Input::Document {
                     path: "x.md",
                     node: None
@@ -901,11 +905,11 @@ mod tests {
         );
     }
 
-    fn compiled(pairs: &[(&str, &str)]) -> BTreeMap<String, regex::Regex> {
-        pairs
-            .iter()
-            .map(|(id, re)| ((*id).to_owned(), regex::Regex::new(re).expect("test regex")))
-            .collect()
+    fn compiled(pairs: &[(&str, &str)]) -> crate::pattern_table::CompiledPatterns {
+        for (_, re) in pairs {
+            regex::Regex::new(re).expect("test regex");
+        }
+        crate::pattern_table::CompiledPatterns::new(pairs.iter().copied())
     }
 
     fn table_with(
@@ -943,7 +947,7 @@ mod tests {
         let text = lines("| key-a | 1 |\n| other | 2 |");
         let built = build(
             &reg,
-            &BTreeMap::new(),
+            &crate::pattern_table::CompiledPatterns::default(),
             &[Input::Lines {
                 path: "a.md",
                 lines: &text,

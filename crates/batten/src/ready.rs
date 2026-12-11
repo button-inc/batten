@@ -384,7 +384,7 @@ impl Grammar {
     ///
     /// [`UsageError`] naming the first id the table does not carry — the same
     /// refusal [`Grammar::resolve`] raises, because it is the same gap.
-    pub fn from_compiled(patterns: &std::collections::BTreeMap<String, Regex>) -> Result<Self> {
+    pub fn from_compiled(patterns: &crate::pattern::CompiledPatterns) -> Result<Self> {
         Self::assemble(&|id| {
             patterns
                 .get(id)

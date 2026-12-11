@@ -4618,7 +4618,7 @@ impl Policy {
     /// impossible for a config that loaded, and a panic here would be a hook
     /// becoming the reason work stops.
     #[must_use]
-    pub fn compiled_patterns(&self) -> std::collections::BTreeMap<String, regex::Regex> {
+    pub fn compiled_patterns(&self) -> crate::pattern::CompiledPatterns {
         crate::pattern::compiled(&self.patterns)
     }
 
@@ -4628,7 +4628,7 @@ impl Policy {
     pub fn compiled_patterns_named(
         &self,
         wanted: &std::collections::BTreeSet<String>,
-    ) -> std::collections::BTreeMap<String, regex::Regex> {
+    ) -> crate::pattern::CompiledPatterns {
         let named: Vec<crate::pattern::NamedPattern> = self
             .patterns
             .iter()

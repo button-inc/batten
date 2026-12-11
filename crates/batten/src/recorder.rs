@@ -414,7 +414,7 @@ pub struct Context<'a> {
     /// The programs the committed config declares, by id.
     pub programs: &'a BTreeMap<String, Program>,
     /// The patterns the committed config declares, by id.
-    pub patterns: &'a BTreeMap<String, regex::Regex>,
+    pub patterns: &'a crate::pattern::CompiledPatterns,
     /// The Ready grammar those patterns resolve to, where they resolve at all.
     ///
     /// `None` is could-not-look and never a clean answer: a consumer whose
@@ -1100,11 +1100,7 @@ mod outcome_tests {
         let fixture = crate::fixture_root::fixture_root(
             "a_selected_call_that_does_not_answer_is_blocked_and_an_unselected_one_is_not",
         );
-        let mut patterns = std::collections::BTreeMap::new();
-        patterns.insert(
-            "fetch".to_owned(),
-            regex::Regex::new("gh pr view").expect("a test literal compiles"),
-        );
+        let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
         let selected = serde_json::json!({"command": "gh pr view --json body"});
         let unselected = serde_json::json!({"command": "ls -la"});
@@ -1183,11 +1179,7 @@ mod outcome_tests {
     #[test]
     fn a_backgrounded_result_is_not_recorded() {
         let fixture = crate::fixture_root::fixture_root("a_backgrounded_result_is_not_recorded");
-        let mut patterns = std::collections::BTreeMap::new();
-        patterns.insert(
-            "fetch".to_owned(),
-            regex::Regex::new("gh pr view").expect("a test literal compiles"),
-        );
+        let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
         let input = serde_json::json!({"command": "gh pr view --json body"});
         let backgrounded = serde_json::json!({
@@ -1217,7 +1209,7 @@ mod outcome_tests {
         input: &'a serde_json::Value,
         result: &'a serde_json::Value,
         programs: &'a BTreeMap<String, Program>,
-        patterns: &'a BTreeMap<String, regex::Regex>,
+        patterns: &'a crate::pattern::CompiledPatterns,
         root: &'a Path,
     ) -> Context<'a> {
         Context {
@@ -1286,7 +1278,7 @@ mod outcome_tests {
     fn evaluate_and_read_back_answer_exactly() {
         let fixture = crate::fixture_root::fixture_root("evaluate_and_read_back_answer_exactly");
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let input = serde_json::json!({"ids": ["A", "B"]});
         let result = serde_json::json!({"id": "R"});
         let root = &fixture;
@@ -1343,7 +1335,7 @@ mod outcome_tests {
             "a_column_renders_its_tokens_after_every_set_operation",
         );
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let input = serde_json::json!({});
         let result = serde_json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &fixture);
@@ -1462,7 +1454,7 @@ mod outcome_tests {
             "already_recorded_needs_every_named_column_on_one_line",
         );
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let input = serde_json::json!({});
         let result = serde_json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &fixture);
@@ -1493,7 +1485,7 @@ mod outcome_tests {
     fn append_all_writes_each_earned_line_against_the_snapshot_and_counts_them() {
         let git_dir = crate::scratch::scratch("recorder-append-all");
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let input = serde_json::json!({});
         let result = serde_json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &git_dir);

@@ -27,6 +27,7 @@ pub mod identity;
 pub mod invocation;
 pub mod lock_wait;
 pub mod minted;
+pub mod pattern_table;
 pub mod register;
 pub mod scratch;
 pub mod source;

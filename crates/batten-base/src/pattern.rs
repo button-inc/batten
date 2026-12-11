@@ -52,7 +52,7 @@
 //! `input`: `input` is the subject under adjudication and changes per call,
 //! while this is configuration, fixed for the life of the load.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,21 +92,24 @@ pub struct NamedPattern {
 /// `{authority:…}` piece would then render a verdict on one path and `-` on the
 /// other from the same rows.
 ///
-/// A pattern that will not compile is DROPPED rather than raised, which is
+/// A pattern that will not compile answers `None` rather than raising, which is
 /// [`validate`]'s corollary: it has already refused a malformed expression at
 /// load, so reaching this with one is impossible for a config that loaded, and
 /// a panic here would make a boundary the reason work stops.
+///
+/// LAZY (CLOUD-2904): each row compiles on its first lookup, so a run pays for
+/// the rows it reads and not for the whole table — see
+/// [`batten_facts::pattern_table`].
 #[must_use]
-pub fn compiled(patterns: &[NamedPattern]) -> BTreeMap<String, regex::Regex> {
-    patterns
-        .iter()
-        .filter_map(|pattern| {
-            regex::Regex::new(&pattern.regex)
-                .ok()
-                .map(|compiled| (pattern.id.clone(), compiled))
-        })
-        .collect()
+pub fn compiled(patterns: &[NamedPattern]) -> CompiledPatterns {
+    CompiledPatterns::new(
+        patterns
+            .iter()
+            .map(|pattern| (pattern.id.as_str(), pattern.regex.as_str())),
+    )
 }
+
+pub use batten_facts::pattern_table::CompiledPatterns;
 
 /// Refuse a malformed pattern table, at load.
 ///
@@ -269,8 +272,16 @@ mod tests {
     #[test]
     fn every_well_formed_row_compiles_under_its_id() {
         let compiled = super::compiled(&[row("key", "[A-Z]+"), row("bad", "(unclosed")]);
-        assert_eq!(compiled.keys().collect::<Vec<_>>(), ["key"]);
-        assert!(compiled["key"].is_match("ABC"));
+        assert!(
+            compiled.get("bad").is_none(),
+            "a malformed row answers nothing"
+        );
+        assert!(
+            compiled
+                .get("key")
+                .expect("compiles under its id")
+                .is_match("ABC")
+        );
     }
 
     /// Fails by: the evaluator's document emptied, so a module's lookup by
