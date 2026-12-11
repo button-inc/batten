@@ -105,9 +105,8 @@ fn doctor(dir: &Path, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        // THE BINARY UNDER TEST IS THE FIXTURE'S ENGINE (CLOUD-3120): the
-        // mediator fixtures pin a source, and a binary that cannot prove it is
-        // that source follows the pin — a build, never the verb under test.
+        // A mediator fixture pins a source (CLOUD-3120): the binary under test is
+        // that fixture's engine, as [`mediator`] says.
         .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor")
@@ -162,6 +161,10 @@ fn mediator(dir: &Path, bin: Option<&Path>, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
+        // THE BINARY UNDER TEST IS THE FIXTURE'S ENGINE (CLOUD-3120): the
+        // fixtures pin a source, and a binary that cannot prove it is that
+        // source follows the pin — a build, never the verb under test.
+        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor mediator")
 }
@@ -263,6 +266,10 @@ fn the_mediator_is_compared_against_the_build_this_tree_actually_writes() {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
+        // THE BINARY UNDER TEST IS THE FIXTURE'S ENGINE (CLOUD-3120): the
+        // fixtures pin a source, and a binary that cannot prove it is that
+        // source follows the pin — a build, never the verb under test.
+        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor mediator");
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));

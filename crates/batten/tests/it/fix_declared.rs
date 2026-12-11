@@ -18,8 +18,14 @@ fn with(base: &str, extra: &str) -> String {
 }
 
 fn smells(text: &str) -> Vec<&'static str> {
+    smells_at(text, "test")
+}
+
+/// [`smells`], naming the config's real path: the engine judges a release pin
+/// by where the config sits (CLOUD-3120), and the committed one pins a release.
+fn smells_at(text: &str, source: &str) -> Vec<&'static str> {
     let today = Date::parse("2026-09-30").unwrap();
-    batten::lint::smells(text, "test", None, today, &[])
+    batten::lint::smells(text, source, None, today, &[])
         .unwrap()
         .into_iter()
         .map(|smell| smell.id.as_str())
@@ -107,8 +113,9 @@ fn every_rule_in_this_repository_declares_its_remedy() {
     // The whole-tree instance of the predicate, over this repository's own
     // authority — the consumer this gate exists for is first of all this one.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("batten.toml")).unwrap();
-    let found: Vec<_> = smells(&text)
+    let path = root.join("batten.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let found: Vec<_> = smells_at(&text, &path.display().to_string())
         .into_iter()
         .filter(|id| *id == "remedy-undeclared" || *id == "fix-reason-unclassed")
         .collect();
