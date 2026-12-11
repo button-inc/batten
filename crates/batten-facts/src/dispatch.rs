@@ -36,6 +36,35 @@ pub fn prompt_of<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<&'a
     arguments.get(*field).and_then(serde_json::Value::as_str)
 }
 
+/// Whether a call is a reply to the session that dispatched this one: a
+/// `send_message` to `@parent`, or by role `to: "parent"`. Its message is a
+/// report, judged by the brief lint's report schema, never as a dispatch.
+#[must_use]
+pub fn is_reply(tool: &str, arguments: &serde_json::Value) -> bool {
+    let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str);
+    tool.starts_with("mcp__")
+        && tool.rsplit("__").next() == Some("send_message")
+        && (field("session_id") == Some("@parent") || field("to") == Some("parent"))
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_send_to_the_parent_is_a_reply() {
+    let tool = "mcp__claude-code-remote__send_message";
+    let reply = |args: serde_json::Value| is_reply(tool, &args);
+    assert!(reply(
+        serde_json::json!({"session_id": "@parent", "message": "m"})
+    ));
+    assert!(reply(serde_json::json!({"to": "parent", "message": "m"})));
+    assert!(!reply(
+        serde_json::json!({"session_id": "session_01x", "message": "m"})
+    ));
+    assert!(!is_reply(
+        "mcp__claude-code-remote__create_session",
+        &serde_json::json!({"session_id": "@parent"})
+    ));
+}
+
 /// The texts a call is judged on for a quoted owner answer (CLOUD-2968), or
 /// `None` for a call that is not judged.
 ///
