@@ -149,6 +149,7 @@ fn took_of(text: &[u8]) -> Option<u64> {
     std::str::from_utf8(text).ok()?.trim().parse().ok()
 }
 
+#[cfg(test)]
 fn has_pass(state: &Path, key: &str) -> bool {
     let held = |units: &batten_facts::unit_store::Units| {
         matches!(
@@ -193,6 +194,7 @@ fn enable_shared_store() {
 /// # Errors
 ///
 /// The store will not open or take the row.
+#[cfg(test)]
 fn put_pass(state: &Path, key: &str) -> Result<()> {
     put_pass_took(state, key, b"")
 }
@@ -2659,10 +2661,11 @@ fn with_sealed_times(
         let at = tag.find(" time=\"")? + " time=\"".len();
         let close = at + tag[at..].find('"')?;
         out.push_str(&xml[done..start + at]);
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "{:.6}",
             std::time::Duration::from_micros(took).as_secs_f64()
-        ));
+        );
         done = start + close;
     }
     out.push_str(&xml[done..]);
@@ -2672,6 +2675,7 @@ fn with_sealed_times(
 /// Fails by: a held case reported at the wrapper's milliseconds rather than
 /// the duration its journal sealed (CLOUD-2904), or a case that ran rewritten.
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[test]
 fn a_held_cases_report_time_is_its_sealed_duration() {
     let state = crate::scratch::scratch("test-run-replayed-time");
@@ -2709,6 +2713,7 @@ fn a_held_cases_report_time_is_its_sealed_duration() {
 /// Fails by: a seal written before its timing read as a duration (0, fast)
 /// rather than unknown, which the wrapper runs (CLOUD-2904).
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[test]
 fn a_seal_with_no_time_is_unknown_never_fast() {
     assert_eq!(took_of(b""), None);
@@ -2862,8 +2867,7 @@ fn key_ran_passes(
         put_pass_took(
             state,
             &case_key(Key::Dep(expected), &test),
-            took.map(|took| took.to_string())
-                .unwrap_or_default()
+            took.map_or_else(String::new, |took| took.to_string())
                 .as_bytes(),
         )?;
         keyed += 1;
