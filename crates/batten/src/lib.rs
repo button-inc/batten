@@ -10000,29 +10000,51 @@ fn print_claim_refusals(
 /// Whether [`with_own_pr`] asks the forge: only when the request names no
 /// pull request yet and some row carries a live one, so a claim no PR touches
 /// costs no forge call.
-fn asks_forge(request: &claim::Request, issues: &[claim::Issue]) -> bool {
-    request.own_pr.is_none() && issues.iter().any(|issue| !issue.live_prs.is_empty())
+/// Asked too for a row a competitor rule would refuse without one — moved out
+/// of the ready column or assigned — since only the PR's body can say a sibling
+/// session on this branch did that (CLOUD-2697). A row sitting pullable in the
+/// ready queue still costs no call.
+fn asks_forge(request: &claim::Request, issues: &[claim::Issue], ready: Option<&str>) -> bool {
+    request.own_pr.is_none()
+        && issues.iter().any(|issue| {
+            !issue.live_prs.is_empty()
+                || issue.assigned
+                || ready.is_some_and(|column| column != issue.status)
+        })
 }
 
 /// The request with this branch's own pull request filled in (CLOUD-2697): a
 /// row the bundle's own draft PR already moved is this branch's claim. Asked
-/// only when a row carries a live PR, so no such row costs no forge call; no
-/// answer leaves the competitor rules to decide as before.
-fn with_own_pr(repo: &Path, request: &claim::Request, issues: &[claim::Issue]) -> claim::Request {
+/// only when [`asks_forge`] says so; no answer leaves the competitor rules to
+/// decide as before.
+fn with_own_pr(
+    repo: &Path,
+    request: &claim::Request,
+    issues: &[claim::Issue],
+    ready: Option<&str>,
+) -> claim::Request {
     let mut request = request.clone();
-    if asks_forge(&request, issues)
+    let keys = || issues.iter().map(|issue| issue.id.as_str());
+    // THE BRANCH, NOT THE IDENTITY, NAMES ITS OWN ROWS (CLOUD-2697, owner's
+    // ruling 2026-12-11): sessions on one branch share a tracker identity, so
+    // the assignee cannot tell a sibling from a rival. The branch's own commits
+    // name a row once one is made (local and free); its open PR's body names
+    // every row it closes before any commit does, so a row a sibling moved
+    // before committing is still this branch's, in every container.
+    if let Ok(Some(messages)) = git::log_messages(repo, "origin/main") {
+        request.branch_keys = claim::keys_named(&messages, keys());
+    }
+    if asks_forge(&request, issues, ready)
         && let Ok(Some(branch)) = git::current_branch(repo)
-        && let fast_forward::Lookup::Found(number) =
-            fast_forward::look_up_pull_request(&repo_or_placeholder(repo), &branch)
+        && let (fast_forward::Lookup::Found(number), body) =
+            fast_forward::look_up_pull_request_with_body(&repo_or_placeholder(repo), &branch)
     {
         request.own_pr = Some(number);
-    }
-    // THE BRANCH, NOT THE IDENTITY, NAMES ITS OWN ROWS (CLOUD-2697, owner's
-    // ruling 2026-12-11): a second session on this branch holds no receipt and
-    // the same tracker identity, and a row moved before the forge attached the PR
-    // carries none — but this branch's own commits name the key. Local and free.
-    if let Ok(Some(messages)) = git::log_messages(repo, "origin/main") {
-        request.branch_keys = claim::keys_named(&messages, issues.iter().map(|i| i.id.as_str()));
+        for key in claim::keys_named(body.as_deref().unwrap_or(""), keys()) {
+            if !request.branch_keys.contains(&key) {
+                request.branch_keys.push(key);
+            }
+        }
     }
     request
 }
@@ -10093,7 +10115,7 @@ fn run_claim_check(
     }
 
     let issues = claim_payloads(repo, issue)?;
-    let request = &with_own_pr(repo, request, &issues);
+    let request = &with_own_pr(repo, request, &issues, columns.ready().ok());
     let verdict = claim::judge(
         grammar,
         columns,
@@ -40638,9 +40660,30 @@ mod tests {
             own_pr: Some(String::from("7")),
             ..claim::Request::default()
         };
-        assert!(asks_forge(&unnamed, &[issue(None), issue(Some("7"))]));
-        assert!(!asks_forge(&unnamed, &[issue(None)]));
-        assert!(!asks_forge(&named, &[issue(Some("7"))]));
+        assert!(asks_forge(
+            &unnamed,
+            &[issue(None), issue(Some("7"))],
+            Some("Todo")
+        ));
+        assert!(!asks_forge(&unnamed, &[issue(None)], Some("Todo")));
+        assert!(!asks_forge(&named, &[issue(Some("7"))], Some("Todo")));
+        // CLOUD-2697: a sibling session moved the row before any commit or PR
+        // named it. Only the open PR's body can say it is this branch's, so the
+        // forge is asked. Fails by: no ask, so `--takeover`.
+        let moved = claim::Issue {
+            status: String::from("In Progress"),
+            ..issue(None)
+        };
+        assert!(asks_forge(
+            &unnamed,
+            std::slice::from_ref(&moved),
+            Some("Todo")
+        ));
+        let assigned_only = claim::Issue {
+            assigned: true,
+            ..issue(None)
+        };
+        assert!(asks_forge(&unnamed, &[assigned_only], Some("Todo")));
     }
 
     /// A pathspec is literal only when it is not `.`, magic, a glob or a
