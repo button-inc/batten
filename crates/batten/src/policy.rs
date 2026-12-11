@@ -6973,7 +6973,10 @@ pub fn suite_splits(bundle: &Bundle, input: &str) -> Vec<String> {
     let Some(engine) = bundle.evaluator.engine() else {
         return vec![format!("{}: no interpreter", bundle.id)];
     };
-    let has_cases = describe(engine).is_some_and(|described| {
+    // THE BUNDLE'S OWN READING, rendered once (CLOUD-2904): two `describe`s
+    // and a compile each rendered this engine's AST and parsed it back, three
+    // renders per bundle, most of a parity sweep's time.
+    let has_cases = bundle.described().is_some_and(|described| {
         described.iter().any(|module| {
             module
                 .rules
@@ -6984,7 +6987,7 @@ pub fn suite_splits(bundle: &Bundle, input: &str) -> Vec<String> {
     if !has_cases {
         return Vec::new();
     }
-    let program = match SuiteProgram::compile(engine) {
+    let program = match SuiteProgram::compile_with(engine, bundle.ast()) {
         Ok(program) => program,
         Err((why, detail)) => return vec![format!("{}: {}: {detail}", bundle.id, why.as_str())],
     };
@@ -6995,10 +6998,11 @@ pub fn suite_splits(bundle: &Bundle, input: &str) -> Vec<String> {
     if reference.set_input_json(input).is_err() {
         return vec![format!("{}: the input will not parse", bundle.id)];
     }
-    let packages: BTreeMap<String, String> = describe(engine)
+    let packages: BTreeMap<String, String> = bundle
+        .described()
         .into_iter()
         .flatten()
-        .map(|described| (described.path, described.package))
+        .map(|described| (described.path.clone(), described.package.clone()))
         .collect();
     let mut splits = Vec::new();
     for (test, decided) in program.tests.iter().zip(program.run(&document)) {
