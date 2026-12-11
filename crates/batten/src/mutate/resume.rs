@@ -1030,15 +1030,32 @@ pub fn held_census_with(
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
-    let mut lines = Vec::new();
-    let mut keyed_moved = 0;
-    let mut held = std::collections::BTreeMap::new();
     let base = crate::state::repo_state_dir(&crate::git::state_checkout(root))?
         .join("mutate")
         .join("schema")
         .join("reach");
-    let pruned = schema::prune_unreadable(&base)?;
-    let sealed = schema::sealed_cases(&base);
+    held_census_in(root, &base, resources, env, build)
+}
+
+/// [`held_census_with`] over the reach store at `base`, named rather than
+/// found through the checkout's state directory: the decision over a tree
+/// and a store, neither of which need be a repository.
+///
+/// # Errors
+///
+/// As [`held_census_with`].
+pub fn held_census_in(
+    root: &Path,
+    base: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    env: &str,
+    build: impl FnOnce() -> Result<String>,
+) -> Result<Judged> {
+    let mut lines = Vec::new();
+    let mut keyed_moved = 0;
+    let mut held = std::collections::BTreeMap::new();
+    let pruned = schema::prune_unreadable(base)?;
+    let sealed = schema::sealed_cases(base);
     let mut census = Census {
         pruned,
         sealed: sealed.len(),
@@ -1065,7 +1082,7 @@ pub fn held_census_with(
     for (key, records) in formats {
         // A FORMAT THAT CANNOT BE READ, OR A SUITE BUILT UNDER OTHER FLAGS, is
         // unknown for every record read in it.
-        let Some(format) = schema::Format::load(&base, key) else {
+        let Some(format) = schema::Format::load(base, key) else {
             census.unreadable += records.len();
             continue;
         };

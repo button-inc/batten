@@ -15152,15 +15152,15 @@ fn read_tested(text: &str) -> Option<(&str, &str, Option<Provenance>)> {
     Some((key, digest, fields.next().and_then(Provenance::parse)))
 }
 
-/// The running engine's image, digested once per process: what took a key.
-fn engine_id() -> &'static str {
-    static ENGINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ENGINE.get_or_init(|| {
-        super::running_image().and_then(std::fs::read).map_or_else(
-            |_| String::from("unknown"),
-            |bytes| blake3::hash(&bytes).to_hex()[..16].to_owned(),
-        )
-    })
+/// The running engine: what took a key, as provenance and never as a key
+/// (CLOUD-3033). The build's own stamped identity ([`crate::config::VERSION`]).
+///
+/// NEVER THE IMAGE'S BYTES (CLOUD-2904): a digest of the running image read
+/// and hashed the whole binary once per process, ~220 ms for a debug test
+/// binary, paid by every process that sealed one record; the stamp names the
+/// same build for nothing.
+const fn engine_id() -> &'static str {
+    crate::config::VERSION
 }
 
 /// This process and the second it first took a key: the run a key names.
