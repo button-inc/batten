@@ -129,3 +129,10 @@ priority = 100
 [profile.mutants]
 fail-fast = true
 retries = 0
+
+# THE TROPHY AS AN EXIT CODE (CLOUD-2904). `default` only FLAGS a case at 10 ms;
+# this profile KILLS it there, so a run over a filter exits 0 exactly when every
+# case in it is on the trophy. A dispatched session's Done is this command's exit
+# over its own filter: `cargo nextest run --profile trophy -E '<filter>'`.
+[profile.trophy]
+slow-timeout = { period = "10ms", terminate-after = 1 }
