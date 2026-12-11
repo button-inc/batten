@@ -910,17 +910,6 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
         .collect()
 }
 
-/// Whether `unit` is a profile's incremental cache ([`caches_in`]): no
-/// artifacts, and its directory under `incremental/`.
-fn is_cache(unit: &Unit) -> bool {
-    unit.artifacts.is_empty()
-        && unit
-            .fingerprint
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "incremental")
-}
-
 /// Does a live run read this unit with no build lock held: the test scratch it
 /// writes, or an executable it may launch (a file with no extension, or `.exe`)?
 /// Libraries, metadata and caches are read only by a compile, under the lock.
@@ -1617,21 +1606,15 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             graph.push(unit);
             continue;
         }
-        // BELOW THE FLOOR, PAST A HELD LOCK: a unit outside every current
-        // graph is one no live build reads (#1276, 8 Dec: with one shared
-        // `target/debug` the lock is always held, and the disk ran to 0 MB).
-        //
-        // AN INCREMENTAL CACHE IS NEVER TAKEN PAST THE LOCK (10 Dec, lap on
-        // `f46c3d7`): it carries no graph mark, so a pass below the floor took
-        // `incremental/batten-…` past the held `debug/.cargo-lock` while rustc
-        // wrote its session into it, and `test:traced:lib` failed copying a
-        // `.dwo` (101). A compile reads its crate's cache whatever the graph
-        // says; only the lock tells a live one from an idle one.
-        let (bytes, units) = if request.below_min && !is_cache(&unit) {
-            take_stale(&unit, request, &mut why, &mut held)
-        } else {
-            take(&unit, request, &mut why, &mut held)
-        };
+        // NOTHING GOES PAST A HELD LOCK, EVEN BELOW THE FLOOR (#1276, 11 Dec).
+        // Taken past it, a unit outside every graph was one cargo was writing
+        // (`build/tiktoken-rs`, no fingerprint yet), an incremental session
+        // rustc was writing (`incremental/batten-…`, a `.dwo` copy failed), or
+        // an old unit the build had not reached yet (`build/typenum`, its
+        // `invoked.timestamp` write failed): each a 101 that read as a test
+        // red. Below the floor with every profile held, the pass frees nothing
+        // and the lap's disk floor stops it, which a restart recovers from.
+        let (bytes, units) = take(&unit, request, &mut why, &mut held);
         freed += bytes;
         removed += units;
     }
@@ -1733,27 +1716,6 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
 /// live run's window and the kept files. Returns the bytes freed and the units
 /// removed (`0` or `1`).
 fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) -> (u64, usize) {
-    take_with(unit, request, (why, held), false)
-}
-
-/// [`take`] below the floor, for a unit the live build has not used since it
-/// started: a held `.cargo-lock` does not stop it, because the lock guards the
-/// graph the build is reading, and this unit is outside it (#1276, 8 Dec).
-fn take_stale(
-    unit: &Unit,
-    request: &Request<'_>,
-    why: &mut Skipped,
-    held: &mut Held,
-) -> (u64, usize) {
-    take_with(unit, request, (why, held), true)
-}
-
-fn take_with(
-    unit: &Unit,
-    request: &Request<'_>,
-    (why, held): (&mut Skipped, &mut Held),
-    past_lock: bool,
-) -> (u64, usize) {
     let mut freed: u64 = 0;
 
     // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
@@ -1770,27 +1732,7 @@ fn take_with(
     // executable it may launch (a suite's queued test binary, the measured
     // case) and the scratch it writes.
     let _building = match crate::prune::claim(&unit.tree, &unit.profile) {
-        Ok(guards) => Some(guards),
-        // PAST THE LOCK, BUT IT IS STILL SAID (#1276, 11 Dec): unrecorded, a
-        // pass below the floor reported no held lock, so `land verify` refused
-        // beside its own background build instead of waiting for it
-        // (`prune_watch::a_lap_below_the_floor_waits_for_its_own_background_build`,
-        // red since `5e9cb08`).
-        // PAST THE LOCK ONLY WHAT THE LIVE BUILD HAS NOT TOUCHED (#1276, 11 Dec):
-        // a unit cargo is compiling has no fingerprint document yet, so it is
-        // outside every graph, and the `f5d5e5a` lap's pass took
-        // `build/tiktoken-rs/bbeea1156614d123` while rustc wrote it.
-        Err(lock)
-            if past_lock
-                && request
-                    .live_window(unit)
-                    .is_none_or(|since| unit.last_use < since) =>
-        {
-            if !held.locks.contains(&lock) {
-                held.locks.push(lock);
-            }
-            None
-        }
+        Ok(guards) => guards,
         Err(lock) => {
             why.held += 1;
             why.live |= request
@@ -2791,23 +2733,27 @@ mod tests {
             compiling.exists(),
             "the held profile's graph unit stood: {pass:?}"
         );
-        // AND THE 8 DEC FLOOR STILL HOLDS: a unit outside every graph goes past
-        // the held lock, or one shared `debug` collects nothing again.
-        assert!(!stale.exists(), "the unit outside the graph went: {pass:?}");
+        // NOR DOES A UNIT OUTSIDE THE GRAPH GO (#1276, 11 Dec): cargo rewrites
+        // an old unit's fingerprint as its build reaches it, so "outside the
+        // graph" is only "not reached yet".
+        assert!(stale.exists(), "the unit outside the graph stood: {pass:?}");
     }
 
-    /// BELOW THE FLOOR, PAST A HELD LOCK, A UNIT THE LIVE BUILD IS WRITING
-    /// STANDS (#1276, 11 Dec, lap on `f5d5e5a`): a unit cargo is compiling has
-    /// no fingerprint document yet, so it is outside every graph, and the pass
-    /// took `lap-target/debug/build/tiktoken-rs/bbeea1156614d123` past the held
-    /// `.cargo-lock` while rustc wrote it; `test:reference-coverage` failed
-    /// (101). Past the lock, only a unit untouched since the live build
-    /// started goes.
+    /// BELOW THE FLOOR, NOTHING GOES PAST A HELD LOCK (#1276, 11 Dec). A unit
+    /// cargo is compiling has no fingerprint document yet, so it is outside
+    /// every graph: the `f5d5e5a` lap's pass took
+    /// `lap-target/debug/build/tiktoken-rs/bbeea1156614d123` while rustc wrote
+    /// it. And an old unit is only one the build has not reached yet: under
+    /// `03a9e33`'s "untouched since the build started", the `ae42ca7` lap's
+    /// passes took `build/typenum/ad2b7ce9a9383c6e` and the checkout's
+    /// `build/batten/*` units, and cargo failed writing their
+    /// `fingerprint/invoked.timestamp` (`test:cargo`, `test:traced`, clippy:
+    /// 101). No clock tells a unit a live build will read from one it will
+    /// not; the lock does.
     ///
-    /// Fails by: a freshly written unit outside the graph taken past a held
-    /// lock, or a stale one kept.
+    /// Fails by: any unit of a held profile taken, fresh or old.
     #[test]
-    fn below_the_floor_past_a_held_lock_a_unit_being_written_stands() {
+    fn below_the_floor_nothing_goes_past_a_held_lock() {
         let tree = scratch("writing-held-below-min");
         let writing = unit(
             &tree.join("debug"),
@@ -2836,8 +2782,8 @@ mod tests {
         drop(lock);
         assert!(writing.exists(), "the unit being written stood: {pass:?}");
         assert!(
-            !stale.exists(),
-            "the stale unit outside the graph went: {pass:?}"
+            stale.exists(),
+            "the old unit the build has not reached yet stood: {pass:?}"
         );
     }
 
