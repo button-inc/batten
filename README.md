@@ -225,6 +225,7 @@ the launcher's own share is attributable.
 | `merge-conflict-markers` | pre-commit: `batten enforce --rule 'source carry broken'` | 74 ms  | 84 ms  | —       | ≤ 100 ms |
 | `conventional-commit`    | commit-msg: `batten commit check --message`               | 35 ms  | 46 ms  | —       | ≤ 100 ms |
 | `commit-attribution`     | commit-msg: `batten attribution check --message`          | 21 ms  | 26 ms  | —       | ≤ 100 ms |
+| `lap-corpus-clear`       | `land corpus` on a lap at every ratchet: no process       | —      | —      | ≤ 10 ms | ≤ 100 ms |
 
 **Two numbers, two questions.** The `target` is held against the **p50**: what
 a mediated call normally costs. The `budget` is held against the **p95**: what

@@ -47,6 +47,34 @@ pub enum Field {
     Receipts,
     /// Of those, the receipts it reused rather than ran.
     Reused,
+    /// Sealed receipts selection could see (CLOUD-3123 M1, M2).
+    Seen,
+    /// Of those, the receipts selection dropped as unusable (M2).
+    Dropped,
+    /// Cases a selection held (M3's denominator). A replay of a pass or red
+    /// the step itself recorded earlier is not a hold.
+    Held,
+    /// Held cases whose test process was started only to replay (M3).
+    HeldStarts,
+    /// 1 where the stage started over an unfinished run of itself.
+    Killed,
+    /// 1 where the stage's selection failed: its counts are no evidence.
+    Unread,
+    /// Microseconds nextest reported over cases whose test ran (M6r).
+    RunNext,
+    /// Microseconds the wrapper timed those tests at (M6r).
+    RunWrap,
+    /// Microseconds nextest reported over replayed cases (M6h), read before
+    /// any rewrite.
+    HeldNext,
+    /// The receipts' recorded run microseconds for those cases (M6h).
+    HeldSeal,
+    /// A whole-step stage's bases that held a record, a [`crate::lap_corpus::Base`] mask.
+    Bases,
+    /// The base that answered, its bit; 0 where none did.
+    BaseAnswer,
+    /// Receipts a step minted.
+    Minted,
 }
 
 impl Field {
@@ -66,10 +94,25 @@ impl Field {
             Self::Millis => "millis",
             Self::Receipts => "receipts",
             Self::Reused => "reused",
+            Self::Seen => "seen",
+            Self::Dropped => "dropped",
+            Self::Held => "held",
+            Self::HeldStarts => "held_starts",
+            Self::Killed => "killed",
+            Self::Unread => "unread",
+            Self::RunNext => "run_next",
+            Self::RunWrap => "run_wrap",
+            Self::HeldNext => "held_next",
+            Self::HeldSeal => "held_seal",
+            Self::Bases => "bases",
+            Self::BaseAnswer => "base_answer",
+            Self::Minted => "minted",
         }
     }
 
-    fn parse(word: &str) -> Option<Self> {
+    /// The field a record's word names.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "ran" => Self::Ran,
             "hit" => Self::Hit,
@@ -83,6 +126,19 @@ impl Field {
             "millis" => Self::Millis,
             "receipts" => Self::Receipts,
             "reused" => Self::Reused,
+            "seen" => Self::Seen,
+            "dropped" => Self::Dropped,
+            "held" => Self::Held,
+            "held_starts" => Self::HeldStarts,
+            "killed" => Self::Killed,
+            "unread" => Self::Unread,
+            "run_next" => Self::RunNext,
+            "run_wrap" => Self::RunWrap,
+            "held_next" => Self::HeldNext,
+            "held_seal" => Self::HeldSeal,
+            "bases" => Self::Bases,
+            "base_answer" => Self::BaseAnswer,
+            "minted" => Self::Minted,
             _ => return None,
         })
     }
@@ -167,6 +223,21 @@ impl Counts {
                 // PER STAGE ONLY: the lap total is the critical path, never a
                 // sum ([`ledger`]), and a lap-wide receipt count mixes kinds.
                 Field::Red | Field::Millis | Field::Receipts | Field::Reused => continue,
+                // THE CORPUS PROBES ARE PER STAGE TOO (CLOUD-3123), read by
+                // [`probes`], never summed into the lap's closing line.
+                Field::Seen
+                | Field::Dropped
+                | Field::Held
+                | Field::HeldStarts
+                | Field::Killed
+                | Field::Unread
+                | Field::RunNext
+                | Field::RunWrap
+                | Field::HeldNext
+                | Field::HeldSeal
+                | Field::Bases
+                | Field::BaseAnswer
+                | Field::Minted => continue,
             };
             *slot += n;
             seen = true;
@@ -241,6 +312,7 @@ pub fn ledger<'a>(
             Field::Ran => row.ran += n,
             Field::Cases | Field::Mutants => row.units_run += n,
             Field::Diffs | Field::Keys | Field::Records | Field::Pushed => {}
+            _ => {}
         }
     }
     raw.into_iter()
@@ -317,6 +389,23 @@ impl Best {
         best
     }
 
+    /// The rates per stage, published at a lap's start (CLOUD-3123): each
+    /// stage's own reuse rate, or the fastest anywhere, and its run rate.
+    #[must_use]
+    pub fn rates(&self) -> crate::lap_corpus::Rates {
+        let stages: std::collections::BTreeSet<&String> =
+            self.rho.keys().chain(self.u.keys()).collect();
+        crate::lap_corpus::Rates {
+            by_stage: stages
+                .into_iter()
+                .map(|stage| {
+                    let rho = self.rho.get(stage).copied().or(self.rho_star);
+                    (stage.clone(), (rho, self.u.get(stage).copied()))
+                })
+                .collect(),
+        }
+    }
+
     /// `T_s = ⌈0.85 · (ρ·reused + u·run)⌉` seconds, 15 % under the best seen;
     /// `None` (`unset`) where a rate the row needs was never observed.
     #[must_use]
@@ -362,6 +451,53 @@ pub fn lap_line(
         ledger.len(),
         low_free_mb.map_or_else(|| String::from("unread"), |free| free.to_string())
     )
+}
+
+/// Every stage's counted fields under task `pid`, summed over shards, by
+/// stage then field (CLOUD-3123): what [`crate::lap_corpus`] reads. A value
+/// that does not parse is skipped, as [`ledger`] skips it.
+#[must_use]
+pub fn probes<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> =
+        std::collections::BTreeMap::new();
+    for value in values {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        let [step, _shard, field, n] = words[..] else {
+            continue;
+        };
+        let (Some(field), Ok(n)) = (Field::parse(field), n.parse::<u64>()) else {
+            continue;
+        };
+        if step == "-" {
+            continue;
+        }
+        let slot = out
+            .entry(step.to_owned())
+            .or_default()
+            .entry(field.as_str())
+            .or_insert(0);
+        *slot = if matches!(
+            field,
+            Field::Bases | Field::BaseAnswer | Field::Killed | Field::Unread
+        ) {
+            *slot | n
+        } else {
+            slot.saturating_add(n)
+        };
+    }
+    out
+}
+
+/// Every stage's probes under task `pid` ([`probes`]).
+#[must_use]
+pub fn read_probes(
+    git_dir: &Path,
+    pid: &str,
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> {
+    let entries = crate::record::keyed_group_entries(git_dir, FAMILY, pid.trim());
+    probes(entries.iter().map(|(_, value)| value.as_str()))
 }
 
 /// Every stage's row under task `pid`.

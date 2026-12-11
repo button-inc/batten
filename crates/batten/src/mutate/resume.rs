@@ -347,7 +347,12 @@ pub fn journaled(
     // WHAT IT HELD is its [`EXPECT`], which the seed weighs against what passed.
     // WHAT IT HELD AND WHY THE REST WENT, one counted line (CLOUD-2784 part 1):
     // a selection that held 0 must name which test emptied it.
-    let line = match select(root, &state, &resources, command, whole_tree) {
+    // AN UNFINISHED RUN IS READ BEFORE SELECTION CLEARS IT (CLOUD-3123): a
+    // stage that starts over a run that never settled was killed.
+    let killed = killed_before(&state);
+    let selected = select(root, &state, &resources, command, whole_tree);
+    probes_to_supervisor(step_id, killed, selected.as_ref().ok());
+    let line = match selected {
         Ok(census) => census.line(),
         Err(why) => format!("batten note selection held 0: {why:#}\n"),
     };
@@ -476,6 +481,65 @@ const HIT: &str = "hit";
 /// Under the run state: one empty file per case this run ran, by [`case_key`].
 const SPAWNED: &str = "spawned";
 
+/// Under the run state: one empty file per case whose test process started
+/// only to replay a SELECTION hold (CLOUD-3123 M3). A replay of a pass or red
+/// the step recorded itself is not a hold, and is not tallied here.
+const HELD_STARTS: &str = "held-starts";
+
+/// Under the run state: present once a run settled. A run that starts with a
+/// [`RUN`] and without this started over an unfinished one (CLOUD-3123).
+const FINISHED: &str = "finished";
+
+/// Where a case's answer without running came from (CLOUD-3123).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replay {
+    /// A pass or red this step itself recorded earlier: never a hold.
+    Marker,
+    /// A selection hold: a receipt the selection kept by dependency key.
+    Hold,
+}
+
+/// The source a case replays from, in the wrapper's own order: its pass
+/// marker, its red marker, then a selection hold. `None` runs the case.
+#[must_use]
+pub const fn replay_source(pass: bool, red: bool, held: bool) -> Option<Replay> {
+    if pass || red {
+        Some(Replay::Marker)
+    } else if held {
+        Some(Replay::Hold)
+    } else {
+        None
+    }
+}
+
+/// Whether the run state `state` holds an unfinished run: one started and
+/// never settled.
+#[must_use]
+pub fn killed_before(state: &Path) -> bool {
+    state.join(RUN).exists() && !state.join(FINISHED).exists()
+}
+
+/// What selection saw, held and dropped, and whether it could look, to the
+/// supervising lap under `step` (CLOUD-3123). `None` is a FAILED selection,
+/// told apart from one that found nothing.
+pub fn probes_to_supervisor(step: &str, killed: bool, census: Option<&Census>) {
+    use crate::lap_counts::{Field, to_supervisor};
+    let n = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    to_supervisor(Some(step), Field::Killed, u64::from(killed));
+    let Some(census) = census else {
+        to_supervisor(Some(step), Field::Unread, 1);
+        return;
+    };
+    to_supervisor(Some(step), Field::Unread, u64::from(census.unswept));
+    to_supervisor(Some(step), Field::Seen, n(census.sealed));
+    to_supervisor(
+        Some(step),
+        Field::Dropped,
+        n(census.unreadable + census.flags + census.version + census.unread),
+    );
+    to_supervisor(Some(step), Field::Held, n(census.held));
+}
+
 /// `ids` as one `path\tid` line each.
 fn id_lines(ids: &std::collections::BTreeMap<String, String>) -> String {
     ids.iter().fold(String::new(), |mut out, (path, id)| {
@@ -563,7 +627,13 @@ pub fn settle(
     // returns leaves `wait fold <step>` as the lap record's last line.
     crate::exec::note_wait(root, &format!("fold {step}"));
     batten_facts::stop::at("F1");
-    // BEFORE ANY READER: a held case's report time is its sealed duration.
+    // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
+    // time replaced by its recorded time would make M6h read 1 every lap.
+    if let Ok(state) = step_state(root, step) {
+        bare_to_supervisor(root, step, &state);
+        let _ = crate::durable::replace(state.join(FINISHED), "");
+    }
+    // BEFORE ANY OTHER READER: a held case's report time is its sealed duration.
     if let Ok(state) = step_state(root, step) {
         restore_times(root, &state);
     }
@@ -785,6 +855,8 @@ fn select(
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
     let _ = std::fs::remove_dir_all(state.join(REPLAYED));
+    let _ = std::fs::remove_dir_all(state.join(HELD_STARTS));
+    let _ = std::fs::remove_file(state.join(FINISHED));
     let _ = std::fs::remove_file(state.join(RUN_ENV));
     std::fs::create_dir_all(&expect)?;
     std::fs::create_dir_all(state.join(PENDING))?;
@@ -2516,6 +2588,9 @@ fn case(args: &[String]) -> Result<u8> {
         .and_then(|(state, key)| held_took(state, key))
     {
         replayed(took);
+        if replay_source(false, false, true) == Some(Replay::Hold) {
+            tally(HELD_STARTS);
+        }
         return Ok(0);
     }
     tally(SPAWNED);
@@ -2595,6 +2670,89 @@ fn replayed_times(state: &Path) -> std::collections::BTreeMap<(String, String), 
             Some(((name.to_owned(), binary.to_owned()), took))
         })
         .collect()
+}
+
+/// Nextest's own time against the bare time, from a report not yet rewritten
+/// (CLOUD-3123 M6), in microseconds: `(run_next, run_wrap, held_next,
+/// held_seal)`. A replayed case is compared with its sealed run time, a case
+/// whose test ran with the wrapper's own timing of it. A case in neither is
+/// left out: it measures nothing.
+#[must_use]
+pub fn bare_times(
+    xml: &str,
+    replayed: &std::collections::BTreeMap<String, u64>,
+    ran: &std::collections::BTreeMap<String, u64>,
+) -> (u64, u64, u64, u64) {
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return (0, 0, 0, 0);
+    };
+    let mut sums = (0_u64, 0_u64, 0_u64, 0_u64);
+    for case in doc
+        .descendants()
+        .filter(|node| node.has_tag_name("testcase"))
+    {
+        let (Some(name), Some(class), Some(time)) = (
+            case.attribute("name"),
+            case.attribute("classname"),
+            case.attribute("time").and_then(|t| t.parse::<f64>().ok()),
+        ) else {
+            continue;
+        };
+        let key = expect_name(name, class);
+        let next = std::time::Duration::try_from_secs_f64(time)
+            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
+        if let Some(sealed) = replayed.get(&key) {
+            sums.2 = sums.2.saturating_add(next);
+            sums.3 = sums.3.saturating_add(*sealed);
+        } else if let Some(took) = ran.get(&key) {
+            sums.0 = sums.0.saturating_add(next);
+            sums.1 = sums.1.saturating_add(*took);
+        }
+    }
+    sums
+}
+
+/// Every case the run under `state` ran, by its [`expect_name`], at the
+/// wrapper's timing in microseconds ([`note_ran`]).
+fn ran_times(state: &Path) -> std::collections::BTreeMap<String, u64> {
+    std::fs::read_dir(state.join(RAN))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let text = crate::fsio::read_to_string(entry.path()).ok()?;
+            let took = took_of(text.lines().last()?.as_bytes())?;
+            Some((entry.file_name().to_str()?.to_owned(), took))
+        })
+        .collect()
+}
+
+/// M3's and M6's probes for `step`'s run under `state`, read before the
+/// report is rewritten.
+fn bare_to_supervisor(root: &Path, step: &str, state: &Path) {
+    use crate::lap_counts::{Field, to_supervisor};
+    let starts = std::fs::read_dir(state.join(HELD_STARTS)).map_or(0, Iterator::count);
+    to_supervisor(
+        Some(step),
+        Field::HeldStarts,
+        u64::try_from(starts).unwrap_or(u64::MAX),
+    );
+    let Some(xml) = report_path(root).and_then(|path| crate::fsio::read_to_string(path).ok())
+    else {
+        return;
+    };
+    let (run_next, run_wrap, held_next, held_seal) = bare_times(
+        &xml,
+        &replayed_times(state)
+            .into_iter()
+            .map(|((name, binary), took)| (expect_name(&name, &binary), took))
+            .collect(),
+        &ran_times(state),
+    );
+    to_supervisor(Some(step), Field::RunNext, run_next);
+    to_supervisor(Some(step), Field::RunWrap, run_wrap);
+    to_supervisor(Some(step), Field::HeldNext, held_next);
+    to_supervisor(Some(step), Field::HeldSeal, held_seal);
 }
 
 /// Rewrite the journaled run's report in the checkout at `root` so each case
