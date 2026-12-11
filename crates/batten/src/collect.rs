@@ -1776,7 +1776,16 @@ fn take_with(
         // beside its own background build instead of waiting for it
         // (`prune_watch::a_lap_below_the_floor_waits_for_its_own_background_build`,
         // red since `5e9cb08`).
-        Err(lock) if past_lock => {
+        // PAST THE LOCK ONLY WHAT THE LIVE BUILD HAS NOT TOUCHED (#1276, 11 Dec):
+        // a unit cargo is compiling has no fingerprint document yet, so it is
+        // outside every graph, and the `f5d5e5a` lap's pass took
+        // `build/tiktoken-rs/bbeea1156614d123` while rustc wrote it.
+        Err(lock)
+            if past_lock
+                && request
+                    .live_window(unit)
+                    .is_none_or(|since| unit.last_use < since) =>
+        {
             if !held.locks.contains(&lock) {
                 held.locks.push(lock);
             }
@@ -2785,6 +2794,51 @@ mod tests {
         // AND THE 8 DEC FLOOR STILL HOLDS: a unit outside every graph goes past
         // the held lock, or one shared `debug` collects nothing again.
         assert!(!stale.exists(), "the unit outside the graph went: {pass:?}");
+    }
+
+    /// BELOW THE FLOOR, PAST A HELD LOCK, A UNIT THE LIVE BUILD IS WRITING
+    /// STANDS (#1276, 11 Dec, lap on `f5d5e5a`): a unit cargo is compiling has
+    /// no fingerprint document yet, so it is outside every graph, and the pass
+    /// took `lap-target/debug/build/tiktoken-rs/bbeea1156614d123` past the held
+    /// `.cargo-lock` while rustc wrote it; `test:reference-coverage` failed
+    /// (101). Past the lock, only a unit untouched since the live build
+    /// started goes.
+    ///
+    /// Fails by: a freshly written unit outside the graph taken past a held
+    /// lock, or a stale one kept.
+    #[test]
+    fn below_the_floor_past_a_held_lock_a_unit_being_written_stands() {
+        let tree = scratch("writing-held-below-min");
+        let writing = unit(
+            &tree.join("debug"),
+            "www",
+            "aaaaaaaaaaaaaaaa",
+            5,
+            "libwww-aaaaaaaaaaaaaaaa.rlib",
+            4096,
+        );
+        let stale = unit(
+            &tree.join("debug"),
+            "sss",
+            "bbbbbbbbbbbbbbbb",
+            7200,
+            "libsss-bbbbbbbbbbbbbbbb.rlib",
+            4096,
+        );
+        let lock = std::fs::File::create(tree.join("debug/.cargo-lock")).expect("create the lock");
+        lock.try_lock().expect("hold the build lock");
+        let trees = vec![tree];
+        let mut request = ask(&trees, &[], u64::MAX);
+        request.below_min = true;
+        request.live_since =
+            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+        let pass = super::collect(&request);
+        drop(lock);
+        assert!(writing.exists(), "the unit being written stood: {pass:?}");
+        assert!(
+            !stale.exists(),
+            "the stale unit outside the graph went: {pass:?}"
+        );
     }
 
     /// BELOW THE FLOOR, A FOREIGN TREE'S WARM GRAPH YIELDS AND THE PASS'S OWN
