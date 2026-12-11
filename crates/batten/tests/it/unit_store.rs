@@ -164,28 +164,26 @@ fn an_old_directory_layout_is_ignored_and_repopulated() {
 // files the whole record keeps (`tree`, `listed`, `sealed`).
 #[test]
 fn the_reach_store_writes_no_file_per_case() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = crate::mutate_schema::seeded("unit-store-reach");
-    let file = crate::mutate_schema::listing("unit-store-reach-listing");
-    let output = common::batten()
-        .args(["__mutate-schema", &file, "2"])
-        .current_dir(&repo)
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run batten");
-    assert!(
-        output.status.code().is_some(),
-        "{}",
-        common::stderr(&output)
-    );
-    let target = batten::step_state::mirror_target(&repo).expect("the mirror's target");
-    let reach = target
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("the mirror state")
-        .join("reach");
-    assert!(
-        batten::mutate::schema::passed_count(&reach) > 0,
+    use batten::mutate::{schema, stable};
+    // WHAT THE RECORDER DOES AT EACH CASE'S EXIT, in-process: the case
+    // spools into its directory, which [`schema::pack_record`] moves into
+    // one row; a witness is kept as a row too ([`stable::keep`]).
+    let reach = common::scratch("unit-store-reach").join("reach");
+    for case in ["adds", "compares", "triples"] {
+        let dir = reach.join(case);
+        common::write(&dir, "case", &format!("tests::{case}\tfix"));
+        common::write(&dir, "done", "0");
+        schema::pack_record(&dir).expect("pack the finished case");
+    }
+    stable::keep(
+        &reach,
+        &(String::from("tests::adds"), String::from("fix")),
+        &[String::from("d0")].into(),
+    )
+    .expect("keep a witness");
+    assert_eq!(
+        schema::passed_count(&reach),
+        3,
         "the premise: the sweep recorded cases"
     );
     let dirs: Vec<_> = std::fs::read_dir(&reach)

@@ -6879,7 +6879,7 @@ fn put_row(
 /// # Errors
 ///
 /// The row cannot be written; the directory is then left as it is.
-fn pack_record(dir: &std::path::Path) -> anyhow::Result<()> {
+pub fn pack_record(dir: &std::path::Path) -> anyhow::Result<()> {
     let files = CaseRecord::at(dir)
         .files()
         .into_iter()
