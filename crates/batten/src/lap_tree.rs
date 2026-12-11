@@ -429,15 +429,20 @@ fn trusted_paths(root: &Path) -> String {
 pub struct Abandon {
     tree: LapTree,
     green: std::cell::Cell<bool>,
+    /// The commit this guard's lap froze, read from the marker when it was
+    /// taken: the tree is this guard's to remove only while it still holds it.
+    at: Option<String>,
 }
 
 impl Abandon {
     /// Hold `tree` for one lap.
     #[must_use]
-    pub const fn new(tree: LapTree) -> Self {
+    pub fn new(tree: LapTree) -> Self {
+        let at = tree.marker().map(|marker| marker.commit);
         Self {
             tree,
             green: std::cell::Cell::new(false),
+            at,
         }
     }
 
@@ -461,7 +466,12 @@ impl Abandon {
 
 impl Drop for Abandon {
     fn drop(&mut self) {
-        if !self.green.get() {
+        // A TREE ANOTHER LAP RE-PROVISIONED IS NOT THIS GUARD'S (CLOUD-2904):
+        // the entry's early tree, not taken by a lap at another commit, dropped
+        // after that lap linked its own tree at the same path, and removed it,
+        // so `land replay` opened a directory that was no longer a repository.
+        let still_ours = self.tree.marker().map(|marker| marker.commit) == self.at;
+        if !self.green.get() && still_ours {
             let _ = self.tree.remove();
         }
     }
@@ -494,6 +504,33 @@ mod tests {
                 crate::git::is_shallow(&lap).ok()
             ),
             (Some(false), Some(false))
+        );
+    }
+
+    /// Fails by: a lap's guard, dropped after a later lap re-provisioned the
+    /// same path at another commit, removing that later lap's tree, which
+    /// `land replay` then refused as "not a git repository" (CLOUD-2904).
+    #[test]
+    fn a_dropped_guard_leaves_a_tree_another_lap_reprovisioned() {
+        let top = crate::scratch::scratch("lap-reprovisioned");
+        gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::commit_paths(&top, &["plain".to_owned()], "one")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let first = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::commit_paths(&top, &["plain".to_owned()], "two")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let (early, _) = provision(&top, &first).unwrap_or_else(|err| panic!("{err}"));
+        let early = Abandon::new(early);
+        let (later, _) = provision(&top, &second).unwrap_or_else(|err| panic!("{err}"));
+        let later = Abandon::new(later);
+        drop(early);
+        assert_eq!(
+            crate::git::head_commit(&later.tree().dir).ok(),
+            Some(second),
+            "the later lap's tree survives the early guard"
         );
     }
 
