@@ -126,6 +126,29 @@ fn pass_home(state: &Path) -> &Path {
 /// driver ([`promote_passed`]).
 static RUN_STATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// The duration dependency key `key`'s pass was sealed with, in
+/// microseconds, where a run under `state` passed it and timed it. `None` both
+/// where it is not held and where its row predates the timing (CLOUD-2904): a
+/// pass of unknown duration is RUN, never replayed as fast.
+fn held_took(state: &Path, key: &str) -> Option<u64> {
+    let took = |units: &batten_facts::unit_store::Units| {
+        units
+            .get(batten_facts::unit_store::TEST_CASE, key.as_bytes())
+            .ok()
+            .flatten()
+            .and_then(|row| took_of(&row))
+    };
+    pass_store(state, false)
+        .and_then(|units| took(&units))
+        .or_else(|| shared_store().and_then(|units| took(&units)))
+}
+
+/// A sealed duration as a journal file or store row spells it: its decimal
+/// microseconds. `None` for anything else, an empty pre-timing seal above all.
+fn took_of(text: &[u8]) -> Option<u64> {
+    std::str::from_utf8(text).ok()?.trim().parse().ok()
+}
+
 fn has_pass(state: &Path, key: &str) -> bool {
     let held = |units: &batten_facts::unit_store::Units| {
         matches!(
@@ -171,13 +194,23 @@ fn enable_shared_store() {
 ///
 /// The store will not open or take the row.
 fn put_pass(state: &Path, key: &str) -> Result<()> {
+    put_pass_took(state, key, b"")
+}
+
+/// [`put_pass`] with the row's value `took`, the case's sealed duration
+/// ([`took_of`]); empty where it is not known.
+///
+/// # Errors
+///
+/// The store will not open or take the row.
+fn put_pass_took(state: &Path, key: &str, took: &[u8]) -> Result<()> {
     let units = pass_store(state, true)
         .ok_or_else(|| anyhow::anyhow!("pass: the unit store will not open"))?;
     units
         .put(
             batten_facts::unit_store::TEST_CASE,
             key.as_bytes(),
-            b"",
+            took,
             "-",
         )
         .map_err(|error| anyhow::anyhow!("pass: {error}"))?;
@@ -188,16 +221,18 @@ fn put_pass(state: &Path, key: &str) -> Result<()> {
     // case under the key it already passed under, and a put of the same row
     // still marked it unexported, so each lap re-pushed one row per case of
     // the suite (300 for one changed unit). Store traffic follows what changed.
+    // A ROW SEALED BEFORE ITS TIMING (CLOUD-2904) is written again once a
+    // run has timed it, so the next head can replay it at its real duration.
     if let Some(shared) = shared_store()
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
-            Ok(Some(_))
+            Ok(Some(row)) if took.is_empty() || row == took
         )
     {
         let _ = shared.put(
             batten_facts::unit_store::TEST_CASE,
             key.as_bytes(),
-            b"",
+            took,
             "-",
         );
     }
@@ -497,6 +532,7 @@ pub fn closing(root: &Path, step: &str) -> (usize, usize) {
 pub fn clear_tallies(state: &Path) {
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
+    let _ = std::fs::remove_dir_all(state.join(REPLAYED));
 }
 
 /// How many cases a run under the state `state` held from a pass and ran.
@@ -525,6 +561,10 @@ pub fn settle(
     // returns leaves `wait fold <step>` as the lap record's last line.
     crate::exec::note_wait(root, &format!("fold {step}"));
     batten_facts::stop::at("F1");
+    // BEFORE ANY READER: a held case's report time is its sealed duration.
+    if let Ok(state) = step_state(root, step) {
+        restore_times(root, &state);
+    }
     let _ = seed(root);
     let (held, ran) = closing(root, step);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
@@ -742,6 +782,7 @@ fn select(
     let _ = std::fs::remove_dir_all(state.join(RAN));
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
+    let _ = std::fs::remove_dir_all(state.join(REPLAYED));
     let _ = std::fs::remove_file(state.join(RUN_ENV));
     std::fs::create_dir_all(&expect)?;
     std::fs::create_dir_all(state.join(PENDING))?;
@@ -1864,7 +1905,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     for entry in entries {
         let path = entry?.path();
         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass(state, name)?;
+            put_pass_took(state, name, &std::fs::read(&path).unwrap_or_default())?;
             std::fs::remove_file(&path)?;
             promoted += 1;
         }
@@ -1940,7 +1981,7 @@ pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
     for entry in entries {
         let path = entry?.path();
         if stood && let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass(state, name)?;
+            put_pass_took(state, name, &std::fs::read(&path).unwrap_or_default())?;
             promoted += 1;
         }
     }
@@ -2436,10 +2477,19 @@ fn case(args: &[String]) -> Result<u8> {
             );
         }
     };
-    if marker.is_file() {
+    // A HELD CASE REPORTS ITS SEALED DURATION (CLOUD-2904): nextest times this
+    // wrapper, so each replay leaves its real time for [`restore_times`]. A
+    // seal with no time (one written before this) is RUN, never read as fast.
+    let replayed = |took: u64| {
         tally(HIT);
         if let Some(state) = state {
-            note_ran(state, program, test);
+            note_replayed(state, program, test, took);
+        }
+    };
+    if let Some(took) = std::fs::read(&marker).ok().as_deref().and_then(took_of) {
+        replayed(took);
+        if let Some(state) = state {
+            note_ran(state, program, test, took);
         }
         return Ok(0);
     }
@@ -2447,12 +2497,11 @@ fn case(args: &[String]) -> Result<u8> {
     // the receipt gets used. Red or green"): the same binary and argv failed
     // before, so it answers that code without running.
     let red = red_marker(&marker);
-    if let Some(code) = crate::fsio::read_to_string(&red)
+    if let Some((code, took)) = crate::fsio::read_to_string(&red)
         .ok()
-        .and_then(|text| text.trim().parse::<u8>().ok())
-        .filter(|code| *code != 0)
+        .and_then(|text| red_of(&text))
     {
-        tally(HIT);
+        replayed(took);
         let _ = std::io::Write::write_fmt(
             &mut std::io::stderr(),
             format_args!("batten: replayed red {code}: the same binary failed this case before\n"),
@@ -2460,23 +2509,26 @@ fn case(args: &[String]) -> Result<u8> {
         return Ok(code);
     }
     let dependency = state.and_then(|state| dependency_key(state, program, test));
-    if let (Some(state), Some(key)) = (state, dependency.as_deref())
-        && has_pass(state, key)
+    if let Some(took) = state
+        .zip(dependency.as_deref())
+        .and_then(|(state, key)| held_took(state, key))
     {
-        tally(HIT);
+        replayed(took);
         return Ok(0);
     }
     tally(SPAWNED);
+    let started = std::time::Instant::now();
     let (code, said) = spawn_case(program, rest)?;
+    let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     // ONLY A CASE'S OWN EXIT IS A VERDICT: one killed by a signal (its run
     // stopped, CLOUD-2970) or a timeout answered nothing about this binary,
     // so it is run again, never replayed red.
     if code != 0 && said {
         // An economy: a red that cannot be kept is run again next time.
-        let _ = crate::durable::replace(&red, code.to_string());
+        let _ = crate::durable::replace(&red, format!("{code}\n{took}"));
     }
     if code == 0 {
-        crate::durable::replace(&marker, "")?;
+        crate::durable::replace(&marker, took.to_string())?;
         // An economy: a pending pass that cannot be written costs the next head
         // a rerun, never this case its pass.
         if let (Some(state), Some(key)) = (state, dependency.as_deref()) {
@@ -2485,10 +2537,10 @@ fn case(args: &[String]) -> Result<u8> {
             // behind one lock, and the `0e79b81` lap's `test:cargo` ran a
             // 0.03 s unit test in 2.7 to 9.5 s. The promoter, which outlives
             // every case, moves it to the store and wakes its drainer.
-            let _ = crate::durable::replace(state.join(PENDING).join(key), "");
+            let _ = crate::durable::replace(state.join(PENDING).join(key), took.to_string());
         }
         if let Some(state) = state {
-            note_ran(state, program, test);
+            note_ran(state, program, test, took);
         }
     }
     Ok(code)
@@ -2499,6 +2551,178 @@ fn red_marker(marker: &Path) -> PathBuf {
     let mut name = marker.file_name().unwrap_or_default().to_os_string();
     name.push(".red");
     marker.with_file_name(name)
+}
+
+/// A red marker's exit code and sealed duration: `code\ntook`. `None` for a
+/// pass, and for a red sealed before its timing (CLOUD-2904), which is run.
+fn red_of(text: &str) -> Option<(u8, u64)> {
+    let (code, took) = text.trim().split_once('\n')?;
+    let code = code.trim().parse::<u8>().ok().filter(|code| *code != 0)?;
+    Some((code, took_of(took.as_bytes())?))
+}
+
+/// Under the run state: one record per case this run replayed rather than
+/// ran, its binary id, name and sealed duration ([`note_replayed`]).
+const REPLAYED: &str = "replayed";
+
+/// Note that case `test` of `program` was replayed at its sealed duration
+/// `took` (microseconds). An economy that fails toward the wrapper's time.
+fn note_replayed(state: &Path, program: &str, test: &[String], took: u64) {
+    let (Some(name), Ok(cwd)) = (super::cover::test_name(test), std::env::current_dir()) else {
+        return;
+    };
+    let binary = super::cover::binary_id(program, &cwd);
+    let _ = std::fs::create_dir_all(state.join(REPLAYED));
+    let _ = crate::durable::replace(
+        state.join(REPLAYED).join(expect_name(name, &binary)),
+        format!("{binary}\n{name}\n{took}"),
+    );
+}
+
+/// Every replayed case under `state`, by name and binary id, at its sealed
+/// duration in microseconds.
+fn replayed_times(state: &Path) -> std::collections::BTreeMap<(String, String), u64> {
+    std::fs::read_dir(state.join(REPLAYED))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let text = crate::fsio::read_to_string(entry.ok()?.path()).ok()?;
+            let mut lines = text.splitn(3, '\n');
+            let (binary, name) = (lines.next()?, lines.next()?);
+            let took = took_of(lines.next()?.as_bytes())?;
+            Some(((name.to_owned(), binary.to_owned()), took))
+        })
+        .collect()
+}
+
+/// Rewrite the journaled run's report in the checkout at `root` so each case
+/// replayed under `state` reads at its sealed duration, not the wrapper's
+/// (CLOUD-2904). CHOSEN OVER TEACHING EACH READER THE JOURNAL: the report is
+/// the one surface every reader of case times shares (the flag ratchet, the
+/// per-module corpus, any later one), so none needs a change of its own. An
+/// economy: a report that cannot be rewritten keeps the wrapper's times.
+pub fn restore_times(root: &Path, state: &Path) {
+    let times = replayed_times(state);
+    if times.is_empty() {
+        return;
+    }
+    let Some(report) = report_path(root) else {
+        return;
+    };
+    let Ok(xml) = crate::fsio::read_to_string(&report) else {
+        return;
+    };
+    if let Some(rewritten) = with_sealed_times(&xml, &times) {
+        let _ = crate::durable::replace(&report, rewritten);
+    }
+}
+
+/// `xml`, a nextest `JUnit` report, with the `time` of each `testcase` that
+/// `times` names (by name and binary id) set to its sealed microseconds, in
+/// seconds. `None` where it is not XML or its `testcase` tags cannot be
+/// matched one for one with its elements, so nothing is rewritten blind.
+fn with_sealed_times(
+    xml: &str,
+    times: &std::collections::BTreeMap<(String, String), u64>,
+) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let cases: Vec<Option<u64>> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("testcase"))
+        .map(|case| {
+            let key = (
+                case.attribute("name")?.to_owned(),
+                case.attribute("classname")?.to_owned(),
+            );
+            times.get(&key).copied()
+        })
+        .collect();
+    let starts: Vec<usize> = xml
+        .match_indices("<testcase")
+        .map(|(at, _)| at)
+        .filter(|at| {
+            xml[at + "<testcase".len()..]
+                .starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        })
+        .collect();
+    if starts.len() != cases.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut done = 0;
+    for (start, took) in starts.into_iter().zip(cases) {
+        let Some(took) = took else {
+            continue;
+        };
+        let end = start + xml[start..].find('>')?;
+        let tag = &xml[start..end];
+        let at = tag.find(" time=\"")? + " time=\"".len();
+        let close = at + tag[at..].find('"')?;
+        out.push_str(&xml[done..start + at]);
+        out.push_str(&format!(
+            "{:.6}",
+            std::time::Duration::from_micros(took).as_secs_f64()
+        ));
+        done = start + close;
+    }
+    out.push_str(&xml[done..]);
+    Some(out)
+}
+
+/// Fails by: a held case reported at the wrapper's milliseconds rather than
+/// the duration its journal sealed (CLOUD-2904), or a case that ran rewritten.
+#[cfg(test)]
+#[test]
+fn a_held_cases_report_time_is_its_sealed_duration() {
+    let state = crate::scratch::scratch("test-run-replayed-time");
+    std::fs::create_dir_all(state.join(REPLAYED)).unwrap();
+    std::fs::write(
+        state.join(REPLAYED).join(expect_name("slow", "batten::it")),
+        "batten::it\nslow\n1500000",
+    )
+    .unwrap();
+    let xml = concat!(
+        "<testsuites><testsuite name=\"batten::it\">\n",
+        "<testcase name=\"slow\" classname=\"batten::it\" time=\"0.003\"/>\n",
+        "<testcase name=\"ran\" classname=\"batten::it\" time=\"0.004\">",
+        "<system-out>&lt;testcase time=\"9\"</system-out></testcase>\n",
+        "</testsuite></testsuites>\n",
+    );
+    let rewritten = with_sealed_times(xml, &replayed_times(&state)).expect("rewritten");
+    let times: Vec<(String, String)> = roxmltree::Document::parse(&rewritten)
+        .unwrap()
+        .descendants()
+        .filter(|node| node.has_tag_name("testcase"))
+        .map(|case| {
+            (
+                case.attribute("name").unwrap().to_owned(),
+                case.attribute("time").unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        times,
+        [("slow", "1.500000"), ("ran", "0.004")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+}
+
+/// Fails by: a seal written before its timing read as a duration (0, fast)
+/// rather than unknown, which the wrapper runs (CLOUD-2904).
+#[cfg(test)]
+#[test]
+fn a_seal_with_no_time_is_unknown_never_fast() {
+    assert_eq!(took_of(b""), None);
+    assert_eq!(took_of(b"12"), Some(12));
+    assert_eq!(red_of("101"), None);
+    assert_eq!(red_of("101\n5"), Some((101, 5)));
+    assert_eq!(red_of("0\n5"), None);
+    let state = crate::scratch::scratch("test-run-untimed-pass");
+    put_pass(&state, "old").unwrap();
+    put_pass_took(&state, "new", b"12").unwrap();
+    assert_eq!(
+        (held_took(&state, "old"), held_took(&state, "new")),
+        (None, Some(12))
+    );
 }
 
 #[cfg(test)]
@@ -2518,7 +2742,7 @@ const RUN_ENV: &str = "env";
 /// Note that the case `test` of `program` passed over the run's tree, so a
 /// seed sealing that tree can key its pass ([`seed_passes`]). An economy: a
 /// note that cannot be written costs the next head a rerun.
-fn note_ran(state: &Path, program: &str, test: &[String]) {
+fn note_ran(state: &Path, program: &str, test: &[String], took: u64) {
     let (Some(name), Ok(cwd), Ok(over)) = (
         super::cover::test_name(test),
         std::env::current_dir(),
@@ -2534,7 +2758,7 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
     let _ = std::fs::create_dir_all(state.join(RAN));
     let _ = crate::durable::replace(
         state.join(RAN).join(expect_name(name, &binary)),
-        format!("{over}\n{args}"),
+        format!("{over}\n{args}\n{took}"),
     );
 }
 
@@ -2621,9 +2845,12 @@ fn key_ran_passes(
         else {
             continue;
         };
-        let Some((over, args)) = ran.split_once('\n') else {
+        let mut lines = ran.splitn(3, '\n');
+        let (Some(over), Some(args)) = (lines.next(), lines.next()) else {
             continue;
         };
+        // A NOTE WITH NO TIME keys a pass of unknown duration, which is run.
+        let took = lines.next().and_then(|took| took_of(took.as_bytes()));
         if over != tree {
             continue;
         }
@@ -2632,7 +2859,13 @@ fn key_ran_passes(
         if !args.is_empty() {
             test.extend(args.split('\x1f').map(str::to_owned));
         }
-        put_pass(state, &case_key(Key::Dep(expected), &test))?;
+        put_pass_took(
+            state,
+            &case_key(Key::Dep(expected), &test),
+            took.map(|took| took.to_string())
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
         keyed += 1;
     }
     Ok(keyed)
@@ -3220,10 +3453,10 @@ mod tests {
             "the premise: a case runs in its package's directory, which names a binary"
         );
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
-        note_ran(&state, program, &test);
+        note_ran(&state, program, &test, 7);
         assert_eq!(
             std::fs::read_to_string(state.join(RAN).join(expect_name("a", &binary))).unwrap(),
-            "tree-1\n--exact\x1fa"
+            "tree-1\n--exact\x1fa\n7"
         );
     }
 
