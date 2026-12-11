@@ -3662,7 +3662,7 @@ fn seed_store(dir: &Path) {
             .join("conformance-seed");
         std::fs::create_dir_all(&root).expect("the templates' directory");
         let path = root.join(format!(
-            "units-{SEED_ROWS}-{SEED_BRANCHES}-exported-{:016x}.redb",
+            "units-{SEED_ROWS}-{SEED_BRANCHES}-imported-{:016x}.redb",
             digest.finish()
         ));
         if !path.is_file() {
@@ -3687,37 +3687,64 @@ fn seed_store(dir: &Path) {
     std::fs::copy(template, &target).expect("copy the seeded store");
 }
 
-/// Writes [`seed_store`]'s rows into a fresh store at `path`.
+/// Writes [`seed_store`]'s rows into a fresh store at `path`: every branch's
+/// receipts and step records, exported, and its group stamped as the
+/// branch-by-branch puts left it (one stamp per table, in branch order).
+///
+/// THREE TRANSACTIONS, NOT FORTY THOUSAND (CLOUD-2904): a put per branch and
+/// table, then a mark, each an `Immediate` commit, never finished inside a
+/// case's bound, so the template this exists to keep was never kept and every
+/// run reseeded. `import` is the store's own path for exported rows, groups
+/// included, and writes one chunk in one commit.
 fn seed_into(path: &Path) {
-    use batten_facts::unit_store::{STEP, STEP_AT_COMMIT, open};
+    use batten_facts::unit_store::{GROUP, NO_ORIGIN, Row, STEP, STEP_AT_COMMIT, encode_row, open};
     let units = open(path).expect("open the template store");
     let per = SEED_ROWS / SEED_BRANCHES;
-    for branch in 0..SEED_BRANCHES {
-        units.set_origin("seed", &format!("seed/{branch}"));
-        let keys: Vec<[u8; 16]> = (0..per)
-            .map(|row| {
+    let row = |key: Vec<u8>, value: Vec<u8>, commit: &str, step: &str, branch: &str| Row {
+        key,
+        value,
+        commit: commit.to_owned(),
+        sealed: false,
+        exported: true,
+        step: step.to_owned(),
+        branch: branch.to_owned(),
+        minter: NO_ORIGIN.to_owned(),
+    };
+    for table in [STEP, STEP_AT_COMMIT] {
+        let mut chunk = Vec::new();
+        for branch in 0..SEED_BRANCHES {
+            let name = format!("seed/{branch}");
+            for index in 0..per {
                 let mut key = [0_u8; 16];
                 key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
-                key[8..].copy_from_slice(&(row as u64).to_be_bytes());
-                key
-            })
-            .collect();
-        let rows: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (&key[..], &b"seeded"[..])).collect();
-        // SEEDED AS A STORE THAT HOLDS THEM HOLDS THEM: EXPORTED. A store of a
-        // million receipts got them from laps that published them; seeded
-        // unexported, every lap's drainer pushed two million rows as leftovers,
-        // 4.8 GB of scratch in one F4 run, below the disk floor every gate
-        // after it refused at.
-        let written: Vec<&[u8]> = keys.iter().map(|key| &key[..]).collect();
-        for table in [STEP, STEP_AT_COMMIT] {
-            units
-                .put_many(table, &rows, "seed")
-                .expect("seed the store");
-            units
-                .mark_exported(table, &written)
-                .expect("mark the seed exported");
+                key[8..].copy_from_slice(&(index as u64).to_be_bytes());
+                chunk.extend(encode_row(&row(
+                    key.to_vec(),
+                    b"seeded".to_vec(),
+                    "seed",
+                    "seed",
+                    &name,
+                )));
+            }
         }
+        units.import(table, &chunk).expect("seed the store");
     }
+    let mut groups = Vec::new();
+    for branch in 0..SEED_BRANCHES {
+        let mut key = b"seed\0".to_vec();
+        key.extend_from_slice(format!("seed/{branch}").as_bytes());
+        let stamp = 2 * (branch as u64 + 1);
+        groups.extend(encode_row(&row(
+            key,
+            stamp.to_le_bytes().to_vec(),
+            NO_ORIGIN,
+            NO_ORIGIN,
+            NO_ORIGIN,
+        )));
+    }
+    units
+        .import(GROUP, &groups)
+        .expect("stamp the seed's groups");
 }
 
 /// How far F3's store traffic may stand from B2's, in bytes either way: one
