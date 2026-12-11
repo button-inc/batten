@@ -74,11 +74,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
-
-use std::path::PathBuf;
-
-use common::{run_with_stdin, stdout};
 
 /// The four rule ids that carry the `gh` lifecycle, as `batten.toml` declares
 /// them.
@@ -92,14 +87,6 @@ const LIFECYCLE: [&str; 4] = [
     "check watch loose",
     "job watch loose",
 ];
-
-/// The repository root, whose committed `batten.toml` is the policy under test.
-fn root() -> PathBuf {
-    // THE COMMITTED TREE IN A REPOSITORY OF ITS OWN (CLOUD-2904), never the
-    // checkout: the hook's verdict is about the committed config, not about the
-    // real checkout's HEAD, refs and receipts.
-    common::committed_repo().to_path_buf()
-}
 
 /// [`bash_payload`] with `run_in_background` stated true.
 fn bash_payload_backgrounded(command: &str) -> String {
@@ -126,11 +113,10 @@ fn bash_payload(command: &str) -> String {
 /// `"permissionDecision": "deny"`, and that an allowed command produces no
 /// document at all. The exit-code adapter collapses both into a status.
 fn decision(command: &str) -> String {
-    stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload(command),
-    ))
+    // IN-PROCESS (CLOUD-2904): the committed policy's own decision, rendered as
+    // `"deny"` and its finding line, empty for an allow. The host document's
+    // shape is `cli.rs`' golden corpus.
+    common::decide(&bash_payload(command)).expect("the payload decodes")
 }
 
 fn denied_by(command: &str, rule: &str) {
@@ -176,11 +162,7 @@ fn allowed(command: &str) {
 /// property is something else entirely — wrapper look-through, here — has to
 /// carry the posture or it measures that row instead of its own.
 fn allowed_backgrounded(command: &str) {
-    let out = stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload_backgrounded(command),
-    ));
+    let out = common::decide(&bash_payload_backgrounded(command)).expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow a backgrounded: {command}\n{out}"
@@ -353,8 +335,7 @@ fn a_task_name_is_not_a_wrapped_program() {
 fn a_blocked_command_emits_a_deny_decision() {
     let out = decision("gh pr merge 63");
     assert!(
-        out.contains("\"permissionDecision\":\"deny\"")
-            || out.contains("\"permissionDecision\": \"deny\""),
+        out.starts_with("\"deny\""),
         "a blocked command must emit a deny decision document\n{out}"
     );
 }
@@ -366,18 +347,15 @@ fn an_allowed_command_emits_no_decision() {
     // preset now grants out loud (CLOUD-2206).
     let out = decision("mise exec -- gh pr checkout 63");
     assert!(
-        !out.contains("permissionDecision"),
+        out.is_empty(),
         "an allowed command must emit no decision document\n{out}"
     );
 }
 
 #[test]
 fn unparseable_input_fails_open() {
-    let out = stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        "not json",
-    ));
+    // `None` is the boundary's fail-open: nothing decoded, nothing judged.
+    let out = common::decide("not json").unwrap_or_default();
     assert!(
         !out.contains("\"deny\""),
         "a payload the boundary cannot read is never a refusal\n{out}"
@@ -386,26 +364,10 @@ fn unparseable_input_fails_open() {
 
 /// Run one command with an environment variable set, and return the document.
 fn decision_with_env(command: &str, key: &str, value: &str) -> String {
-    stdout(
-        &common::batten()
-            .args(["adjudicate", "--harness", "claude-code"])
-            .current_dir(root())
-            .env(key, value)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write as _;
-                child
-                    .stdin
-                    .as_mut()
-                    .expect("stdin is piped")
-                    .write_all(bash_payload(command).as_bytes())?;
-                child.streamed_wait()
-            })
-            .expect("the binary runs"),
-    )
+    // In this case's own process: nextest runs one case per process.
+    // SAFETY: no other thread of this process reads the environment here.
+    unsafe { std::env::set_var(key, value) };
+    decision(command)
 }
 
 /// And the row-specific variable does NOT, because no row declares it.

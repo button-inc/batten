@@ -52,13 +52,8 @@ fn bash_payload(command: &str) -> String {
 }
 
 fn decision(command: &str) -> String {
-    // THE COMMITTED POLICY IN ITS OWN REPOSITORY (CLOUD-2904), not the checkout.
-    let root = common::committed_repo().to_path_buf();
-    common::stdout(&common::run_with_stdin(
-        &root,
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload(command),
-    ))
+    // THE COMMITTED POLICY, DECIDED IN-PROCESS (CLOUD-2904).
+    common::decide(&bash_payload(command)).expect("the payload decodes")
 }
 
 /// Refused, and by THIS row — an assertion that would go green on some other
@@ -96,13 +91,8 @@ fn allowed_backgrounded(command: &str) {
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped},\"run_in_background\":true}}}}"
     );
-    // THE COMMITTED POLICY IN ITS OWN REPOSITORY (CLOUD-2904), not the checkout.
-    let root = common::committed_repo().to_path_buf();
-    let out = common::stdout(&common::run_with_stdin(
-        &root,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    ));
+    // THE COMMITTED POLICY, DECIDED IN-PROCESS (CLOUD-2904).
+    let out = common::decide(&payload).expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow a backgrounded: {command}\n{out}"

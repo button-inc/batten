@@ -45,26 +45,9 @@ fn shell(mode: &str, command: &str) -> String {
 /// The hook's permission decision and its reason, or `None` when it said
 /// nothing verdict-shaped — which is what "left to the host" looks like.
 fn decision(mode: &str, command: &str) -> Option<(String, String)> {
-    let outcome = run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &shell(mode, command),
-    );
-    stdout(&outcome)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|document| {
-            let inner = document.get("hookSpecificOutput")?;
-            Some((
-                inner.get("permissionDecision")?.as_str()?.to_owned(),
-                inner
-                    .get("permissionDecisionReason")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            ))
-        })
+    // IN-PROCESS (CLOUD-2904): the committed policy's decision itself; the
+    // host document it renders to is `cli.rs`' golden corpus.
+    common::decided(&shell(mode, command))
 }
 
 fn granted(mode: &str, command: &str) -> bool {
@@ -299,30 +282,9 @@ severity = "deny"
 "#;
 
 fn granted_under_the_preset_alone(name: &str, mode: &str, command: &str) -> bool {
-    let dir = common::scratch(name);
-    let home = common::scratch(&format!("{name}-home"));
-    common::write(&dir, "batten.toml", GIT_ONLY);
-    common::init_repo(&dir);
-    let mut invocation = common::batten();
-    invocation
-        .current_dir(&dir)
-        .state_home(&home)
-        .args(["adjudicate", "--harness", "claude-code"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten adjudicate");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("the child's stdin")
-            .write_all(shell(mode, command).as_bytes())
-            .expect("write the envelope");
-    }
-    let outcome = child.streamed_wait().expect("run batten adjudicate");
-    stdout(&outcome).contains(r#""permissionDecision":"allow""#)
+    // IN-PROCESS (CLOUD-2904): the preset's own policy over the envelope.
+    common::decided_under(name, GIT_ONLY, &shell(mode, command))
+        .is_some_and(|(word, _)| word == "allow")
 }
 
 #[test]
