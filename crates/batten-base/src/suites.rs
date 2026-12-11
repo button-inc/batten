@@ -466,10 +466,8 @@ pub fn duration_seconds(text: &str) -> Option<f64> {
         (ms, 0.001)
     } else if let Some(s) = text.strip_suffix('s') {
         (s, 1.0)
-    } else if let Some(m) = text.strip_suffix('m') {
-        (m, 60.0)
     } else {
-        return None;
+        (text.strip_suffix('m')?, 60.0)
     };
     number.trim().parse::<f64>().ok().map(|n| n * scale)
 }
