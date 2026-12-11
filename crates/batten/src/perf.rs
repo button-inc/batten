@@ -2110,6 +2110,14 @@ pub fn invocation(repo: &Path) -> Result<Vec<Record>> {
             hook_argv(),
             session_repo.as_path(),
         ),
+        // A LAP AT EVERY RATCHET (CLOUD-3123): `land corpus` untriggered reads
+        // its probes and the committed ratchets and starts no process.
+        (
+            "lap-corpus-clear",
+            None,
+            vec![head.clone(), String::from("land"), String::from("corpus")],
+            repo.as_path(),
+        ),
     ];
     // THE COMMIT-TIME HOOK STEPS (CLOUD-2789), in the commit fixture, each with
     // no stdin: hk hands a step its files on the command line.

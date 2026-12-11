@@ -143,6 +143,7 @@ pub mod judge;
 pub mod land;
 /// A land lap's own worktree, detached at the commit it judges and removed
 /// when anything goes wrong (CLOUD-2971).
+pub mod lap_corpus;
 pub mod lap_counts;
 pub mod lap_tree;
 /// Whether a board column is honest about what git and the forge already did —
@@ -13280,6 +13281,26 @@ fn run_land(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let root = Path::new(".");
+    // `corpus` NEEDS NO BRANCH (CLOUD-3123): it reads the lap's probes and the
+    // committed ratchets, and its untriggered path must start no process.
+    if let cli::LandCommand::Corpus {
+        write,
+        cases,
+        against,
+        runner,
+    } = command
+    {
+        return lap_corpus::run(
+            root,
+            &lap_corpus::Ask {
+                write: *write,
+                cases: cases.as_deref(),
+                against: against.as_deref(),
+                runner,
+            },
+            out,
+        );
+    }
     // THE BRANCH IS EVERY ARM'S, so it is resolved once and ahead of the split:
     // the record is keyed by it, the push names it, and the pull request is found
     // by it. A detached HEAD can answer none of those, and that is a statement
@@ -13395,6 +13416,8 @@ fn run_land(
             };
             run_land_linear(root, &url, &reference, out, err)
         }
+        // ANSWERED ABOVE, before the branch is resolved.
+        cli::LandCommand::Corpus { .. } => Ok(ExitCode::Internal),
     }
 }
 
@@ -17328,6 +17351,54 @@ fn run_land_verify_seen(
     result
 }
 
+/// The variables a lap publishes to its steps for `land corpus`
+/// (CLOUD-3123): its scenario, its rates from every earlier ledger row, and
+/// its change share since its last verified head.
+fn lap_published(
+    root: &Path,
+    branch: &str,
+    last: Option<&str>,
+    head: &str,
+    scenario: land::Scenario,
+) -> Vec<(String, String)> {
+    let prior = land::branch_lap_lines(root, branch);
+    let rates = lap_counts::Best::of(prior.iter().map(String::as_str)).rates();
+    let mut published = vec![
+        (
+            lap_corpus::SCENARIO_ENV.to_owned(),
+            scenario.as_str().to_owned(),
+        ),
+        (lap_corpus::RATES_ENV.to_owned(), rates.line()),
+    ];
+    if let Some(share) = last.and_then(|last| change_share(root, last, head)) {
+        published.push((lap_corpus::CHANGE_ENV.to_owned(), share));
+    }
+    published
+}
+
+/// `changed/tracked` lines between `last` and `head` (CLOUD-3123 M7).
+fn change_share(root: &Path, last: &str, head: &str) -> Option<String> {
+    let changed: u64 = git::paths_changed_between(root, last, head)
+        .ok()?
+        .iter()
+        .map(|path| {
+            lap_corpus::changed_lines(
+                git::show(root, last, path).ok().as_deref(),
+                git::show(root, head, path).ok().as_deref(),
+            )
+        })
+        .sum();
+    // THE LAP RUNS ON A CLEAN TREE AT `head`, so the checkout's tracked files
+    // are its lines.
+    let tracked: u64 = git::tracked_paths(root)
+        .ok()?
+        .iter()
+        .filter_map(|path| crate::fsio::read_to_string(root.join(path)).ok())
+        .map(|text| u64::try_from(text.lines().count()).unwrap_or(u64::MAX))
+        .sum();
+    Some(format!("{changed}/{tracked}"))
+}
+
 /// What one verify gate is run over: the inputs [`run_land_verify_seen`] and
 /// [`run_land_verify_gate`] share, gathered for `clippy::too_many_arguments`.
 #[derive(Clone, Copy)]
@@ -17430,6 +17501,13 @@ fn run_land_verify_gate(
     let head = anyhow::Context::context(git::head_commit(root), "land: read this clone's HEAD")?;
     let scenario = land::scenario_of(root, last, pulled, &head)?;
     let ceiling = lap_ceiling(root, scenario, git_dir.as_deref(), pid);
+    // THE LAP PUBLISHES WHAT ITS STEPS MAY NOT RECOMPUTE (CLOUD-3123): the
+    // scenario it classified, and the rates and change share computed once
+    // here, so `land corpus` reads no lap history.
+    published.extend(lap_published(root, branch, last, &head, scenario));
+    // ONE LINE, so a conformance case's typed scenario is checked against
+    // the one its lap is (CLOUD-3123).
+    writeln!(err, "land: scenario {}", scenario.as_str())?;
     let environment = verify_environment(root);
     // RACED AGAINST THE BASE, which is CLOUD-423's other half (CLOUD-1586).
     // `land::stale` runs as a PRECHECK on the step after this one and saves the

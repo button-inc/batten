@@ -94,6 +94,12 @@ struct Case {
     section: String,
     #[serde(default)]
     real: bool,
+    /// The scenario a `real` case's lap is, checked against the one its
+    /// fixture's lap prints (CLOUD-3123).
+    scenario: Option<String>,
+    /// Whether a `real` case's lap resumes a killed run (CLOUD-3123).
+    #[serde(default)]
+    killed: bool,
     #[serde(default)]
     kinds: Vec<String>,
     given: String,
@@ -126,6 +132,11 @@ fn failures(case: &Case, outcome: &Outcome) -> BTreeSet<String> {
     // ran with no store, so nothing it could say about the store was
     // measured. That is an unbuilt scenario, never a counter an owed line
     // covers.
+    // A REAL CASE'S TYPED SCENARIO IS THE ONE ITS LAP PRINTS (CLOUD-3123), so
+    // no case is classified by hand unchecked. A case not real types none.
+    if case.real && outcome.counters.get(LAP_SCENARIO) != case.scenario.as_ref() {
+        failed.insert(String::from("typed_scenario"));
+    }
     if failed.contains("pushed") {
         failed.insert(String::from("scenario"));
     }
@@ -238,8 +249,19 @@ fn closing_line(rest: &str) -> bool {
     names == ["diffs", "keys", "records"]
 }
 
+/// The counter a lap's printed scenario is kept under (CLOUD-3123): its
+/// LAST lap's, as a case judges its last lap.
+const LAP_SCENARIO: &str = "lap_scenario";
+
 fn engine_counters(out: &Output) -> BTreeMap<String, String> {
     let mut counters: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(scenario) = stderr(out)
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("land: scenario "))
+    {
+        counters.insert(LAP_SCENARIO.to_owned(), scenario.trim().to_owned());
+    }
     // THE LAP'S CLOSING LINE IS NOT READ (`lap_counts::say`): exactly
     // `diffs keys records`, it repeats what the step lines already said, and
     // summed with them it counted twice (A6b: one record written, 2 read).
@@ -974,8 +996,8 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
     assert_eq!(ids.len(), cases.case.len(), "a case id is duplicated");
     assert_eq!(
         cases.case.len(),
-        147,
-        "the document's case tables hold 147 rows (F7 added, #1276)"
+        148,
+        "the document's case tables hold 148 rows (B22 added, CLOUD-3123)"
     );
     let invariants: Vec<&str> = cases.invariant.iter().map(|row| row.id.as_str()).collect();
     assert_eq!(
@@ -995,10 +1017,10 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
     assert_eq!(
         real,
         [
-            "A1", "A2", "A3", "B1", "B2", "B19", "C9", "D3", "E1", "E2", "F5"
+            "A1", "A2", "A3", "A6", "A6b", "B1", "B2", "B19", "B22", "C9", "D3", "E1", "E2", "F5"
         ]
         .into(),
-        "the eleven rows marked real"
+        "the fourteen rows marked real (A6, A6b, B22: CLOUD-3123)"
     );
     for case in &cases.case {
         assert!(
@@ -2241,6 +2263,18 @@ fn case_b9(case: &Case) -> Outcome {
     commit_file(&dir, "a.txt", "a.txt\n");
     let from = ran(&ledger, 0).len();
     measure(&lap(&dir, "B9"), &ledger, from)
+}
+
+// B22: a comment-only edit to a `.rs` file no unit reads (CLOUD-3123): the
+// lap is scenario `c`, and nothing runs.
+fn case_b22(case: &Case) -> Outcome {
+    let (dir, ledger) = fixture(&own(case, ""));
+    commit_file(&dir, "note.rs", "fn note() {}\n");
+    let first = lap(&dir, &case.id);
+    assert!(first.status.success(), "{}", stderr(&first));
+    commit_file(&dir, "note.rs", "// a comment\nfn note() {}\n");
+    let from = ran(&ledger, 0).len();
+    measure(&lap(&dir, &case.id), &ledger, from)
 }
 
 // B21: laps at H and H+1, then a reset to H: as A1.
@@ -6875,11 +6909,72 @@ fn shim_lines(ledger: &Path) -> usize {
 
 // --- the harness's own cases ---------------------------------------------
 
+/// Fails by: a `real` case with no scenario passing the cases-file check
+/// (CLOUD-3123).
+#[test]
+fn every_real_case_has_a_scenario() {
+    let all = cases();
+    let unscenarioed: Vec<&str> = all
+        .case
+        .iter()
+        .filter(|case| case.real && case.scenario.is_none())
+        .map(|case| case.id.as_str())
+        .collect();
+    assert_eq!(
+        unscenarioed,
+        Vec::<&str>::new(),
+        "real cases with no scenario"
+    );
+    let typed = |scenario: Option<&str>| Case {
+        real: true,
+        scenario: scenario.map(str::to_owned),
+        ..owed("x", "`ran=0`")
+    };
+    let mut unowed = typed(None);
+    unowed.owed_by = None;
+    unowed.owed_for = None;
+    let lap = measured(&[("ran", "0"), (LAP_SCENARIO, "b")]);
+    assert!(
+        judge(&unowed, &lap).is_err(),
+        "a real case with no scenario fails"
+    );
+}
+
+/// Fails by: a real case typed with one scenario whose lap printed another
+/// passing (CLOUD-3123), or a matching one failing.
+#[test]
+fn a_typed_scenario_that_differs_from_the_measured_one_fails() {
+    let typed = |scenario: &str| {
+        let mut case = owed("x", "`ran=0`");
+        case.real = true;
+        case.scenario = Some(scenario.to_owned());
+        case.owed_by = None;
+        case.owed_for = None;
+        case
+    };
+    let lap = measured(&[("ran", "0"), (LAP_SCENARIO, "c")]);
+    assert!(
+        judge(&typed("c"), &lap).is_ok(),
+        "the measured scenario holds"
+    );
+    assert!(
+        judge(&typed("b"), &lap).is_err(),
+        "a scenario typed by hand that the lap contradicts fails"
+    );
+    let unprinted = measured(&[("ran", "0")]);
+    assert!(
+        judge(&typed("c"), &unprinted).is_err(),
+        "an unprinted scenario fails"
+    );
+}
+
 fn owed(owed_for: &str, expect: &str) -> Case {
     Case {
         id: String::from("Z1"),
         section: String::from("test"),
         real: false,
+        scenario: None,
+        killed: false,
         kinds: Vec::new(),
         given: String::from("a case"),
         expect: expect.to_owned(),
@@ -9990,6 +10085,7 @@ cases! {
     b12 => "B12", case_b12;
     b9 => "B9", case_b9;
     b21 => "B21", case_b21;
+    b22 => "B22", case_b22;
     t1 => "T1", case_t1;
     x11 => "X11", case_x11;
     r4 => "R4", case_x11;

@@ -1707,6 +1707,35 @@ pub(crate) const LAND_HOLD: FlagDecl = FlagDecl::switch(
     "Stop after the first verify whose verdict is final, before the lease, push and ready",
 );
 
+/// `--write` on `land corpus` (CLOUD-3123): commit this lap's metrics to
+/// `bench/lap/`, tightening each ratchet and never loosening one.
+pub(crate) const CORPUS_WRITE: FlagDecl = FlagDecl::switch(
+    "write",
+    "write",
+    "Write this lap's metrics to bench/lap, tightening each ratchet, never loosening one",
+);
+
+/// `--cases <file>` on `land corpus`: the consumer's conformance cases.
+pub(crate) const CORPUS_CASES: FlagDecl = FlagDecl::valued(
+    "cases",
+    "cases",
+    "The consumer's conformance cases file, read only when the lap is triggered",
+);
+
+/// `--against <rev>` on `land corpus`: the trunk reference a ratchet may not
+/// loosen against unless the same range changes the cases file.
+pub(crate) const CORPUS_AGAINST: FlagDecl = FlagDecl::valued(
+    "against",
+    "against",
+    "The trunk reference whose ratchets this tree may not loosen or drop",
+);
+
+/// The fixture runner on `land corpus`, after `--`: handed the matched case ids.
+pub(crate) const CORPUS_RUNNER: FlagDecl = FlagDecl::trailing(
+    "runner",
+    "The consumer's fixture runner, after `--`; it is handed the matched case ids",
+);
+
 /// `--resolve <path>`: a path whose conflict the caller merged in the worktree.
 ///
 /// **Repeatable, and every conflicting path must be named** (CLOUD-1586).
@@ -7659,6 +7688,18 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Write,
         exits: EXITS_VERDICT,
         flags: &[LAND_REFERENCE],
+    },
+    // `Unclassified`: read-only but for `--write`, which writes only
+    // `bench/lap/<stage>`, and a triggered lap starts the consumer's fixture
+    // runner (CLOUD-3123). Untriggered it starts no process.
+    CommandDecl {
+        path: "land corpus",
+        id: "land.corpus",
+        about: "Hold this lap's metrics to their ratchets, and check a lap worse than one against the real fixtures",
+        data_channel: false,
+        effect: Effect::Unclassified,
+        exits: EXITS_VERDICT,
+        flags: &[CORPUS_WRITE, CORPUS_CASES, CORPUS_AGAINST, CORPUS_RUNNER],
     },
     // --- CLOUD-843's foundation surface (the bash retirement) -----------------
     //
