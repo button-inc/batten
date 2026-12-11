@@ -32,6 +32,7 @@ row here, so a new module lands with its line.
 - `baseline.rs` — the adoption path for an already-dirty repository (CLOUD-67), surfaced as `baseline [--prune]`: the persisted set of finding identities that already existed, so `check` stops failing on them and still fails on anything new.
 - `build_identity.rs` — the build's identity (CLOUD-2903): a release build reports its version, any other a dev pre-release; `build.rs` stamps `BATTEN_BUILD_VERSION` from it.
 - `budget.rs` — declared file-set budgets (CLOUD-50), surfaced as `policy budget` and enforced on `check`; a set total in tokens, and a per-file byte ceiling for files read on demand (CLOUD-1934).
+- `artifact.rs` — a built artifact's content digest, read once (`artifact_digest`): the identity a step keys an archived binary on.
 - `arm.rs` (crate `batten-base`) — the declared-arm harness (CLOUD-1714): run N declared things, reduce each to a named `Observable`, hand back one `Outcome` per arm.
 - `attribution.rs` — what produced commits may carry about the tooling that made them (CLOUD-274), the mechanism for the attribution decision record (CLOUD-268).
 - `commit.rs` — the commit-subject convention (CLOUD-701): one configured regex over `%s`, judged across a range or over one pending message file.
@@ -216,6 +217,7 @@ row here, so a new module lands with its line.
 - `released.rs` — `batten record derive released`: which tracker rows a release tag shipped, and the board gate's verdict on them.
 - `sbom.rs` — `batten sbom`: the SPDX and CycloneDX inventories of a tree or a built binary (CLOUD-262/263, CLOUD-843).
 - `step.rs` — the step cache (CLOUD-424), retiring `[tasks.step-receipt]` (CLOUD-843).
+- `step_state.rs` — where step and mutate state lives under a checkout (run locks, traces, the schema mirror), below `step`, `mutate` and `collect` so the collector names no higher module.
 - `step_table.rs` (crate `batten-core`) — the `[[step]]` row and its load-time validator (CLOUD-843).
 - `sweep.rs` — `batten board sweep`: every board gate a consumer declares, run over one payload set.
 - `tracker_reading.rs` — the readings the `tracker-hygiene` preset decides over, one family per board question.
