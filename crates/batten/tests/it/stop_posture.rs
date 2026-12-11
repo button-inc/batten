@@ -2222,7 +2222,7 @@ fn independent_rows_alone_do_not_refuse_the_stop() {
 }
 
 #[test]
-fn an_edited_row_is_requested_again_under_a_new_token() {
+fn an_edited_row_is_never_requested_again() {
     let dir = filed_fixture(
         "filed-rung-edited",
         true,
@@ -2231,9 +2231,27 @@ fn an_edited_row_is_requested_again_under_a_new_token() {
     claude_stop(&dir, false);
     append_claimed(&dir, "board-writes", &board_line("CLOUD-7", U2, true));
     claude_stop(&dir, false);
-    let tokens = ask_tokens(&dir);
-    assert_eq!(tokens.len(), 2, "asked again at the new updated");
-    assert_ne!(tokens[0], tokens[1], "under a new token");
+    assert_eq!(
+        ask_tokens(&dir).len(),
+        1,
+        "an edit is not a new ask: grooming edits a row after every review"
+    );
+}
+
+#[test]
+fn a_labelled_row_edited_after_its_label_is_not_named_again() {
+    let dir = filed_fixture(
+        "filed-rung-relabel",
+        true,
+        &[board_line("CLOUD-7", U1, true)],
+    );
+    labelled(&dir, "CLOUD-7", U1, "punt");
+    let (code, _) = claude_stop(&dir, false);
+    assert_eq!(code, Some(2));
+    append_claimed(&dir, "board-writes", &board_line("CLOUD-7", U2, true));
+    let (code, said) = claude_stop(&dir, false);
+    assert_eq!(code, Some(0), "decided once, whatever the edits: {said}");
+    assert!(!said.contains("issue list unclear"), "{said}");
 }
 
 #[test]
