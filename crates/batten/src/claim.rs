@@ -279,7 +279,7 @@ impl Verdict {
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
 //MUTANT-SUITE crates/batten/src/claim.rs
-//MUTANT unrefined-taken-over|s@^            let kind = if unrefined \{$@            let kind = if false {@|a_row_before_the_ready_queue_is_unrefined_and_takeover_cannot_claim_it
+//MUTANT unrefined-taken-over|s@^            let kind = if unrefined {$@            let kind = if false {@|a_row_before_the_ready_queue_is_unrefined_and_takeover_cannot_claim_it
 pub fn judge(
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
