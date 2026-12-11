@@ -149,19 +149,19 @@ pub struct Board {
     /// decides whether that note is spoken.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_types: Vec<String>,
-    /// The status TYPES of a row that sits BEFORE the ready queue: not yet
-    /// refined, so nobody can be on it (CLOUD-3121, read by `batten claim check`).
+    /// Every column BEFORE the ready queue: a row there is not yet refined, so
+    /// nobody can be on it (CLOUD-3121, read by `batten claim check`).
     ///
-    /// **Types, for [`Board::settled_types`]'s reason.** By column name alone an
-    /// unrefined row and a retired one are the same answer — neither is the ready
-    /// queue nor in [`Board::started`] — and the remedies are opposite: one is
-    /// refined, the other is never pulled. The tracker's type tells them apart.
+    /// **Named, never inferred from "not ready and not started".** A retired row
+    /// gives that same answer, and the remedies are opposite: one is refined, the
+    /// other is never pulled. So the board lists the unrefined columns and leaves
+    /// the retired ones out.
     ///
     /// A claim over such a row is refused as unrefined rather than as held, so
     /// the refusal names the refinement and no takeover can clear it. Empty is
     /// undeclared, and every non-ready row keeps the held refusal it had.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unrefined_types: Vec<String>,
+    pub unrefined: Vec<String>,
     /// The receipt check a coherent `batten board check` mints, one file per
     /// judged key (CLOUD-512).
     ///
@@ -250,8 +250,8 @@ pub struct Columns {
     pub review: Option<String>,
     /// Every column meaning "somebody has this, or it landed, or it shipped".
     pub started: Vec<String>,
-    /// The status types of a row before the ready queue ([`Board::unrefined_types`]).
-    pub unrefined_types: Vec<String>,
+    /// Every column before the ready queue ([`Board::unrefined`]).
+    pub unrefined: Vec<String>,
 }
 
 /// Which column a reader needed and this consumer did not declare.
@@ -280,7 +280,7 @@ impl Columns {
     /// An absent `[board]` table yields a value with every column absent — not
     /// an error here, because which columns a given verb needs is that verb's
     /// question. `landed abandoned` needs the started set and never the ready
-    /// queue; `claim check` needs the ready queue and the unrefined types, never
+    /// queue; `claim check` needs the ready queue and the unrefined columns, never
     /// the started set. Refusing the whole table up front would make a verb fail
     /// over a column it does not read.
     #[must_use]
@@ -291,7 +291,7 @@ impl Columns {
                 in_progress: None,
                 review: None,
                 started: Vec::new(),
-                unrefined_types: Vec::new(),
+                unrefined: Vec::new(),
             };
         };
         Self {
@@ -299,7 +299,7 @@ impl Columns {
             in_progress: board.in_progress.clone(),
             review: board.review.clone(),
             started: board.started.clone(),
-            unrefined_types: board.unrefined_types.clone(),
+            unrefined: board.unrefined.clone(),
         }
     }
 

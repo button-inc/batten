@@ -43,8 +43,8 @@
 //!
 //! ## And a third: before the queue is not held
 //!
-//! [`Unrefined`] answers neither question. A row whose declared status type says
-//! it sits BEFORE the ready queue has nobody on it and was never refined, so it
+//! [`Unrefined`] answers neither question. A row in a column the board declares
+//! as BEFORE the ready queue has nobody on it and was never refined, so it
 //! is not a competitor and has no session to sequence against (CLOUD-3121). It
 //! was refused as a competitor, which named "someone is already on it" and let
 //! `--takeover` claim a row nobody had refined. No flag clears it: the remedy is
@@ -110,9 +110,6 @@ pub struct Issue {
     pub id: String,
     /// The column it sits in.
     pub status: String,
-    /// The tracker's TYPE for that column, when the payload carries one — what
-    /// tells a row before the ready queue from a retired one (CLOUD-3121).
-    pub status_type: Option<String>,
     /// Whether anyone's name is on it.
     ///
     /// Deliberately NOT "assigned to someone else", because in this workspace it
@@ -184,7 +181,6 @@ impl Issue {
         Ok(Self {
             id,
             status,
-            status_type: field("statusType").map(str::to_owned),
             assigned: value.get("assignee").is_some_and(|value| !value.is_null()),
             live_pr: live_pull_request(value),
             description: value
@@ -307,15 +303,12 @@ pub fn judge(
         let before = verdict.refusals.len();
 
         if issue.status != ready_column {
-            // BEFORE THE QUEUE IS NOT HELD (CLOUD-3121). A row whose declared
-            // type says it was never refined has nobody on it, so it is refused
-            // as unrefined: the remedy is the refinement, and no takeover clears
-            // it. Every other non-ready row — started, retired, or untyped —
+            // BEFORE THE QUEUE IS NOT HELD (CLOUD-3121). A row in a column the
+            // board declares unrefined has nobody on it, so it is refused as
+            // unrefined: the remedy is the refinement, and no takeover clears
+            // it. Every other non-ready row — started, retired, or undeclared —
             // keeps the held refusal it always had.
-            let unrefined = issue
-                .status_type
-                .as_ref()
-                .is_some_and(|kind| columns.unrefined_types.contains(kind));
+            let unrefined = columns.unrefined.contains(&issue.status);
             let kind = if unrefined {
                 Kind::Unrefined
             } else {
@@ -973,7 +966,7 @@ mod tests {
                 "In Review".to_owned(),
                 "Done".to_owned(),
             ],
-            unrefined_types: vec!["backlog".to_owned(), "triage".to_owned()],
+            unrefined: vec!["Backlog".to_owned(), "Triage".to_owned()],
         }
     }
 
@@ -982,19 +975,10 @@ mod tests {
         Issue {
             id: id.to_owned(),
             status: status.to_owned(),
-            status_type: None,
             assigned: false,
             live_pr: None,
             description: None,
             created_at: None,
-        }
-    }
-
-    /// A tracker row carrying the status TYPE beside its column name.
-    fn typed(id: &str, status: &str, status_type: &str) -> Issue {
-        Issue {
-            status_type: Some(status_type.to_owned()),
-            ..issue(id, status)
         }
     }
 
@@ -1021,18 +1005,16 @@ mod tests {
             )
             .expect("a non-ready row needs no body")
         };
-        let backlog = judged(typed("CLOUD-1", "Backlog", "backlog"));
+        let backlog = judged(issue("CLOUD-1", "Backlog"));
         assert_eq!(backlog.refusals[0].kind, Kind::Unrefined);
         assert!(
             !backlog.pullable(&takeover),
             "a takeover cannot claim an unrefined row"
         );
-        let held = judged(typed("CLOUD-2", "In Progress", "started"));
+        let held = judged(issue("CLOUD-2", "In Progress"));
         assert_eq!(held.refusals[0].kind, Kind::Competitor);
-        let retired = judged(typed("CLOUD-3", "Canceled", "canceled"));
+        let retired = judged(issue("CLOUD-3", "Canceled"));
         assert_eq!(retired.refusals[0].kind, Kind::Competitor);
-        let untyped = judged(issue("CLOUD-4", "Backlog"));
-        assert_eq!(untyped.refusals[0].kind, Kind::Competitor);
     }
 
     /// A payload as `Issue::parse` reads one, so the field under test comes
