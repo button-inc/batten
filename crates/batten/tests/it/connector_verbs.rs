@@ -70,30 +70,13 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use common::{Fixture, run, run_with_stdin, stderr};
+use common::{run, stderr};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(&common::committed_config());
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let entry = entry.expect("a policy directory entry");
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(entry.file_name())).expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+    common::committed_policy_repo(name, "", "main")
 }
 
 fn payload(tool: &str) -> String {
@@ -127,11 +110,8 @@ fn every_spelling_of_a_decided_verb_is_refused() {
             // No server prefix at all, which is a shape a host may expose.
             (*verb).to_owned(),
         ] {
-            let refusal = run_with_stdin(
-                &repo,
-                &["adjudicate", "--harness", "exit-code"],
-                &payload(&tool),
-            );
+            let refusal =
+                common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(&tool));
             assert_eq!(
                 refusal.status.code(),
                 Some(2),
@@ -181,11 +161,7 @@ fn a_verb_merely_containing_a_decided_one_is_untouched() {
         "mcp__Linear__list_issues",
         "Read",
     ] {
-        let output = run_with_stdin(
-            &repo,
-            &["adjudicate", "--harness", "exit-code"],
-            &payload(tool),
-        );
+        let output = common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(tool));
         let text = stderr(&output);
         for (_, rule) in DECIDED {
             assert!(
@@ -219,9 +195,9 @@ fn each_refusal_names_its_own_remedy() {
         ("send_later", "act on its exit"),
         ("create_trigger", "act on its exit"),
     ] {
-        let refusal = run_with_stdin(
+        let refusal = common::adjudicate_output(
             &repo,
-            &["adjudicate", "--harness", "exit-code"],
+            &["--harness", "exit-code"],
             &payload(&format!("mcp__Claude_Code_Remote__{verb}")),
         );
         assert_eq!(refusal.status.code(), Some(2), "{verb} is refused");

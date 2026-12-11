@@ -4529,3 +4529,488 @@ pub(crate) fn decided_exit(raw: &str) -> (Option<i32>, String) {
         _ => (Some(0), String::new()),
     }
 }
+
+/// The committed task `name`'s `run` entries, each as the argv `bash -c` would
+/// hand the binary: `{{vars.*}}` resolved as mise resolves them under `env`
+/// (a `get_env` default unless `env` names the variable), the leading
+/// `{{vars.batten}}` dropped, and the line split into words with its quoting
+/// removed.
+///
+/// THE TASK'S OWN WIRING, READ IN PROCESS (CLOUD-2904): a case hands these to
+/// the library's decision rather than spawning mise, so what it proves is the
+/// committed argv — its verb, its `--input` rows, its quoting — and not a copy.
+pub(crate) fn task_argv(name: &str, env: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let block = task_block_template(name).unwrap_or_else(|| panic!("[tasks.{name}] is committed"));
+    let parsed: toml::Value = toml::from_str(&block).expect("a task block is a TOML table");
+    let run = parsed
+        .get("tasks")
+        .and_then(toml::Value::as_table)
+        .and_then(|tasks| tasks.values().next())
+        .and_then(|task| task.get("run"))
+        .cloned()
+        .unwrap_or_else(|| panic!("[tasks.{name}] has a run"));
+    let lines: Vec<String> = match run {
+        toml::Value::String(line) => vec![line],
+        toml::Value::Array(lines) => lines
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        other => panic!("[tasks.{name}] run is {other:?}"),
+    };
+    lines
+        .iter()
+        .map(|line| {
+            let line = mise_vars(line, env);
+            let words = shell_words(&line);
+            assert_eq!(
+                words.first().map(String::as_str),
+                Some(BATTEN_VAR),
+                "[tasks.{name}] runs the engine: {line}"
+            );
+            words[1..].to_vec()
+        })
+        .collect()
+}
+
+/// The marker [`mise_vars`] leaves where `{{vars.batten}}` stood.
+const BATTEN_VAR: &str = "\u{0}batten";
+
+/// `line` with every `{{vars.NAME}}` resolved from the committed `[vars]`.
+fn mise_vars(line: &str, env: &[(&str, &str)]) -> String {
+    static VARS: std::sync::LazyLock<toml::Table> = std::sync::LazyLock::new(|| {
+        let manifest = std::fs::read_to_string(at_root("mise.toml")).expect("the task manifest");
+        let parsed: toml::Table = toml::from_str(&manifest).expect("the task manifest is TOML");
+        parsed
+            .get("vars")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    });
+    let getenv =
+        regex::Regex::new(r#"^\{\{\s*get_env\(name='([A-Z_]+)',\s*default='([^']*)'\)\s*\}\}$"#)
+            .expect("the get_env shape compiles");
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("{{vars.") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "{{vars.".len()..];
+        let end = after.find("}}").expect("a vars reference closes");
+        let name = &after[..end];
+        if name == "batten" {
+            out.push_str(BATTEN_VAR);
+        } else {
+            let template = VARS
+                .get(name)
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| panic!("[vars] declares {name}"));
+            let value = getenv.captures(template).map_or_else(
+                || template.to_owned(),
+                |found| {
+                    env.iter()
+                        .find(|(key, _)| *key == &found[1])
+                        .map_or_else(|| found[2].to_owned(), |(_, value)| (*value).to_owned())
+                },
+            );
+            out.push_str(&value);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `line` split into words as a POSIX shell splits it, quotes removed.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match (quote, ch) {
+            (Some(open), close) if open == close => quote = None,
+            (Some(_), other) => word.get_or_insert_with(String::new).push(other),
+            (None, '\'' | '"') => {
+                quote = Some(ch);
+                word.get_or_insert_with(String::new);
+            }
+            (None, space) if space.is_whitespace() => words.extend(word.take()),
+            (None, other) => word.get_or_insert_with(String::new).push(other),
+        }
+    }
+    assert!(quote.is_none(), "an unclosed quote: {line}");
+    words.extend(word);
+    words
+}
+
+/// What the committed `record derive` + `check --rule` task `name` answers
+/// over `stdin` in `dir`, in process: `(exit, output)` on the task's table —
+/// `1` when the reading refuses (the check entry never runs), `2` when the
+/// preset refuses the record, `0` otherwise. Each refusal is one
+/// `batten deny <rule> at <pointer>` line after the record.
+pub(crate) fn record_task(
+    dir: &Path,
+    name: &str,
+    env: &[(&str, &str)],
+    stdin: &str,
+) -> (Option<i32>, String) {
+    let argv = task_argv(name, env);
+    assert_eq!(
+        argv.len(),
+        2,
+        "[tasks.{name}] records, then checks: {argv:?}"
+    );
+    let (derive, check) = (&argv[0], &argv[1]);
+    assert_eq!(&derive[..2], ["record", "derive"], "{derive:?}");
+    assert_eq!(&check[..2], ["check", "--rule"], "{check:?}");
+    let family = derive[2].clone();
+    let mut inputs = std::collections::BTreeMap::new();
+    let mut words = derive[3..].iter();
+    while let Some(flag) = words.next() {
+        assert_eq!(flag, "--input", "{derive:?}");
+        let pair = words.next().expect("an --input carries a value");
+        let (key, value) = pair.split_once('=').expect("an --input is key=value");
+        inputs.insert(key.to_owned(), value.to_owned());
+    }
+    // The reading resolves its authority and its history from `.`, as the task
+    // does under `dir = "{{cwd}}"`; nextest gives this case its own process.
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let overrides = batten::loader::resolve::Overrides::default();
+    let record = match batten::record::derive_reading(&family, &inputs, &overrides, Some(stdin)) {
+        Ok(record) => record,
+        Err(why) => return (Some(1), format!("{why:#}")),
+    };
+    let found = batten::board_check::record_refusals(&family, &record).expect("the preset decides");
+    let mut text = record;
+    for violation in &found {
+        let rule = violation.rule.as_deref().unwrap_or_default();
+        let pointer = batten::verdict::render_subjects(&violation.subjects);
+        text.push_str(&format!("batten deny {rule} at {pointer}\n"));
+    }
+    (Some(if found.is_empty() { 0 } else { 2 }), text)
+}
+
+/// A repository written in process with gix (CLOUD-2904): no `git` spawn, so a
+/// fixture's history costs microseconds rather than a process per commit.
+pub(crate) struct GixRepo {
+    /// The repository, opened over `dir`.
+    pub repo: gix::Repository,
+}
+
+impl GixRepo {
+    /// `git init` in `dir`, with a fixed committer.
+    pub(crate) fn init(dir: &Path) -> Self {
+        let repo = gix::init(dir).expect("init");
+        Self { repo }
+    }
+
+    fn who() -> gix::actor::Signature {
+        gix::actor::Signature {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: gix::date::Time::new(1_700_000_000, 0),
+        }
+    }
+
+    /// A commit of `files` (flat, root-level) over `parent`, with `message`.
+    pub(crate) fn commit(
+        &self,
+        parent: Option<gix::ObjectId>,
+        files: &[(&str, &str)],
+        message: &str,
+    ) -> gix::ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = files
+            .iter()
+            .map(|(name, body)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*name).into(),
+                oid: self
+                    .repo
+                    .write_blob(body.as_bytes())
+                    .expect("blob")
+                    .detach(),
+            })
+            .collect();
+        entries.sort_by(|left, right| left.filename.cmp(&right.filename));
+        let tree = self
+            .repo
+            .write_object(&gix::objs::Tree { entries })
+            .expect("tree")
+            .detach();
+        self.repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.into_iter().collect(),
+                author: Self::who(),
+                committer: Self::who(),
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach()
+    }
+
+    /// Point the full ref `name` at `id`.
+    pub(crate) fn point(&self, name: &str, id: gix::ObjectId) {
+        self.repo
+            .reference(
+                name,
+                id,
+                gix::refs::transaction::PreviousValue::Any,
+                "fixture",
+            )
+            .expect("a ref");
+    }
+
+    /// An annotated tag `name` over `target`, its ref written.
+    pub(crate) fn annotated(&self, name: &str, target: gix::ObjectId) {
+        let tag = self
+            .repo
+            .write_object(&gix::objs::Tag {
+                target,
+                target_kind: gix::objs::Kind::Commit,
+                name: name.into(),
+                tagger: Some(Self::who()),
+                message: format!("{name}\n").into(),
+                signature: None,
+            })
+            .expect("tag")
+            .detach();
+        self.point(&format!("refs/tags/{name}"), tag);
+    }
+
+    /// HEAD on `branch`, which points at `id`.
+    pub(crate) fn checkout(&self, branch: &str, id: gix::ObjectId) {
+        let name = format!("refs/heads/{branch}");
+        self.point(&name, id);
+        std::fs::write(self.repo.path().join("HEAD"), format!("ref: {name}\n")).expect("HEAD");
+    }
+}
+
+/// `batten adjudicate --harness exit-code` over `payload` in `dir`, in process
+/// (CLOUD-2904): `(exit, stdout, stderr)` as the binary reports them — a deny
+/// is its line on stderr and `2`, a usage error `1`, anything else `3`.
+pub(crate) fn adjudicate_in(dir: &Path, payload: &str) -> (Option<i32>, String, String) {
+    adjudicate_as(dir, &["--harness", "exit-code"], payload)
+}
+
+/// [`adjudicate_in`] under the verb's own flags: `--harness <name>` and an
+/// optional `--instant <epoch>`, as a spawned `adjudicate` would take them.
+pub(crate) fn adjudicate_as(
+    dir: &Path,
+    flags: &[&str],
+    payload: &str,
+) -> (Option<i32>, String, String) {
+    let mut harness = batten::config_model::Harness::ExitCode;
+    let mut instant = std::time::SystemTime::now();
+    let mut words = flags.iter();
+    while let Some(flag) = words.next() {
+        let value = words.next().expect("a flag carries its value");
+        match *flag {
+            "--harness" => {
+                harness = serde_json::from_value(serde_json::Value::from(*value))
+                    .unwrap_or_else(|_| panic!("a harness named {value}"));
+            }
+            "--instant" => {
+                let seconds: u64 = value.parse().expect("an epoch second");
+                instant = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            }
+            other => panic!("adjudicate takes no {other} in process"),
+        }
+    }
+    // The verb resolves its authority from `.`; nextest gives this case its own
+    // process, so entering the fixture is this case's alone.
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let answered = batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err);
+    let code = match answered {
+        Ok(code) => code.code(),
+        Err(failure) => {
+            if let Some(denial) = failure.downcast_ref::<batten::Denial>() {
+                batten::output::verdict(&mut err, &denial.to_string())
+                    .expect("a Vec takes a write");
+                batten::exit::ExitCode::Violation.code()
+            } else if failure.downcast_ref::<batten::UsageError>().is_some() {
+                err.extend(format!("{failure:#}\n").bytes());
+                batten::exit::ExitCode::Usage.code()
+            } else {
+                err.extend(format!("{failure:#}\n").bytes());
+                batten::exit::ExitCode::Internal.code()
+            }
+        }
+    };
+    (
+        Some(code),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+/// This repository's committed config (with `extra` appended) and its
+/// `policy/*.rego` modules, written to a fresh scratch repository and committed
+/// in process with gix, HEAD on `branch` (CLOUD-2904): the fixture the hook
+/// cases built with `Fixture::new(..).config(..).git().base_commit()` and a
+/// module copy, without a `git` spawn.
+pub(crate) fn committed_policy_repo(name: &str, extra: &str, branch: &str) -> PathBuf {
+    policy_repo_over(name, &format!("{}{extra}", committed_config()), branch)
+}
+
+/// [`committed_policy_repo`] over `config` rather than the committed authority.
+pub(crate) fn policy_repo_over(name: &str, config: &str, branch: &str) -> PathBuf {
+    policy_repo_with(name, config, branch, &[])
+}
+
+/// [`policy_repo_over`] with `extra` files (repo-relative, nested allowed)
+/// written and committed beside the config and the modules.
+pub(crate) fn policy_repo_with(
+    name: &str,
+    config: &str,
+    branch: &str,
+    extra: &[(&str, &str)],
+) -> PathBuf {
+    let dir = scratch(name);
+    // As `Fixture::base_commit` declares it: the pinned base is the trunk.
+    let config = if config.contains("must_land_on") {
+        config.to_owned()
+    } else {
+        format!("must_land_on = \"origin/main\"\n{config}")
+    };
+    let mut files: Vec<(String, String)> = vec![("batten.toml".to_owned(), config)];
+    let committed = at_root("policy");
+    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
+    {
+        let path = entry.expect("a policy directory entry").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "rego")
+        {
+            let name = path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned();
+            let body = std::fs::read_to_string(&path).expect("a policy module");
+            files.push((format!("policy/{name}"), body));
+        }
+    }
+    files.extend(
+        extra
+            .iter()
+            .map(|(path, body)| ((*path).to_owned(), (*body).to_owned())),
+    );
+    for (path, body) in &files {
+        write(&dir, path, body);
+    }
+    let repo = GixRepo::init(&dir);
+    let root = repo.nested(&files);
+    let init = repo.commit_tree(None, root, "base policy\n");
+    repo.point("refs/heads/main", init);
+    repo.point("refs/remotes/origin/main", init);
+    repo.checkout(branch, init);
+    dir
+}
+
+impl GixRepo {
+    /// A flat tree of `files`.
+    pub(crate) fn tree(&self, files: &[(String, String)]) -> gix::ObjectId {
+        self.tree_with(files, &[])
+    }
+
+    /// A tree of `files` and the subtrees `dirs`, sorted as git requires.
+    pub(crate) fn tree_with(
+        &self,
+        files: &[(String, String)],
+        dirs: &[(&str, gix::ObjectId)],
+    ) -> gix::ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = files
+            .iter()
+            .map(|(name, body)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: name.as_str().into(),
+                oid: self
+                    .repo
+                    .write_blob(body.as_bytes())
+                    .expect("blob")
+                    .detach(),
+            })
+            .chain(dirs.iter().map(|(name, oid)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Tree.into(),
+                filename: (*name).into(),
+                oid: *oid,
+            }))
+            .collect();
+        entries.sort_by(|left, right| {
+            let key = |entry: &gix::objs::tree::Entry| {
+                let mut name = entry.filename.to_vec();
+                if entry.mode.is_tree() {
+                    name.push(b'/');
+                }
+                name
+            };
+            key(left).cmp(&key(right))
+        });
+        self.repo
+            .write_object(&gix::objs::Tree { entries })
+            .expect("tree")
+            .detach()
+    }
+
+    /// A commit of the tree `tree` over `parent`.
+    pub(crate) fn commit_tree(
+        &self,
+        parent: Option<gix::ObjectId>,
+        tree: gix::ObjectId,
+        message: &str,
+    ) -> gix::ObjectId {
+        self.repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.into_iter().collect(),
+                author: Self::who(),
+                committer: Self::who(),
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach()
+    }
+}
+
+/// [`adjudicate_in`] as the [`Output`] a spawned `adjudicate` returns, so a
+/// case's assertions over status and stderr read unchanged.
+pub(crate) fn adjudicate_output(dir: &Path, flags: &[&str], payload: &str) -> Output {
+    use std::os::unix::process::ExitStatusExt as _;
+    let (code, out, err) = adjudicate_as(dir, flags, payload);
+    Output {
+        status: std::process::ExitStatus::from_raw(code.unwrap_or(3) << 8),
+        stdout: out.into_bytes(),
+        stderr: err.into_bytes(),
+    }
+}
+
+impl GixRepo {
+    /// The tree of `files`, each a repo-relative path that may nest.
+    pub(crate) fn nested(&self, files: &[(String, String)]) -> gix::ObjectId {
+        let mut here: Vec<(String, String)> = Vec::new();
+        let mut below: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for (path, body) in files {
+            match path.split_once('/') {
+                Some((head, rest)) => below
+                    .entry(head.to_owned())
+                    .or_default()
+                    .push((rest.to_owned(), body.clone())),
+                None => here.push((path.clone(), body.clone())),
+            }
+        }
+        let dirs: Vec<(String, gix::ObjectId)> = below
+            .iter()
+            .map(|(name, inner)| (name.clone(), self.nested(inner)))
+            .collect();
+        let dirs: Vec<(&str, gix::ObjectId)> =
+            dirs.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        self.tree_with(&here, &dirs)
+    }
+}

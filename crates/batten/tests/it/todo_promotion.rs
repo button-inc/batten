@@ -41,7 +41,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run, run_with_stdin, stderr, stdout};
+use common::{run, stderr, stdout};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 ///
@@ -56,28 +56,7 @@ fn repo(name: &str) -> PathBuf {
 
 /// [`repo`] over `config` rather than the committed authority alone.
 fn repo_with(name: &str, config: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(config);
-    // Copied by ENUMERATION rather than by name, and staged before the commit so
-    // they are tracked like the config is: naming a consumer's policy filenames
-    // in `crates/**` is non-negotiable rule 1's violation, and `no-consumer-repo-
-    // name` computes that rather than trusting a reader to notice.
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let entry = entry.expect("a policy directory entry");
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(entry.file_name())).expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+    common::policy_repo_over(name, config, "main")
 }
 
 /// A body whose Ready block opens and then says nothing checkable.
@@ -121,9 +100,9 @@ fn pre_tool(tool: &str, input: &str) -> String {
 fn completed(repo: &Path, tool: &str, response: &str) {
     // The STATUS is deliberately discarded: a post-tool event carries no verdict,
     // so asserting one would be asserting this call's own irrelevance.
-    let _ = run_with_stdin(
+    let _ = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &post_tool(tool, response),
     );
 }
@@ -225,9 +204,9 @@ fn the_refusal_names_this_row_and_carries_no_body() {
     let repo = repo("todo-promotion-refusal-shape");
     read_the_row(&repo, UNREADY_BODY);
 
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &pre_tool("mcp__Linear__save_issue", PROMOTION),
     );
     let text = stderr(&refusal);
@@ -386,9 +365,9 @@ fn groom(repo: &Path, args: &str) {
 /// The promotion's verdict and what it printed, so a case can say WHICH row
 /// refused rather than only that one did.
 fn decided(repo: &Path, input: &str) -> (Option<i32>, String) {
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &pre_tool("mcp__Linear__save_issue", input),
     );
     (

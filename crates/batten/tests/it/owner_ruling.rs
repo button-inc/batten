@@ -106,11 +106,7 @@ fn read_the_row(repo: &Path, description: &str) {
         },
     });
     // A post-tool event carries no verdict, so its status is not asserted.
-    let _ = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope.to_string(),
-    );
+    let _ = common::adjudicate_output(repo, &["--harness", "exit-code"], &envelope.to_string());
 }
 
 /// Decide one `save_issue` with `arguments`: the exit code and all it said.
@@ -122,11 +118,8 @@ fn edit(repo: &Path, arguments: &serde_json::Value) -> (Option<i32>, String) {
         // The asked ledger is found from the call's working directory.
         "cwd": repo,
     });
-    let output = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope.to_string(),
-    );
+    let output =
+        common::adjudicate_output(repo, &["--harness", "exit-code"], &envelope.to_string());
     (
         output.status.code(),
         format!("{}{}", stdout(&output), stderr(&output)),

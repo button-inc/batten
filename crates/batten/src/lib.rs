@@ -23747,6 +23747,68 @@ fn run_hook(
     .rendered
 }
 
+/// `batten adjudicate --harness <harness>` over `payload`, in process: the
+/// verb's decision with the stream read and the engine pin left out, writing
+/// what the verb writes to `out` and `err` and returning what [`run`] returns —
+/// a deny on the exit-code contract is an `Err` carrying a [`Denial`].
+///
+/// THE TROPHY'S ENTRY TO THE HOOK (CLOUD-2904): a case asserting what a call
+/// is decided reaches the decision through this rather than spawning the
+/// binary per payload. The configuration resolves from the working directory,
+/// as the verb's does. The binary's own contract — argv, stdin, the follow —
+/// stays with the `cli` cases.
+///
+/// # Errors
+///
+/// As [`run`] for the `adjudicate` verb, a deny included.
+pub fn adjudicate_payload(
+    harness: crate::config_model::Harness,
+    // The clock the verb reads, or `--instant`'s epoch second when a case pins it.
+    instant: std::time::SystemTime,
+    payload: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let _memos = hook_call_memos(harness);
+    hook::bind_harness(harness);
+    let mode = Mode::default();
+    let spool = std::env::temp_dir().join(format!(
+        "batten-hook-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    let streamed = stream_input::read(
+        payload.as_bytes(),
+        &spool,
+        capture::DEFAULT_RESULT_MAX_TOKENS,
+        o200k::tokens,
+    )?;
+    let read = Payload {
+        streamed,
+        spool: Spool(spool),
+    };
+    let Some((raw, envelope, spilled, _spool)) = decode_payload(harness, read, mode, err)? else {
+        return Ok(ExitCode::Success);
+    };
+    dispatch_envelope(
+        harness,
+        instant,
+        mode,
+        &Overrides::default(),
+        HookInput {
+            raw: &raw,
+            envelope,
+            spilled: &spilled,
+            ran: None,
+        },
+        out,
+        err,
+    )?
+    .rendered
+}
+
 /// One decoded call, as [`dispatch_envelope`] takes it: the host's bytes, the
 /// envelope they decoded to, what spilled to the spool, and the engine a
 /// follow already ran.
