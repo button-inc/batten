@@ -2480,86 +2480,18 @@ fn case(args: &[String]) -> Result<u8> {
         // An economy: a pending pass that cannot be written costs the next head
         // a rerun, never this case its pass.
         if let (Some(state), Some(key)) = (state, dependency.as_deref()) {
+            // LEFT PENDING FOR THE STEP'S PROMOTER, NEVER PUSHED HERE (#1276,
+            // 11 Dec): waiting for its own push held each case a round trip
+            // behind one lock, and the `0e79b81` lap's `test:cargo` ran a
+            // 0.03 s unit test in 2.7 to 9.5 s. The promoter, which outlives
+            // every case, moves it to the store and wakes its drainer.
             let _ = crate::durable::replace(state.join(PENDING).join(key), "");
-            publish_own_pass(state, key);
         }
         if let Some(state) = state {
             note_ran(state, program, test);
         }
     }
     Ok(code)
-}
-
-/// Under the run state: the lock a case's group commit holds
-/// ([`publish_own_pass`]), and one empty file per pass it saw pushed.
-const PUBLISH_LOCK: &str = "publish.lock";
-const PUBLISHED: &str = "published";
-
-/// A CASE LEAVES ONLY ONCE ITS PASS IS PUSHED (conformance F6, crash-only).
-/// The step's promoter wakes on nextest's pass line, which nextest prints
-/// only after the case exits, so a lap killed with a case open lost every
-/// pass whose push was still queued (61 of 300 re-ran in a fresh container).
-///
-/// A GROUP COMMIT, NEVER ONE PUSH PER CASE: the case takes the run's publish
-/// lock (a blocking `flock`, an event, no clock). If a holder before it
-/// already pushed its pass, it leaves. Otherwise it moves every pending pass
-/// into the store, pushes every unexported row in one export, and marks what
-/// it moved; the cases queued behind it meanwhile find theirs done. So pushes
-/// follow the push round trip, not the case count.
-///
-/// Only inside a lap, whose tree is frozen for the run: outside one the
-/// step's promoter keeps the pass for the tree it was made on.
-fn publish_own_pass(state: &Path, key: &str) {
-    use batten_facts::lock_wait::{Mode, Taken, acquire};
-    if !in_this_lap() {
-        return;
-    }
-    let published = state.join(PUBLISHED);
-    let path = state.join(PUBLISH_LOCK);
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-    else {
-        return;
-    };
-    // An economy throughout: a pass that cannot be pushed here is pushed by
-    // the step's promoter or the lap's end, and costs a killed lap a rerun.
-    let Ok(Taken::Held(_held)) = acquire(file, &path, Mode::Exclusive, None) else {
-        return;
-    };
-    if published.join(key).exists() {
-        return;
-    }
-    enable_shared_store();
-    let mut moved = vec![key.to_owned()];
-    for entry in std::fs::read_dir(state.join(PENDING))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|name| name.to_str())
-            && put_pass(state, name).is_ok()
-        {
-            let _ = std::fs::remove_file(&path);
-            moved.push(name.to_owned());
-        }
-    }
-    // THE EXPORT PUSHES EVERY UNEXPORTED ROW, so a pass the step's promoter
-    // moved before this case took the lock leaves in it too.
-    let Ok(root) = crate::git::repo_root(Path::new(".")) else {
-        return;
-    };
-    if let Some(calls) = LAP_CALLS.get() {
-        (calls.export_now)(&root);
-    }
-    let _ = std::fs::create_dir_all(&published);
-    for name in moved {
-        let _ = crate::durable::replace(published.join(name), "");
-    }
 }
 
 /// Where a case's red is kept beside its pass marker: the same key, `.red`.
