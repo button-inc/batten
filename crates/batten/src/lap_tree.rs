@@ -473,6 +473,30 @@ mod tests {
 
     /// Fails by: a lap worktree, detached by design, naming no branch, so
     /// `land` in it dies at "a detached HEAD has no branch to key" (CLOUD-3013).
+    /// Fails by: a lap worktree of a complete clone read as shallow, which
+    /// refuses every `land replay` and `land lap` run in it (CLOUD-2589's
+    /// gate, refusing at `::error:: land replay: this clone is shallow`).
+    #[test]
+    fn a_lap_worktree_of_a_complete_clone_is_not_shallow() {
+        let top = crate::scratch::scratch("lap-not-shallow");
+        gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let lap = top.with_extension("lap-shallow");
+        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            (
+                crate::git::is_shallow(&top).ok(),
+                crate::git::is_shallow(&lap).ok()
+            ),
+            (Some(false), Some(false))
+        );
+    }
+
     #[test]
     fn a_lap_worktree_names_the_branch_it_laps_for() {
         let top = crate::scratch::scratch("lap-branch");
