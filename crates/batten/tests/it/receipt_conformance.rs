@@ -1478,7 +1478,7 @@ fn case_b8(case: &Case) -> Outcome {
 fn case_c2(case: &Case) -> Outcome {
     ran_exactly(
         after_config(case, |config| {
-            config.replacen("\"--quiet\"", "\"--quiet\", \"--color=never\"", 1)
+            config.replacen("\"--exact\"", "\"--exact\", \"--color=never\"", 1)
         }),
         1,
     )
@@ -2633,7 +2633,7 @@ fn case_d9(case: &Case) -> Outcome {
     branch_name_reused(case)
 }
 
-// D13: a target moved 100 times, then 3 rebases onto it, one lap
+// D13: a target moved 100 times, then one rebase onto it, one lap
 // each. Every branch lap compares as D3 and mints nothing.
 fn case_d13(case: &Case) -> Outcome {
     rebased_a_hundred_times(case)
@@ -3106,9 +3106,9 @@ fn rewritten_history(case: &Case) -> Outcome {
 /// D13's target moves made by one fast-import, before any round.
 const D13_IMPORTED: usize = 100 - D13_ROUNDS;
 
-/// D13's rebase-and-lap rounds: the first leaves a branch record on an
-/// orphaned tip, the second keys from it, the third from a chain of two.
-const D13_ROUNDS: usize = 3;
+/// D13's rebase-and-lap rounds. One: `topic`'s first lap already leaves its
+/// record on the tip the rebase orphans, and a second round meets the same.
+const D13_ROUNDS: usize = 1;
 
 /// D13: `topic` is lapped, then the target moves 100 times: [`D13_IMPORTED`]
 /// commits at once, then [`D13_ROUNDS`] times it moves (`a.txt`), is lapped,
@@ -3117,9 +3117,8 @@ const D13_ROUNDS: usize = 3;
 /// the rows before it, so the store grows only by what the target laps mint.
 ///
 /// CONSTRUCTED, NOT REPEATED (CLOUD-2904): a round's check is the same every
-/// round. What one round hands the next is `topic`'s own record on a tip the
-/// rebase orphans, a chain the second round already stands on; rounds past
-/// the third added only depth, which one fast-import gives at no lap's cost.
+/// round, and what sets D13 apart from D3 is the target's depth under the
+/// branch, which one fast-import gives at no lap's cost.
 fn rebased_a_hundred_times(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);

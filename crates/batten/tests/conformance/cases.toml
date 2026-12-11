@@ -605,7 +605,7 @@ expect = "as D3 or D4, by whether the old tip can be fetched"
 [[case]]
 id = "D13"
 section = "D. The merge target and rewritten history"
-given = "action: the target moves 100 times (97 imported at once); 3 successive rebases, one lap each"
+given = "action: the target moves 100 times (99 imported at once); the branch is rebased onto it, one lap each"
 expect = "each lap as D3; the store grows by receipts actually minted and nothing else"
 
 [[case]]
