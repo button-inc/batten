@@ -813,14 +813,13 @@ fn key_an_included_file_moves_the_case_including_it() {
     );
 }
 
-/// KEY MODEL 2j (#1276, 10 Dec): a file held by an include in a function the
-/// case names but did not run moves it at its includes part: the compiled
-/// part keys only what ran and what it defined.
+/// KEY MODEL 2j (#1276, 11 Dec, inverted at tc4): a file held by an include in
+/// a function the case names but never ran moves nothing: a function it did
+/// not run is keyed by its signature (tc2), and the include is its body.
 ///
-/// Fails by: the reached names' includes read by no part, so the case holds
-/// over a constant its other branch compiles.
+/// Fails by: an unran function's include keyed for the case.
 #[test]
-fn key_an_include_in_a_named_unran_function_moves_its_case() {
+fn key_an_include_in_a_named_unran_function_moves_nothing() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let source = SELECTED
         .replace(
@@ -838,11 +837,41 @@ fn key_an_include_in_a_named_unran_function_moves_its_case() {
     common::write(&repo, "eps.txt", "an include no run reached\n");
     let (passed, lines, err) = dumped_step(&repo, &log);
     assert!(passed, "{err}");
-    assert_eq!(
-        lines,
-        dumped("moved\tincludes", "held\t-", "held\t-"),
-        "{err}"
+    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+}
+
+/// KEY MODEL 2j, A SAME-NAMED FUNCTION'S INCLUDE (#1276, 11 Dec): a function
+/// the case never ran is keyed by its signature, its body never (`tc2`), and
+/// a file its body includes is its body. Step 5 measured 283 records moved at
+/// `includes` between `53c156e` and `d50ed32`: `Derived::at` includes
+/// `schema.rs`, so every case reaching any `at` keyed `schema.rs`.
+///
+/// Fails by: an unran same-named function's include keyed for the case.
+#[test]
+fn key_an_include_in_a_same_named_function_never_run_moves_nothing() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let source = SELECTED
+        .replace(
+            "pub fn beta() -> u8 { 2 }\n",
+            "pub fn beta() -> u8 { 2 }\n    \
+             pub mod store { pub fn at() -> &'static str { include_str!(\"../store.txt\") } }\n    \
+             pub mod other { pub fn at() -> u8 { 1 } }\n",
+        )
+        .replace(
+            "assert_eq!(super::alpha(), 1);",
+            "assert_eq!(super::other::at(), 1);\n        assert_eq!(super::alpha(), 1);",
+        );
+    let repo = selected_repo_in(
+        "step-key-same-named-include",
+        &source,
+        batten::mutate::schema::DIGEST_VERSION,
+        &[("store.txt", "what store::at holds\n")],
     );
+    let log = common::scratch("step-key-same-named-include-log");
+    common::write(&repo, "store.txt", "store::at's file moved\n");
+    let (passed, lines, err) = dumped_step(&repo, &log);
+    assert!(passed, "{err}");
+    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
 }
 
 /// KEY MODEL 2h (#1276, 10 Dec): a sealed record with no traced reads keys on
