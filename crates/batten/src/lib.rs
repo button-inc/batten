@@ -28713,7 +28713,13 @@ fn dispatch_facts(envelope: &hook::Envelope) -> facts::Look<brief::Report> {
         return facts::Look::IsNot;
     }
     dispatch::prompt_of(&envelope.raw_tool, &envelope.input).map_or(facts::Look::IsNot, |message| {
-        facts::Look::Is(brief::problems(message))
+        // A REPLY TO THE DISPATCHER IS A REPORT, linted for a result and its
+        // proof, never padded into a dispatch to pass.
+        facts::Look::Is(if dispatch::is_reply(&envelope.raw_tool, &envelope.input) {
+            brief::report_problems(message)
+        } else {
+            brief::problems(message)
+        })
     })
 }
 
