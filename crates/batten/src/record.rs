@@ -1871,7 +1871,7 @@ fn turn_reading(
 ///
 /// `document` is the input a family reads from stdin when the caller already
 /// holds it — `record probe`'s captured output — and `None` reads stdin.
-fn derive_reading(
+pub fn derive_reading(
     family: &str,
     inputs: &BTreeMap<String, String>,
     overrides: &Overrides,
@@ -1948,10 +1948,10 @@ fn derive_reading(
         // retired body's `[[ -t 0 ]]`: no payloads, so the tag's refs alone.
         crate::released::FAMILY => {
             let config = resolve::resolve(Path::new("."), overrides)?;
-            let stdin = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                String::new()
-            } else {
-                verdict_lines()?
+            let stdin = match document {
+                Some(given) => given.to_owned(),
+                None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => String::new(),
+                None => verdict_lines()?,
             };
             crate::released::reading(
                 inputs,
@@ -1963,7 +1963,7 @@ fn derive_reading(
         }
         tracker if crate::tracker_reading::is_family(tracker) => {
             let config = resolve::resolve(Path::new("."), overrides)?;
-            let stdin = verdict_lines()?;
+            let stdin = document_or_stdin(document)?;
             crate::tracker_reading::reading(
                 tracker,
                 inputs,

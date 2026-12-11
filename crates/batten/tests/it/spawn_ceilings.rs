@@ -55,7 +55,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run_with_stdin, stderr};
+use common::{Fixture, stderr};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 ///
@@ -189,11 +189,8 @@ fn only_a_spawn_is_judged() {
         "mcp__Linear__save_issue",
         "mcp__Linear__list_issues",
     ] {
-        let output = run_with_stdin(
-            &repo,
-            &["adjudicate", "--harness", "exit-code"],
-            &payload(tool, &over),
-        );
+        let output =
+            common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(tool, &over));
         let text = stderr(&output);
         assert!(
             !text.contains("prompt measure wrong"),
@@ -209,9 +206,9 @@ fn only_a_spawn_is_judged() {
         "whatever prefix the host minted, this is the spawning verb"
     );
     // An absent projection is could-not-look, which allows.
-    let no_prompt = run_with_stdin(
+    let no_prompt = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         r#"{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"Explore"}}"#,
     );
     assert_eq!(
@@ -414,9 +411,9 @@ fn the_refusal_carries_no_prompt_bytes() {
     tracked(&repo, &["a.txt", "b.txt", "c.txt", "d.txt"]);
     let secret = "hunter2-do-not-echo-me";
     // Refused by the token ceiling, the spawn row that remains.
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("Agent", &format!("{} remember {secret}", "x".repeat(6100))),
     );
     let rendered = format!(

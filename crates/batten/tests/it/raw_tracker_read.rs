@@ -48,7 +48,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run, run_with_stdin, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 ///
@@ -56,24 +56,7 @@ use common::{Fixture, run, run_with_stdin, stderr, stdout};
 /// that restated the row would assert over a table this repository does not
 /// ship, which is the one thing a committed-table tier exists to rule out.
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(&common::committed_config());
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let entry = entry.expect("a policy directory entry");
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(entry.file_name())).expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+    common::committed_policy_repo(name, "", "main")
 }
 
 fn payload(tool: &str) -> String {
@@ -82,13 +65,9 @@ fn payload(tool: &str) -> String {
 }
 
 fn verdict(repo: &Path, tool: &str) -> Option<i32> {
-    run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(tool),
-    )
-    .status
-    .code()
+    common::adjudicate_output(repo, &["--harness", "exit-code"], &payload(tool))
+        .status
+        .code()
 }
 
 /// Every spelling of the raw read is refused.
@@ -132,7 +111,7 @@ fn the_mediated_read_the_row_names_is_not_refused_by_it() {
         "tool_input": {"command": command},
     })
     .to_string();
-    let output = run_with_stdin(&repo, &["adjudicate", "--harness", "exit-code"], &payload);
+    let output = common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload);
     let rendered = format!(
         "{}{}",
         stderr(&output),
@@ -197,11 +176,7 @@ fn the_refusal_carries_no_byte_of_the_call() {
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__Linear__get_issue\",\
          \"tool_input\":{{\"id\":{encoded}}}}}"
     );
-    let output = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &with_secret,
-    );
+    let output = common::adjudicate_output(&repo, &["--harness", "exit-code"], &with_secret);
     let rendered = format!(
         "{}{}",
         stderr(&output),

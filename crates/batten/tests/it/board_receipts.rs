@@ -268,13 +268,9 @@ fn payload(tool: &str, input: &str) -> String {
 }
 
 fn verdict(repo: &Path, tool: &str, input: &str) -> Option<i32> {
-    run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(tool, input),
-    )
-    .status
-    .code()
+    common::adjudicate_output(repo, &["--harness", "exit-code"], &payload(tool, input))
+        .status
+        .code()
 }
 
 /// Mint the `issue-search` receipt the way `issue-search-check` does.
@@ -323,9 +319,9 @@ fn filing_without_a_search_is_refused_and_with_one_is_allowed() {
         Some(2),
         "a create with no search receipt on this branch is refused"
     );
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", r#"{"title":"a finding"}"#),
     );
     let text = stderr(&refusal);
@@ -364,9 +360,9 @@ fn filing_without_a_search_is_refused_and_with_one_is_allowed() {
 #[test]
 fn an_update_is_not_row_ones_business() {
     let repo = repo("row1-update");
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             r#"{"id":"CLOUD-1","title":"an edit"}"#,
@@ -475,9 +471,9 @@ fn the_refusal_carries_no_byte_of_the_filing() {
     let repo = repo("row1-pointer-only");
     let secret = "hunter2-do-not-echo-me";
     let encoded = serde_json::to_string(secret).expect("encodable");
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"title\":{encoded}}}"),
@@ -548,9 +544,9 @@ fn mint_read_receipt(repo: &Path, key: &str, age: u64) {
 fn an_update_with_no_receipt_is_refused() {
     let repo = repo("row2-update-no-receipt");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -619,9 +615,9 @@ fn a_read_older_than_the_bound_is_refused() {
     let repo = repo("row2-stale-read");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 3060);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -669,15 +665,9 @@ fn a_supplied_instant_decides_recency_rather_than_the_clock() {
         Some(0),
         "a five-second-old receipt is inside the bound by the boundary's own clock"
     );
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(1000),
-        ],
+        &["--harness", "exit-code", "--instant", &later(1000)],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -716,13 +706,13 @@ fn the_same_instant_yields_the_same_verdict() {
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 5);
     let at = later(1000);
-    let args = ["adjudicate", "--harness", "exit-code", "--instant", &at];
+    let args = ["--harness", "exit-code", "--instant", &at];
     // In one session (CLOUD-2075): the lifecycle is per context.
     let call =
         payload("mcp__Linear__save_issue", update).replacen('{', "{\"session_id\":\"s1\",", 1);
-    let sighting = run_with_stdin(&repo, &args, &call);
-    let first = run_with_stdin(&repo, &args, &call);
-    let second = run_with_stdin(&repo, &args, &call);
+    let sighting = common::adjudicate_output(&repo, &args, &call);
+    let first = common::adjudicate_output(&repo, &args, &call);
+    let second = common::adjudicate_output(&repo, &args, &call);
     assert_eq!(
         first.status.code(),
         second.status.code(),
@@ -753,26 +743,14 @@ fn a_different_instant_changes_the_verdict() {
     let repo = repo("instant-moves");
     let update = r#"{"id":"CLOUD-1","description":"groomed"}"#;
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let inside = run_with_stdin(
+    let inside = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(10),
-        ],
+        &["--harness", "exit-code", "--instant", &later(10)],
         &payload("mcp__Linear__save_issue", update),
     );
-    let past = run_with_stdin(
+    let past = common::adjudicate_output(
         &repo,
-        &[
-            "adjudicate",
-            "--harness",
-            "exit-code",
-            "--instant",
-            &later(1000),
-        ],
+        &["--harness", "exit-code", "--instant", &later(1000)],
         &payload("mcp__Linear__save_issue", update),
     );
     assert_eq!(
@@ -929,9 +907,9 @@ fn an_id_that_is_not_an_issue_key_allows() {
 fn a_create_is_not_row_twos_business() {
     let repo = repo("row2-create");
     mint_search_receipt(&repo, "main");
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", r#"{"title":"a finding"}"#),
     );
     let text = stderr(&output);
@@ -994,9 +972,9 @@ fn row_twos_refusal_carries_no_byte_of_the_edit() {
     let repo = repo("row2-pointer-only");
     let secret = "hunter2-do-not-echo-me";
     let encoded = serde_json::to_string(secret).expect("encodable");
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"id\":\"CLOUD-1\",\"description\":{encoded}}}"),
@@ -1099,9 +1077,9 @@ fn a_move_with_no_adjudication_is_refused() {
     let input = move_to("CLOUD-1", "In Review");
     // The read receipt row 2 wants, so the row under test is the one answering.
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", &input),
     );
     assert_eq!(
@@ -1150,9 +1128,9 @@ fn an_adjudication_past_the_bound_is_refused() {
     let input = move_to("CLOUD-1", "In Review");
     mint_read_receipt(&repo, "CLOUD-1", 5);
     mint_move_receipt(&repo, "CLOUD-1", 4000);
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("mcp__Linear__save_issue", &input),
     );
     assert_eq!(
@@ -1339,9 +1317,9 @@ fn row_threes_selectors_are_the_guards() {
         "a subject this row cannot key is could-not-look, and could-not-look allows"
     );
     // The create: no `id`, so no subject, so this row is silent.
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             r#"{"title":"a finding","state":"In Review"}"#,
@@ -1364,9 +1342,9 @@ fn row_threes_refusal_carries_no_byte_of_the_move() {
     let secret = "hunter2-do-not-echo-me";
     let encoded = serde_json::to_string(secret).expect("encodable");
     mint_read_receipt(&repo, "CLOUD-1", 5);
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload(
             "mcp__Linear__save_issue",
             &format!("{{\"id\":\"CLOUD-1\",\"state\":\"In Review\",\"description\":{encoded}}}"),
@@ -1415,9 +1393,9 @@ fn completed(repo: &Path, tool: &str, response: &str) {
     // The STATUS is deliberately discarded: a post-tool event carries no verdict —
     // no host offers a deny channel there — so asserting one would be asserting
     // this call's own irrelevance. What the case reads is the receipt store.
-    let _ = run_with_stdin(
+    let _ = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &post_tool(tool, response),
     );
 }

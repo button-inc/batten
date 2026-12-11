@@ -421,6 +421,47 @@ fn sort_lines(lines: &mut [String]) {
     });
 }
 
+/// What the `tracker-hygiene` preset decides over one record of `family`, in
+/// process: the refusals `batten check --rule` prints for it, each a
+/// [`crate::policy::Violation`]. Empty is the check's `0`.
+///
+/// Compiled from this build's own manifest, as [`decide`] is, but only the
+/// modules that read `family`'s record: every other module in the bundle reads
+/// another family and decides nothing here, and compiling them all is most of
+/// the cost of one decision (CLOUD-2904).
+///
+/// # Errors
+///
+/// Could-not-look: the preset ships no module reading `family`, will not
+/// compile, or faulted over the record.
+pub fn record_refusals(family: &str, record: &str) -> Result<Vec<crate::policy::Violation>> {
+    let manifest = crate::preset_catalog::MANIFESTS
+        .iter()
+        .find(|manifest| manifest.name == PRESET)
+        .ok_or_else(|| UsageError::raise(format!("this build ships no `{PRESET}` preset")))?;
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    let sources: Vec<(String, String)> = manifest
+        .modules_at(crate::preset_catalog::RuleScope::Tree)
+        .into_iter()
+        .filter(|(_, source)| source.contains(&dotted) || source.contains(&bracketed))
+        .collect();
+    if sources.is_empty() {
+        return Err(UsageError::raise(format!(
+            "the `{PRESET}` preset ships no module reading the {family} record"
+        )));
+    }
+    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))?;
+    let lines: Vec<&str> = record.lines().collect();
+    let input = serde_json::json!({"tree": {"records": {family: lines}}}).to_string();
+    match crate::policy::deny(&bundle, &input) {
+        Look::Is(found) => Ok(found),
+        Look::IsNot | Look::CouldNotLook => Err(UsageError::raise(format!(
+            "the `{PRESET}` preset could not decide the {family} record"
+        ))),
+    }
+}
+
 /// Hand one reading to the preset and read back what it decided.
 ///
 /// The preset is compiled from this build's own manifest, so the decision a

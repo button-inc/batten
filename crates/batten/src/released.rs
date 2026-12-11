@@ -191,6 +191,63 @@ pub fn reading(
     let tips = [tip];
     let messages = crate::git::messages_reachable(root, &tips, &hidden)?;
     let commits = crate::git::commits_reachable(root, &tips, &hidden)?;
+    let resolve = |sha: &str| {
+        crate::git::resolve_ref(root, &format!("{sha}^{{commit}}"))
+            .ok()
+            .flatten()
+    };
+    let release = Release {
+        range: &range,
+        messages: &messages,
+        commits: &commits,
+        resolve: &resolve,
+    };
+    judge(&release, &hold, &grammar, board, patterns, root, stdin)
+}
+
+/// What one tag shipped, already read from history: the range it names, the
+/// commit messages and full shas it adds, and how a payload's `commit` resolves.
+///
+/// The git half of [`reading`] fills it; [`judge`] decides over it, so the
+/// decision is callable in process without a tagged repository (CLOUD-2904).
+pub struct Release<'a> {
+    /// `<previous>..<tag>`, or the tag alone when it is the first release.
+    pub range: &'a str,
+    /// Every commit message the range adds, concatenated.
+    pub messages: &'a str,
+    /// Every full sha the range adds.
+    pub commits: &'a BTreeSet<String>,
+    /// A payload `commit` to its full sha, `None` when it names no commit.
+    pub resolve: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl std::fmt::Debug for Release<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Release")
+            .field("range", &self.range)
+            .field("commits", &self.commits.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `released` record over an already-read [`Release`]: the decision half of
+/// [`reading`], with no git read of its own.
+///
+/// # Errors
+///
+/// A [`UsageError`] for an unreadable stdin, an undeclared review column, or a
+/// review-column payload missing a key the board gate reads.
+pub fn judge(
+    release: &Release<'_>,
+    hold: &Regex,
+    grammar: &Grammar,
+    board: Option<&Board>,
+    patterns: &[NamedPattern],
+    root: &Path,
+    stdin: &str,
+) -> Result<String> {
+    let range = release.range;
+    let messages = release.messages;
     let mut shipped: BTreeSet<(u64, String)> = grammar
         .keys_in(&messages)
         .into_iter()
@@ -219,7 +276,7 @@ pub fn reading(
     let declared = crate::board_check::Declared {
         board,
         patterns,
-        grammar: &grammar,
+        grammar,
         root,
     };
     let findings = match crate::board_check::graph_findings(&set, &declared) {
@@ -227,7 +284,7 @@ pub fn reading(
         Err(why) => return Err(could_not_run(&why)),
     };
 
-    let by_commit = shipped_by_commit(&set, root, &commits);
+    let by_commit = shipped_by_commit(&set, release);
     shipped.extend(by_commit.into_iter().map(|id| (ordinal(&id), id)));
 
     let mut judged = 0usize;
@@ -250,6 +307,16 @@ pub fn reading(
     record.push_str(&rows);
     writeln!(record, "census\tissues={judged}")?;
     Ok(record)
+}
+
+/// What the `tracker-hygiene` preset decides over one `released` record, in
+/// process: [`crate::board_check::record_refusals`] for this family.
+///
+/// # Errors
+///
+/// As [`crate::board_check::record_refusals`].
+pub fn refusals(record: &str) -> Result<Vec<crate::policy::Violation>> {
+    crate::board_check::record_refusals(FAMILY, record)
 }
 
 /// The piped `get_issue` payloads, each carrying an `id` and a `status`, or
@@ -291,7 +358,7 @@ fn require_review_keys(set: &[Value], in_review: &dyn Fn(&&Value) -> bool) -> Re
 }
 
 /// The ids whose payload `commit` the range contains.
-fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> BTreeSet<String> {
+fn shipped_by_commit(set: &[Value], release: &Release<'_>) -> BTreeSet<String> {
     // THE SECOND WAY IN (CLOUD-260): a payload's `commit`, for work that landed
     // before every change carried its key. A sha that does not resolve is
     // supplementary evidence ignored, never fatal.
@@ -303,10 +370,7 @@ fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> 
         if sha.is_empty() || sha == "null" {
             continue;
         }
-        let resolved = crate::git::resolve_ref(root, &format!("{sha}^{{commit}}"))
-            .ok()
-            .flatten();
-        if resolved.is_some_and(|full| commits.contains(&full)) {
+        if (release.resolve)(&sha).is_some_and(|full| release.commits.contains(&full)) {
             by_commit.insert(id);
         }
     }
@@ -314,7 +378,12 @@ fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> 
 }
 
 /// The hold marker's declared row, compiled.
-fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> Result<Regex> {
+///
+/// # Errors
+///
+/// A [`UsageError`] when `hold` is not an input, no row declares it, or the
+/// row will not compile.
+pub fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> Result<Regex> {
     let id = inputs
         .get("hold")
         .ok_or_else(|| refuse("needs `--input hold=<[[pattern]] row>`"))?;
