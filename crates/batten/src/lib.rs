@@ -17237,11 +17237,22 @@ fn run_land_verify_seen(
             .collect();
         // THE LAP'S OWN SECONDS ARE ITS WALL, the critical path as it ran,
         // never a sum of stages that ran side by side.
+        // WHAT THE GATE ANSWERED, as `answer_the_gate` maps it: a refusal is a
+        // red lap even where no graph node went red (one before the graph), and
+        // a moved head or a stall is neither green nor red.
+        let verdict = match &result {
+            Ok((ExitCode::Success, _)) => "green",
+            Ok((ExitCode::Internal, true)) => "stalled",
+            Ok((ExitCode::Internal, false)) => "moved",
+            _ => "red",
+        };
+        let reds = counts.map_or(0, |counts| counts.red);
+        let reds = if verdict == "red" { reds.max(1) } else { reds };
         rows.push(lap_counts::lap_line(
             &git::head_commit(root).unwrap_or_else(|_| String::from("-")),
             wall.elapsed(),
             &ledger,
-            counts.map_or(0, |counts| counts.red),
+            (reds, verdict),
             crate::low_water::read(),
         ));
         for row in &rows {

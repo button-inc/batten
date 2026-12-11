@@ -337,22 +337,27 @@ impl Best {
     }
 }
 
-/// `lap head= secs= stages= receipts= reused= red= free_mb=`: the lap's wall
-/// seconds, its reuse over every stage, and the lowest free MiB any disk
-/// watcher read during it (plan G2's gate), `unread` where none read the
-/// volume.
+/// `lap head= secs= stages= receipts= reused= red= verdict= free_mb=`: the
+/// lap's wall seconds, its reuse over every stage, its reds, what its gate
+/// answered (`green`, `red`, `moved` or `stalled`), and the lowest free MiB
+/// any disk watcher read during it (plan G2's gate), `unread` where none
+/// read the volume.
+///
+/// THE VERDICT IS THE GATE'S, NOT A COUNT (#1276, 11 Dec): a lap refused before
+/// its graph (a link failure in `build:debug`) read `red=0`, and a lap a push
+/// cancelled read `verify refused`, so `red=0` meant green, red and cut alike.
 #[must_use]
 pub fn lap_line(
     head: &str,
     wall: std::time::Duration,
     ledger: &std::collections::BTreeMap<String, Stage>,
-    red: u64,
+    (red, verdict): (u64, &str),
     low_free_mb: Option<u64>,
 ) -> String {
     let receipts: u64 = ledger.values().map(|stage| stage.receipts).sum();
     let reused: u64 = ledger.values().map(|stage| stage.reused).sum();
     format!(
-        "lap head={head} secs={} stages={} receipts={receipts} reused={reused} red={red} free_mb={}",
+        "lap head={head} secs={} stages={} receipts={receipts} reused={reused} red={red} verdict={verdict} free_mb={}",
         wall.as_millis().div_ceil(1000),
         ledger.len(),
         low_free_mb.map_or_else(|| String::from("unread"), |free| free.to_string())
@@ -522,14 +527,20 @@ mod tests {
                 "abc",
                 std::time::Duration::from_millis(61_001),
                 &forward,
-                0,
+                (0, "green"),
                 Some(11_361)
             ),
-            "lap head=abc secs=62 stages=3 receipts=19706 reused=19700 red=0 free_mb=11361"
+            "lap head=abc secs=62 stages=3 receipts=19706 reused=19700 red=0 verdict=green free_mb=11361"
         );
         assert!(
-            super::lap_line("abc", std::time::Duration::ZERO, &forward, 0, None)
-                .ends_with(" free_mb=unread"),
+            super::lap_line(
+                "abc",
+                std::time::Duration::ZERO,
+                &forward,
+                (0, "green"),
+                None
+            )
+            .ends_with(" free_mb=unread"),
             "no watcher read the volume: unread, never 0"
         );
     }
