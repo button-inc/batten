@@ -11597,41 +11597,54 @@ fn module_private(item: &ast::Item) -> bool {
     }
 }
 
-/// Whether a private item of `file` is visible from `from`: its own module and
-/// every module under it. A crate root's (`main.rs`, `lib.rs`, a single-file
-/// `tests/`, `benches/`, `examples/` or `bin/` target) is visible from all, as
-/// is one whose wanting file is unknown.
-fn file_visible_from(file: &str, from: &str) -> bool {
-    if from.is_empty() || file.is_empty() || file == from {
-        return true;
+/// The files a private item of `file` is visible from, as a prefix: `None`
+/// where every file sees it (a crate root's: `main.rs`, `lib.rs`, a
+/// single-file `tests/`, `benches/`, `examples/` or `bin/` target), else its
+/// own module's directory, which holds every module under it.
+fn private_scope(file: &str) -> Option<String> {
+    if file.is_empty() {
+        return None;
     }
     let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
     let parent = dir.rsplit('/').next().unwrap_or(dir);
     if matches!(name, "main.rs" | "lib.rs")
         || matches!(parent, "tests" | "benches" | "examples" | "bin")
     {
-        return true;
+        return None;
     }
-    let module = match name {
+    Some(match name {
         "mod.rs" => format!("{dir}/"),
         _ => format!("{}/", file.trim_end_matches(".rs")),
-    };
-    from.starts_with(&module)
+    })
 }
 
 /// [`reached_indices`] with each name wanted from the file that wants it
 /// (#1276, 11 Dec): a private item ([`Shared::private`]) answers only to a
-/// name wanted inside its module ([`file_visible_from`]), every other item to a
+/// name wanted inside its module ([`private_scope`]), every other item to a
 /// name wanted anywhere. One line added to `prune_watch`'s private `fn
 /// request` moved all 3,175 `batten::it` cases, since every case whose walk
 /// named any `request` took it.
+///
+/// AS CHEAP AS THE UNSCOPED WALK FOR EVERY ITEM ANY FILE SEES (#1276, 11 Dec):
+/// asking each item of each pass against every wanting file, with a path built
+/// per ask, held each journaled stage's census for minutes (`test:config-schema`
+/// 2,035 s on the `c723ac1` lap, at most 611 s before). Such an item asks the
+/// running union once; only a module's private item walks the wanting files,
+/// by its scope computed once.
 fn reached_indices_from(
     items: &[Shared],
     starts: std::collections::BTreeMap<String, BTreeSet<String>>,
 ) -> Vec<usize> {
-    let mut wanted: std::collections::BTreeMap<String, BTreeSet<String>> = starts;
+    let scopes: Vec<Option<String>> = items
+        .iter()
+        .map(|item| item.private.then(|| private_scope(&item.file)).flatten())
+        .collect();
+    let mut any: BTreeSet<String> = starts.values().flatten().cloned().collect();
+    let mut any_types: BTreeSet<String> = BTreeSet::new();
+    let mut wanted = starts;
     let mut wanted_types: std::collections::BTreeMap<String, BTreeSet<String>> =
         std::collections::BTreeMap::new();
+    let none = BTreeSet::new();
     let mut taken = vec![false; items.len()];
     // BOUNDED BY THE ITEM COUNT, as [`reached_indices`] is.
     for _ in 0..=items.len() {
@@ -11640,14 +11653,19 @@ fn reached_indices_from(
             if taken[at] {
                 continue;
             }
-            let answers = wanted.iter().any(|(from, names)| {
-                (!item.private || file_visible_from(&item.file, from))
-                    && item.answers(names, wanted_types.get(from).unwrap_or(&BTreeSet::new()))
-            });
+            let answers = match &scopes[at] {
+                None => item.answers(&any, &any_types),
+                Some(scope) => wanted.iter().any(|(from, names)| {
+                    (from.is_empty() || from == &item.file || from.starts_with(scope.as_str()))
+                        && item.answers(names, wanted_types.get(from).unwrap_or(&none))
+                }),
+            };
             if !answers {
                 continue;
             }
             taken[at] = true;
+            any.extend(item.mentions.iter().cloned());
+            any_types.extend(item.types.iter().cloned());
             wanted
                 .entry(item.file.clone())
                 .or_default()
