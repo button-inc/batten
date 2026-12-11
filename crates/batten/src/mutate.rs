@@ -3481,8 +3481,13 @@ pub fn suite_scrubbed(
 ) -> Vec<String> {
     inherited
         .into_iter()
+        // NOR THE SUPERVISOR'S COUNTERS (#1276, 11 Dec): a seed's suite inherited
+        // `BATTEN_TASK_PID`, and the 105-mutant unit case wrote its own sweep's
+        // counts as the lap's `ledger -:seed` row.
         .filter(|key| {
-            key == schema::ACTIVE || SUITE_SCRUBBED.iter().any(|prefix| key.starts_with(prefix))
+            key == schema::ACTIVE
+                || CASE_UNSUPERVISED.contains(&key.as_str())
+                || SUITE_SCRUBBED.iter().any(|prefix| key.starts_with(prefix))
         })
         .filter(|key| !env.iter().any(|(set, _)| set == key))
         .collect()
