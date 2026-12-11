@@ -1672,6 +1672,20 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             removed += units;
         }
     }
+    // A HELD PROFILE IS REPORTED WHETHER OR NOT A UNIT LED HERE (#1276, 11 Dec):
+    // a held lock was only ever noted where a unit's claim failed, so once a
+    // pass below the floor had taken the last unit past it, the next pass saw
+    // no unit, reported no lock, and `land verify` refused beside its own
+    // background build instead of waiting for it (`prune_watch::
+    // a_lap_below_the_floor_waits_for_its_own_background_build`, red since
+    // `5e9cb08`: traced `below_min=true … live=0`).
+    for (tree, _) in &locks {
+        if let Err(lock) = crate::prune::claim(tree, tree)
+            && !held.locks.contains(&lock)
+        {
+            held.locks.push(lock);
+        }
+    }
     for (tree, _) in &locks {
         rearm_until(tree, halt);
     }
@@ -1740,7 +1754,17 @@ fn take_with(
     // case) and the scratch it writes.
     let _building = match crate::prune::claim(&unit.tree, &unit.profile) {
         Ok(guards) => Some(guards),
-        Err(_) if past_lock => None,
+        // PAST THE LOCK, BUT IT IS STILL SAID (#1276, 11 Dec): unrecorded, a
+        // pass below the floor reported no held lock, so `land verify` refused
+        // beside its own background build instead of waiting for it
+        // (`prune_watch::a_lap_below_the_floor_waits_for_its_own_background_build`,
+        // red since `5e9cb08`).
+        Err(lock) if past_lock => {
+            if !held.locks.contains(&lock) {
+                held.locks.push(lock);
+            }
+            None
+        }
         Err(lock) => {
             why.held += 1;
             why.live |= request
