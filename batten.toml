@@ -22458,7 +22458,11 @@ run = [
   "mutate",
   "census",
 ]
-inputs = ["mise-tasks", "policy", "mise.toml"]
+# THE CENSUS OPENS EVERY TRACKED FILE IN `[mutate].scope` for `#MUTANT` lines
+# (`mutate::declaring_files`), so its inputs are that scope: the tree, less the
+# test trees the scope excludes (CLOUD-2789; the trace lint refused 852 reads).
+inputs = ["."]
+exclude = ["crates/*/tests/**"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
