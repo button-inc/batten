@@ -1223,6 +1223,71 @@ enum DiffBase {
     Target,
 }
 
+/// The closed, keyed records `step` wrote under this `run` digest, by commit;
+/// `None` where the store cannot be opened or scanned.
+fn closed_records(root: &Path, step: &str, run: &str) -> Option<BTreeMap<String, StepRecord>> {
+    let units = crate::record::open_units(root)?;
+    Some(
+        units
+            .scan_prefix(
+                batten_facts::unit_store::STEP_AT_COMMIT,
+                format!("{step}\0").as_bytes(),
+            )
+            .ok()?
+            .into_iter()
+            .filter_map(|stored| {
+                let key = String::from_utf8(stored.key).ok()?;
+                let mut parts = key.split('\0');
+                let (_, commit, of_run) = (parts.next()?, parts.next()?, parts.next()?);
+                let record = StepRecord::decode(&stored.value)?;
+                (of_run == run && !record.owed && record.key.is_some())
+                    .then(|| (commit.to_owned(), record))
+            })
+            .collect(),
+    )
+}
+
+/// [`base_answer`] where the closed record is at this very commit.
+fn answer_at_head(
+    root: &Path,
+    row: &Step,
+    (step, args): (&str, &[String]),
+    command: &[String],
+    here: &StepRecord,
+    err: &mut dyn Write,
+) -> Option<Answer> {
+    // THE SAME COMMIT COMPARES NO FILE, but compares what is read in
+    // process (`enforce_half`), a baseline or an admission that moved at
+    // an unchanged commit, and what the row's tools say now. A record
+    // that predates either digest (`-`) answers as before.
+    let moved = (here.inproc != "-"
+        && inproc_of(root, row, command).is_none_or(|now| now != here.inproc))
+        // AND THE ROW'S TOOLS ARE ASKED AGAIN (CLOUD-3044, conformance
+        // C12b): a tool reads outside the tree, so its answer can move,
+        // or fail, at an unchanged commit. A record that answered without
+        // asking skipped a step whose remote could not be reached; one
+        // whose tools say what they said when it was written still answers.
+        || (here.nonfile != "-"
+            && current_nonfile(root, row, args, command).is_none_or(|now| now != here.nonfile));
+    BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
+    base_counters(
+        err,
+        step,
+        &format!(
+            "step counters diffs=0 diff_base=record keys={}",
+            usize::from(moved)
+        ),
+    );
+    let answer = if moved {
+        None
+    } else {
+        answer_for(step, here.key.as_deref()?)
+    };
+    let commit = crate::lap_corpus::Base::Commit;
+    bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
+    answer
+}
+
 /// THE BASE, then ONE COMPARISON (CLOUD-3044): the closed record at this
 /// commit answers alone; else the newest closed record on a commit in
 /// `target..HEAD`, else at the merge base or its nearest ancestor on the
@@ -1239,55 +1304,9 @@ fn base_answer(
 ) -> Option<Answer> {
     let row = declared(step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
-    let units = crate::record::open_units(root)?;
-    let records: BTreeMap<String, StepRecord> = units
-        .scan_prefix(
-            batten_facts::unit_store::STEP_AT_COMMIT,
-            format!("{step}\0").as_bytes(),
-        )
-        .ok()?
-        .into_iter()
-        .filter_map(|stored| {
-            let key = String::from_utf8(stored.key).ok()?;
-            let mut parts = key.split('\0');
-            let (_, commit, of_run) = (parts.next()?, parts.next()?, parts.next()?);
-            let record = StepRecord::decode(&stored.value)?;
-            (of_run == run && !record.owed && record.key.is_some())
-                .then(|| (commit.to_owned(), record))
-        })
-        .collect();
+    let records = closed_records(root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
-        // THE SAME COMMIT COMPARES NO FILE, but compares what is read in
-        // process (`enforce_half`), a baseline or an admission that moved at
-        // an unchanged commit, and what the row's tools say now. A record
-        // that predates either digest (`-`) answers as before.
-        let moved = (here.inproc != "-"
-            && inproc_of(root, &row, command).is_none_or(|now| now != here.inproc))
-            // AND THE ROW'S TOOLS ARE ASKED AGAIN (CLOUD-3044, conformance
-            // C12b): a tool reads outside the tree, so its answer can move,
-            // or fail, at an unchanged commit. A record that answered without
-            // asking skipped a step whose remote could not be reached; one
-            // whose tools say what they said when it was written still answers.
-            || (here.nonfile != "-"
-                && current_nonfile(root, &row, args, command)
-                    .is_none_or(|now| now != here.nonfile));
-        BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
-        base_counters(
-            err,
-            step,
-            &format!(
-                "step counters diffs=0 diff_base=record keys={}",
-                usize::from(moved)
-            ),
-        );
-        let answer = if moved {
-            None
-        } else {
-            answer_for(step, here.key.as_deref()?)
-        };
-        let commit = crate::lap_corpus::Base::Commit;
-        bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
-        return answer;
+        return answer_at_head(root, &row, (step, args), command, here, err);
     }
     let config = crate::resolve::committed_here(root).ok()?;
     let target = crate::worktree::land_target(root, config.must_land_on().as_deref())

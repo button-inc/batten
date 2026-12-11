@@ -185,8 +185,9 @@ fn linear_decision(fixture: &str, command: &str) -> String {
          scope = \"mediated_call\"\npreset = \"linear-history\"\nseverity = \"deny\"\n",
         &bash_payload(command),
     )
-    .map(|(word, reason)| format!("\"{word}\"\n{reason}"))
-    .unwrap_or_default()
+    .map_or_else(String::new, |(word, reason)| {
+        format!("\"{word}\"\n{reason}")
+    })
 }
 
 /// CLOUD-2273: the call that makes the merge commit the trunk refuses at the
@@ -242,8 +243,9 @@ fn lease_decision(fixture: &str, command: &str) -> String {
          scope = \"mediated_call\"\npreset = \"lease-asserted\"\nseverity = \"deny\"\n",
         &bash_payload(command),
     )
-    .map(|(word, reason)| format!("\"{word}\"\n{reason}"))
-    .unwrap_or_default()
+    .map_or_else(String::new, |(word, reason)| {
+        format!("\"{word}\"\n{reason}")
+    })
 }
 
 /// git-push(1): a lease naming no expected value, bare or `=<refname>` alone,
