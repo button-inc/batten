@@ -404,6 +404,13 @@ fn a_count_over_its_ceiling_is_red() {
             );
             assert!(!text.contains("passed the configured gate"), "{text}");
             assert!(!said.contains("check run red"), "{said}");
+            // A RED GATE IS A RED LAP (#1276, 11 Dec): refused before any graph
+            // node went red, the lap line read `red=0`.
+            let line = lap_line(&dir);
+            assert!(
+                line.contains(" red=1 ") && line.contains(" verdict=red "),
+                "{line}"
+            );
         } else {
             assert_eq!(out.status.code(), Some(0), "{text}{said}");
             assert!(!said.contains("lap ceiling"), "{said}");
@@ -414,6 +421,11 @@ fn a_count_over_its_ceiling_is_red() {
             assert!(
                 !lines.iter().any(|line| line.starts_with("lap ceiling")),
                 "{lines:?}"
+            );
+            let line = lap_line(&dir);
+            assert!(
+                line.contains(" red=0 ") && line.contains(" verdict=green "),
+                "{line}"
             );
         }
     }
@@ -1153,11 +1165,12 @@ fn bare_row(id: &str, run: &str) -> String {
     )
 }
 
-/// The lap's own line in the record.
+/// The last lap's own line in the record.
 fn lap_line(dir: &Path) -> String {
     let lines = record(dir);
     lines
         .iter()
+        .rev()
         .find(|line| line.starts_with("lap head="))
         .cloned()
         .unwrap_or_else(|| panic!("no lap line: {lines:?}"))
