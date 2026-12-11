@@ -49,6 +49,19 @@ Reading the reply:
 - `needs-fixes` on wiring alone is `executable-as-written`. Re-running the
   validator after wiring-only fixes is a loop with no fixed point: every round
   reads a bigger row and finds more wiring.
+
+Loop breaking: **two rounds per row, never a third.**
+
+- Round 1 is the cold read above.
+- Round 2 runs only if round 1 found a behaviour-changing false premise or an
+  H acceptance question. It is handed round 1's report and the row's diff since
+  round 1, and checks only that each of those findings is fixed. It raises
+  nothing new: a fresh cold read of the whole row is round 1 again.
+- After round 2 the row is decided: promoted, or left in Backlog with each
+  unfixed finding written on it as the open question. A fix made after round 2
+  is never re-validated by spawning another round.
+- A fix answers its finding and nothing more. Prescribing wiring to answer a
+  finding grows the row, and a bigger row is what the next read attacks.
 - `QUESTIONS` rated H impact: answered in the row, or the row stays in Backlog.
 - `GOAL` and `FIRST_FAILING_TEST` that differ from what you meant: the row
   says something other than what you think it says. Rewrite it.
