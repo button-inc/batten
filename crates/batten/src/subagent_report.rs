@@ -740,7 +740,19 @@ pub fn decide_stop(
     let mut unasked: Vec<(String, String)> = Vec::new();
     let mut waits: BTreeSet<String> = BTreeSet::new();
     for row in rows {
-        let ask = asked.ask_for(&row.key, &row.updated);
+        // ONE DECISION PER ROW, NOT PER EDIT (owner, 11 Dec): keyed on
+        // `updated`, every edit to a filed row re-asked for a reviewer, and a
+        // row being groomed is edited after every review, so the rung forced
+        // the loop it was meant to end. A row already asked is decided at the
+        // `updated` it was asked at, so an edit is never a new ask, and the
+        // `said` set below keeps it from being named twice.
+        let ask = asked
+            .ask_for(&row.key, &row.updated)
+            .or_else(|| asked.asks.iter().rev().find(|ask| ask.key == row.key));
+        let row = &FiledRow {
+            updated: ask.map_or_else(|| row.updated.clone(), |ask| ask.updated.clone()),
+            ..row.clone()
+        };
         let label = match counting_label(&asked, &review, &row.key, &row.updated) {
             Some(label) => Some(label),
             None => match (delivery, ask) {
