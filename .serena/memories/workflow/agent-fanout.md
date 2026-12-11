@@ -204,8 +204,8 @@ to bring to the owner, not a licence to edit this one.
 conflation one layer down: a branch carries as many rows as the work needs, so a
 PR closing ten tickets is **WIP 1**. It contends for the lease once, rebases
 once, runs `verify` once. Counting claims makes the cap punish exactly the
-bundling the section below tells you to maximise — an eight-row bundle in one
-domain would read as WIP 8 while costing the trunk what WIP 1 costs.
+bundling the section below tells you to maximise — an eight-row bundle
+would read as WIP 8 while costing the trunk what WIP 1 costs.
 
 Measured 2026-09-01: reading "enforced at claim time", an agent reported the WIP
 cap as a bound on how many tickets it could take, twice.
@@ -230,11 +230,11 @@ free here, and zero tokens. Re-verifying is the loop working.
 
 What actually costs is narrower, and each has its own control:
 
-| Cost                                  | Control                                                    |
-| ------------------------------------- | ---------------------------------------------------------- |
-| a rebase **conflict** (needs a human) | file-domain partitioning of bundles                        |
-| **CI minutes** on a run `main` voids  | draft until plausibly next; `main-watch` cancels in flight |
-| **tokens**                            | bundles, and `land` lapping without returning to the model |
+| Cost                                 | Control                                                    |
+| ------------------------------------ | ---------------------------------------------------------- |
+| a rebase **conflict**                | resolved on the rebase by the session that meets it        |
+| **CI minutes** on a run `main` voids | draft until plausibly next; `main-watch` cancels in flight |
+| **tokens**                           | bundles, and `land` lapping without returning to the model |
 
 So the objective is pace of landed work per token, not collision avoidance.
 Coordination between sessions is impossible by construction — there is no
@@ -353,7 +353,7 @@ procedure; this section owns why it is shaped that way.
 
 **Dispatch bundles, not single tickets.** A session handed one ticket stops when
 it lands, and its container plus its warm context are thrown away. A session
-handed an ordered chain in one file domain keeps going instead. Bundling is what
+handed an ordered chain of dependent tickets keeps going instead. Bundling is what
 raises the ceiling; adding sessions is not.
 
 **AND THE REASON IS NOT REBASE AMORTISATION — that argument is refuted by this
@@ -374,28 +374,30 @@ costs that are real, and it does not weaken as the fleet gets faster — where t
 rebase argument got weaker the better the automation got, which is the tell that
 it was never the reason.
 
-**SO MAXIMISE THE BUNDLE, subject to file-domain coherence and nothing else.**
+**SO MAXIMISE THE BUNDLE.**
 The direction is not "a few is better than one" — it is _as many related rows as
-the domain holds_. Every extra row in a bundle is one more thing landed per
+one session can carry in order_. Every extra row in a bundle is one more thing landed per
 rebase, per `verify`, per CI run and per lease acquisition, so it makes the
-measured constraint smaller rather than larger. A bundle of eight in one domain
+measured constraint smaller rather than larger. A bundle of eight
 lands faster than four bundles of two, and the four bundles also contend with
 each other.
 
 **THERE IS NO PR-SIZE CAP HERE, AND NONE SHOULD BE INFERRED.** The cap of 2 and
 the WIP cap of 6 are bounds on concurrent LANDING; neither says anything about
 how large a diff may be. Nothing in this repository caps lines changed, and a
-reviewer reading a coherent domain-scoped diff is reading one story either way.
+reviewer reading a coherent diff is reading one story either way.
 Measured 2026-09-01: an agent invented a "2500 lines is big" threshold, cited it
 as a reason to split work across PRs, and it appears nowhere in this repository —
 inventing a size limit is how the amortisation above gets thrown away by an agent
 being careful about the wrong thing. The context window is not the binding
 constraint on a frontier model, and treating it as one costs laps.
 
-The real bound on a bundle is the one already stated: **it must be one file
-domain**, read off open PRs' file lists rather than their titles. Two rows that
-sound unrelated and both edit `mise-tasks/land.sh` belong in the same bundle;
-two that sound related and touch disjoint trees do not.
+**There is no file bound on a bundle either.** Sessions are never partitioned
+by the files they touch, never told which files a sibling holds, and never asked
+to clear a shared file with the dispatcher: that costs a model turn on every
+dispatch to avoid a conflict that costs one only when it happens. A conflict is
+resolved on the rebase, inside the commit that caused it, by the session that
+meets it.
 
 Order within a bundle by real dependency: the ticket whose gate the next one
 needs goes first, and the ticket that _replaces_ what an earlier one fixed goes
@@ -473,9 +475,8 @@ invisible until they bite:
   single working tree, so they coordinate on it; they never get a worktree of
   their own (see the governing rule at the top).
 
-The partition is by **file domain**, not by topic, and it is only real if it
-reads open PRs' file lists rather than their titles. Two issues that read as
-unrelated but both edit `mise-tasks/land.sh` are one issue for dispatch purposes.
+Sessions are never partitioned by file: several may edit the same file on the
+same branch, and each resolves what it meets on the rebase.
 
 ## A fan-out that drafts rather than lands
 
