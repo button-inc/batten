@@ -13,50 +13,28 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-
-use common::{Fixture, stderr};
-
 /// This repository's own rows and modules, as committed: the same
 /// `include_str!` contract `spawn_ceilings.rs` uses, so a hand-written copy of a
 /// row cannot pass over a config that says something else.
-fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(&common::committed_config());
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory") {
-        let path = entry.expect("a policy entry").path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
-                .expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+///
+/// IN-PROCESS SINCE CLOUD-2904: the committed config and modules are read
+/// where they are committed, once per case process ([`common::decide`]), so
+/// no copy is staged; `name` only labels the case.
+fn repo(name: &str) -> &'static str {
+    let _ = name;
+    "committed"
 }
 
 /// What the hook said about one Bash `command`, stdout and stderr together.
-fn said(repo: &Path, command: &str) -> String {
+fn said(repo: &str, command: &str) -> String {
+    let _ = repo;
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
     })
     .to_string();
-    let output = common::stdin_run(
-        &mut common::batten(),
-        repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    );
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        stderr(&output)
-    )
+    common::decide(&payload).expect("the payload decodes")
 }
 
 /// `program measure first`: a profiler run by hand is sent to the skill, and a

@@ -81,13 +81,18 @@ fn bash_payload(command: &str) -> String {
 /// `exit-code` rather than `claude-code`: the code *is* the whole channel there,
 /// so a verdict is read from the status without parsing a decision document.
 fn verdict(command: &str) -> Option<i32> {
-    run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &bash_payload(command),
-    )
-    .status
-    .code()
+    in_process(command).0
+}
+
+/// The exit-code adapter's reading of the in-process decision over this
+/// suite's config (CLOUD-2904): a deny, or an unanswerable ask, is `2` with
+/// its cause; anything else `0`. The tree's facts are could-not-look, so the
+/// ignore rule the spawned fixture needed for `ORDINARY` is not consulted.
+fn in_process(command: &str) -> (Option<i32>, String) {
+    match common::decided_with_config(common::substitution_config, &bash_payload(command)) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
 }
 
 fn assert_denied(command: &str) {
@@ -121,11 +126,7 @@ fn assert_allowed(command: &str) {
 /// `_memory`; no other row's text does. A caller that stops emitting that token
 /// fails this, which is the direction worth protecting.
 fn assert_not_refused_as_a_write(command: &str) {
-    let refusal = stderr(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &bash_payload(command),
-    ));
+    let refusal = in_process(command).1;
     assert!(
         !refusal.contains("_memory"),
         "the verb table must read this as a read, whatever else refuses it: \

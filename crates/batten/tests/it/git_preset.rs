@@ -24,13 +24,7 @@ use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, run_with_stdin, stdout};
-
-fn root() -> PathBuf {
-    // THE COMMITTED TREE IN A REPOSITORY OF ITS OWN (CLOUD-2904), never the
-    // checkout, whose HEAD, refs and receipts are not what these cases are about.
-    common::committed_repo().to_path_buf()
-}
+use common::{StateHome as _, stdout};
 
 fn shell(mode: &str, command: &str) -> String {
     serde_json::json!({
