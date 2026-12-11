@@ -4533,7 +4533,7 @@ fn package_of(binary: &str) -> &str {
 }
 
 /// A case: its name and the binary that holds it.
-type Case = (String, String);
+pub type Case = (String, String);
 
 /// Seconds of measured case time the first phase may spend before the rest
 /// wait on it. The sites' median reach costs 3.3 s in all (#1276), so most
@@ -10020,8 +10020,10 @@ fn case_unheld() -> usize {
     CASE_UNHELD.with(std::cell::Cell::get)
 }
 
-/// How many case digests this thread has derived ([`CASE_DERIVATIONS`]).
-fn case_derivations() -> usize {
+/// How many case digests this thread has derived ([`CASE_DERIVATIONS`]):
+/// what a carry over a store must not pay, counted, never timed.
+#[must_use]
+pub fn case_derivations() -> usize {
     CASE_DERIVATIONS.with(std::cell::Cell::get)
 }
 
@@ -15871,6 +15873,20 @@ pub fn test_digests(
     resources: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<Case, Option<String>> {
     test_digests_in(root, index, dirs, cases, (resources, None))
+}
+
+/// [`test_digests`], its case digests kept in and read from `store`: the
+/// derivation a carried pass takes its selection digest through
+/// ([`retest_carried`]).
+#[must_use]
+pub fn test_digests_stored(
+    root: &std::path::Path,
+    index: &DependencyIndex,
+    dirs: &std::collections::BTreeMap<String, String>,
+    cases: &std::collections::BTreeMap<Case, Ran>,
+    (resources, store): (&std::collections::BTreeMap<String, String>, &Derived),
+) -> std::collections::BTreeMap<Case, Option<String>> {
+    test_digests_in(root, index, dirs, cases, (resources, Some(store)))
 }
 
 /// [`test_digests`], its case digests kept in and read from `store`.

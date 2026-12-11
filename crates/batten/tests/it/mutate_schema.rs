@@ -114,31 +114,6 @@ pub(crate) fn listing(name: &str) -> String {
     file.to_string_lossy().into_owned()
 }
 
-/// The listing at `file` with every span one line down, as a one-line
-/// insertion at the top of the file relists it, written under `name`.
-fn shifted_down(file: &str, name: &str) -> String {
-    fn down(value: &mut serde_json::Value) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (key, field) in map.iter_mut() {
-                    match (key.as_str(), field.as_u64()) {
-                        ("line", Some(line)) => *field = serde_json::json!(line + 1),
-                        _ => down(field),
-                    }
-                }
-            }
-            serde_json::Value::Array(items) => items.iter_mut().for_each(down),
-            _ => {}
-        }
-    }
-    let mut listing: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    down(&mut listing);
-    let moved = common::scratch(name).join("listing.json");
-    std::fs::write(&moved, listing.to_string()).unwrap();
-    moved.to_string_lossy().into_owned()
-}
-
 /// Whether reach runs cases under a tracer on this host ([`common::traced`]).
 fn traced() -> bool {
     common::traced()
@@ -1703,33 +1678,51 @@ fn a_carried_pass_takes_its_selection_digest_from_the_store() {
 /// a one-line comment re-derived all 11,799 carried digests (1,261 s).
 #[test]
 fn a_comment_edit_derives_no_case_digest() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = seeded("mutate-schema-comment");
-    let file = listing("mutate-schema-comment-listing");
-    let sweep = |file: &str| {
-        let output = common::batten()
-            .args(["__mutate-schema", file, "2"])
-            .current_dir(&repo)
-            .env_remove("CI")
-            .streamed_output()
-            .expect("run batten");
-        (common::stdout(&output), common::stderr(&output))
+    use batten::mutate::schema;
+    // THE FIXTURE AS A TREE, NOT A BUILD: the reach records name the
+    // functions each case ran by digest, and the store keys each case
+    // digest on what the derivation reads, which no compiler is asked for.
+    let root = common::scratch("mutate-schema-comment");
+    common::write(&root, "src/lib.rs", LIB);
+    let format = schema::Format {
+        dirs: [(String::from("fix"), String::new())].into(),
+        probed: [String::from("src/lib.rs")].into(),
+        ..schema::Format::default()
     };
-    let (first, err) = sweep(&file);
-    assert!(first.contains("reach runs 3 of 3"), "{first}\n{err}");
-    let lib = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    let store = schema::Derived::at(&common::scratch("mutate-schema-comment-state"), "build");
+    let none = std::collections::BTreeMap::new();
+    let derive = || {
+        let index = schema::dependency_index(&root, &format).expect("index the fixture");
+        let cases: std::collections::BTreeMap<schema::Case, schema::Ran> = [
+            ("adds", &["adds", "add", "five"][..]),
+            ("compares", &["compares", "same"][..]),
+            ("triples", &["triples", "three"][..]),
+        ]
+        .into_iter()
+        .map(|(case, ran)| {
+            let functions = ran.iter().flat_map(|name| index.digests_of(name)).collect();
+            (
+                (format!("tests::{case}"), String::from("fix")),
+                (functions, Some(std::collections::BTreeSet::new())),
+            )
+        })
+        .collect();
+        let before = schema::case_derivations();
+        let digests =
+            schema::test_digests_stored(&root, &index, &format.dirs, &cases, (&none, &store));
+        assert!(digests.values().all(Option::is_some), "{digests:?}");
+        schema::case_derivations() - before
+    };
+    assert_eq!(derive(), 3, "the first carry derives every case digest");
     common::write(
-        &repo,
+        &root,
         "src/lib.rs",
-        &format!("// A note above it all.\n{lib}"),
+        &format!("// A note above it all.\n{LIB}"),
     );
-    // THE EDIT IS RELISTED, as cargo-mutants lists it: every span one line
-    // down. A stale listing renders its mutants mid-token instead.
-    let moved = shifted_down(&file, "mutate-schema-comment-relisted");
-    let (again, err) = sweep(&moved);
-    assert!(
-        again.contains("mutate schema: reach derived 0 case digest(s) the store did not hold"),
-        "{again}\n{err}"
+    assert_eq!(
+        derive(),
+        0,
+        "mutate schema: reach derived 0 case digest(s) the store did not hold"
     );
 }
 
