@@ -1469,9 +1469,21 @@ fn seed_owed(repo: &std::path::Path) -> bool {
 /// `step run suite` in `repo` with `CI` as given: whether it passed and what it
 /// said.
 fn seeding_step(repo: &std::path::Path, log: &std::path::Path, ci: bool) -> (bool, String) {
+    step_named(repo, log, ci, "suite", &[])
+}
+
+/// [`seeding_step`] as `step run <step> -- cargo nextest run <filter>`.
+fn step_named(
+    repo: &std::path::Path,
+    log: &std::path::Path,
+    ci: bool,
+    step: &str,
+    filter: &[&str],
+) -> (bool, String) {
     let mut command = common::batten();
     command
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
+        .args(["step", "run", step, "--", "cargo", "nextest", "run"])
+        .args(filter)
         .current_dir(repo)
         .env("FIXTURE_LOG", log)
         .env_remove("FIXTURE_FAIL")
@@ -1638,6 +1650,63 @@ fn a_step_run_with_no_sweep_seeds_the_next_heads_selection() {
             "untraced, every case keys on the whole tree, so any edit reruns it\n{err}"
         );
     }
+}
+
+/// EACH JOURNALED STEP KEEPS ITS OWN RUN STATE (#1276, 11 Dec): a lap runs
+/// `test:cargo` beside `test:config-schema`, `test:skill-contract` and the
+/// rest, and every one of them wrote one shared `test-run` directory, so each
+/// start wiped the others' selection and pass notes (census `selection held 0:
+/// No such file or directory`, `test:config-schema reused=0` under a held
+/// census). Here a second step runs one case between `suite`'s run and the
+/// seed: the seed must still key every case `suite` passed.
+///
+/// Fails by: the second step's start wiping `suite`'s pass notes, so the next
+/// head reruns cases the edit to `beta` never reached.
+#[test]
+fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = seedable_repo("step-seed-other", SELECTED);
+    let log = common::scratch("step-seed-other-log");
+    let config = std::fs::read_to_string(repo.join("batten.toml")).expect("the config");
+    let row = config
+        .split("[[step]]")
+        .find(|row| row.contains("id = \"suite\""))
+        .and_then(|row| row.split("\n[[").next())
+        .expect("the suite row");
+    let other = row.replace("id = \"suite\"", "id = \"other\"");
+    common::write(&repo, "batten.toml", &format!("{config}\n[[step]]{other}"));
+    common::git_in(&repo, &["commit", "-qam", "a second journaled step"]);
+    hold(&repo, "land", std::process::id());
+    let (passed, err) = seeding_step(&repo, &log, false);
+    assert!(passed, "{err}");
+    let (passed, err) = step_named(
+        &repo,
+        &log,
+        false,
+        "other",
+        &["-E", "test(=tests::unrecorded)"],
+    );
+    assert!(passed, "{err}");
+    seed_between_laps(&repo, &common::scratch("step-seed-other-seed"));
+    common::write(
+        &repo,
+        "src/lib.rs",
+        &SELECTED.replace(
+            "pub fn beta() -> u8 { 2 }",
+            "pub fn beta() -> u8 { std::hint::black_box(2) }",
+        ),
+    );
+    let before = counts(&log);
+    let (passed, err) = seeding_step(&repo, &log, false);
+    assert!(passed, "{err}");
+    let after = counts(&log);
+    let ran: Vec<usize> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+    let want = if common::traced() {
+        [0, 1, 0, 0]
+    } else {
+        [1, 1, 1, 1]
+    };
+    assert_eq!(ran, want, "only `beta`'s case reruns\n{err}");
 }
 
 /// The mutant step a lap runs after its suite, in the foreground over `repo`'s
