@@ -448,6 +448,68 @@ pub fn nextest_rows(report: &str) -> Vec<Row> {
     rows
 }
 
+/// The committed count of nextest cases the runner FLAGS slow, relative to the
+/// repository root: the ratchet on the flag.
+///
+/// One integer. `record suites` refuses a run that flags more cases than it
+/// says, and `record suites --write` lowers it; it never raises it, so a raise is
+/// a hand edit a reviewer sees in the diff. A committed path for [`CORPUS`]'s
+/// reason: the gate and the file are a contract.
+pub const FLAGGED: &str = "bench/suites/FLAGGED";
+
+/// A nextest duration (`10ms`, `10s`, `2m`) in seconds, or `None` where the unit
+/// is not one of those three or the number does not parse.
+#[must_use]
+pub fn duration_seconds(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (number, scale) = if let Some(ms) = text.strip_suffix("ms") {
+        (ms, 0.001)
+    } else if let Some(s) = text.strip_suffix('s') {
+        (s, 1.0)
+    } else if let Some(m) = text.strip_suffix('m') {
+        (m, 60.0)
+    } else {
+        return None;
+    };
+    number.trim().parse::<f64>().ok().map(|n| n * scale)
+}
+
+/// The slow-timeout PERIOD a nextest profile flags cases at, in seconds: the
+/// profile's own `slow-timeout`, else `default`'s, in either spelling nextest
+/// accepts (a bare duration or a table with `period`).
+#[must_use]
+pub fn slow_period(config: &str, profile: &str) -> Option<f64> {
+    let doc: toml::Table = config.parse().ok()?;
+    let profiles = doc.get("profile")?.as_table()?;
+    let read = |name: &str| -> Option<f64> {
+        let value = profiles.get(name)?.as_table()?.get("slow-timeout")?;
+        let text = value
+            .as_str()
+            .or_else(|| value.as_table()?.get("period")?.as_str())?;
+        duration_seconds(text)
+    };
+    read(profile).or_else(|| read("default"))
+}
+
+/// How many cases in a nextest `JUnit` report took `period` seconds or more:
+/// the cases the runner flagged slow. Setup scripts are not cases.
+#[must_use]
+pub fn flagged(report: &str, period: f64) -> usize {
+    report
+        .split("<testcase")
+        .skip(1)
+        .filter_map(|chunk| {
+            let element = chunk.split_once('>').map_or(chunk, |(head, _)| head);
+            let class = attribute(element, "classname")?;
+            if class.starts_with("@setup-script:") {
+                return None;
+            }
+            attribute(element, "time")?.parse::<f64>().ok()
+        })
+        .filter(|seconds| *seconds >= period)
+        .count()
+}
+
 /// Derive the per-module table from a nextest profile's report, or say why it
 /// could not be.
 ///
@@ -483,6 +545,44 @@ mod tests {
     #[allow(clippy::expect_used)]
     fn tracked(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Fails by: reading `10ms` as ten seconds, accepting an unknown unit, or
+    /// scaling minutes wrong.
+    #[test]
+    fn a_nextest_duration_reads_in_seconds() {
+        assert_eq!(duration_seconds("10ms"), Some(0.01));
+        assert_eq!(duration_seconds("10s"), Some(10.0));
+        assert_eq!(duration_seconds("2m"), Some(120.0));
+        assert_eq!(duration_seconds("3h"), None);
+        assert_eq!(duration_seconds("fast"), None);
+    }
+
+    /// Fails by: reading only the table spelling, ignoring the profile's own
+    /// value, or not falling back to `default`'s.
+    #[test]
+    fn the_slow_period_is_the_profiles_else_the_defaults() {
+        let config = "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1000 }\n\
+                      [profile.bare]\nslow-timeout = \"2s\"\n[profile.narrow]\n";
+        assert_eq!(slow_period(config, "default"), Some(0.01));
+        assert_eq!(slow_period(config, "bare"), Some(2.0));
+        assert_eq!(slow_period(config, "narrow"), Some(0.01));
+        assert_eq!(slow_period("[profile.default]\n", "default"), None);
+    }
+
+    /// Fails by: counting strictly above the period (nextest flags AT it),
+    /// counting a setup script, or counting an element with no time.
+    #[test]
+    fn flagged_counts_cases_at_or_over_the_period() {
+        let report = concat!(
+            "<testcase name=\"a\" classname=\"batten::it\" time=\"0.010\"/>\n",
+            "<testcase name=\"b\" classname=\"batten::it\" time=\"0.009\"/>\n",
+            "<testcase name=\"c\" classname=\"batten\" time=\"4.2\"/>\n",
+            "<testcase name=\"d\" classname=\"batten\"/>\n",
+            "<testcase name=\"clear\" classname=\"@setup-script:clear\" time=\"9\"/>\n",
+        );
+        assert_eq!(flagged(report, 0.01), 2);
+        assert_eq!(flagged(report, 5.0), 0);
     }
 
     /// Fails by: keying on the first `::` segment (a nested module folds into its

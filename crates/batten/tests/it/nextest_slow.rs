@@ -47,7 +47,10 @@ const UNFILED: &str = "waiver file missing";
 
 /// The committed default bound, so a case adding one line fires only its own arm.
 const ARMED: &str =
-    "[profile.default]\nslow-timeout = { period = \"10s\", terminate-after = 120 }\n";
+    "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1000 }\n";
+
+/// The committed flag count the ratchet holds a run to.
+const FLAGGED: &str = "bench/suites/FLAGGED";
 
 /// [`ARMED`] with an override that gives one case the whole machine, citing
 /// nothing.
@@ -59,13 +62,21 @@ const CONFIG: &str = ".config/nextest.toml";
 /// `period` with no `terminate-after` only REPORTS. Not a ban.
 const REPORT_ONLY: &str = "[profile.default]\nslow-timeout = \"10s\"\n";
 
-/// Above the ceiling the module commits to: 30s x 60 is 1800s against 1200s.
+/// Above the kill ceiling the module commits to: 10ms x 1500 is 15s against 10s.
 const RAISED_BODY: &str =
-    "[profile.default]\nslow-timeout = { period = \"30s\", terminate-after = 60 }\n";
+    "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1500 }\n";
 
 /// A fixture tree carrying a runner config with `body`, or none at all when
-/// `body` is `None`.
+/// `body` is `None`, and a committed flag count.
 fn repo(name: &str, body: Option<&str>) -> PathBuf {
+    let root = repo_without_count(name, body);
+    fs::create_dir_all(root.join("bench/suites")).expect("scratch bench dir");
+    fs::write(root.join(FLAGGED), "0\n").expect("write the flag count");
+    root
+}
+
+/// [`repo`] with no committed flag count.
+fn repo_without_count(name: &str, body: Option<&str>) -> PathBuf {
     let root = common::scratch_repo(name);
     fs::create_dir_all(root.join(".config")).expect("scratch config dir");
     if let Some(body) = body {
@@ -93,7 +104,7 @@ fn row() -> Rule {
         "id": "suite grade late",
         "kind": "policy",
         "scope": "tree",
-        "lines": [CONFIG],
+        "lines": [CONFIG, FLAGGED],
         "module": "policy/nextest-slow.rego",
         "severity": "deny",
     }))
@@ -193,14 +204,14 @@ fn a_period_above_the_ceiling_is_refused() {
 /// That version bounded `period` alone. `period` is only when a case is MARKED
 /// slow; `terminate-after` is the multiplier that decides when it is actually
 /// killed, so a small period with a large multiplier passed the gate while
-/// banning nothing — 10s x 200 is a 2000s kill behind a period well inside any
+/// banning nothing — 10ms x 2000 is a 20s kill behind a period at the flag
 /// ceiling. The bound has to be on the product, because the product is what
 /// refuses a test.
 #[test]
 fn a_small_period_with_a_large_multiplier_is_refused() {
     let root = repo(
         "nextest-slow-large-multiplier",
-        Some("[profile.default]\nslow-timeout = { period = \"10s\", terminate-after = 200 }\n"),
+        Some("[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 2000 }\n"),
     );
     assert_eq!(
         rules_fired(&root),
@@ -218,9 +229,28 @@ fn a_small_period_with_a_large_multiplier_is_refused() {
 fn a_period_below_the_ceiling_is_clean() {
     let root = repo(
         "nextest-slow-lowered",
-        Some("[profile.default]\nslow-timeout = { period = \"4s\", terminate-after = 9 }\n"),
+        Some("[profile.default]\nslow-timeout = { period = \"4ms\", terminate-after = 9 }\n"),
     );
     assert!(rules_fired(&root).is_empty());
+}
+
+/// THE FLAG HAS ITS OWN CEILING. A 20ms period kills at 2s, inside the kill
+/// ceiling, and flags fewer cases: the ratchet loosened with no case faster.
+#[test]
+fn a_flag_period_above_10ms_is_refused() {
+    let root = repo(
+        "nextest-slow-flag-raised",
+        Some("[profile.default]\nslow-timeout = { period = \"20ms\", terminate-after = 100 }\n"),
+    );
+    assert_eq!(rules_fired(&root), vec![RAISED.to_owned()]);
+}
+
+/// THE RATCHET'S ANCHOR. `batten record suites` passes any count where no count
+/// is committed, so a tree without one has disarmed the ratchet on the flag.
+#[test]
+fn an_absent_flag_count_is_refused() {
+    let root = repo_without_count("nextest-slow-no-count", Some(ARMED));
+    assert_eq!(rules_fired(&root), vec![UNBOUNDED.to_owned()]);
 }
 
 /// A UNIT THE MODULE CANNOT CONVERT REFUSES rather than leaving the comparison

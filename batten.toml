@@ -8998,7 +8998,7 @@ id = "suite grade late"
 no_fix_reason = "class 3 (a board, forge or history action): the subject is state outside this tree, which no file edit changes; the refusal's remedy names the action"
 kind = "policy"
 scope = "tree"
-lines = [".config/nextest.toml"]
+lines = [".config/nextest.toml", "bench/suites/FLAGGED"]
 module = "policy/nextest-slow.rego"
 severity = "deny"
 
@@ -19013,7 +19013,7 @@ target = "policy/nextest-slow.rego"
 
 [[verdict]]
 id = "bound edit refused"
-gloss = "the declared slow-test period is above the ceiling policy/nextest-slow.rego commits to"
+gloss = "the declared slow-test flag period or kill threshold is above the ceiling policy/nextest-slow.rego commits to"
 class = """
 The ratchet is "never above", not "always exactly", and the asymmetry is the point: lowering the period is free, so a branch that makes the suite faster tightens the bound without negotiating with this gate. Raising it past the ceiling is refused. Lowering the CEILING is a reviewed edit to the module, which is where a reader sees it in the diff rather than inferring it from a number that moved.
 """
@@ -19810,6 +19810,22 @@ tools = [
 ]
 # THE CASE JOURNAL IS THE ROW'S CHOICE (CLOUD-2785), never read off the argv.
 journal = "nextest"
+
+# THE RATCHET ON THE FLAG (CLOUD-2904, operator ruling 11 Dec). nextest flags a
+# case slow at 10ms (`.config/nextest.toml`); this reads the report `test:cargo`
+# just wrote and exits 2 when it flags more cases than `bench/suites/FLAGGED`
+# commits. `batten record suites --write` lowers the count; nothing raises it.
+[[step]]
+id = "test:cargo-flagged"
+group = "suite"
+depends_on = ["test:cargo"]
+run = ["batten", "record", "suites"]
+inputs = ["."]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  ["rustc", "-vV"],
+  ["cargo", "--version"],
+]
 
 # THE TRACED LANE (CLOUD-2789), UNTRACED BY DECLARATION. Its cases take the
 # traced branch only where nothing traces them, so a miss here runs bare
