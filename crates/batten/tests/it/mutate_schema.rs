@@ -1611,7 +1611,13 @@ fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
             .map(str::to_owned)
             .collect()
     };
-    let (said, err) = run("mutate-schema-in-flight", Some("2"));
+    // THE TWO RUNS AT ONCE (CLOUD-2904): each seeds its own repository and
+    // shares nothing with the other, so neither can read the other's seals.
+    let ((said, err), (said_default, err_default)) = std::thread::scope(|scope| {
+        let floored = scope.spawn(|| run("mutate-schema-in-flight", Some("2")));
+        let default = run("mutate-schema-in-flight-default", None);
+        (floored.join().expect("the floored run"), default)
+    });
     let at = sealed(&said);
     assert!(!at.is_empty(), "{said}\n{err}");
     assert!(
@@ -1629,7 +1635,7 @@ fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
     );
     // UNDER THE DEFAULT FLOOR ONLY THE SUITE'S END SEALS (F3): three cases
     // never reach it mid-suite, and the end hands the reach off once.
-    let (said, err) = run("mutate-schema-in-flight-default", None);
+    let (said, err) = (said_default, err_default);
     let at = sealed(&said);
     assert_eq!(at.len(), 1, "{said}\n{err}");
     assert!(at[0].contains(" at 3 "), "{said}");
