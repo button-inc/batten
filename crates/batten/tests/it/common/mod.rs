@@ -2216,15 +2216,14 @@ pub(crate) fn protected_config() -> String {
     // published release, and a test build is a dev pre-release run outside its
     // tree here, so it answers that pin with nothing and every case would meet
     // the pin's follow instead of the rows it means to judge.
-    let config = match batten::engine::declared(&config).and_then(|pin| pin.release) {
+    match batten::engine::declared(&config).and_then(|pin| pin.release) {
         Some(release) => config.replacen(
             &format!("engine = {{ release = \"{release}\" }}"),
             &format!("engine = {{ release = \"{}\" }}", batten::engine::release()),
             1,
         ),
         None => config,
-    };
-    config
+    }
 }
 
 /// **A THIRD SUPPRESSION CHANNEL, AND THE ONE NEITHER SCRUB IN [`batten`] CAN
@@ -4391,8 +4390,9 @@ pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
     POLICY.get_or_init(|| {
         let root = at_root(".");
-        let resolved = batten::loader::resolve::resolve(&root, &Default::default())
-            .expect("the committed config resolves");
+        let resolved =
+            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
+                .expect("the committed config resolves");
         batten::hook::Policy::from_resolved(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
@@ -4452,7 +4452,8 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
     let dir = scratch(name);
     write(&dir, "batten.toml", config);
     let resolved =
-        batten::loader::resolve::resolve(&dir, &Default::default()).expect("the config resolves");
+        batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
+            .expect("the config resolves");
     let policy = batten::hook::Policy::from_resolved(
         &resolved,
         batten::config_model::Harness::ClaudeCode,
@@ -5013,4 +5014,50 @@ impl GixRepo {
             dirs.iter().map(|(name, id)| (name.as_str(), *id)).collect();
         self.tree_with(&here, &dirs)
     }
+}
+/// [`decide`] over only the committed rows named by `ids` (CLOUD-2904): a case
+/// judges its own rows, so only their modules are compiled, once per process.
+/// The full table's load compiles every mediated module, ~0.6 s unoptimised.
+pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
+    use batten::hook::Decision;
+    static POLICY: std::sync::OnceLock<(Vec<String>, batten::hook::Policy)> =
+        std::sync::OnceLock::new();
+    let (loaded, policy) = POLICY.get_or_init(|| {
+        let root = at_root(".");
+        let mut resolved =
+            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
+                .expect("the committed config resolves");
+        resolved
+            .rules
+            .retain(|rule| ids.contains(&rule.id.as_str()));
+        let policy = batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the narrowed policy loads");
+        (ids.iter().map(|id| (*id).to_owned()).collect(), policy)
+    });
+    assert_eq!(loaded, ids, "one row set per case process");
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    Some(
+        match batten::hook::adjudicate(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+            Decision::Allow | Decision::Repaired(_) => String::new(),
+            Decision::Deny(refusal) => format!(
+                "\"deny\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+            Decision::Ask(refusal) => format!(
+                "\"ask\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+            Decision::Preapproved(refusal) => format!(
+                "\"allow\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+        },
+    )
 }
