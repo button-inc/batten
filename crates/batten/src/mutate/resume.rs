@@ -71,7 +71,7 @@ fn pass_store(
     state: &Path,
     create: bool,
 ) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    let store = state.join(batten_facts::unit_store::REACH_FILE);
+    let store = pass_home(state).join(batten_facts::unit_store::REACH_FILE);
     if !create && !store.is_file() {
         return None;
     }
@@ -80,6 +80,52 @@ fn pass_store(
 
 /// Whether a run under `state` passed dependency key `key`: one row of the
 /// `test_case` table, kept until the commit it names lands, never by age.
+/// Under the run state: one directory per journaled step (#1276, 11 Dec). A
+/// lap runs `test:cargo` beside `test:config-schema`, `test:skill-contract` and
+/// the rest, and while they shared one directory each start wiped the others'
+/// selection and pass notes: census `selection held 0: No such file or
+/// directory`, `reused=0` under a held census, a seed owed nothing it ran.
+const STEPS: &str = "steps";
+
+/// The run state's root in the checkout at `root`: the lap's seed marker and
+/// the pass store every step shares ([`pass_home`]).
+fn run_root(root: &Path) -> Result<PathBuf> {
+    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run"))
+}
+
+/// The run state of journaled `step` in the checkout at `root`.
+fn step_state(root: &Path, step: &str) -> Result<PathBuf> {
+    Ok(run_root(root)?.join(STEPS).join(step.replace('/', "_")))
+}
+
+/// Every journaled step's run state in the checkout at `root`.
+fn step_states(root: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = run_root(root).map(|root| root.join(STEPS)) else {
+        return Vec::new();
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// Where the passes of the run state `state` are kept: one store for every
+/// step ([`STEPS`]), since a pass's key names its binary and argv.
+fn pass_home(state: &Path) -> &Path {
+    match state.parent() {
+        Some(steps) if steps.file_name().is_some_and(|name| name == STEPS) => {
+            steps.parent().unwrap_or(state)
+        }
+        _ => state,
+    }
+}
+
+/// The run state of the journaled step this process runs, for its promote
+/// driver ([`promote_passed`]).
+static RUN_STATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn has_pass(state: &Path, key: &str) -> bool {
     let held = |units: &batten_facts::unit_store::Units| {
         matches!(
@@ -236,7 +282,8 @@ pub fn journaled(
 ) -> Result<Vec<String>> {
     let root = tree.path();
     enable_shared_store();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    let state = step_state(root, step_id)?;
+    let _ = RUN_STATE.set(state.clone());
     let resources = schema::resource_ids(tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
@@ -339,10 +386,8 @@ fn archived_inputs(
 /// 11): cases reported from a pass and cases run. `None` when the run state
 /// cannot be named.
 #[must_use]
-pub fn progress(root: &Path) -> Option<(usize, usize)> {
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .ok()?
-        .join("test-run");
+pub fn progress(root: &Path, step: &str) -> Option<(usize, usize)> {
+    let state = step_state(root, step).ok()?;
     let count =
         |name: &str| std::fs::read_dir(state.join(name)).map_or(0, std::iter::Iterator::count);
     Some((count(HIT), count(SPAWNED)))
@@ -351,10 +396,8 @@ pub fn progress(root: &Path) -> Option<(usize, usize)> {
 /// The two directories a case's finish is written into, created so a watch
 /// can be put on each before the first case finishes.
 #[must_use]
-pub fn progress_dirs(root: &Path) -> Option<[std::path::PathBuf; 2]> {
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .ok()?
-        .join("test-run");
+pub fn progress_dirs(root: &Path, step: &str) -> Option<[std::path::PathBuf; 2]> {
+    let state = step_state(root, step).ok()?;
     let dirs = [state.join(HIT), state.join(SPAWNED)];
     dirs.iter()
         .all(|dir| std::fs::create_dir_all(dir).is_ok())
@@ -429,9 +472,9 @@ fn moved(start: &str, now: &std::collections::BTreeMap<String, String>) -> Vec<S
 /// # Errors
 ///
 /// The checkout cannot be read.
-pub fn moved_since_start(tree: &crate::git::WorktreeRoot) -> Result<Vec<String>> {
+pub fn moved_since_start(tree: &crate::git::WorktreeRoot, step: &str) -> Result<Vec<String>> {
     let root = tree.path();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    let state = step_state(root, step)?;
     let Ok(start) = crate::fsio::read_to_string(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
@@ -441,10 +484,8 @@ pub fn moved_since_start(tree: &crate::git::WorktreeRoot) -> Result<Vec<String>>
 /// How many cases the journaled run in the checkout at `root` held from a pass
 /// and how many it ran.
 #[must_use]
-pub fn closing(root: &Path) -> (usize, usize) {
-    let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .map(|dir| dir.join("test-run"))
-    else {
+pub fn closing(root: &Path, step: &str) -> (usize, usize) {
+    let Ok(state) = step_state(root, step) else {
         return (0, 0);
     };
     counts(&state)
@@ -485,7 +526,7 @@ pub fn settle(
     crate::exec::note_wait(root, &format!("fold {step}"));
     batten_facts::stop::at("F1");
     let _ = seed(root);
-    let (held, ran) = closing(root);
+    let (held, ran) = closing(root, step);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
     // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
     crate::lap_counts::to_supervisor(
@@ -502,7 +543,11 @@ pub fn settle(
         crate::lap_counts::Field::Receipts,
         held.saturating_add(u64::try_from(ran).unwrap_or(u64::MAX)),
     );
-    key_moved(step, &moved_since_start(tree).unwrap_or_default(), err)
+    key_moved(
+        step,
+        &moved_since_start(tree, step).unwrap_or_default(),
+        err,
+    )
 }
 
 /// Where `moved` ([`moved_since_start`]) names any path, say each on `err`
@@ -1772,12 +1817,15 @@ fn retire_legacy(state: &Path) -> Result<()> {
 pub fn promote(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
-    let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(tree)
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
-    promote_pending(&state, stood(started.as_deref(), now.as_deref()))
+    let mut promoted = 0;
+    for state in step_states(root) {
+        let started = crate::fsio::read_to_string(state.join(RUN)).ok();
+        promoted += promote_pending(&state, stood(started.as_deref(), now.as_deref()))?;
+    }
+    Ok(promoted)
 }
 
 /// Whether the tree a run `started` on is the tree there is `now`: never where
@@ -1798,9 +1846,10 @@ fn stood(started: Option<&str>, now: Option<&str>) -> bool {
 ///
 /// The state cannot be read or written.
 pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
-    let root = tree.path();
     enable_shared_store();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    let Some(state) = RUN_STATE.get() else {
+        return Ok(0);
+    };
     let started = crate::fsio::read_to_string(state.join(RUN)).ok();
     let now = schema::resource_ids(tree)
         .map(|ids| schema::tree_ids_digest(&ids))
@@ -1815,7 +1864,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     for entry in entries {
         let path = entry?.path();
         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass(&state, name)?;
+            put_pass(state, name)?;
             std::fs::remove_file(&path)?;
             promoted += 1;
         }
@@ -1971,12 +2020,7 @@ pub fn seed(root: &Path) -> Seeded {
     if nested(|name| std::env::var_os(name)) {
         return Seeded::Nested;
     }
-    let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .map(|dir| dir.join("test-run"))
-    else {
-        return Seeded::Covered;
-    };
-    if owed(&state).is_empty() {
+    if step_states(root).iter().all(|state| owed(state).is_empty()) {
         return Seeded::Covered;
     }
     request_seed(root)
@@ -2577,10 +2621,28 @@ fn note_ran(state: &Path, program: &str, test: &[String]) {
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
-    use std::io::Write as _;
     let root = tree.path();
     enable_shared_store();
-    let state = crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run");
+    let resources = schema::resource_ids(tree)?;
+    let mut keyed = 0;
+    for state in step_states(root) {
+        keyed += seed_step_passes(root, &state, &resources)?;
+    }
+    Ok(keyed)
+}
+
+/// [`seed_passes`] over one step's run state `state`, the tree's content ids
+/// `resources`: how many passes it keyed.
+///
+/// # Errors
+///
+/// The store cannot be read or a pass cannot be written.
+fn seed_step_passes(
+    root: &Path,
+    state: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+) -> Result<usize> {
+    use std::io::Write as _;
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
     // case, or no case's note was written over this tree.
@@ -2592,10 +2654,9 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
         );
         return Ok(0);
     };
-    let resources = schema::resource_ids(tree)?;
-    let tree = schema::tree_ids_digest(&resources);
-    let (held, census) = held_census(root, &resources, env.trim())?;
-    let keyed = key_ran_passes(&state, &tree, &held)?;
+    let tree = schema::tree_ids_digest(resources);
+    let (held, census) = held_census(root, resources, env.trim())?;
+    let keyed = key_ran_passes(state, &tree, &held)?;
     if keyed == 0 {
         let noted = held
             .keys()
