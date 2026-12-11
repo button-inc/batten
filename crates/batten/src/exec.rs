@@ -2022,6 +2022,32 @@ pub fn run_in_with_env(
     report_bundle(repo_root, &bundle, &outcomes, patterns, settings, report)
 }
 
+/// [`run_in_with`] with the pipe-drain budget supplied: the group decision is
+/// observed as [`dispatch`] observes it, and the report is the one `exec`
+/// writes. A case whose writer outlives the run by construction passes the
+/// budget its event needs, so it never waits [`PIPE_DRAIN_TIMEOUT`] out
+/// (CLOUD-2789, CLOUD-2904).
+///
+/// # Errors
+///
+/// As [`run`].
+#[doc(hidden)]
+pub fn run_in_within(
+    repo_root: &Path,
+    command: &[String],
+    settings: &ExecConfig,
+    drain: Duration,
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
+    let bundle = split_bundle(command)?;
+    let decided = Decided {
+        group: GroupDecision::observe(wants_group(settings)),
+        drain,
+    };
+    let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
+    report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
+}
+
 /// [`run_in_with_env`] with Batten owning the child's process group outright
 /// (CLOUD-2955), whatever an ancestor's marker or the session says: a step's
 /// body must be endable WHOLE by the next start of its step after this process
