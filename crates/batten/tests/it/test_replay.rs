@@ -306,7 +306,8 @@ fn nextest_over(
     splices: &Splices,
     control: bool,
     fares: &dyn Fn(&str, &str) -> Fares,
-) -> Option<(i32, String)> {
+) -> (i32, String) {
+    use std::fmt::Write as _;
     let mut lines = String::new();
     let mut refused = String::new();
     let mut failed = false;
@@ -320,28 +321,29 @@ fn nextest_over(
             };
             match fares(head_text, body) {
                 Fares::Passes => {
-                    lines.push_str(&format!("        PASS [   0.001s] fix {}\n", test.inner));
+                    let _ = writeln!(lines, "        PASS [   0.001s] fix {}", test.inner);
                 }
                 Fares::Fails => {
                     failed = true;
-                    lines.push_str(&format!("        FAIL [   0.001s] fix {}\n", test.inner));
+                    let _ = writeln!(lines, "        FAIL [   0.001s] fix {}", test.inner);
                 }
                 Fares::DoesNotCompile => {
                     let line = spans
                         .iter()
                         .find(|(inner, _, _)| *inner == test.inner)
                         .map_or(1, |(_, first, _)| *first);
-                    refused.push_str(&format!(
-                        "error[E0425]: cannot find function\n  --> {path}:{line}:9\n"
-                    ));
+                    let _ = writeln!(
+                        refused,
+                        "error[E0425]: cannot find function\n  --> {path}:{line}:9"
+                    );
                 }
             }
         }
     }
     if !refused.is_empty() {
-        return Some((101, format!("{refused}error: could not compile `fix`\n")));
+        return (101, format!("{refused}error: could not compile `fix`\n"));
     }
-    Some((if failed { 100 } else { 0 }, lines))
+    (if failed { 100 } else { 0 }, lines)
 }
 
 /// `test replay --base base` over `dir`, in-process, each union run answered
@@ -353,8 +355,8 @@ fn replayed(
     fares: &dyn Fn(&str, &str) -> Fares,
 ) -> (batten::ExitCode, String) {
     let _ = common::scratch_state_root();
-    let union = |splices: &Splices| nextest_over(splices, false, fares);
-    let control = |splices: &Splices| nextest_over(splices, true, fares);
+    let union = |splices: &Splices| Some(nextest_over(splices, false, fares));
+    let control = |splices: &Splices| Some(nextest_over(splices, true, fares));
     let mut out = Vec::new();
     let code = batten::replay::run_with(
         dir,

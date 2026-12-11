@@ -694,6 +694,7 @@ fn declared() -> Declared {
 /// `judge` over the modelled `tag`, then the preset over its record:
 /// `(exit, record + one `batten deny` line per refusal)` on the task's table.
 fn decided(tag: &str, stdin: &str) -> (Option<i32>, String) {
+    use std::fmt::Write as _;
     let declared = declared();
     let patterns = declared.config.patterns();
     let board = declared.config.board().as_ref();
@@ -727,7 +728,7 @@ fn decided(tag: &str, stdin: &str) -> (Option<i32>, String) {
     for violation in &found {
         let rule = violation.rule.as_deref().unwrap_or_default();
         let pointer = batten::verdict::render_subjects(&violation.subjects);
-        text.push_str(&format!("batten deny {rule} at {pointer}\n"));
+        let _ = writeln!(text, "batten deny {rule} at {pointer}");
     }
     (Some(if found.is_empty() { 0 } else { 2 }), text)
 }
