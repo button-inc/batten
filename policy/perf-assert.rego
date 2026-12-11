@@ -127,6 +127,9 @@ budgets := {
 	"merge-conflict-markers": 100,
 	"conventional-commit": 100,
 	"commit-attribution": 100,
+	# CLOUD-3123: `land corpus` untriggered runs in every lap after
+	# `test:cargo`; its clear path starts no process and must stay instant.
+	"lap-corpus-clear": 100,
 }
 
 # The commit-time steps among `budgets`, whose README row must publish a measured
@@ -154,6 +157,7 @@ targets := {
 	# first response waits on `SessionStart` (CLOUD-2840).
 	"session-start": 10,
 	"wired": 10,
+	"lap-corpus-clear": 10,
 }
 
 # Where the record carries an arm's p50: `record-perf` writes it beside the p95,
@@ -423,6 +427,7 @@ agreeing_readme := [
 	"| `merge-conflict-markers` | a commit-time hook step | 50.0 ms | 60.0 ms | — | ≤ 100 ms |",
 	"| `conventional-commit` | a commit-time hook step | 50.0 ms | 60.0 ms | — | ≤ 100 ms |",
 	"| `commit-attribution` | a commit-time hook step | 29.3 ms | 42.9 ms | — | ≤ 100 ms |",
+	"| `lap-corpus-clear` | a lap at every ratchet | — | — | ≤ 10 ms | ≤ 100 ms |",
 ]
 
 # The commit-time steps' rows, for a case whose own README has a different
@@ -450,6 +455,8 @@ clean_record := {
 	"merge-conflict-markers": "9.0",
 	"conventional-commit": "9.0",
 	"commit-attribution": "9.0",
+	"lap-corpus-clear": "3.0",
+	"lap-corpus-clear/p50": "2.5",
 	"hook/p50": "2.8",
 	"passthrough/p50": "2.0",
 	"posttool/p50": "2.1",
