@@ -60,7 +60,7 @@
 #MUTANT unterminated-override-admitted|s@^\tsome i in slow_timeout_at$@\tsome i in slow_timeout_at; contains(lines[i], "terminate-after")@|an_unterminated_override_citing_no_row_is_refused
 #MUTANT ceiling-may-rise|s@^\tkill > ceiling_ms$@\tfalse@|a_period_above_the_ceiling_is_refused
 #MUTANT flag-may-rise|s@^\tperiod > flag_ceiling_ms$@\tfalse@|a_flag_period_above_10ms_is_refused
-#MUTANT flag-count-unread|s@^\ttrim_space\(line\) != ""$@\ttrue@|an_absent_flag_count_is_refused
+#MUTANT flag-count-unread|s@^\ttrim_space(line) != ""$@\tfalse@|a_period_below_the_ceiling_is_clean
 #MUTANT declaration-unread|s@^lines := input.tree.lines\[config\]$@lines := []@|the_committed_config_declares_a_terminating_slow_timeout
 #MUTANT override-reason-unread|s@^\tnot filed(i)$@\ttrue@|an_override_that_cites_a_row_is_clean
 #MUTANT multiplier-ignored|s@^\tkill := period \* multiplier$@\tkill := period@|a_small_period_with_a_large_multiplier_is_refused
@@ -244,9 +244,12 @@ period_ms(line) := ms if {
 	ms := to_number(trim_suffix(value, "s")) * 1000
 }
 
-# The default bound's flag period, in milliseconds.
+# The default bound's flag period, in milliseconds, on a TERMINATING line: a
+# period with no `terminate-after` is already `suite bind missing`, and one
+# refusal per defect is what the pointer contract asks.
 flag_ms contains period_ms(line) if {
 	some line in terminating
+	contains(line, "terminate-after")
 }
 
 # The kill threshold in milliseconds: `period x terminate-after`, read with
