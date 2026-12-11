@@ -8381,28 +8381,7 @@ fn run_claim_check(
     // one. Never a body and never a title.
     print_claim_refusals(mode, err, &verdict.refusals)?;
     if !verdict.pullable(request) {
-        // NAMING WHICH HALF REFUSED, because the remedies are different and
-        // offering the wrong one is what shipped the hole CLOUD-816 records: a
-        // takeover answers "the competitor is this branch", where a sequence
-        // refusal answers "was this story refined before the session implementing
-        // it", and a remedy that works for the wrong reason reads as permission.
-        // One pass: an unheld row's remedy wins (CLOUD-3121), then a sequence
-        // refusal's, then the competitor's.
-        let has = |kind| verdict.refusals.iter().any(|refusal| refusal.kind == kind);
-        let message = if has(claim::Kind::Unheld) {
-            "claim check: nobody holds this row, so there is nothing to take over. Refine it \
-             until `batten ready lint --issue <KEY>` passes, move it to the ready queue, and \
-             claim again. --takeover does not apply."
-        } else if has(claim::Kind::Sequence) {
-            "claim check: a refinement-sequence refusal above, and --takeover does not clear it. \
-             If the honest answer is that you refined this yourself, that decision is \
-             --bypass-sequence, which says so in the receipt."
-        } else {
-            "claim check: not pullable — someone is already on it. Pick another issue, or take \
-             it over deliberately with --takeover, which mints the receipt and records what it \
-             overrode."
-        };
-        output::message(mode, Verbosity::Normal, err, message)?;
+        output::message(mode, Verbosity::Normal, err, verdict.remedy())?;
         return Ok(ExitCode::Violation);
     }
 

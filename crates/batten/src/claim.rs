@@ -260,6 +260,32 @@ pub struct Verdict {
 impl Verdict {
     /// Whether a receipt may be minted.
     ///
+    /// The one remedy a refused verdict names.
+    ///
+    /// NAMING WHICH HALF REFUSED, because the remedies are different and offering
+    /// the wrong one is what shipped the hole CLOUD-816 records: a takeover
+    /// answers "the competitor is this branch", a sequence refusal answers "was
+    /// this story refined before the session implementing it", and a remedy that
+    /// works for the wrong reason reads as permission. An unheld row's remedy wins
+    /// (CLOUD-3121), then a sequence refusal's, then the competitor's.
+    #[must_use]
+    pub fn remedy(&self) -> &'static str {
+        let has = |kind| self.refusals.iter().any(|refusal| refusal.kind == kind);
+        if has(Kind::Unheld) {
+            "claim check: nobody holds this row, so there is nothing to take over. Refine it \
+             until `batten ready lint --issue <KEY>` passes, move it to the ready queue, and \
+             claim again. --takeover does not apply."
+        } else if has(Kind::Sequence) {
+            "claim check: a refinement-sequence refusal above, and --takeover does not clear it. \
+             If the honest answer is that you refined this yourself, that decision is \
+             --bypass-sequence, which says so in the receipt."
+        } else {
+            "claim check: not pullable — someone is already on it. Pick another issue, or take \
+             it over deliberately with --takeover, which mints the receipt and records what it \
+             overrode."
+        }
+    }
+
     /// A [`Kind::Sequence`] or [`Kind::Unheld`] refusal survives a takeover,
     /// which is the arm that makes this module's header true rather than merely
     /// stated.
@@ -1016,6 +1042,43 @@ mod tests {
         };
         let before = judged_on(&undeclared, issue("CLOUD-4", "Backlog"));
         assert_eq!(before.refusals[0].kind, Kind::Competitor);
+    }
+
+    /// Each kind's remedy and token, and the precedence between remedies. Fails
+    /// by: a mixed verdict naming the takeover, or a token drifting from the
+    /// `--json` contract.
+    #[test]
+    fn each_refusal_kind_names_its_own_remedy_and_token() {
+        let of = |kinds: &[Kind]| Verdict {
+            refusals: kinds
+                .iter()
+                .map(|&kind| Refusal {
+                    id: "CLOUD-1".to_owned(),
+                    rule: "r".to_owned(),
+                    kind,
+                })
+                .collect(),
+            ..Verdict::default()
+        };
+        assert!(
+            of(&[Kind::Competitor])
+                .remedy()
+                .contains("someone is already on it")
+        );
+        assert!(
+            of(&[Kind::Competitor, Kind::Sequence])
+                .remedy()
+                .contains("--bypass-sequence")
+        );
+        assert!(
+            of(&[Kind::Sequence, Kind::Unheld, Kind::Competitor])
+                .remedy()
+                .contains("nobody holds this row")
+        );
+        assert_eq!(
+            [Kind::Competitor, Kind::Sequence, Kind::Unheld].map(Kind::token),
+            ["competitor", "sequence", "unheld"]
+        );
     }
 
     /// A payload as `Issue::parse` reads one, so the field under test comes
