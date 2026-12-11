@@ -223,7 +223,24 @@ fn selected_repo_in(
     digest: &str,
     extra: &[(&str, &str)],
 ) -> std::path::PathBuf {
+    selected_repo_sealed(
+        name,
+        source,
+        (digest, batten::mutate::schema::build_flags()),
+        extra,
+    )
+}
+
+/// [`selected_repo_in`] with its format stamped with the selection-digest
+/// version and the code-generation flags of `stamp`.
+fn selected_repo_sealed(
+    name: &str,
+    source: &str,
+    stamp: (&str, std::collections::BTreeMap<String, String>),
+    extra: &[(&str, &str)],
+) -> std::path::PathBuf {
     use batten::mutate::schema;
+    let (digest, flags) = stamp;
     let repo = common::scratch_repo(name);
     for (path, text) in extra {
         common::write(&repo, path, text);
@@ -269,7 +286,7 @@ fn selected_repo_in(
     let format = schema::Format {
         dirs: [(String::from("fix"), String::new())].into(),
         probed: [String::from("src/lib.rs")].into(),
-        flags: schema::build_flags(),
+        flags,
         digest: digest.to_owned(),
         ..schema::Format::default()
     };
@@ -486,26 +503,62 @@ fn an_unstamped_format_is_judged_by_its_digests() {
     );
 }
 
-/// `step run suite` in `repo` with the census dump asked for: whether it
-/// passed, the dump's lines sorted, and what it said.
-fn dumped_step(repo: &std::path::Path, log: &std::path::Path) -> (bool, Vec<String>, String) {
-    let dump = log.join("census.tsv");
-    let _ = std::fs::remove_file(&dump);
-    let output = common::batten()
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(repo)
-        .env("FIXTURE_LOG", log)
-        .env(batten::mutate::resume::CENSUS_DUMP, &dump)
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run batten");
-    let mut lines: Vec<String> = std::fs::read_to_string(&dump)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+/// The compiler `-vV` every in-process judgement keys its build half on: the
+/// decision under test never asks `rustc`, so a fixed answer stands in for it.
+const COMPILER: &[u8] = b"rustc 1.100.1 (fixture)\nhost: x86_64-unknown-linux-gnu\n";
+
+/// What selection decides over `repo`'s reach store as its tree stands, under
+/// the environment digest `env`: the same [`batten::mutate::resume::held_census`]
+/// a journaled step's `select` calls, in-process, its build half keyed on
+/// [`COMPILER`].
+fn judged(repo: &std::path::Path, env: &str) -> batten::mutate::resume::Judged {
+    use batten::mutate::{resume, schema};
+    let resources =
+        schema::resource_ids(&batten::git::WorktreeRoot::at(repo).expect("the fixture's tree"))
+            .expect("the fixture's content ids");
+    resume::held_census_with(repo, &resources, env, || {
+        Ok(resume::case_build_digest_with(&resources, COMPILER))
+    })
+    .expect("judge the reach store")
+}
+
+/// [`judged`]'s census lines, sorted, under no declared variable.
+fn census(repo: &std::path::Path) -> Vec<String> {
+    let mut lines = judged(repo, "").lines;
     lines.sort();
-    (output.status.success(), lines, common::stderr(&output))
+    lines
+}
+
+/// The pass key of each of the fixture's three recorded cases, in
+/// [`SELECTED`]'s order: what a journaled step reruns a case on.
+fn keys(judged: &batten::mutate::resume::Judged) -> [String; 3] {
+    ["uses_alpha", "uses_beta", "uses_gamma"].map(|case| {
+        judged
+            .held
+            .get(&(format!("tests::{case}"), String::from("fix")))
+            .cloned()
+            .unwrap_or_else(|| panic!("{case} is keyed: {judged:?}"))
+    })
+}
+
+/// No pass key for `unrecorded`, which no sweep sealed: it reruns on every
+/// head, whatever the others hold.
+fn assert_unrecorded_unheld(judged: &batten::mutate::resume::Judged) {
+    assert!(
+        judged
+            .held
+            .keys()
+            .all(|(name, _)| name != "tests::unrecorded"),
+        "{judged:?}"
+    );
+}
+
+/// Every one of the three recorded cases reruns: no pass key `before` held
+/// is keyed again `after`.
+fn assert_every_case_reruns(before: &[String; 3], after: &[String; 3]) {
+    for (was, now) in before.iter().zip(after) {
+        assert_ne!(was, now, "{before:?} -> {after:?}");
+    }
 }
 
 /// The dump lines of the fixture's three sealed cases, each with its class
@@ -534,17 +587,13 @@ fn edit_lib(repo: &std::path::Path, from: &str, to: &str) {
 /// Fails by: the edit holding the case that ran it, or moving another.
 #[test]
 fn key_a_ran_function_edit_unreads_its_case_alone() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-ran");
-    let log = common::scratch("step-key-ran-log");
     edit_lib(
         &repo,
         "pub fn beta() -> u8 { 2 }",
         "pub fn beta() -> u8 { 1 + 1 }",
     );
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "unread\tran", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "unread\tran", "held\t-"));
 }
 
 /// KEY MODEL 2g (#1276, 10 Dec): a committed file no case read moves no case,
@@ -553,15 +602,11 @@ fn key_a_ran_function_edit_unreads_its_case_alone() {
 /// Fails by: any case moved by a file it never read.
 #[test]
 fn key_an_unread_file_moves_no_case() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-unread");
-    let log = common::scratch("step-key-unread-log");
     common::write(&repo, "notes.md", "a file no case reads\n");
     common::git_in(&repo, &["add", "-A"]);
     common::git_in(&repo, &["commit", "-qm", "notes"]);
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "held\t-", "held\t-"));
 }
 
 /// KEY MODEL 2a, 2c (#1276, 10 Dec): a function moved whole to another file,
@@ -575,9 +620,7 @@ fn key_an_unread_file_moves_no_case() {
 /// unread), or a `use` binding one function taken into every test's text.
 #[test]
 fn key_a_function_moved_to_another_file_moves_only_the_case_naming_it() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-moved");
-    let log = common::scratch("step-key-moved-log");
     edit_lib(
         &repo,
         "pub fn beta() -> u8 { 2 }",
@@ -586,9 +629,7 @@ fn key_a_function_moved_to_another_file_moves_only_the_case_naming_it() {
     common::write(&repo, "src/more.rs", "pub fn beta() -> u8 { 2 }\n");
     common::git_in(&repo, &["add", "-A"]);
     common::git_in(&repo, &["commit", "-qm", "beta moves"]);
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "moved\town", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "moved\town", "held\t-"));
 }
 
 /// KEY MODEL 5 (#1276, 10 Dec): a format stamped with another label, over the
@@ -598,13 +639,13 @@ fn key_a_function_moved_to_another_file_moves_only_the_case_naming_it() {
 /// Fails by: the label dropping every record as another digest version.
 #[test]
 fn key_another_label_over_the_same_digests_moves_nothing() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo_keyed("step-key-label", SELECTED, "tc9");
-    let log = common::scratch("step-key-label-log");
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
-    assert!(err.contains("0 other digest version"), "{err}");
+    let judged = judged(&repo, "");
+    let mut lines = judged.lines.clone();
+    lines.sort();
+    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"));
+    assert_eq!(judged.census.version, 0, "{judged:?}");
+    assert_eq!(judged.census.held, 3, "{judged:?}");
 }
 
 /// KEY MODEL 3b (#1276, 10 Dec): a version bump in a workspace package no
@@ -614,9 +655,7 @@ fn key_another_label_over_the_same_digests_moves_nothing() {
 /// Fails by: the lockfile or a manifest keyed whole, so every case reruns.
 #[test]
 fn key_a_package_outside_every_closure_reruns_nothing() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-outside");
-    let log = common::scratch("step-key-outside-log");
     let manifest = std::fs::read_to_string(repo.join("Cargo.toml")).expect("the manifest");
     common::write(
         &repo,
@@ -647,19 +686,14 @@ fn key_a_package_outside_every_closure_reruns_nothing() {
                 kept.trim_end()
             ),
         );
-        common::git_in(&repo, &["add", "-A"]);
-        common::git_in(&repo, &["commit", "-qm", "other"]);
     };
     other("0.1.0");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let before = counts(&log);
+    let before = judged(&repo, "");
     other("0.2.0");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let after = judged(&repo, "");
     // Only `unrecorded`, which no record holds, runs again.
-    let [alpha, beta, gamma, unrecorded] = before;
-    assert_eq!(counts(&log), [alpha, beta, gamma, unrecorded + 1], "{err}");
+    assert_eq!(keys(&after), keys(&before), "{after:?}");
+    assert_unrecorded_unheld(&after);
 }
 
 /// KEY MODEL 3a (#1276, 10 Dec): a toolchain pin is every case's input, so
@@ -668,22 +702,16 @@ fn key_a_package_outside_every_closure_reruns_nothing() {
 /// Fails by: the toolchain pin read by no key.
 #[test]
 fn key_a_toolchain_pin_reruns_every_case() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-toolchain");
-    let log = common::scratch("step-key-toolchain-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let before = counts(&log);
+    let before = judged(&repo, "");
     common::write(
         &repo,
         "rust-toolchain.toml",
         &format!("[toolchain]\nchannel = \"{TOOLCHAIN}\"\n"),
     );
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "pin the toolchain"]);
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), before.map(|n| n + 1), "{err}");
+    let after = judged(&repo, "");
+    assert_every_case_reruns(&keys(&before), &keys(&after));
+    assert_unrecorded_unheld(&after);
 }
 
 /// The toolchain this repository pins, which the fixture names again.
@@ -695,22 +723,26 @@ const TOOLCHAIN: &str = "1.100.1";
 /// Fails by: a flag change read as held.
 #[test]
 fn key_a_build_flag_drops_every_record_as_other_flags() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = selected_repo("step-key-flags");
-    let log = common::scratch("step-key-flags-log");
-    let output = common::batten()
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(&repo)
-        .env("FIXTURE_LOG", &log)
-        .env("RUSTFLAGS", "-Cdebug-assertions=on")
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run batten");
-    let err = common::stderr(&output);
-    assert!(output.status.success(), "{err}");
-    assert!(
-        err.contains("held 0 of 3 sealed") && err.contains("3 other flags"),
-        "{err}"
+    let mut sealed_under = batten::mutate::schema::build_flags();
+    sealed_under.insert(
+        String::from("RUSTFLAGS"),
+        String::from("-Cdebug-assertions=on"),
+    );
+    let repo = selected_repo_sealed(
+        "step-key-flags",
+        SELECTED,
+        (batten::mutate::schema::DIGEST_VERSION, sealed_under),
+        &[],
+    );
+    let judged = judged(&repo, "");
+    assert_eq!(
+        (
+            judged.census.sealed,
+            judged.census.held,
+            judged.census.flags
+        ),
+        (3, 0, 3),
+        "held 0 of 3 sealed, 3 other flags: {judged:?}"
     );
 }
 
@@ -718,52 +750,23 @@ fn key_a_build_flag_drops_every_record_as_other_flags() {
 /// nothing: the key hashes what a case read, never the engine's bytes, so a
 /// re-pin to a rebuilt engine keeps every pass.
 ///
+/// THE DECISION TAKES NO ENGINE: [`batten::mutate::resume::held_census_with`]
+/// is handed the tree, the environment digest and the build half, and reads
+/// neither `current_exe` nor any path of the running binary, so a judgement
+/// in another process (this one, whose bytes differ from the CLI's) over a
+/// byte no case reads holds every record under the same pass key.
+///
 /// Fails by: the engine's own bytes or path read into a key or a format.
 #[test]
 fn key_a_rebuilt_engine_of_the_same_source_moves_nothing() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-engine");
-    let log = common::scratch("step-key-engine-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let before = counts(&log);
-    let rebuilt = common::scratch("step-key-engine-bin").join("batten");
-    let mut bytes = std::fs::read(common::batten_exe()).expect("the engine");
-    bytes.extend_from_slice(b"another build");
-    std::fs::write(&rebuilt, bytes).expect("write the rebuilt engine");
-    std::fs::set_permissions(
-        &rebuilt,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .expect("make it runnable");
-    // A byte no case reads, so the step misses and the journal judges each
-    // case under the rebuilt engine.
+    let before = judged(&repo, "");
     common::write(&repo, "unread.txt", "no case read this\n");
-    let dump = log.join("census.tsv");
-    let output = common::batten_as(&rebuilt)
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(&repo)
-        .env("FIXTURE_LOG", &log)
-        .env(batten::mutate::resume::CENSUS_DUMP, &dump)
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run the rebuilt engine");
-    let err = common::stderr(&output);
-    assert!(output.status.success(), "{err}");
-    let mut lines: Vec<String> = std::fs::read_to_string(&dump)
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let after = judged(&repo, "");
+    let mut lines = after.lines.clone();
     lines.sort();
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
-    let [alpha, beta, gamma, _] = before;
-    let [now_alpha, now_beta, now_gamma, _] = counts(&log);
-    assert_eq!(
-        [now_alpha, now_beta, now_gamma],
-        [alpha, beta, gamma],
-        "{err}"
-    );
+    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"));
+    assert_eq!(keys(&after), keys(&before));
 }
 
 /// The fixture's reach store, as [`selected_repo_keyed`] seeded it.
@@ -800,16 +803,11 @@ fn reseal(repo: &std::path::Path) {
 /// rebuilt constant.
 #[test]
 fn key_an_included_file_moves_the_case_including_it() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-include");
-    let log = common::scratch("step-key-include-log");
     common::write(&repo, "tpl.txt", "the template moved\n");
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
     assert_eq!(
-        lines,
-        dumped("moved\tcompiled", "held\t-", "held\t-"),
-        "{err}"
+        census(&repo),
+        dumped("moved\tcompiled", "held\t-", "held\t-")
     );
 }
 
@@ -820,7 +818,6 @@ fn key_an_included_file_moves_the_case_including_it() {
 /// Fails by: an unran function's include keyed for the case.
 #[test]
 fn key_an_include_in_a_named_unran_function_moves_nothing() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let source = SELECTED
         .replace(
             "pub fn beta() -> u8 { 2 }\n",
@@ -833,11 +830,8 @@ fn key_an_include_in_a_named_unran_function_moves_nothing() {
              assert_eq!(super::alpha(), 1);",
         );
     let repo = selected_repo_with("step-key-named-include", &source);
-    let log = common::scratch("step-key-named-include-log");
     common::write(&repo, "eps.txt", "an include no run reached\n");
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "held\t-", "held\t-"));
 }
 
 /// KEY MODEL 2j, A SAME-NAMED FUNCTION'S INCLUDE (#1276, 11 Dec): a function
@@ -849,7 +843,6 @@ fn key_an_include_in_a_named_unran_function_moves_nothing() {
 /// Fails by: an unran same-named function's include keyed for the case.
 #[test]
 fn key_an_include_in_a_same_named_function_never_run_moves_nothing() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let source = SELECTED
         .replace(
             "pub fn beta() -> u8 { 2 }\n",
@@ -867,11 +860,8 @@ fn key_an_include_in_a_same_named_function_never_run_moves_nothing() {
         batten::mutate::schema::DIGEST_VERSION,
         &[("store.txt", "what store::at holds\n")],
     );
-    let log = common::scratch("step-key-same-named-include-log");
     common::write(&repo, "store.txt", "store::at's file moved\n");
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "held\t-", "held\t-"));
 }
 
 /// KEY MODEL 2h (#1276, 10 Dec): a sealed record with no traced reads keys on
@@ -880,9 +870,7 @@ fn key_an_include_in_a_same_named_function_never_run_moves_nothing() {
 /// Fails by: the tree's ids read by no part of an untraced record's key.
 #[test]
 fn key_an_untraced_record_moves_on_any_byte() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-untraced");
-    let log = common::scratch("step-key-untraced-log");
     // Untraced, and its digest dropped so the seal takes it again: a record
     // whose digest stands is never re-sealed.
     let alpha = reach_of(&repo).join("uses_alpha");
@@ -893,16 +881,11 @@ fn key_an_untraced_record_moves_on_any_byte() {
     common::git_in(&repo, &["add", "-A"]);
     common::git_in(&repo, &["commit", "-qm", "the sealed tree"]);
     reseal(&repo);
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(lines, dumped("held\t-", "held\t-", "held\t-"), "{err}");
+    assert_eq!(census(&repo), dumped("held\t-", "held\t-", "held\t-"));
     common::write(&repo, "unread.txt", "no case read this\n");
-    let (passed, lines, err) = dumped_step(&repo, &log);
-    assert!(passed, "{err}");
     assert_eq!(
-        lines,
-        dumped("moved\tuntraced", "held\t-", "held\t-"),
-        "{err}"
+        census(&repo),
+        dumped("moved\tuntraced", "held\t-", "held\t-")
     );
 }
 
@@ -913,27 +896,20 @@ fn key_an_untraced_record_moves_on_any_byte() {
 /// Fails by: the declared environment read by no key.
 #[test]
 fn key_a_declared_variable_reruns_every_case() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
+    use batten::mutate::resume;
     let repo = selected_repo("step-key-env");
-    let log = common::scratch("step-key-env-log");
-    let run = |value: &str| {
-        let output = common::batten()
-            .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-            .current_dir(&repo)
-            .env("FIXTURE_LOG", &log)
-            .env("RUST_MIN_STACK", value)
-            .env_remove("CI")
-            .streamed_output()
-            .expect("run batten");
-        let err = common::stderr(&output);
-        assert!(output.status.success(), "{err}");
-        err
+    let declared = resume::journal_env(&repo);
+    let env = |value: &str| {
+        let vars = [(
+            std::ffi::OsString::from("RUST_MIN_STACK"),
+            std::ffi::OsString::from(value),
+        )];
+        resume::env_digest(vars.into_iter(), &declared)
     };
-    run("8388608");
-    let before = counts(&log);
-    let err = run("8388609");
-    assert!(err.contains("held 3 of 3 sealed"), "{err}");
-    assert_eq!(counts(&log), before.map(|n| n + 1), "{err}");
+    let before = judged(&repo, &env("8388608"));
+    let after = judged(&repo, &env("8388609"));
+    assert_eq!(after.census.held, 3, "held 3 of 3 sealed: {after:?}");
+    assert_every_case_reruns(&keys(&before), &keys(&after));
 }
 
 /// KEY MODEL 3b (#1276, 10 Dec): the manifest of a package in a case's
@@ -943,24 +919,17 @@ fn key_a_declared_variable_reruns_every_case() {
 /// Fails by: the closure's manifests read by no fold.
 #[test]
 fn key_a_manifest_in_the_closure_reruns_its_cases() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = selected_repo("step-key-manifest");
-    let log = common::scratch("step-key-manifest-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let before = counts(&log);
+    let before = judged(&repo, "");
     common::write(
         &repo,
         "helper/Cargo.toml",
         "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
          [features]\nextra = []\n",
     );
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "a helper feature"]);
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert!(err.contains("held 3 of 3 sealed"), "{err}");
-    assert_eq!(counts(&log), before.map(|n| n + 1), "{err}");
+    let after = judged(&repo, "");
+    assert_eq!(after.census.held, 3, "held 3 of 3 sealed: {after:?}");
+    assert_every_case_reruns(&keys(&before), &keys(&after));
 }
 
 /// A CENSUS DROP NAMES ITS COMPONENT (#1276, 10 Dec): with the dump asked

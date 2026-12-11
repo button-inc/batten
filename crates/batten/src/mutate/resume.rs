@@ -971,7 +971,7 @@ pub fn held_cases(
 
 /// The cases a journaled run holds, keyed by binary and case, each with its
 /// selection digest.
-type HeldCases = std::collections::BTreeMap<(String, String), String>;
+pub type HeldCases = std::collections::BTreeMap<(String, String), String>;
 
 /// [`held_cases`] with the [`Census`] of what it held and why the rest went.
 ///
@@ -983,6 +983,45 @@ pub fn held_census(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<(HeldCases, Census)> {
+    let dump = std::env::var_os(CENSUS_DUMP);
+    // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
+    // decides nothing a build could key.
+    let judged = held_census_with(root, resources, env, || {
+        case_build_digest(root, resources).context("the compiler cannot be asked")
+    })?;
+    if let Some(dump) = dump {
+        append_dump(std::path::Path::new(&dump), &judged.lines);
+    }
+    Ok((judged.held, judged.census))
+}
+
+/// What [`held_census_with`] judged of the reach store: each held case's pass
+/// key, the counts, and one [`CENSUS_DUMP`] line per sealed record.
+#[derive(Debug, Default)]
+pub struct Judged {
+    /// Each case's pass key ([`expected`]).
+    pub held: HeldCases,
+    /// The counts.
+    pub census: Census,
+    /// `<class>\t<first moved part>\t<name>\t<binary>`, one per record read.
+    pub lines: Vec<String>,
+}
+
+/// [`held_census`] with the build half of every key taken from `build`, which
+/// is called once and only when a record is sealed: the decision itself, over
+/// the reach store of the checkout at `root`, no compiler asked.
+///
+/// # Errors
+///
+/// The state directory cannot be named, a format's index cannot be read, or
+/// `build` fails.
+pub fn held_census_with(
+    root: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    env: &str,
+    build: impl FnOnce() -> Result<String>,
+) -> Result<Judged> {
+    let mut lines = Vec::new();
     let mut keyed_moved = 0;
     let mut held = std::collections::BTreeMap::new();
     let base = crate::state::repo_state_dir(&crate::git::state_checkout(root))?
@@ -997,13 +1036,17 @@ pub fn held_census(
         ..Census::default()
     };
     if sealed.is_empty() {
-        return Ok((held, census));
+        return Ok(Judged {
+            held,
+            census,
+            lines,
+        });
     }
     // THE CASE'S BUILD, NOT THE WORKSPACE'S (CLOUD-3044): a case's own
     // package closure, manifests and lockfile entries reach its key through
     // [`format_build`]'s fold; the build half here is only what every build
     // shares. Whole, one lockfile bump re-keyed all 12,732 cases (lap 21).
-    let build = case_build_digest(root, resources).context("the compiler cannot be asked")?;
+    let build = build()?;
     let flags = schema::build_flags();
     let mut formats: std::collections::BTreeMap<&str, Vec<&schema::Sealed>> =
         std::collections::BTreeMap::new();
@@ -1038,9 +1081,7 @@ pub fn held_census(
         let (now, parts) = schema::collecting_parts(|| {
             schema::test_digests(root, &index, &format.dirs, &cases, &keyed)
         });
-        if let Some(dump) = std::env::var_os(CENSUS_DUMP) {
-            dump_census(std::path::Path::new(&dump), &records, &now, &parts);
-        }
+        lines.extend(census_lines(&records, &now, &parts));
         for record in records {
             // A MOVED CASE IS KEYED TOO (F6, crash-only): its key is what its
             // recorded reach reads NOW, as a held case's is, so the pass it
@@ -1077,7 +1118,11 @@ pub fn held_census(
         }
     }
     census.held = held.len() - keyed_moved;
-    Ok((held, census))
+    Ok(Judged {
+        held,
+        census,
+        lines,
+    })
 }
 
 /// The variable naming a file the census appends one line per record to:
@@ -1086,36 +1131,45 @@ pub fn held_census(
 /// (#1276, 10 Dec: a drop names its component, never only a count).
 pub const CENSUS_DUMP: &str = "BATTEN_CENSUS_DUMP";
 
-/// Append the census of `records` against `now` to `dump` ([`CENSUS_DUMP`]).
-/// An economy: a dump that cannot be written is skipped.
-fn dump_census(
-    dump: &Path,
+/// The census of `records` against `now`, one [`CENSUS_DUMP`] line each.
+fn census_lines(
     records: &[&schema::Sealed],
     now: &std::collections::BTreeMap<(String, String), Option<String>>,
     parts: &std::collections::BTreeMap<(String, String), schema::Parts>,
-) {
-    use std::fmt::Write as _;
-    let mut lines = String::new();
-    for record in records {
-        let (class, part) = match now.get(&record.case).and_then(Option::as_deref) {
-            None => ("unread", String::from("ran")),
-            Some(tested) if tested == record.tested => ("held", String::from("-")),
-            Some(_) => (
-                "moved",
-                parts
-                    .get(&record.case)
-                    .and_then(|parts| schema::first_moved_part(&record.parts, parts))
-                    .unwrap_or_else(|| String::from("-")),
-            ),
-        };
-        let (name, binary) = &record.case;
-        let _ = writeln!(lines, "{class}\t{part}\t{name}\t{binary}");
+) -> Vec<String> {
+    records
+        .iter()
+        .map(|record| {
+            let (class, part) = match now.get(&record.case).and_then(Option::as_deref) {
+                None => ("unread", String::from("ran")),
+                Some(tested) if tested == record.tested => ("held", String::from("-")),
+                Some(_) => (
+                    "moved",
+                    parts
+                        .get(&record.case)
+                        .and_then(|parts| schema::first_moved_part(&record.parts, parts))
+                        .unwrap_or_else(|| String::from("-")),
+                ),
+            };
+            let (name, binary) = &record.case;
+            format!("{class}\t{part}\t{name}\t{binary}")
+        })
+        .collect()
+}
+
+/// Append `lines` to `dump` ([`CENSUS_DUMP`]). An economy: a dump that
+/// cannot be written is skipped.
+fn append_dump(dump: &Path, lines: &[String]) {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
     }
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dump)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, lines.as_bytes()));
+        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
 }
 
 /// The resources a format's records are keyed against: the index's, plus
@@ -1429,7 +1483,15 @@ pub fn case_build_digest(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
-    let compiler = compiler_version(root)?;
+    Some(case_build_digest_with(resources, &compiler_version(root)?))
+}
+
+/// [`case_build_digest`] with the compiler's `-vV` already in hand.
+#[must_use]
+pub fn case_build_digest_with(
+    resources: &std::collections::BTreeMap<String, String>,
+    compiler: &[u8],
+) -> String {
     let mut hasher = blake3::Hasher::new();
     for (path, id) in resources {
         if path == "Cargo.toml"
@@ -1441,8 +1503,8 @@ pub fn case_build_digest(
             hasher.update(format!("{path}\x1f{id}\x1e").as_bytes());
         }
     }
-    hasher.update(&compiler);
-    Some(hasher.finalize().to_hex().to_string())
+    hasher.update(compiler);
+    hasher.finalize().to_hex().to_string()
 }
 
 /// [`build_digest`] with the compiler's `-vV` already in hand.
