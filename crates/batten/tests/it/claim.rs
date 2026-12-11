@@ -297,31 +297,17 @@ fn a_status_that_is_not_todo_is_not_pullable() {
 }
 
 #[test]
-fn a_row_before_the_ready_queue_is_unrefined_and_the_takeover_cannot_claim_it() {
-    // CLOUD-3121: a Backlog row has nobody on it, so "someone is already on it"
-    // and its `--takeover` hatch were both false. The refusal names the groom,
-    // and the hatch that would claim an unrefined row does not clear it.
-    let (dir, _) = ready_to_pull("claim-unrefined");
-    // The fixture declares the column itself: the committed config cannot carry
-    // a key the pinned engine does not know yet.
-    let config = dir.join("batten.toml");
-    let text = std::fs::read_to_string(&config).expect("the fixture config");
-    std::fs::write(
-        &config,
-        text.replacen("[board]\n", "[board]\nunrefined = [\"Backlog\"]\n", 1),
-    )
-    .expect("declare the unrefined column");
-    let payload = issue("CLOUD-1", "Backlog");
-    for flags in [&[][..], &["--takeover"][..]] {
-        let output = check(&dir, &payload, flags);
-        assert_eq!(code(&output), 2, "{flags:?}: {}", stderr(&output));
-        let text = stderr(&output);
-        assert!(text.contains("not refined yet"), "{flags:?}: {text}");
-        assert!(!text.contains("already on it"), "{flags:?}: {text}");
-    }
+fn a_backlog_row_nobody_holds_refuses_the_takeover_and_names_the_refinement() {
+    // CLOUD-3121: the remedy said "someone is already on it" and offered
+    // --takeover for a Backlog row nobody held.
+    let (dir, _) = ready_to_pull("claim-unheld");
+    let output = check(&dir, &issue("CLOUD-1", "Backlog"), &["--takeover"]);
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let text = stderr(&output);
+    assert!(text.contains("nobody holds this row"), "{text}");
     assert!(
         claim_receipt(&dir).is_none(),
-        "an unrefined row mints no claim"
+        "an unheld row mints no claim"
     );
 }
 

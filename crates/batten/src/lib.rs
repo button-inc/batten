@@ -8370,11 +8370,7 @@ fn run_claim_check(
                     .map(|refusal| serde_json::json!({
                         "id": refusal.id,
                         "rule": refusal.rule,
-                        "kind": match refusal.kind {
-                            claim::Kind::Competitor => "competitor",
-                            claim::Kind::Sequence => "sequence",
-                            claim::Kind::Unrefined => "unrefined",
-                        },
+                        "kind": refusal.kind.token(),
                     }))
                     .collect::<Vec<_>>(),
                 "overridden": verdict.overridden,
@@ -8390,23 +8386,14 @@ fn run_claim_check(
         // takeover answers "the competitor is this branch", where a sequence
         // refusal answers "was this story refined before the session implementing
         // it", and a remedy that works for the wrong reason reads as permission.
-        let sequence = verdict
-            .refusals
-            .iter()
-            .any(|refusal| matches!(refusal.kind, claim::Kind::Sequence));
-        // UNREFINED FIRST (CLOUD-3121): a row before the ready queue has nobody
-        // on it, so "someone is already on it" and --takeover were both false
-        // there, and the takeover would have claimed it. The refusal lines above
-        // name each issue's rule; this line names the one remedy that applies.
-        let unrefined = verdict
-            .refusals
-            .iter()
-            .any(|refusal| matches!(refusal.kind, claim::Kind::Unrefined));
-        let message = if unrefined {
-            "claim check: not refined yet — a row before the ready queue has nobody on it. \
-             Refine it until `batten ready lint --issue <KEY>` passes, move it to the ready \
-             queue, and claim again. --takeover does not apply."
-        } else if sequence {
+        // One pass: an unheld row's remedy wins (CLOUD-3121), then a sequence
+        // refusal's, then the competitor's.
+        let has = |kind| verdict.refusals.iter().any(|refusal| refusal.kind == kind);
+        let message = if has(claim::Kind::Unheld) {
+            "claim check: nobody holds this row, so there is nothing to take over. Refine it \
+             until `batten ready lint --issue <KEY>` passes, move it to the ready queue, and \
+             claim again. --takeover does not apply."
+        } else if has(claim::Kind::Sequence) {
             "claim check: a refinement-sequence refusal above, and --takeover does not clear it. \
              If the honest answer is that you refined this yourself, that decision is \
              --bypass-sequence, which says so in the receipt."

@@ -848,7 +848,6 @@ mod tests {
                 "In Review".to_owned(),
                 "Done".to_owned(),
             ],
-            unrefined: Vec::new(),
         }
     }
 

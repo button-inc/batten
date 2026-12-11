@@ -921,14 +921,6 @@
           "items": {
             "$ref": "#/$defs/SweepGate"
           }
-        },
-        "unrefined": {
-          "description": "Every column BEFORE the ready queue: a row there is not yet refined, so\nnobody can be on it (CLOUD-3121, read by `batten claim check`).\n\n**Named, never inferred from \"not ready and not started\".** A retired row\ngives that same answer, and the remedies are opposite: one is refined, the\nother is never pulled. So the board lists the unrefined columns and leaves\nthe retired ones out.\n\nA claim over such a row is refused as unrefined rather than as held, so\nthe refusal names the refinement and no takeover can clear it. Empty is\nundeclared, and every non-ready row keeps the held refusal it had.",
-          "type": "array",
-          "items": {
-            "type": "string",
-            "maxLength": 1536
-          }
         }
       },
       "additionalProperties": false
