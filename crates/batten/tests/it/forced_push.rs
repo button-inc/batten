@@ -47,13 +47,8 @@ fn bash_payload(command: &str) -> String {
 }
 
 fn decision(command: &str) -> String {
-    // THE COMMITTED POLICY IN ITS OWN REPOSITORY (CLOUD-2904), not the checkout.
-    let root = common::committed_repo().to_path_buf();
-    common::stdout(&common::run_with_stdin(
-        &root,
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload(command),
-    ))
+    // THE COMMITTED POLICY, DECIDED IN-PROCESS (CLOUD-2904).
+    common::decide(&bash_payload(command)).expect("the payload decodes")
 }
 
 /// Refused, and by THIS row — the assertion that would go green on the preset's
@@ -184,18 +179,14 @@ fn the_explicit_expected_value_is_allowed() {
 /// only once a release carries it. What this tier proves is unchanged — the
 /// compiled binary resolves the call and the module refuses it.
 fn linear_decision(fixture: &str, command: &str) -> String {
-    let dir = common::scratch_repo(fixture);
-    std::fs::write(
-        dir.join("batten.toml"),
+    common::decided_under(
+        fixture,
         "version = 1\n\n[[rule]]\nid = \"commit write loose\"\nkind = \"policy\"\n\
          scope = \"mediated_call\"\npreset = \"linear-history\"\nseverity = \"deny\"\n",
-    )
-    .expect("write the fixture config");
-    common::stdout(&common::run_with_stdin(
-        &dir,
-        &["adjudicate", "--harness", "claude-code"],
         &bash_payload(command),
-    ))
+    )
+    .map(|(word, reason)| format!("\"{word}\"\n{reason}"))
+    .unwrap_or_default()
 }
 
 /// CLOUD-2273: the call that makes the merge commit the trunk refuses at the
@@ -245,18 +236,14 @@ fn a_fast_forward_merge_and_a_rebasing_pull_are_admitted() {
 /// The decision under a tree enabling only the `lease-asserted` preset: a
 /// FIXTURE for `linear_decision`'s reason (the pinned release does not ship it).
 fn lease_decision(fixture: &str, command: &str) -> String {
-    let dir = common::scratch_repo(fixture);
-    std::fs::write(
-        dir.join("batten.toml"),
+    common::decided_under(
+        fixture,
         "version = 1\n\n[[rule]]\nid = \"branch write unnamed\"\nkind = \"policy\"\n\
          scope = \"mediated_call\"\npreset = \"lease-asserted\"\nseverity = \"deny\"\n",
-    )
-    .expect("write the fixture config");
-    common::stdout(&common::run_with_stdin(
-        &dir,
-        &["adjudicate", "--harness", "claude-code"],
         &bash_payload(command),
-    ))
+    )
+    .map(|(word, reason)| format!("\"{word}\"\n{reason}"))
+    .unwrap_or_default()
 }
 
 /// git-push(1): a lease naming no expected value, bare or `=<refname>` alone,

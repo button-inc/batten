@@ -32,16 +32,6 @@
 
 use crate::common;
 
-use std::path::PathBuf;
-
-use common::{run_with_stdin, stderr};
-
-fn root() -> PathBuf {
-    // THE COMMITTED TREE IN A REPOSITORY OF ITS OWN (CLOUD-2904), never the
-    // checkout, whose HEAD, refs and receipts are not what these cases are about.
-    common::committed_repo().to_path_buf()
-}
-
 fn payload(command: &str) -> String {
     let encoded = serde_json::to_string(command).expect("a command is encodable");
     format!(
@@ -52,13 +42,13 @@ fn payload(command: &str) -> String {
 
 /// The exit code and the refusal text together, because both are asserted.
 fn adjudicate(command: &str) -> (Option<i32>, String) {
-    let outcome = run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(command),
-    );
-    let code = outcome.status.code();
-    (code, stderr(&outcome))
+    // IN-PROCESS (CLOUD-2904): the committed policy's decision, read as the
+    // exit-code adapter reads it — a deny (or an unanswerable ask) is `2` with
+    // its cause, anything else `0`.
+    match common::decided(&payload(command)) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
 }
 
 /// Denied, and denied by the PRESET rather than by a neighbour.

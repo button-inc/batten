@@ -54,14 +54,17 @@ fn payload(command: &str) -> String {
     )
 }
 
+/// The exit-code adapter's reading of the in-process decision (CLOUD-2904):
+/// a deny, or an ask nothing can answer, is `2` with its cause; else `0`.
+fn exit_code(payload: &str) -> (Option<i32>, String) {
+    match common::decided_with_config(common::substitution_config, payload) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
+}
+
 fn verdict(command: &str) -> Option<i32> {
-    run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(command),
-    )
-    .status
-    .code()
+    exit_code(&payload(command)).0
 }
 
 fn assert_denied(command: &str) {
@@ -87,11 +90,7 @@ fn cause_backgrounded(command: &str) -> String {
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded},\"run_in_background\":true}}}}"
     );
-    stderr(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &payload,
-    ))
+    exit_code(&payload).1
 }
 
 fn assert_allowed_backgrounded(command: &str) {
@@ -100,9 +99,7 @@ fn assert_allowed_backgrounded(command: &str) {
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded},\"run_in_background\":true}}}}"
     );
-    let code = run_with_stdin(&root(), &["adjudicate", "--harness", "exit-code"], &payload)
-        .status
-        .code();
+    let code = exit_code(&payload).0;
     assert_eq!(code, Some(0), "must allow a backgrounded: {command}");
 }
 
@@ -112,11 +109,7 @@ fn assert_allowed_backgrounded(command: &str) {
 /// shapes render three causes, and the substitution family asserts that the
 /// cause points at the operand a caller can act on.
 fn cause(command: &str) -> String {
-    stderr(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(command),
-    ))
+    exit_code(&payload(command)).1
 }
 
 #[test]
