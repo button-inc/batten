@@ -285,20 +285,36 @@ fn a_held_pipe_never_reaches_the_pointer() {
         )
         .expect("chmod");
     }
-    let output = graph.run(&["g"]);
-    let stderr = common::stderr(&output);
-    let line = stderr
-        .lines()
-        .find(|line| line.starts_with("step graph: ok g held "))
-        .unwrap_or_else(|| panic!("no verdict line for held: {stderr}"));
-    let fields = verdict_fields(line);
-    // exec's held-pipe line goes to the step's report, not this stderr; the
-    // node's own seconds show the drain waited out its deadline instead.
-    let seconds: f64 = fields[4].parse().expect("seconds");
+    // IN-PROCESS, THE NODE'S OWN CHAIN (CLOUD-2904): exec's dispatch and
+    // report over a drain budget this event needs, then the composition the
+    // graph applies to that report. It once spawned `step graph run`, whose
+    // node waited exec's production ten seconds out.
+    let _ = common::scratch_state_root();
+    let mut report = Vec::new();
+    let code = batten::exec::run_in_within(
+        &graph.dir,
+        &[graph.dir.join("bin/held").display().to_string()],
+        &batten::config_model::ExecConfig::DEFAULT,
+        std::time::Duration::from_millis(200),
+        &mut report,
+    )
+    .expect("exec returns");
     assert!(
-        seconds >= 9.5,
-        "the fixture must hold the pipe past exec's 10 s drain deadline: {line}"
+        matches!(code, batten::ExitCode::Success),
+        "the node exits 0"
     );
+    // THE FIXTURE HOLDS THE PIPE, read from exec's own report rather than
+    // from how long the node took.
+    let said = String::from_utf8_lossy(&report);
+    assert!(
+        said.contains("a process still holds the pipe open"),
+        "the fixture must hold the pipe past exec's drain deadline: {said}"
+    );
+    let line = format!(
+        "step graph: {}",
+        batten::step::node_verdict("g", "held", 0, 0.2, &report)
+    );
+    let fields = verdict_fields(&line);
     assert!(!fields[5].contains("open"), "{line}");
 }
 

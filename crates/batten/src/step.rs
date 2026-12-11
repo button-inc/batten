@@ -5956,6 +5956,21 @@ fn graph_phase(
 /// or has a pointer.
 /// A node's capture pointer ([`logged`]), and where a red has none, its
 /// [`unlogged_red`] line said on stderr so the red still names a cause.
+/// A graph node's verdict line from its exec `report`, as the graph composes
+/// it: [`logged_or_said`] then [`verdict_line`] (CLOUD-2904). The seam a case
+/// drives with exec's own report, over a drain budget its event needs.
+#[doc(hidden)]
+#[must_use]
+pub fn node_verdict(group: &str, id: &str, code: i32, seconds: f64, report: &[u8]) -> String {
+    verdict_line(
+        group,
+        id,
+        code,
+        seconds,
+        logged_or_said(id, code, report).as_deref(),
+    )
+}
+
 fn logged_or_said(id: &str, code: i32, report: &[u8]) -> Option<String> {
     let log = logged(report);
     if let Some(line) = unlogged_red(id, code, log.is_some(), report) {
