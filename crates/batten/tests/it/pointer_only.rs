@@ -3586,8 +3586,11 @@ fn no_verb_emits_content_it_merely_read() {
     //
     // Every violation is collected and asserted ONCE, so one run names every
     // failing verb rather than the first (CLOUD-1643).
-    let mut violations: Vec<String> = Vec::new();
-    for verb in CENSUS {
+    // EVERY VERB IN ITS OWN CORPUS, SO EIGHT AT ONCE (CLOUD-2904): no verb
+    // reads another's corpus, and the violations are sorted before the one
+    // assertion, so the order they arrive in decides nothing.
+    let sweep = |verb: &Verb| -> Vec<String> {
+        let mut violations: Vec<String> = Vec::new();
         let spawning = verb.path == "enforce";
         // `sweep-` namespaces these away from the hand-written fixtures below.
         // Cargo runs the tests in this file CONCURRENTLY and `scratch` wipes
@@ -3667,6 +3670,19 @@ fn no_verb_emits_content_it_merely_read() {
                 }
             }
         }
+        violations
+    };
+    let mut violations: Vec<String> = Vec::new();
+    for batch in CENSUS.chunks(8) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = batch
+                .iter()
+                .map(|verb| scope.spawn(|| sweep(verb)))
+                .collect();
+            for verb in running {
+                violations.extend(verb.join().expect("a verb's sweep"));
+            }
+        });
     }
     violations.sort();
     assert!(violations.is_empty(), "{}", violations.join("\n"));
