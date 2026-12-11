@@ -512,6 +512,9 @@ pub fn ratchet_path(root: &Path, stage: &str) -> std::path::PathBuf {
 
 /// The variable the fixture runner writes its `case …` lines to a file under.
 pub const OUT_ENV: &str = "BATTEN_CORPUS_OUT";
+/// The variable the matched case ids are published under too, space-joined,
+/// for a runner whose argv cannot carry them.
+pub const CASES_ENV: &str = "BATTEN_CORPUS_CASES";
 
 /// The inputs `land corpus` reads, gathered so [`run`] is testable whole.
 #[derive(Debug, Clone, Default)]
@@ -694,7 +697,10 @@ fn triggered(
     let ran = crate::exec::run_in_env(
         root,
         &command,
-        &[(OUT_ENV.to_owned(), file.to_string_lossy().into_owned())],
+        &[
+            (OUT_ENV.to_owned(), file.to_string_lossy().into_owned()),
+            (CASES_ENV.to_owned(), ids.join(" ")),
+        ],
     );
     if !matches!(ran, Ok(crate::ExitCode::Success)) {
         return Verdict::Unread(String::from("runner"));

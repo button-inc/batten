@@ -6909,6 +6909,54 @@ fn shim_lines(ledger: &Path) -> usize {
 
 // --- the harness's own cases ---------------------------------------------
 
+/// The steps one fixture lap runs or answers: one per unit.
+const FIXTURE_STEPS: u64 = 2;
+
+/// Each case in `ids` run, as `land corpus` reads a fixture: `case <id>
+/// steps=N keys=N diffs=N records=N pushed=N minted=N`, its lap's own
+/// counters (CLOUD-3123).
+fn corpus_lines(ids: &[&str]) -> Vec<String> {
+    let all = cases();
+    ids.iter()
+        .filter_map(|id| all.case.iter().find(|case| case.id == *id))
+        .map(|case| {
+            let outcome = scenario(case);
+            let n = |name: &str| {
+                outcome
+                    .counters
+                    .get(name)
+                    .map_or("0", String::as_str)
+                    .to_owned()
+            };
+            format!(
+                "case {} steps={FIXTURE_STEPS} keys={} diffs={} records={} pushed={} minted={}",
+                case.id,
+                n("keys"),
+                n("diffs"),
+                n("records"),
+                n("pushed"),
+                n("minted")
+            )
+        })
+        .collect()
+}
+
+/// THE CONSUMER'S FIXTURE RUNNER (CLOUD-3123), the `lap:corpus` row's: runs
+/// the cases `land corpus` names in `BATTEN_CORPUS_CASES` and writes one line
+/// each to `BATTEN_CORPUS_OUT`. Named no case, it runs none.
+///
+/// Fails by: a named case not answered with exactly one line.
+#[test]
+fn corpus_fixtures() {
+    let named = std::env::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
+    let ids: Vec<&str> = named.split_whitespace().collect();
+    let lines = corpus_lines(&ids);
+    assert_eq!(lines.len(), ids.len(), "one line per named case: {ids:?}");
+    if let Ok(out) = std::env::var(batten::lap_corpus::OUT_ENV) {
+        std::fs::write(out, lines.join("\n") + "\n").expect("write the fixture lines");
+    }
+}
+
 /// Fails by: a `real` case with no scenario passing the cases-file check
 /// (CLOUD-3123).
 #[test]

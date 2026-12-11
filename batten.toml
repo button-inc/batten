@@ -19785,6 +19785,14 @@ tools = [
     "BATTEN_LAP_TREE",
     "--exclude",
     "BATTEN_LAP_BRANCH",
+    # WHAT A LAP PUBLISHES FOR `land corpus` (CLOUD-3123): its scenario, rates
+    # and change share move every lap and decide no case.
+    "--exclude",
+    "BATTEN_LAP_SCENARIO",
+    "--exclude",
+    "BATTEN_LAP_RATES",
+    "--exclude",
+    "BATTEN_LAP_CHANGE",
     "--exclude",
     "BATTEN_TEST_TMPDIR",
     "--exclude",
@@ -19825,6 +19833,35 @@ tools = [
   ["batten", "step", "config", "--raw"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
+]
+
+# THE LAP CHECKED AGAINST ITS CORPUS (CLOUD-3123). Untriggered (every metric
+# at or better than `bench/lap/<stage>`) it prints `lap corpus clear` and starts
+# no process. Triggered, it runs the `real` cases of the lap's scenario and
+# killed flag through `corpus_fixtures` and exits 1 until `cases.toml` agrees.
+# The runner reads its ids from `BATTEN_CORPUS_CASES`: `sh -c` drops the argv
+# the engine appends, which nextest would read as filters.
+[[step]]
+id = "lap:corpus"
+group = "suite"
+depends_on = ["test:cargo"]
+run = [
+  "batten",
+  "land",
+  "corpus",
+  "--cases",
+  "crates/batten/tests/conformance/cases.toml",
+  "--",
+  "sh",
+  "-c",
+  "exec env BATTEN_ENGINE=local cargo nextest run --workspace -E 'test(=receipt_conformance::corpus_fixtures)'",
+  "lap-corpus",
+]
+inputs = ["bench/lap", "crates/batten/tests/conformance/cases.toml"]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  # WHAT THE LAP PUBLISHED, so a receipt never answers for another lap.
+  ["batten", "step", "env", "--", "BATTEN_TASK_PID", "BATTEN_LAP_*"],
 ]
 
 # THE TRACED LANE (CLOUD-2789), UNTRACED BY DECLARATION. Its cases take the

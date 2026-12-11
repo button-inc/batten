@@ -311,8 +311,23 @@ pub fn ledger<'a>(
             Field::Hit | Field::Red => row.answered += n,
             Field::Ran => row.ran += n,
             Field::Cases | Field::Mutants => row.units_run += n,
-            Field::Diffs | Field::Keys | Field::Records | Field::Pushed => {}
-            _ => {}
+            Field::Diffs
+            | Field::Keys
+            | Field::Records
+            | Field::Pushed
+            | Field::Seen
+            | Field::Dropped
+            | Field::Held
+            | Field::HeldStarts
+            | Field::Killed
+            | Field::Unread
+            | Field::RunNext
+            | Field::RunWrap
+            | Field::HeldNext
+            | Field::HeldSeal
+            | Field::Bases
+            | Field::BaseAnswer
+            | Field::Minted => {}
         }
     }
     raw.into_iter()
