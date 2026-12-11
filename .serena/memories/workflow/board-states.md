@@ -314,7 +314,8 @@ the commits) starts a fresh list rather than carrying CLOUD-516's stale claim.
 
 **`claim-check` runs BEFORE the board move, not after — and the order is not
 interchangeable.** It refuses `not-todo`, so once the issue is In Progress it
-refuses the very claim you just made, and it cannot tell your own move from a
+refuses the very claim you just made until the branch names the key (a commit or
+its open PR, CLOUD-2697); the assignee cannot tell your own move from a
 competitor's: every agent authenticates as the same tracker user, which is why
 `assigned` deliberately does not say "assigned to someone else". Measured
 2026-08-19 on CLOUD-697 — the board was moved first, `claim-check` then answered
@@ -343,11 +344,13 @@ to discount it. A board-hygiene story ("some rows just carry the owner's name")
 fits the noise reading and the true one equally well, which makes it an argument
 for whichever answer you already wanted.
 
-**So `BATTEN_CLAIM_TAKEOVER` is for a branch, not for a doubt.** Above it is the
-right escape from a board already moved; its other sanctioned case is the
-resumed branch in a fresh container, whose receipt is stranded under a `.git/`
-that no longer exists. Where there is no branch to resume and no move to undo, a
-takeover is the refusal being reasoned around. The cost is one session's build
+**So `BATTEN_CLAIM_TAKEOVER` is for neither a doubt nor a shared branch.**
+Sessions pushing to one branch are one claimant, never rivals (CLOUD-2697,
+owner's ruling 2026-12-11): `claim check` reads a row as this branch's own when
+its only live PR is the branch's open PR, or it carries no live PR and a commit
+on `origin/main..HEAD` names the key. A resumed branch in a fresh container, or
+a sibling session on it, mints with a plain `claim-check`. Without that branch
+evidence, a takeover is the refusal being reasoned around. The cost is one session's build
 plus whatever the duplicate wrote elsewhere from its own vantage point (here: a
 wrong diagnosis posted on CLOUD-412, corrected after the fact).
 

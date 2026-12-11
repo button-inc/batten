@@ -276,6 +276,30 @@ pub struct Request {
     /// whose live PR is this one is judged past the competitor rules. `None` when
     /// the forge was not asked or did not answer, which changes nothing.
     pub own_pr: Option<String>,
+    /// The keys this branch's own commits name (`origin/main..HEAD`).
+    ///
+    /// Every session on one branch shares one tracker identity, so the assignee
+    /// cannot tell a second session from a rival; the branch can (CLOUD-2697,
+    /// owner's ruling 2026-12-11). A row these commits name, carrying no live PR
+    /// of another, is this branch's claim — the case the own-PR test misses when
+    /// a row moved before the forge attached the PR. Empty changes nothing.
+    pub branch_keys: Vec<String>,
+}
+
+/// Which of `keys` the commit `messages` name, each as a whole word so `CLOUD-1`
+/// is not found inside `CLOUD-12`. Returned in `keys` order.
+pub fn keys_named<'a>(messages: &str, keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    keys.into_iter()
+        .filter(|key| {
+            messages.match_indices(key).any(|(at, _)| {
+                let before = messages[..at].chars().next_back();
+                let after = messages[at + key.len()..].chars().next();
+                !before.is_some_and(word) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What the gate decided.
@@ -373,11 +397,18 @@ pub fn judge(
         // The column, the assignee and the PR are the forge recording that claim,
         // so none of them is a competitor; the readiness and sequence rules below
         // still decide.
-        let own = !issue.live_prs.is_empty()
-            && issue
+        // Or, carrying no live PR at all, its key is named by this branch's own
+        // commits: a sibling session on the branch moved it before the forge
+        // attached the PR (CLOUD-2697, owner's ruling 2026-12-11). A row carrying
+        // ANOTHER live PR is never this branch's by that route.
+        let own = if issue.live_prs.is_empty() {
+            request.branch_keys.iter().any(|key| *key == issue.id)
+        } else {
+            issue
                 .live_prs
                 .iter()
-                .all(|number| request.own_pr.as_deref() == Some(number.as_str()));
+                .all(|number| request.own_pr.as_deref() == Some(number.as_str()))
+        };
 
         if !own {
             if issue.status != ready_column {
@@ -1424,6 +1455,7 @@ mod tests {
             takeover: true,
             bypass_sequence: false,
             own_pr: None,
+            branch_keys: Vec::new(),
         };
         assert!(
             !verdict.pullable(&takeover),
@@ -1505,6 +1537,62 @@ mod tests {
             panic!("a competitor needs no body")
         };
         assert!(unknown.refusals[0].rule.starts_with("not-todo"));
+    }
+
+    /// CLOUD-2697 (owner's ruling 2026-12-11): a second session on the same
+    /// branch is not a rival. A row moved before the forge attached the PR carries
+    /// no live PR, so the own-PR test cannot see it; the branch's own commits
+    /// naming the key can. Fails by: that row refused as a competitor, or a row
+    /// carrying ANOTHER branch's PR let through because this branch names it.
+    #[test]
+    fn a_row_this_branchs_commits_name_is_its_claim_for_every_session() {
+        let moved = Issue {
+            assigned: true,
+            ..issue("CLOUD-1", "In Progress")
+        };
+        let rivals = Issue {
+            live_prs: vec![String::from("1300")],
+            ..moved.clone()
+        };
+        let grammar = crate::ready::Grammar::committed();
+        let judged = |row: &Issue, keys: &[&str]| {
+            let request = Request {
+                branch_keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+                ..Request::default()
+            };
+            judge(
+                &grammar,
+                &test_columns(),
+                std::slice::from_ref(row),
+                &request,
+                &crate::fixture_root::fixture_root(
+                    "a_row_held_only_by_this_branchs_own_pr_is_its_claim",
+                ),
+                None,
+            )
+        };
+        assert!(
+            judged(&moved, &["CLOUD-1"]).is_err(),
+            "this branch's own row reaches the readiness rule"
+        );
+        let Ok(unnamed) = judged(&moved, &["CLOUD-2"]) else {
+            panic!("a competitor needs no body")
+        };
+        assert!(unnamed.refusals[0].rule.starts_with("not-todo"));
+        let Ok(rival) = judged(&rivals, &["CLOUD-1"]) else {
+            panic!("a competitor needs no body")
+        };
+        assert!(rival.refusals[0].rule.starts_with("not-todo"));
+    }
+
+    /// Fails by: a key matched inside a longer one (`CLOUD-1` in `CLOUD-12`).
+    #[test]
+    fn a_key_is_named_only_as_a_whole_word() {
+        let named = keys_named(
+            "fix(claim): CLOUD-12 and CLOUD-3.\n",
+            ["CLOUD-1", "CLOUD-3", "CLOUD-12"],
+        );
+        assert_eq!(named, [String::from("CLOUD-3"), String::from("CLOUD-12")]);
     }
 
     /// CLOUD-2697's "ONLY": a row carrying this branch's PR FIRST and a rival's

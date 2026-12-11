@@ -211,11 +211,11 @@ section states the reason (CLOUD-1343).
 claim-needs-receipt`. The receipt is stranded on a branch nothing will land.
 - **Claim twice.** Having branched first, the pullable message used to read as
   go-do-this-and-come-back, so the obvious next move was to move the row and run
-  `claim-check` again. The second run arrives after the row has left Todo, reads
-  it as held, and refuses `not-todo` — where the holder is the caller, ninety
-  seconds earlier. The only route past that is `--takeover` against oneself,
-  which writes a takeover record for a row nobody else touched, and CLOUD-1139
-  needs that signal to stay rare.
+  `claim-check` again. Before the branch names the key, that second run reads the
+  moved row as held and refuses `not-todo`. Once a commit on `origin/main..HEAD`
+  names the key, or the branch's open PR is the row's only live PR, the row is
+  this branch's claim and the run mints (CLOUD-2697). So claim ONCE, then commit
+  naming the key; `--takeover` against oneself is never the route.
 
 **There is no deadlock, and the first revision of this row assumed one.** Creating
 a branch writes only under `.git`, which `claim-needs-receipt` never judges, so
@@ -223,11 +223,14 @@ branching before claiming costs nothing and needs no engine change. The order is
 simply: branch, `claim-check` ONCE — it mints the receipt on its pullable path —
 then move the row and assign yourself.
 
-Recognising a self-claim IN THE ENGINE is deliberately not this row's: it needs to
-tell this session from a sibling, and the row's assignee cannot, since every fleet
-session carries the same configured accountable identity. An assignee-keyed
-re-mint would let a sibling silently re-mint over a working holder, which is
-CLOUD-1139's measured harm reintroduced through the fix for this one.
+**A BRANCH IS ONE CLAIMANT, however many sessions push to it** (CLOUD-2697,
+owner's ruling 2026-12-11). The engine tells this branch from a rival by the
+branch, never the assignee, since every session carries the same tracker
+identity: a row whose only live PR is this branch's open PR, or which carries no
+live PR and is named by a commit on `origin/main..HEAD`, passes the competitor
+rules. A second session on the branch, in a fresh container with no receipt,
+runs `claim-check` once and mints with no `--takeover`. A row another branch's
+PR holds still refuses, and the readiness and sequence rules decide as before.
 
 `policy/claim-order-is-stated.rego` is the gate, and it decides what a gate can:
 whether AGENTS.md still states the order and whether this file still carries both
