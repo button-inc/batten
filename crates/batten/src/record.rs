@@ -737,7 +737,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
                 rows.len()
             )?;
         }
-        return Ok(ExitCode::Success);
+        return flag_ratchet(root, &profile, write, out, err);
     }
     let (rows, text) = crate::suites::derive(root, &tracked)?;
     if !write {
@@ -756,6 +756,73 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
         crate::suites::CORPUS
     )?;
     Ok(ExitCode::Success)
+}
+
+/// THE RATCHET ON THE FLAG. nextest flags a case slow at its profile's
+/// `slow-timeout` period; the count of flagged cases may fall and never rise.
+///
+/// The committed count is [`crate::suites::FLAGGED`]. A run flagging more is a
+/// violation (`2`), `--write` included, so the tool never raises its own bound; a
+/// run flagging fewer is lowered into the file under `--write`. An absent file is
+/// no ratchet yet, and `--write` establishes it; `policy/nextest-slow.rego`
+/// refuses a tree that drops it once committed.
+fn flag_ratchet(
+    root: &Path,
+    profile: &str,
+    write: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    const CONFIG: &str = ".config/nextest.toml";
+    let config = crate::fsio::read_to_string(root.join(CONFIG)).unwrap_or_default();
+    let Some(period) = crate::suites::slow_period(&config, profile) else {
+        return Err(UsageError::raise(format!(
+            "record suites: {CONFIG} declares no slow-timeout period for profile `{profile}` \
+             in a unit this reads (ms, s, m), so nothing says which cases are flagged."
+        )));
+    };
+    let relative = format!(
+        "{}/{profile}/{}",
+        crate::suites::NEXTEST_REPORT_DIR,
+        crate::suites::NEXTEST_REPORT_FILE
+    );
+    let report = crate::fsio::read_to_string(root.join(&relative))
+        .with_context(|| format!("record suites: read {relative}"))?;
+    let now = crate::suites::flagged(&report, period);
+    writeln!(out, "- cases flagged slow (>= {period}s): {now}")?;
+    let path = root.join(crate::suites::FLAGGED);
+    let committed = crate::fsio::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok());
+    match committed {
+        Some(bound) if now > bound => {
+            writeln!(
+                err,
+                "record suites: {now} case(s) flagged slow, above the {bound} committed at {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Violation)
+        }
+        Some(bound) if write && now < bound => {
+            store(&path, &format!("{now}\n"))?;
+            writeln!(
+                err,
+                "record suites: flagged {bound} -> {now}, written to {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Success)
+        }
+        None if write => {
+            store(&path, &format!("{now}\n"))?;
+            writeln!(
+                err,
+                "record suites: {now} flagged, ratchet established at {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Success)
+        }
+        _ => Ok(ExitCode::Success),
+    }
 }
 
 /// Dispatch the `record` verbs.

@@ -44,50 +44,27 @@
 # handed to children as `TMPDIR` with `BATTEN_ENGINE=local` (CLOUD-2232) on their
 # own Command env. A shell script guessing at other runs with `pgrep` is gone.
 
-# THE HANG GUARD, AND THE RATCHET THAT WILL BECOME A SLOW-TEST BAN (CLOUD-1571).
+# FLAG AT 10MS, KILL AT 10S, RATCHET ON THE FLAG (operator ruling, CLOUD-2904).
 #
-# `slow-timeout.period` is when nextest MARKS a case slow and prints it;
-# `period x terminate-after` is when it KILLS it, reporting TIMEOUT — a FAILURE,
-# because `on-timeout` defaults to "fail". `policy/nextest-slow.rego` gates the
-# PRODUCT, so neither half can be raised alone to weaken it.
+# The whole suite runs in seconds, so a case over 10ms is presumed off the
+# testing trophy: it spawns the binary, builds a fixture repository or compiles
+# a crate to assert what an in-process call to the library's interface decides.
+# `period = "10ms"` names every such case on every run; `terminate-after = 1000`
+# kills one at 10s, a TIMEOUT that fails the run (`on-timeout` defaults to
+# "fail").
 #
-# WHAT THIS BOUNDS TODAY IS A HANG, NOT A BUDGET, and that retreat is measured
-# rather than preferred. Four calibrated kills were each refused by CI:
+# THE RATCHET IS ON THE FLAG. `bench/suites/FLAGGED` commits how many cases this
+# period flags; `batten record suites` (step `test:cargo-flagged`, after
+# `test:cargo`) exits 2 when a run flags more, and `--write` lowers the count.
+# Nothing in the tool raises it: a raise is a hand edit a reviewer sees.
+# `policy/nextest-slow.rego` refuses a period above 10ms, a kill above 10s, and
+# a tree without the committed count.
 #
-#   90s   -> `agentic_record::a_replay_...`  TIMEOUT 90.022s, under verify load
-#   240s  -> the same case                   TIMEOUT 240.210s, windows runner
-#   90s   -> the three `symbols` cases       TIMEOUT ~90.2s,   windows runner
-#   300s  -> four `mutate` cases             TIMEOUT 300.0s,   2-vCPU linux ci
-#
-# The last is the clearest: those four are ~9s each on this container. A 30x
-# spread between the box a threshold is chosen on and the runners it is enforced
-# on means no locally-measured per-case number is safe, and every kill DESTROYS
-# the measurement that would have set the right one — each line above is the
-# threshold the case was stopped at, never what it costs. Five guesses would be
-# the same mistake five times.
-#
-# SO THE NUMBER COMES FROM THE JOB BUDGET INSTEAD, which is a real bound rather
-# than a guess. `ci.yml` declares `timeout-minutes: 87` for this job on this
-# repository's own convention of measured p95 x3. A 1200s per-test kill sits far
-# above every case observed on any runner, well inside that budget so it names
-# the failing TEST rather than letting the job die anonymously, and still catches
-# the class the ban exists for: a genuine hang. Measured on this branch —
-# `land.bats`'s mid-wait race sat 40 MINUTES at 0% CPU holding the landing lease
-# (CLOUD-1661), which is what an unbounded case actually costs.
-#
-# `period = "10s"` is unchanged and is the VISIBILITY half: 11 cases here, 8 on
-# windows, 4 on the ci runner are named on every run. That list, gathered across
-# platforms over time, is what a future step ratchets the kill down onto — with
-# data nobody had when this was first armed.
-#
-# NO PER-CASE OVERRIDES REMAIN. The three that existed — `agentic_record` and the
-# `symbols` trio — were each 1200s, so the default now covers them and a separate
-# row would assert a bound it no longer sets. CLOUD-1641 still owns
-# `agentic_record`'s real cost and is NOT closed by this: the override went away
-# because the floor rose, not because the case got fast.
+# This replaces a 10s visibility period and a 1200s runaway guard that called
+# itself "the ratchet that will become a slow-test ban" and never ratcheted.
 #MUTANT store-moved|s@^\[profile\.default\]$@[store]\ndir = "target/elsewhere"\n\n[profile.default]@|every_report_lands_where_record_suites_reads_it
 [profile.default]
-slow-timeout = { period = "10s", terminate-after = 120 }
+slow-timeout = { period = "10ms", terminate-after = 1000 }
 # EVERY RUN REPORTS EVERY FAILURE. nextest's default fail-fast stops scheduling
 # at the first failure, so a leg reports one defect per CI round: the macos job
 # stopped at 2 failures with 1,814 cases never run, and the windows, macos and
@@ -113,8 +90,11 @@ retries = 0
 [profile.default.junit]
 path = "junit.xml"
 
-# CHEAP CASES FIRST. A unit case decides in milliseconds; an `it` case spawns
-# the binary and builds a fixture repository. Scheduling the unit cases first
+# CHEAP CASES FIRST. A unit case decides in milliseconds. An `it` case that
+# spawns the binary or builds a fixture repository to test library behaviour is
+# the trophy violation the 10ms flag names, not the shape an `it` case should
+# have: behaviour is an in-process call to the interface, and only the consumer
+# contract (argv, exit codes, output) runs the binary. Scheduling the unit cases first
 # means the first failure, and the mutant it catches under `mutants`'
 # fail-fast, arrives at unit speed whenever a unit case can see it (operator
 # ruling, 2026-11-10: order the tests from cheap to expensive). Priority orders
