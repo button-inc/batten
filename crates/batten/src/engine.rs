@@ -384,11 +384,34 @@ fn shell_word(word: &str) -> String {
 //MUTANT pin-unread|s@^    let Some(pin) = declared(text) else {$@    let Some(pin) = None::<Pin> else {@|a_release_pin_naming_another_build_is_refused_with_its_install
 //MUTANT stamp-trusted-when-absent|s@^            if stamp.as_deref() != Some(digest.as_str()) {$@            if stamp.is_some() \&\& stamp.as_deref() != Some(digest.as_str()) {@|a_source_pin_without_a_stamp_is_refused
 
+/// The running binary's canonical path, including after a rebuild replaced it.
+///
+/// A REPLACED BINARY STILL LIVES WHERE IT WAS BUILT (CLOUD-3120). Linux names a
+/// running executable whose file was replaced `<path> (deleted)`, which no
+/// `canonicalize` resolves: measured, `verify`'s parallel cargo steps rebuilt
+/// `target/debug/batten` under a running `config lint`, which then read itself
+/// as outside its tree and refused the release pin its tree declares. The
+/// directory still resolves, so the path is that directory and the name.
+fn running_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if let Ok(canonical) = std::fs::canonicalize(&exe) {
+        return Some(canonical);
+    }
+    replaced_path(&exe)
+}
+
+/// [`running_path`]'s fallback over `exe`: its directory resolved, joined to
+/// its name less the ` (deleted)` the kernel appends to a replaced binary.
+fn replaced_path(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?.strip_suffix(" (deleted)")?;
+    Some(std::fs::canonicalize(exe.parent()?).ok()?.join(name))
+}
+
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
 //MUTANT in-tree-build-updated|s@^        .is_some_and(\x7croot\x7c exe.starts_with(root))$@        .is_some_and(\x7c_\x7c false)@|a_stale_build_of_the_checkout_names_the_rebuild
 fn built_in(source: &str) -> bool {
-    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+    let Some(exe) = running_path() else {
         return false;
     };
     std::fs::canonicalize(source)
@@ -1828,6 +1851,24 @@ mod tests {
         assert!(!release_satisfied("not-a-tag", &release(), &declared, true));
         assert!(own_build_for_release(true, false) && own_build_for_release(false, true));
         assert!(!own_build_for_release(false, false));
+    }
+
+    /// A binary a rebuild replaced mid-run still names the directory it was
+    /// built in, so the tree it belongs to still claims it; a live path is not
+    /// read as replaced.
+    #[test]
+    fn a_replaced_binary_still_names_where_it_was_built() {
+        let dir = std::env::temp_dir();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(
+            replaced_path(&dir.join("batten (deleted)")),
+            Some(canonical.join("batten"))
+        );
+        assert_eq!(replaced_path(&dir.join("batten")), None);
+        assert_eq!(
+            replaced_path(&dir.join("missing-dir/batten (deleted)")),
+            None
+        );
     }
 
     /// The follow's question: an installed checkout build is stale under the
