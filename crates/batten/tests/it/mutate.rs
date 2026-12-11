@@ -379,10 +379,13 @@ fn a_suite_that_hangs_is_ended_by_the_sweeps_own_bound() {
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy")
-        // Ten rather than the two a bats run fitted in: the timed run is a warm
+        // Five rather than the two a bats run fitted in: the timed run is a warm
         // `cargo test`, whose freshness check is part of the bound even though
-        // the build itself is paid beforehand under the build bound.
-        .env("BATTEN_MUTATE_SUITE_TIMEOUT", "10")
+        // the build itself is paid beforehand under the build bound. The bound
+        // need only outlast the toy's start, since every assertion below is
+        // about a bound that fired on a started suite; ten waited out twice
+        // that and put the case over the slow-timeout (CLOUD-2904).
+        .env("BATTEN_MUTATE_SUITE_TIMEOUT", "5")
         .streamed_output()
         .expect("run batten mutate");
 
