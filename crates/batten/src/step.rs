@@ -3708,7 +3708,7 @@ fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
     use rustix::event::{PollFd, PollFlags};
     use rustix::fs::inotify;
     let every = crate::mutate::schema::PROGRESS_EVERY;
-    let Some(dirs) = crate::mutate::resume::progress_dirs(root) else {
+    let Some(dirs) = crate::mutate::resume::progress_dirs(root, step) else {
         return;
     };
     let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
@@ -3723,7 +3723,7 @@ fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
     let mut events = [0_u8; 4096];
     let mut printed = 0;
     loop {
-        if let Some(counts) = crate::mutate::resume::progress(root) {
+        if let Some(counts) = crate::mutate::resume::progress(root, step) {
             let done = (counts.0 + counts.1) / every;
             if done > printed {
                 printed = done;
