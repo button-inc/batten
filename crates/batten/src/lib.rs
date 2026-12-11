@@ -13413,15 +13413,29 @@ fn land_reference(root: &Path, named: Option<&str>, err: &mut dyn Write) -> Resu
 ///
 /// Only a write failure on `err`.
 fn shallow_refused(root: &Path, verb: &str, reference: &str, err: &mut dyn Write) -> Result<bool> {
-    if !git::is_shallow(root).unwrap_or(true) {
-        return Ok(false);
+    // THE TWO CAUSES ARE TWO LINES (CLOUD-2904): a complete clone was refused
+    // as "shallow (or unreadable)" and told to `--unshallow`, which git then
+    // refused as senseless. An unreadable tree names its error instead.
+    match git::shallow(root) {
+        Ok(false) => Ok(false),
+        Ok(true) => {
+            writeln!(
+                err,
+                "::error:: land {verb}: this clone is shallow, so ancestry against \
+                 {reference} is unanswerable; deepen it with `git fetch --unshallow` and ask again"
+            )?;
+            Ok(true)
+        }
+        Err(error) => {
+            writeln!(
+                err,
+                "::error:: land {verb}: {} will not read as a repository, so ancestry \
+                 against {reference} is unanswerable: {error:#}",
+                root.display()
+            )?;
+            Ok(true)
+        }
     }
-    writeln!(
-        err,
-        "::error:: land {verb}: this clone is shallow (or unreadable), so ancestry against \
-         {reference} is unanswerable; deepen it with `git fetch --unshallow` and ask again"
-    )?;
-    Ok(true)
 }
 
 /// `batten land linear <reference>` (CLOUD-1991): is HEAD built on the reference's
