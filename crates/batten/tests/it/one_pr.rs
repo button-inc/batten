@@ -170,8 +170,13 @@ fn a_branch_with_no_open_pr_may_open_one() {
 // fixture, each call handed to the library's `adjudicate`.
 // ---------------------------------------------------------------------------
 
+/// The committed one-PR rows alone: the `pr-open` mints and the refusal.
 fn fast_repo(name: &str) -> PathBuf {
-    common::committed_policy_repo(name, CLEAR_ROW, BRANCH)
+    let config = common::committed_rows(&[
+        ("mint", "name", "pr-open"),
+        ("rule", "id", "review open twice"),
+    ]);
+    common::rows_repo(name, &format!("{config}{CLEAR_ROW}"), BRANCH, &[])
 }
 
 fn fast_marker(dir: &Path) -> PathBuf {

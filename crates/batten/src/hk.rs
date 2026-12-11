@@ -651,6 +651,13 @@ fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Val
     }
 }
 
+/// One surface's plan, exactly as the pinned binary emits it — the value
+/// [`project`] reduces (CLOUD-2904's `hk plan`).
+#[must_use]
+pub fn plan_of(root: &Path, surface: &[&str]) -> Look<serde_json::Value> {
+    plan(root, surface, &[])
+}
+
 /// Resolve the whole contract by running the pinned binary once per surface.
 ///
 /// [`Look::CouldNotLook`] if ANY surface fails, rather than a partial contract:
