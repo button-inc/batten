@@ -88,8 +88,12 @@ run in parallel.
   written. The isolation is the lever; do not skip it because L1 looked clean.
   Models also under-ask unless pushed to, which is why the brief demands
   its questions.
-- Every finding is either fixed in the row with evidence, or answered in the
-  row. A divergence between its restated goal and yours is a defect in the row.
+- Every behaviour-changing finding is either fixed in the row with evidence, or
+  answered in the row. Wiring findings are the implementer's and hold nothing.
+  A divergence between its restated goal and yours is a defect in the row.
+- At most two rounds per row: round 2 checks only round 1's findings against
+  the row's diff, then the row is decided. Never spawn a third; the loop has no
+  fixed point (CLOUD-3123 ran four). The brief holds the rule.
 - Post its report on the row as a comment, with the fixes it caused.
 
 Measured cost: about 81k tokens and 5 minutes per row. Spend it only on rows
