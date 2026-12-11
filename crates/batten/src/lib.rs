@@ -1880,6 +1880,16 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
         _ => {}
     }
     let root = git::worktree_root(Path::new("."))?;
+    // THE GUARD READS THE PIN AND NOTHING ELSE (CLOUD-3120): a release-pinned
+    // tree, or one tracking no engine input, still gets the guard's answer, so
+    // it is asked before the digest a tree naming no source refuses.
+    if let cli::EngineCommand::Pin {
+        require_source: true,
+        ..
+    } = command
+    {
+        return engine_pin_source_only(&root, out);
+    }
     let digest = engine::digest(&root)?;
     match command {
         cli::EngineCommand::Digest => writeln!(out, "{digest}")?,
@@ -1889,10 +1899,6 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => return engine_update(out),
-        cli::EngineCommand::Pin {
-            require_source: true,
-            ..
-        } => return engine_pin_source_only(&root, out),
         cli::EngineCommand::Pin { value, check, .. } => {
             return engine_pin(&root, &digest, value.as_deref(), check, out);
         }

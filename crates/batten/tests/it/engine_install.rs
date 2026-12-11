@@ -1368,6 +1368,11 @@ mod repair {
     /// A repository with one tracked engine input, so a source digest exists.
     fn repo(name: &str) -> PathBuf {
         let dir = common::scratch(name);
+        // [`hook_bin`] IS A SIBLING `common::scratch` NEVER WIPES (CLOUD-3120): a
+        // stamp an earlier run left there names this fixture's deterministic
+        // digest, so a re-run found the copy current and rightly installed
+        // nothing. The fixture owns the sibling, so it starts it empty.
+        let _ = std::fs::remove_dir_all(hook_bin(&dir));
         common::write(&dir, "batten.toml", "version = 1\n");
         common::write(&dir, "crates/x/src/lib.rs", "fn a() {}\n");
         common::init_repo(&dir);
