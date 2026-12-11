@@ -1565,9 +1565,8 @@ mod tests {
                 &test_columns(),
                 std::slice::from_ref(row),
                 &request,
-                &crate::fixture_root::fixture_root(
-                    "a_row_held_only_by_this_branchs_own_pr_is_its_claim",
-                ),
+                // Never read: each case is decided before the body is.
+                Path::new("."),
                 None,
             )
         };
