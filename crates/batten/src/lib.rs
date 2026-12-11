@@ -9662,6 +9662,7 @@ fn run_claim(
                 takeover,
                 bypass_sequence,
                 own_pr: None,
+                branch_keys: Vec::new(),
             };
             run_claim_check(
                 &board_root(),
@@ -10015,6 +10016,13 @@ fn with_own_pr(repo: &Path, request: &claim::Request, issues: &[claim::Issue]) -
             fast_forward::look_up_pull_request(&repo_or_placeholder(repo), &branch)
     {
         request.own_pr = Some(number);
+    }
+    // THE BRANCH, NOT THE IDENTITY, NAMES ITS OWN ROWS (CLOUD-2697, owner's
+    // ruling 2026-12-11): a second session on this branch holds no receipt and
+    // the same tracker identity, and a row moved before the forge attached the PR
+    // carries none — but this branch's own commits name the key. Local and free.
+    if let Ok(Some(messages)) = git::log_messages(repo, "origin/main") {
+        request.branch_keys = claim::keys_named(&messages, issues.iter().map(|i| i.id.as_str()));
     }
     request
 }
