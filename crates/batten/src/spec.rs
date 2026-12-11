@@ -577,6 +577,8 @@ mod tests {
         // The adopted runner's drift gate (CLOUD-947): a `read`, where its
         // generator sibling writes the artifact and so is not here.
         "hk drift",
+        // `hk plan` (CLOUD-2904) prints the runner's plan and writes nothing.
+        "hk plan",
         // `land head-is` (CLOUD-2970) compares two values from its environment
         // and writes nothing.
         "land head-is",
@@ -1042,6 +1044,7 @@ mod tests {
             "hk contract".to_owned(),
             "hk drift".to_owned(),
             "hk observe".to_owned(),
+            "hk plan".to_owned(),
             // §2 already reserved this row (`init [-n] … (write)`); CLOUD-206
             // landed the verb behind it, so the document needed no edit.
             "init".to_owned(),
@@ -1066,6 +1069,9 @@ mod tests {
             // this crate that moves something the fleet can see, `lease` being
             // the first, and is the sharpest reason the noun cannot be `read`.
             "land".to_owned(),
+            // `land corpus` (CLOUD-3123) holds the lap's per-stage metrics to
+            // their ratchets; it landed without its row here.
+            "land corpus".to_owned(),
             // `fast-forward` ASKS THE BOT AND READS ITS ANSWER, which is a write
             // by the same reading `push` is: the comment it leaves is a request
             // the fleet can see, and the bot acts on it. `lap` is the driver, so
