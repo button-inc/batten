@@ -15074,7 +15074,12 @@ pub struct Format {
 /// format ([`Format::digest`]). `tc2` (#1276, 10 Dec): a same-named function
 /// the case never ran is keyed on its signature. Unstamped, that change read
 /// as `7956 tested digest moved` and could not be told from 7956 code edits.
-pub const DIGEST_VERSION: &str = "tc2";
+/// `tc3` (#1276, 11 Dec): a `use` keyed by what it binds and a new source of a
+/// probed package probed (`f46c3d7`), which moved 11,977 of the 12,547 records
+/// sealed at 12:51 over their own tree. A change failing
+/// `step_journal::a_selection_digest_over_uses_and_files_is_the_recorded_one`
+/// is a formula change: raise this, then re-pin.
+pub const DIGEST_VERSION: &str = "tc3";
 
 impl Default for Format {
     fn default() -> Self {
