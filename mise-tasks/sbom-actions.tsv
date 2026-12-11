@@ -102,7 +102,7 @@
 # already spells it needs no policy change at all (CLOUD-667).
 actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1	MIT	Copyright (c) 2018 GitHub, Inc. and contributors
 jdx/mise-action@9dda3952d607125725deac9ec10a5f0e245d266b	MIT	Copyright (c) 2018 GitHub, Inc. and contributors
-jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518	MIT	Copyright (c) 2018 GitHub, Inc. and contributors
+jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834	MIT	Copyright (c) 2018 GitHub, Inc. and contributors
 Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6	LGPL-3.0-only	NONE
 actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9	MIT	Copyright (c) 2018 GitHub, Inc. and contributors
 actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9	MIT	Copyright (c) 2018 GitHub, Inc. and contributors

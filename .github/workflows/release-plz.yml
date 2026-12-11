@@ -174,7 +174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -246,7 +246,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -302,7 +302,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672).
           version: 2026.9.1
@@ -363,7 +363,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -409,7 +409,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -466,7 +466,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -516,7 +516,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -587,7 +587,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
           # digest above pins the ACTION; this pins the MISE it installs, which
@@ -681,7 +681,7 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
-      - uses: jdx/mise-action@3c2e0cf82a5b2e5249f0d3635a4d83d0ae861518 # v4.2.5 (CLOUD-404 retry fix, now a release)
+      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         with:
           # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672), like
           # the three cache-warm steps above. This is the step that cuts the
