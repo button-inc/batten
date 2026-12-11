@@ -15232,8 +15232,10 @@ pub struct Format {
 /// a probe the case ran gives the selection its includes, never a same-named
 /// one it did not (`Derived::at` keyed `schema.rs` for every case reaching any
 /// `at`). `tc5` (#1276, 11 Dec): a test crate's private item answers only to
-/// the names its own module wants (`reached_indices_from`).
-pub const DIGEST_VERSION: &str = "tc5";
+/// the names its own module wants (`reached_indices_from`). `tc6` (#1276, 11
+/// Dec): a same-named function keys only the cases whose binary can link its
+/// package (`workspace_closure`).
+pub const DIGEST_VERSION: &str = "tc6";
 
 impl Default for Format {
     fn default() -> Self {
@@ -15354,6 +15356,10 @@ pub struct DependencyIndex {
     gated_names: BTreeSet<String>,
     probe_includes: std::collections::BTreeMap<usize, Option<BTreeSet<String>>>,
     name_includes: std::collections::BTreeMap<String, Option<BTreeSet<String>>>,
+    /// Each function id's package directory ([`package_dir_of`]), where its
+    /// file names one: a same-named function keys only the cases whose binary
+    /// can link it ([`workspace_closure`]).
+    fn_dirs: std::collections::BTreeMap<usize, String>,
 }
 
 impl DependencyIndex {
@@ -15621,12 +15627,16 @@ pub fn dependency_index(
             probe_from,
             &FileScope::unscoped().at(&file),
         );
+        let dir = package_dir_of(&file).map(str::to_owned);
         for (offset, name) in rendered.fn_names.iter().enumerate() {
             index
                 .own_names
                 .entry(name.clone())
                 .or_default()
                 .insert(first + offset);
+            if let Some(dir) = &dir {
+                index.fn_dirs.insert(first + offset, dir.clone());
+            }
         }
         index.compiled.fold(&rendered.compiled, first);
         index.probes.extend(rendered.probes.iter().cloned());
@@ -15913,13 +15923,19 @@ fn test_digests_in(
     // this stage at one core for minutes on #1276 (sampled under gdb).
     let graph = Graph::new(&depends);
     let mut walk = Walk::default();
+    let mut closures: std::collections::BTreeMap<String, Option<BTreeSet<String>>> =
+        std::collections::BTreeMap::new();
     for (case, ids) in &executed {
+        let package = package_of(&case.1);
+        let closure = closures
+            .entry(package.to_owned())
+            .or_insert_with(|| workspace_closure(root, dirs, package));
         out.insert(
             case.clone(),
             selection_digest(
                 index,
                 (&graph, &mut walk),
-                case,
+                (case, closure.as_ref()),
                 ids,
                 base.get(case),
                 resources,
@@ -15929,11 +15945,65 @@ fn test_digests_in(
     out
 }
 
+/// The directories of every workspace package `package` reaches in the lock at
+/// `root`, its own included: what its binaries can link. `None` where the lock
+/// cannot be read or does not name `package`, which keys every same-named
+/// function as before.
+fn workspace_closure(
+    root: &std::path::Path,
+    dirs: &std::collections::BTreeMap<String, String>,
+    package: &str,
+) -> Option<BTreeSet<String>> {
+    let lock = crate::fsio::read_to_string(root.join("Cargo.lock"))
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    let mut depends: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for entry in lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if entry.get("source").is_some() {
+            continue;
+        }
+        let Some(name) = entry.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        depends.entry(name).or_default().extend(
+            entry
+                .get("dependencies")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .filter_map(|spec| spec.split(' ').next()),
+        );
+    }
+    if !depends.contains_key(package) {
+        return None;
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut frontier = vec![package];
+    while let Some(name) = frontier.pop() {
+        if seen.insert(name) {
+            frontier.extend(depends.get(name).into_iter().flatten().copied());
+        }
+    }
+    Some(
+        seen.into_iter()
+            .filter_map(|name| dirs.get(name).cloned())
+            .collect(),
+    )
+}
+
 /// [`test_digests`] for one case past [`case_digests`]'s `base`.
 fn selection_digest(
     index: &DependencyIndex,
     (graph, walk): (&Graph<'_>, &mut Walk),
-    case: &Case,
+    (case, closure): (&Case, Option<&BTreeSet<String>>),
     ids: &BTreeSet<usize>,
     base: Option<&String>,
     resources: &std::collections::BTreeMap<String, String>,
@@ -15988,7 +16058,18 @@ fn selection_digest(
         // A SAME-NAMED FUNCTION BY ITS TOKENS, NEVER ITS TEXT (CLOUD-2904): by
         // its text, a comment in any `fn new` or `fmt` moved 97.5% of the
         // selection reaches.
+        // A SAME-NAMED FUNCTION THE BINARY CANNOT LINK IS NONE OF ITS CALLS
+        // (#1276, 11 Dec): the `fa5a9be` census moved 435 cases of five other
+        // crates over signature edits to `crates/batten`'s `progress` and
+        // `closing`. One in a package outside the binary's closure
+        // ([`workspace_closure`]) is skipped; one whose package is unknown is
+        // keyed.
         for id in index.own_names.get(name).into_iter().flatten() {
+            if let (Some(closure), Some(dir)) = (closure, index.fn_dirs.get(id))
+                && !closure.contains(dir)
+            {
+                continue;
+            }
             probes.insert(*id);
             hasher.update(format!("\x18{name}\x1f").as_bytes());
             hasher.update(index.keyed.get(*id).map_or("", String::as_str).as_bytes());
@@ -16775,6 +16856,57 @@ mod tests {
 
     const SELECTED: &str = "pub fn run() -> u8 { helper() }\nfn helper() -> u8 { 1 }\n\
         #[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(super::run(), 1); }\n}\n";
+
+    /// A same-named function in a package the case's binary cannot link moves
+    /// no case (#1276, 11 Dec): the `fa5a9be` census moved 435 cases of
+    /// `batten-core`, `batten-base`, `batten-facts`, `batten-codemods` and
+    /// `batten-stream` in their `names` part over signature edits to
+    /// `crates/batten`'s `progress` and `closing`, which none of their binaries
+    /// links. Once the binary's package depends on that package, it moves.
+    ///
+    /// Fails by: `other`'s `helper` keyed for `fix`, which does not depend on
+    /// it, or left out once it does.
+    #[test]
+    fn a_same_named_function_outside_the_binarys_closure_moves_no_case() {
+        let none = std::collections::BTreeMap::new();
+        let ran = ["run", "checks"];
+        let (root, mut format) = selection_tree("schema-select-closure", SELECTED, "");
+        std::fs::create_dir_all(root.join("other/src")).unwrap();
+        format
+            .dirs
+            .insert(String::from("other"), String::from("other"));
+        format.probed.insert(String::from("other/src/lib.rs"));
+        let lock = |fix_depends: &str| {
+            std::fs::write(
+                root.join("Cargo.lock"),
+                format!(
+                    "version = 4\n\n[[package]]\nname = \"fix\"\nversion = \"0.1.0\"\n{fix_depends}\n\
+                     [[package]]\nname = \"other\"\nversion = \"0.1.0\"\n"
+                ),
+            )
+            .unwrap();
+        };
+        let other = |signature: &str| {
+            std::fs::write(
+                root.join("other/src/lib.rs"),
+                format!("pub fn helper({signature}) -> u8 {{ 1 }}\n"),
+            )
+            .unwrap();
+            selection(&root, &format, &ran, Some(&[]), &none)
+        };
+        lock("");
+        assert_eq!(
+            other(""),
+            other("x: u8"),
+            "`fix` cannot link `other`'s `helper`"
+        );
+        lock("dependencies = [\n \"other\",\n]\n");
+        assert_ne!(
+            other(""),
+            other("x: u8"),
+            "`fix` links `other` once it depends on it"
+        );
+    }
 
     /// Fails by: a function added under a name the case's code calls left out
     /// of its key (a call that may now land there skipped), or an unrelated
