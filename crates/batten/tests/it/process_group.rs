@@ -848,7 +848,6 @@ fn a_surviving_grandchild_cannot_hang_exec() {
     // survives and genuinely holds the pipe. Without the deadline this case does
     // not fail — it never returns.
     let dir = repo("pgroup-drain", false);
-    let home = scratch("pgroup-drain-home");
     // The holder blocks on the case's leash — no clock keeps it alive — and so
     // holds both pipes until the case kills it or ends.
     let note = Note::at(dir.join("holder.pid"));
@@ -862,26 +861,27 @@ fn a_surviving_grandchild_cannot_hang_exec() {
         ),
     );
 
-    fs::create_dir_all(&home).expect("create home");
-    let batten = common::batten()
-        .args(["exec", "--", child.to_str().expect("utf-8")])
-        .current_dir(&dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .state_home(&home)
-        .spawn()
-        .expect("spawn batten exec");
-    let holder: i32 = note.read().parse().expect("a pid");
-
+    // IN-PROCESS, EXEC'S OWN DISPATCH AND REPORT (CLOUD-2904), over a drain
+    // budget this event needs rather than the production ten seconds it used to
+    // wait out: the grandchild holds the pipes until the case kills it, so the
+    // budget is spent whatever its length.
+    let _ = common::scratch_state_root();
+    let mut report = Vec::new();
+    let code = batten::exec::run_in_within(
+        &dir,
+        &[child.to_str().expect("utf-8").to_owned()],
+        &batten::config_model::ExecConfig::DEFAULT,
+        std::time::Duration::from_millis(200),
+        &mut report,
+    )
     // Returning at all is the first half: without the drain deadline this never
     // does, because the grandchild holds both pipes for as long as it lives.
-    let output = batten
-        .streamed_wait()
-        .expect("batten exits rather than hanging");
+    .expect("exec returns rather than hanging");
+    let holder: i32 = note.read().parse().expect("a pid");
     signal(u32::try_from(holder).expect("a positive pid"), "KILL");
 
     assert!(
-        output.status.success(),
+        matches!(code, batten::ExitCode::Success),
         "the wrapped command itself exited 0"
     );
     // ONE BUDGET, NOT TWO (CLOUD-1288), read from what the drain REPORTS rather
@@ -890,7 +890,7 @@ fn a_surviving_grandchild_cannot_hang_exec() {
     // then left exactly nothing — it reports `0ns`. Collected with a fresh full
     // `PIPE_DRAIN_TIMEOUT` each, as the defect did, stderr would report the
     // whole budget instead; that cost 20.07s where the constant reads ten.
-    let said = String::from_utf8_lossy(&output.stderr);
+    let said = String::from_utf8_lossy(&report);
     assert!(
         said.contains("stdout did not reach EOF"),
         "the leaked stdout is reported, as a count: {said}"
