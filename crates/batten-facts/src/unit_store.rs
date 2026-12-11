@@ -810,11 +810,29 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn unexported(&self, table: &str) -> Result<Vec<Row>, StoreError> {
-        Ok(self
-            .rows(table)?
-            .into_iter()
-            .filter(|row| !row.exported)
-            .collect())
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.iter().map_err(fail)? {
+            let (key, value) = entry.map_err(fail)?;
+            // THE FLAGS BYTE FIRST (CLOUD-2904): a store of a million exported
+            // receipts decoded every one, four allocations each, on every lap
+            // that asked for the few it had not pushed (F4, 7 s a lap). A row
+            // too short for its header is decoded, so it fails as it did.
+            if value
+                .value()
+                .first()
+                .is_some_and(|flags| flags & EXPORTED != 0)
+            {
+                continue;
+            }
+            out.push(decode(key.value(), value.value())?);
+        }
+        Ok(out)
     }
 
     /// Call `notify` after every `put` this store commits from now on.
@@ -1139,7 +1157,7 @@ impl Units {
     pub fn export(&self, table: &str) -> Result<Vec<Chunk>, StoreError> {
         let mut by_commit: std::collections::BTreeMap<String, Vec<Row>> =
             std::collections::BTreeMap::default();
-        for row in self.rows(table)?.into_iter().filter(|row| !row.exported) {
+        for row in self.unexported(table)? {
             by_commit.entry(row.commit.clone()).or_default().push(row);
         }
         Ok(by_commit
