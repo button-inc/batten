@@ -20451,6 +20451,11 @@ mod tests {
             }
         }
         assert!(files.len() > 50, "the workspace's sources: {}", files.len());
+        // LARGEST FIRST (CLOUD-2904): a 30,000-line file taken last ran alone
+        // while every other thread was done; taken first, it overlaps the rest.
+        files.sort_by_key(|path| {
+            std::cmp::Reverse(std::fs::metadata(path).map_or(0, |meta| meta.len()))
+        });
         // ONE FILE PER THREAD AT A TIME: each file is independent, and the
         // sweep is the workspace's whole source parsed twice in a debug build.
         let next = std::sync::atomic::AtomicUsize::new(0);
