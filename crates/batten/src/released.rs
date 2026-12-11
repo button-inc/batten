@@ -249,7 +249,7 @@ pub fn judge(
     let range = release.range;
     let messages = release.messages;
     let mut shipped: BTreeSet<(u64, String)> = grammar
-        .keys_in(&messages)
+        .keys_in(messages)
         .into_iter()
         .map(|key| key.to_string())
         .map(|key| (ordinal(&key), key))
