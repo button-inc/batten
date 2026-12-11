@@ -2146,6 +2146,32 @@ pub(crate) fn committed_fixture_with_substitution(name: &str) -> PathBuf {
 #[must_use]
 pub(crate) fn committed_fixture_with_protected(name: &str) -> PathBuf {
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = protected_config();
+    let dir = Fixture::new(name)
+        .config(&config)
+        .git()
+        .base_commit()
+        .build();
+    let modules = dir.join("policy");
+    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
+    for entry in std::fs::read_dir(committed.join("policy")).expect("read committed policy") {
+        let path = entry.expect("a policy entry").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "rego")
+        {
+            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
+                .expect("copy a policy module");
+        }
+    }
+    dir
+}
+
+/// The committed config with the owner's protected set declared and the pin
+/// naming the build under test: [`committed_fixture_with_protected`]'s
+/// config, as text, for an in-process decision over it.
+pub(crate) fn protected_config() -> String {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let authority =
         std::fs::read_to_string(committed.join("batten.toml")).expect("read the committed config");
     // The owner's three classes, UNIONED into whatever set is declared rather
@@ -2198,24 +2224,7 @@ pub(crate) fn committed_fixture_with_protected(name: &str) -> PathBuf {
         ),
         None => config,
     };
-    let dir = Fixture::new(name)
-        .config(&config)
-        .git()
-        .base_commit()
-        .build();
-    let modules = dir.join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    for entry in std::fs::read_dir(committed.join("policy")).expect("read committed policy") {
-        let path = entry.expect("a policy entry").path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
-                .expect("copy a policy module");
-        }
-    }
-    dir
+    config
 }
 
 /// **A THIRD SUPPRESSION CHANNEL, AND THE ONE NEITHER SCRUB IN [`batten`] CAN
@@ -4370,4 +4379,144 @@ pub(crate) fn batten_exe() -> &'static str {
             .filter(|path| !path.is_empty())
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_batten").to_owned())
     })
+}
+
+/// The committed policy, loaded once per case process from the committed
+/// config and modules (CLOUD-2904): the trophy's in-process decision.
+///
+/// READS ONLY COMMITTED FILES (`batten.toml`, `policy/`), so no fixture copy
+/// is needed; the boundary's tree facts (HEAD, refs, receipts) are
+/// [`batten::hook::Facts::none`], could-not-look, which every row allows on.
+pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
+    static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
+    POLICY.get_or_init(|| {
+        let root = at_root(".");
+        let resolved = batten::loader::resolve::resolve(&root, &Default::default())
+            .expect("the committed config resolves");
+        batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the committed policy loads")
+    })
+}
+
+/// The committed policy's decision on a Claude Code payload, in-process,
+/// rendered as text: `deny`/`ask` and the finding line, or empty for an allow.
+/// `None` where the payload does not decode, which the boundary allows.
+pub(crate) fn decide(raw: &str) -> Option<String> {
+    use batten::hook::Decision;
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let decision = batten::hook::adjudicate(
+        committed_policy(),
+        &envelope,
+        &batten::hook::Facts::none(&stop),
+    );
+    Some(match decision {
+        Decision::Allow => String::new(),
+        Decision::Deny(refusal) => format!(
+            "\"deny\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        Decision::Ask(refusal) => format!(
+            "\"ask\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        // A grant: the host's `allow` document.
+        Decision::Preapproved(refusal) => format!(
+            "\"allow\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        Decision::Repaired(_) => "\"repaired\"".to_owned(),
+    })
+}
+
+/// [`decide`]'s verdict word (`deny`, `ask`, `allow` for a grant) and its
+/// finding line, or `None` for a silent allow — "left to the host".
+pub(crate) fn decided(raw: &str) -> Option<(String, String)> {
+    let text = decide(raw)?;
+    let (word, reason) = text.split_once('\n').unwrap_or((&text, ""));
+    let word = word.trim_matches('"');
+    (!word.is_empty()).then(|| (word.to_owned(), reason.to_owned()))
+}
+
+/// [`decided`] under a policy loaded from `config` alone, in a scratch
+/// directory holding nothing but that `batten.toml` — no repository, no
+/// spawn (CLOUD-2904).
+pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(String, String)> {
+    use batten::hook::Decision;
+    let dir = scratch(name);
+    write(&dir, "batten.toml", config);
+    let resolved =
+        batten::loader::resolve::resolve(&dir, &Default::default()).expect("the config resolves");
+    let policy = batten::hook::Policy::from_resolved(
+        &resolved,
+        batten::config_model::Harness::ClaudeCode,
+        &dir,
+        None,
+        &|_| true,
+    )
+    .expect("the policy loads");
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let (word, refusal) =
+        match batten::hook::adjudicate(&policy, &envelope, &batten::hook::Facts::none(&stop)) {
+            Decision::Allow | Decision::Repaired(_) => return None,
+            Decision::Deny(refusal) => ("deny", refusal),
+            Decision::Ask(refusal) => ("ask", refusal),
+            Decision::Preapproved(refusal) => ("allow", refusal),
+        };
+    Some((
+        word.to_owned(),
+        refusal.render_finding(batten::refusal::Arm::Full),
+    ))
+}
+
+/// [`decided`] under `config` read in place of the committed one, with the
+/// checkout's own policy modules (CLOUD-2904): `config_in` moves layer 1 only,
+/// as the boundary's own config-write probe does. Loaded once per process.
+pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(String, String)> {
+    use batten::hook::Decision;
+    static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
+    let policy = POLICY.get_or_init(|| {
+        let root = at_root(".");
+        let dir = scratch(&format!("config-in-{}", std::process::id()));
+        write(&dir, "batten.toml", &config());
+        let mut overrides = batten::loader::resolve::Overrides::default();
+        overrides.config_in = Some(dir.to_string_lossy().into_owned());
+        let resolved =
+            batten::loader::resolve::resolve(&root, &overrides).expect("the config resolves");
+        batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the policy loads")
+    });
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let (word, refusal) =
+        match batten::hook::adjudicate(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+            Decision::Allow | Decision::Repaired(_) => return None,
+            Decision::Deny(refusal) => ("deny", refusal),
+            Decision::Ask(refusal) => ("ask", refusal),
+            Decision::Preapproved(refusal) => ("allow", refusal),
+        };
+    Some((
+        word.to_owned(),
+        refusal.render_finding(batten::refusal::Arm::Full),
+    ))
+}
+
+/// [`committed_fixture_with_substitution`]'s config, as text.
+pub(crate) fn substitution_config() -> String {
+    let mut config = protected_config();
+    config.push_str(SUBSTITUTION_ROW);
+    config
 }

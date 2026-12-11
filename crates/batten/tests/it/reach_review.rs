@@ -8,19 +8,6 @@
 
 use crate::common;
 
-use std::path::PathBuf;
-
-use common::{run_with_stdin, stdout};
-
-fn root() -> PathBuf {
-    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    // Per PROCESS: nextest runs each case in its own, and a shared name races.
-    ROOT.get_or_init(|| {
-        common::committed_fixture_with_substitution(&format!("reach-review-{}", std::process::id()))
-    })
-    .clone()
-}
-
 fn shell(mode: &str, command: &str) -> String {
     serde_json::json!({
         "hook_event_name": "PreToolUse",
@@ -33,23 +20,9 @@ fn shell(mode: &str, command: &str) -> String {
 
 /// The decision and its reason, on the Claude Code adapter.
 fn verdict(payload: &str) -> Option<(String, String)> {
-    let outcome = common::stdin_run(
-        &mut common::batten(),
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        payload,
-    );
-    stdout(&outcome)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|document| {
-            let inner = document.get("hookSpecificOutput")?;
-            Some((
-                inner.get("permissionDecision")?.as_str()?.to_owned(),
-                inner.get("permissionDecisionReason")?.as_str()?.to_owned(),
-            ))
-        })
+    // IN-PROCESS (CLOUD-2904): the substitution fixture's config, decided
+    // over the checkout's own modules.
+    common::decided_with_config(common::substitution_config, payload)
 }
 
 /// Every `reads` line is granted as a read in plan mode; every `writes` line
@@ -142,9 +115,7 @@ fn a_compound_redirect_onto_a_protected_path_is_refused() {
         "( echo x ) >> batten.toml",
         "for f in a; do echo x; done > batten.toml",
     ] {
-        let outcome = run_with_stdin(
-            &root(),
-            &["adjudicate", "--harness", "exit-code"],
+        let decided = verdict(
             &serde_json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Bash",
@@ -152,7 +123,10 @@ fn a_compound_redirect_onto_a_protected_path_is_refused() {
             })
             .to_string(),
         );
-        assert_eq!(outcome.status.code(), Some(2), "must be refused: {command}");
+        assert!(
+            decided.is_some_and(|(word, _)| word == "deny" || word == "ask"),
+            "must be refused: {command}"
+        );
     }
 }
 
