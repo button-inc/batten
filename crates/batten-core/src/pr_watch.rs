@@ -871,9 +871,13 @@ pub fn pause(seconds: f64) {
 /// The longest a raced arm sleeps before it re-reads the stop flag.
 ///
 /// Not a second interval — the wait is still the server's, and this only bounds
-/// how coarsely it is served. One second because that is the poll's own default
-/// cadence, so an arm that is NOT stopped behaves exactly as it did.
-const STOP_CHECK_SLICE: f64 = 1.0;
+/// how coarsely it is served: an arm that is NOT stopped sleeps the same total.
+///
+/// **1/128 s, NOT THE POLL'S ONE SECOND (CLOUD-2904).** `verify_raced` joins
+/// every arm, so a gate that answered waited out the watch arm's current slice:
+/// a second on every lap, whatever the lap did. A power of two so a slice and
+/// its multiples are exact in `f64`.
+const STOP_CHECK_SLICE: f64 = 1.0 / 128.0;
 
 /// [`pause`], abandoned early when `stop` is raised. A real wait on the crate's
 /// only clock, [`clock`].
@@ -1002,8 +1006,9 @@ mod tests {
 
     #[test]
     fn a_wait_is_served_in_slices_that_sum_to_it() {
-        assert_eq!(slices(2.5, 6), vec![1.0, 1.0, 0.5]);
-        assert_eq!(slices(0.25, 6), vec![0.25]);
+        let slice = STOP_CHECK_SLICE;
+        assert_eq!(slices(2.5 * slice, 6), vec![slice, slice, 0.5 * slice]);
+        assert_eq!(slices(0.25 * slice, 6), vec![0.25 * slice]);
     }
 
     #[test]
@@ -1015,7 +1020,7 @@ mod tests {
 
     #[test]
     fn a_raised_flag_ends_the_wait_at_the_next_slice() {
-        assert_eq!(slices(5.0, 2), vec![1.0, 1.0]);
+        assert_eq!(slices(5.0, 2), vec![STOP_CHECK_SLICE; 2]);
     }
 
     /// The holds this thread has served through [`clock::hold`].
@@ -1030,7 +1035,7 @@ mod tests {
     fn a_pause_holds_until_its_flag_is_raised() {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let before = held();
-        pause_until(0.05, &stop);
+        pause_until(STOP_CHECK_SLICE / 2.0, &stop);
         assert_eq!(held() - before, 1, "a pause under one slice is one hold");
         // AND THE FLAG ENDS IT: ten minutes over a flag already raised holds
         // nothing. A pause that ignored the flag never returns, and the
@@ -1045,7 +1050,7 @@ mod tests {
     #[test]
     fn a_pause_with_no_flag_holds_its_thread() {
         let before = held();
-        pause(0.05);
+        pause(STOP_CHECK_SLICE / 2.0);
         assert_eq!(held() - before, 1, "a pause under one slice is one hold");
     }
 
