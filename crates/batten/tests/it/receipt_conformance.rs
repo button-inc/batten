@@ -2633,7 +2633,7 @@ fn case_d9(case: &Case) -> Outcome {
     branch_name_reused(case)
 }
 
-// D13: 100 successive rebases onto a moving, lapped target, one lap
+// D13: a target moved 100 times, then 3 rebases onto it, one lap
 // each. Every branch lap compares as D3 and mints nothing.
 fn case_d13(case: &Case) -> Outcome {
     rebased_a_hundred_times(case)
@@ -3103,10 +3103,23 @@ fn rewritten_history(case: &Case) -> Outcome {
     Outcome { counters, broken }
 }
 
-/// D13: `topic` is lapped, then 100 times the target moves (`a.txt`), is
-/// lapped, and `topic` is rebased onto it and lapped. Each branch lap is D3:
+/// D13's target moves made by one fast-import, before any round.
+const D13_IMPORTED: usize = 100 - D13_ROUNDS;
+
+/// D13's rebase-and-lap rounds: the first leaves a branch record on an
+/// orphaned tip, the second keys from it, the third from a chain of two.
+const D13_ROUNDS: usize = 3;
+
+/// D13: `topic` is lapped, then the target moves 100 times: [`D13_IMPORTED`]
+/// commits at once, then [`D13_ROUNDS`] times it moves (`a.txt`), is lapped,
+/// and `topic` is rebased onto it and lapped. Each branch lap is D3:
 /// `diff_base=record`, nothing run, and the store's receipt rows after it are
 /// the rows before it, so the store grows only by what the target laps mint.
+///
+/// CONSTRUCTED, NOT REPEATED (CLOUD-2904): a round's check is the same every
+/// round. What one round hands the next is `topic`'s own record on a tip the
+/// rebase orphans, a chain the second round already stands on; rounds past
+/// the third added only depth, which one fast-import gives at no lap's cost.
 fn rebased_a_hundred_times(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
@@ -3145,7 +3158,9 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
         counters: BTreeMap::new(),
         broken: BTreeSet::new(),
     };
-    for round in 0..100 {
+    common::git_in(&dir, &["checkout", "-q", "main"]);
+    history(&dir, D13_IMPORTED);
+    for round in 0..D13_ROUNDS {
         common::git_in(&dir, &["checkout", "-q", "main"]);
         commit_file(&dir, "a.txt", &format!("moved {round}\n"));
         common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
