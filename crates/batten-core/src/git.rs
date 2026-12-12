@@ -805,6 +805,14 @@ pub fn common_dir(dir: &Path) -> Result<String> {
             dir.display()
         )));
     }
+    // A CHECKOUT ROOT ANSWERS FROM ITS OWN FILES (CLOUD-2904): `.git` and its
+    // `commondir` name the common directory without an open; anywhere else
+    // (a subdirectory, a bare repository) the open answers.
+    if let Some(own) = git_dir_off_files(dir) {
+        return Ok(canonical(&common_dir_off_files(&own))
+            .to_string_lossy()
+            .into_owned());
+    }
     let repo = open(dir)?;
     // Absolute, as `--path-format=absolute` asked for: the value is recorded as
     // store metadata, and a relative one would be read against whatever
@@ -1177,7 +1185,12 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // a second walk or the config reads a remembered entry would need.
     if !remember || !scope_open() {
         let repo = walked_open(start, &ceilings).or_else(|| {
-            gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()
+            counted(gix::discover_opts(
+                start,
+                discovery(&ceilings),
+                gix::open::Options::isolated(),
+            ))
+            .ok()
         })?;
         crate::testing::refuse_fall_through(start, repo.git_dir());
         remember_walk(start, &ceilings, &repo);
@@ -1210,8 +1223,12 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // READ BEFORE THE OPEN, so a file changed while gix parses it is remembered
     // as what it was before — and the next call, reading the change, misses.
     let read = read_by_open(&key.git_dir);
-    let repo =
-        gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()?;
+    let repo = counted(gix::discover_opts(
+        start,
+        discovery(&ceilings),
+        gix::open::Options::isolated(),
+    ))
+    .ok()?;
     // Only the repository the key names: a `.git` made or removed between the
     // two walks would otherwise file another repository's handle under it.
     if repo.git_dir() == key.git_dir {
@@ -1260,7 +1277,7 @@ fn walked_open(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
         }
         at = at.parent()?;
     }
-    let repo = gix::open_opts(&git_dir, gix::open::Options::isolated()).ok()?;
+    let repo = counted(gix::open_opts(&git_dir, gix::open::Options::isolated())).ok()?;
     (repo.git_dir() == git_dir).then_some(repo)
 }
 
@@ -1338,6 +1355,26 @@ struct Opens(
     BTreeMap<RootsKey, Vec<String>>,
     BTreeMap<WalkKey, (gix::discover::repository::Path, gix::sec::Trust)>,
 );
+
+thread_local! {
+    /// How many repositories this thread has opened (CLOUD-2904): every
+    /// `gix` open in this module passes [`counted`].
+    static OPENED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one repository open on this thread, and hand its result back.
+fn counted<T>(opened: T) -> T {
+    let _ = OPENED.try_with(|count| count.set(count.get() + 1));
+    opened
+}
+
+/// How many repositories this thread has opened through this module
+/// (CLOUD-2904): the seam a case counts duplicated opens at.
+#[cfg(any(test, feature = "seam"))]
+#[must_use]
+pub fn opens_on_this_thread() -> u64 {
+    OPENED.try_with(std::cell::Cell::get).unwrap_or(0)
+}
 
 /// An upward walk's whole input: the canonical start and the canonical
 /// ceilings. A walk that found nothing is never remembered, so a repository
@@ -1806,14 +1843,14 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     // declined and the scope's own read in their place — what a spawn with that
     // `HOME` reads. Unscoped, gix reads the environment as it always has.
     let Some(home) = batten_base::lap_env::host::scoped("HOME") else {
-        return gix::open(isolated.git_dir()).map_err(|_| refused());
+        return counted(gix::open(isolated.git_dir())).map_err(|_| refused());
     };
     let mut permissions = gix::open::Permissions::default();
     permissions.config.user = false;
-    let mut repo = gix::open_opts(
+    let mut repo = counted(gix::open_opts(
         isolated.git_dir(),
         gix::open::Options::default().permissions(permissions),
-    )
+    ))
     .map_err(|_| refused())?;
     let user: Vec<std::path::PathBuf> = match batten_base::lap_env::host::var("GIT_CONFIG_GLOBAL") {
         Some(global) => vec![global.into()],
