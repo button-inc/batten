@@ -1252,7 +1252,7 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
     // line runs its group.
     // And the lap's own `[land] groups` (CLOUD-3129), which the engine runs with
     // no call site spelling them, a `=jobs` suffix aside.
-    let config = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let config = common::committed_config_text();
     let land: String = config
         .lines()
         .skip_while(|line| *line != "[land]")
