@@ -175,6 +175,32 @@ fn host_of(signal: Option<HostSignal>, read: &dyn Fn(&str) -> Option<String>) ->
 mod tests {
     use super::*;
 
+    /// THE HOST'S READ, END TO END IN THE CRATE (CLOUD-2904): `disposable` over
+    /// the host-environment seam, `disposable_with` over an injected reader,
+    /// and the token a policy compares. Fails by: either entry ignoring its
+    /// read, or a token a module would not match.
+    #[test]
+    fn the_host_read_answers_each_way_and_names_its_token() {
+        let claude: Option<HostSignal> = Some(("CLAUDE_CODE_REMOTE", "true"));
+        let remote = crate::lap_env::host::HostEnv::default()
+            .unset(KEY)
+            .set("CLAUDE_CODE_REMOTE", "true");
+        let local = crate::lap_env::host::HostEnv::default()
+            .unset(KEY)
+            .unset("CLAUDE_CODE_REMOTE");
+        assert!(crate::lap_env::host::with_env(remote, || disposable(
+            claude, None
+        )));
+        assert!(!crate::lap_env::host::with_env(local, || disposable(
+            claude, None
+        )));
+        let stated = |key: &str| (key == "CLAUDE_CODE_REMOTE").then(|| "true".to_owned());
+        assert!(disposable_with(claude, None, &stated));
+        assert!(!disposable_with(claude, None, &|_| None));
+        assert_eq!(Host::Disposable.as_str(), "disposable");
+        assert_eq!(Host::Machine.as_str(), "machine");
+    }
+
     /// CLOUD-2709. Fails by: a cloud session read as a machine because nobody
     /// exported the declaration, or a local session read as disposable.
     #[test]
