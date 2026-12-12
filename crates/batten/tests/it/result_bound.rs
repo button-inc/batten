@@ -74,13 +74,9 @@ fn post_tool_on(dir: &Path, harness: &str, result: &serde_json::Value) -> std::p
 /// process (CLOUD-2904) and handed back as the spawned verb's `Output`, so
 /// every case below asserts exactly what it asserted over the binary.
 fn in_process(dir: &Path, harness: &str, payload: &str) -> std::process::Output {
-    use std::os::unix::process::ExitStatusExt as _;
-    let (code, out, err) = common::adjudicate_as(dir, &["--harness", harness], payload);
-    std::process::Output {
-        status: std::process::ExitStatus::from_raw(code.unwrap_or(-1) << 8),
-        stdout: out.into_bytes(),
-        stderr: err.into_bytes(),
-    }
+    // THE SHARED HELPER builds the status on unix and Windows alike; a local
+    // `ExitStatusExt` here broke the Windows cross-check (CLOUD-2904).
+    common::adjudicate_output(dir, &["--harness", harness], payload)
 }
 
 /// The bytes a `response:<digest>`-style handle names, read as `capture show
