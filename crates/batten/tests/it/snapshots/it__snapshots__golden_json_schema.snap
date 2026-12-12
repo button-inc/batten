@@ -2068,6 +2068,24 @@ expression: stdout_of(&output)
             }
           ],
           "subcommands": []
+        },
+        {
+          "path": "hk plan",
+          "id": "hk.plan",
+          "about": "Print the pinned runner's plan for one surface, as the runner emits it",
+          "effect": "read",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "surface",
+              "short": null,
+              "long": null,
+              "takes_value": true,
+              "positional": true,
+              "help": "The runner surface whose plan to print: check, fix or pre-commit"
+            }
+          ],
+          "subcommands": []
         }
       ]
     },
@@ -6131,6 +6149,10 @@ expression: stdout_of(&output)
     {
       "id": "hk.drift",
       "path": "hk drift"
+    },
+    {
+      "id": "hk.plan",
+      "path": "hk plan"
     },
     {
       "id": "land.head-is",
