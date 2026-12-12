@@ -427,6 +427,7 @@ mod tests {
         let hold = regex::Regex::new("^never$")?;
         let commits = std::collections::BTreeSet::new();
         let none = |_: &str| None;
+        let root = crate::fixture_root::fixture_root("released-judge");
         let record = |messages: &str| {
             judge(
                 &release_of(messages, &commits, &none),
@@ -434,7 +435,7 @@ mod tests {
                 &grammar,
                 None,
                 &[],
-                std::path::Path::new("."),
+                &root,
                 "",
             )
         };
