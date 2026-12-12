@@ -18309,16 +18309,6 @@ repair = ["mise", "run", "session:git-hooks"]
 # tree move MID-session and needs `command_matcher`, which is unlanded. This is the
 # session-start half, needs no new mechanism, and covers the moment a container
 # comes up already stale — which is how this one came up.
-#
-# KEPT, NOT WITHHELD, WHILE THE PIN PREDATES THE SOURCE-PIN GATE (CLOUD-3120).
-# The pinned v0.0.223's `doctor mediator` compares the PATH batten with
-# `target/release/batten` whatever the pin's kind, so in a cold container it
-# answers `mediator-unbuilt` until the pin moves past it. That is a failed row,
-# never a build: the old repair, `install:local`, compiled the engine for 4m13s
-# at session start and rewrote this file's release pin to a source pin, and the
-# repair now cannot compile. A row withheld to quiet it would drop a gate the
-# next release answers correctly; a row failing loudly for one release costs a
-# report line.
 [[startup]]
 id = "mediator-matches-the-tree"
 gloss = "the engine adjudicating this tree was built from it, so a declared gate is not silently dropped"
