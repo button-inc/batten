@@ -345,6 +345,45 @@ pub fn declared_trunk(root: &Path) -> Result<Option<Trunk>> {
     land_trunk(root, declared.as_deref())
 }
 
+/// The trunk `claim check` records, read as lazily as it can be (CLOUD-2697):
+/// `must_land_on` alone from the `batten.toml` at `authority`, which the caller
+/// already resolved, and the remotes' names off `repo`'s own `config` file. The
+/// receipt needs one ref; [`declared_trunk`] loaded and validated the whole
+/// config and opened the repository for it.
+///
+/// # Errors
+///
+/// A present `batten.toml` that does not parse as TOML, or whose `must_land_on`
+/// is not a string, and [`land_trunk`]'s.
+pub fn claim_trunk(authority: &Path, repo: &Path) -> Result<Option<Trunk>> {
+    let file = authority.join(crate::config_model::CONFIG_FILE);
+    let declared = match crate::fsio::read_to_string(&file) {
+        Ok(text) => match text.parse::<toml::Table>()?.get("must_land_on") {
+            None => None,
+            Some(toml::Value::String(declared)) => Some(declared.clone()),
+            Some(_) => {
+                return Err(crate::UsageError::raise(format!(
+                    "{}: `must_land_on` is not a string",
+                    file.display()
+                )));
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    let Some(declared) = declared else {
+        return land_trunk(repo, None);
+    };
+    let remotes = match git::remote_names_off_files(repo) {
+        Some(names) => names,
+        None => git::remotes(repo)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    };
+    Ok(normalise(&declared, &remotes))
+}
+
 /// [`declared_trunk`], read from the authority the run's overrides name.
 ///
 /// UNDER `--config-from`, THE REF'S `must_land_on`, NEVER THE WORKING TREE'S

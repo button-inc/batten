@@ -3745,6 +3745,33 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
     named.join("HEAD").is_file().then(|| canonical(&named))
 }
 
+/// The configured remotes' names in `dir`, off the repository's own `config`
+/// file (CLOUD-2697), sorted: what [`remotes`] names, without opening the
+/// repository and loading every configuration layer for one list. `None` where
+/// the files do not settle it — no git directory, an unreadable or unparsable
+/// `config`, or one that includes another file this does not follow — so the
+/// caller asks [`remotes`] instead.
+#[must_use]
+pub fn remote_names_off_files(dir: &Path) -> Option<Vec<String>> {
+    let common = common_dir_off_files(&git_dir_off_files(dir)?);
+    let path = common.join("config");
+    let text = crate::fsio::read_to_string(&path).ok()?;
+    if text.contains("[include") {
+        return None;
+    }
+    let file = gix::config::File::from_path_no_includes(path, gix::config::Source::Local).ok()?;
+    let mut names: Vec<String> = file
+        .sections_by_name("remote")
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section.header().subsection_name().map(ToString::to_string))
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
 /// The common git directory of the own git directory `own`, off the files: the
 /// directory its `commondir` names, else `own` itself (CLOUD-3126).
 fn common_dir_off_files(own: &Path) -> PathBuf {
