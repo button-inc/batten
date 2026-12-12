@@ -32571,18 +32571,23 @@ fn mint_with_policy(
     // ~23 `[[pattern]]` rows — 54M of an `owner_ruling` case's 161M Ir — and
     // only an `{authority:…}` piece reads it. A selected mint with none gets
     // `None`, which no other piece consults.
-    let wants_grammar = declared.iter().any(|mint| {
+    let grammar = mint_reads_grammar(declared, raw_tool)
+        .then(|| ready::Grammar::from_compiled(&policy.compiled_patterns()).ok())
+        .flatten();
+    mint_receipts(declared, raw_tool, input, result, root, grammar.as_ref());
+}
+
+/// Whether some mint `raw_tool` selects renders an `{authority:…}` piece, the
+/// one piece that reads the Ready grammar (CLOUD-2904).
+fn mint_reads_grammar(declared: &[crate::config_model::MintDeclared], raw_tool: &str) -> bool {
+    declared.iter().any(|mint| {
         crate::facts::selects_tool_name(&mint.tool, raw_tool)
             && crate::config_check::mint::parse(&mint.body).is_ok_and(|pieces| {
                 pieces
                     .iter()
                     .any(|piece| matches!(piece, crate::config_check::mint::Piece::Authority(_)))
             })
-    });
-    let grammar = wants_grammar
-        .then(|| ready::Grammar::from_compiled(&policy.compiled_patterns()).ok())
-        .flatten();
-    mint_receipts(declared, raw_tool, input, result, root, grammar.as_ref());
+    })
 }
 
 /// Keep a backgrounded call for [`replay_mints`] when some declared mint
@@ -40740,6 +40745,40 @@ mod tests {
             "a target that cannot be read is not a creation"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Ready grammar is built only for a selected mint whose body renders an
+    /// `{authority:…}` piece (CLOUD-2904): compiling it was 54M of an
+    /// `owner_ruling` case's 161M Ir, paid for templates that never read it.
+    ///
+    /// Fails by: answering for any selected mint, which builds the grammar for
+    /// a template of paths alone; or ignoring the tool selector.
+    #[test]
+    fn the_grammar_is_built_only_for_a_template_that_reads_it() {
+        let mint = |body: &str| -> crate::config_model::MintDeclared {
+            serde_json::from_value(serde_json::json!({
+                "name": "issue-read",
+                "tool": "get_issue",
+                "key": "named",
+                "key_from": "id",
+                "requires": ["id"],
+                "mode": "replace",
+                "body": body,
+            }))
+            .expect("a mint row")
+        };
+        assert!(super::mint_reads_grammar(
+            &[mint("{id} {authority:ready}")],
+            "get_issue"
+        ));
+        assert!(!super::mint_reads_grammar(
+            &[mint("{id} {now}")],
+            "get_issue"
+        ));
+        assert!(!super::mint_reads_grammar(
+            &[mint("{id} {authority:ready}")],
+            "list_issues"
+        ));
     }
 
     /// A deferred call owes a mint only when one row selects it by tool AND by
