@@ -914,29 +914,64 @@ fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
 /// THE MIRROR: a gate that keeps advancing its task's phase every second runs to
 /// completion under the same bound, so the stall is a count of still beats and
 /// never a deadline.
+///
+/// IN PROCESS, BEAT BY BEAT (CLOUD-2904): the readings are folded through
+/// [`batten::land::still`] and judged by [`batten::land::stalled`], the two
+/// calls the supervisor makes each beat, so no case waits out a wall-clock
+/// beat to show a count. That the supervisor wires them into a cancel is
+/// `a_verify_that_never_advances_stops_itself`'s, over the real binary.
 #[test]
 fn a_verify_that_keeps_advancing_is_never_stalled() {
-    let repo = repo("land-verify-advances");
-    let gate = script(
-        &repo,
-        "moving.sh",
-        "for step in 1 2 3 4 5; do \"$BATTEN_BIN\" task phase 424243 \"step$step\"; sleep 1; done\n",
+    let bound = 3;
+    let mut run = None;
+    // Far more beats than the bound, every one a fresh step.
+    for step in 0..(bound * 10) {
+        run = batten::land::still(run, Some(format!("step{step}")));
+        assert!(
+            !batten::land::stalled(run.as_ref(), bound),
+            "a gate that advances every beat is never stalled (beat {step})"
+        );
+    }
+    // The same run standing still for the bound IS stalled: the count, not
+    // the bound's absence, is what kept the advancing run clear.
+    let advanced = run.clone();
+    for _ in 0..bound {
+        run = batten::land::still(run, Some(format!("step{}", bound * 10 - 1)));
+    }
+    assert!(
+        batten::land::stalled(run.as_ref(), bound),
+        "once it stops advancing for the bound it stalls: {advanced:?} -> {run:?}"
     );
-    let (code, out) = land_verify_supervised(&repo, &gate, "424243", "3");
-    assert_eq!(code, 0, "a gate that advances finishes: {out}");
-    assert!(!out.contains("verify stalled"), "{out}");
 }
 
 /// A gate that REPORTS NOTHING is no evidence of a stall: one that never moves
 /// its task's stamps runs past the bound and finishes, because a still stamp
 /// only counts once the gate has shown it reports at all (review of #1203).
+///
+/// In process, beat by beat, as `a_verify_that_keeps_advancing_is_never_stalled`
+/// states. A silent gate leaves the stamp it was registered with, or none.
 #[test]
 fn a_verify_that_never_reports_is_never_stalled() {
-    let repo = repo("land-verify-silent");
-    let gate = script(&repo, "silent.sh", "sleep 5\n");
-    let (code, out) = land_verify_supervised(&repo, &gate, "424244", "2");
-    assert_eq!(code, 0, "a silent gate finishes: {out}");
-    assert!(!out.contains("verify stalled"), "{out}");
+    let bound = 2;
+    for registered in [Some(String::from("registered")), None] {
+        let mut run = None;
+        for beat in 0..(bound * 10) {
+            run = batten::land::still(run, registered.clone());
+            assert!(
+                !batten::land::stalled(run.as_ref(), bound),
+                "a gate that never reports is no evidence of a stall \
+                 ({registered:?}, beat {beat})"
+            );
+        }
+    }
+    // A reading that MOVES once and then stands still is evidence: what kept
+    // the silent gate clear is that it never reported, not the stamp itself.
+    let mut run = batten::land::still(None, Some(String::from("registered")));
+    run = batten::land::still(run, Some(String::from("step1")));
+    for _ in 0..bound {
+        run = batten::land::still(run, Some(String::from("step1")));
+    }
+    assert!(batten::land::stalled(run.as_ref(), bound));
 }
 
 /// A KNOWN-RED TREE COSTS A LAP SECONDS, NOT THE FAN (CLOUD-2253). A gate step
