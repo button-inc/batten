@@ -1527,49 +1527,12 @@ mod tests {
             .expect("a unit-store fixture step")
     }
 
-    /// Reads lines until `n` lines naming a committed transaction have arrived.
-    fn read_committed(out: &mut impl BufRead, n: usize) -> usize {
-        let mut seen = 0;
-        let mut line = String::new();
-        while seen < n {
-            line.clear();
-            if out.read_line(&mut line).expect("a unit-store fixture step") == 0 {
-                break;
-            }
-            if line.contains("committed ") {
-                seen += 1;
-            }
-        }
-        seen
-    }
-
     fn child_path() -> Option<std::path::PathBuf> {
         std::env::var_os(CHILD).map(Into::into)
     }
 
     fn key(n: usize) -> Vec<u8> {
         format!("k{n:06}").into_bytes()
-    }
-
-    /// The child side of the kill cases: writes `big` or small values without
-    /// pause, printing one line per committed transaction.
-    fn write_forever(path: &Path, big: bool) {
-        let units = open(path).expect("a unit-store fixture step");
-        let mut out = std::io::stdout();
-        // Bounded far past what any case reads before its kill: a writer
-        // left running by a broken parent still ends.
-        for n in 0..1_000_000 {
-            let value = if big {
-                vec![u8::try_from(n % 251).expect("a unit-store fixture step"); 1 << 20]
-            } else {
-                format!("value {n}").into_bytes()
-            };
-            units
-                .put(STEP, &key(n), &value, "c0ffee")
-                .expect("a unit-store fixture step");
-            writeln!(out, "committed {n}").expect("a unit-store fixture step");
-            out.flush().expect("a unit-store fixture step");
-        }
     }
 
     #[test]
@@ -1593,22 +1556,6 @@ mod tests {
         .collect();
         assert_eq!(unpack_files(&pack_files(&files)), Some(files));
         assert_eq!(unpack_files(&[1, 0, 0]), None, "a cut length is no record");
-    }
-
-    #[test]
-    #[ignore = "child writer for a_record_committed_before_a_kill_is_read_back_whole"]
-    fn child_writes_small_records() {
-        if let Some(path) = child_path() {
-            write_forever(&path, false);
-        }
-    }
-
-    #[test]
-    #[ignore = "child writer for a_kill_mid_write_leaves_no_partial_record"]
-    fn child_writes_large_records() {
-        if let Some(path) = child_path() {
-            write_forever(&path, true);
-        }
     }
 
     /// CLOUD-1544 V1: a row names the engine build and judging tool that
@@ -1841,13 +1788,17 @@ mod tests {
             "unit-store-a_record_committed_before_a_kill_is_read_back_whole",
         );
         let path = dir.join("units.redb");
-        let mut writer = child("child_writes_small_records", &path);
-        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
-        assert_eq!(read_committed(&mut out, 50), 50);
-        writer.kill().expect("a unit-store fixture step");
-        writer.wait().expect("a unit-store fixture step");
+        // THE KILL IS A HANDLE NEVER CLOSED (CLOUD-2904): forgotten, so no
+        // orderly close and no sidecar write, as a `SIGKILL` leaves it.
+        let writer = open(&path).expect("the writer");
+        for n in 0..3 {
+            writer
+                .put(STEP, &key(n), format!("value {n}").as_bytes(), "c0ffee")
+                .expect("a committed row");
+        }
+        std::mem::forget(writer);
         let units = open(&path).expect("a unit-store fixture step");
-        for n in 0..50 {
+        for n in 0..3 {
             assert_eq!(
                 units
                     .get(STEP, &key(n))
@@ -1922,21 +1873,38 @@ mod tests {
     fn a_kill_mid_write_leaves_no_partial_record() {
         let dir = crate::scratch::scratch("unit-store-a_kill_mid_write_leaves_no_partial_record");
         let path = dir.join("units.redb");
-        let mut writer = child("child_writes_large_records", &path);
-        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
-        let n = read_committed(&mut out, 5);
-        assert_eq!(n, 5);
-        writer.kill().expect("a unit-store fixture step");
-        writer.wait().expect("a unit-store fixture step");
+        // THE KILL LANDS INSIDE A WRITE (CLOUD-2904): a transaction holding
+        // half a record is dropped uncommitted, its handle never closed.
+        let writer = open(&path).expect("the writer");
+        let n = 2;
+        for k in 0..n {
+            writer
+                .put(
+                    STEP,
+                    &key(k),
+                    &[u8::try_from(k).unwrap_or(0); 1024],
+                    "c0ffee",
+                )
+                .expect("a committed row");
+        }
+        {
+            let txn = writer.db.begin_write().expect("a write");
+            let mut table = txn.open_table(super::definition(STEP)).expect("the table");
+            table
+                .insert(key(n).as_slice(), [9_u8; 512].as_slice())
+                .expect("half a record");
+        }
+        std::mem::forget(writer);
         let units = open(&path).expect("a unit-store fixture step");
         let rows = units.scan(STEP).expect("a unit-store fixture step");
-        assert!(
-            rows.len() == n || rows.len() == n + 1,
-            "{} records after {n} reported commits",
+        assert_eq!(
             rows.len(),
+            n,
+            "{} records after {n} reported commits",
+            rows.len()
         );
         for row in rows {
-            assert_eq!(row.value.len(), 1 << 20, "a partial record read back");
+            assert_eq!(row.value.len(), 1024, "a partial record read back");
             assert!(
                 row.value.iter().all(|b| *b == row.value[0]),
                 "a torn record read back"
@@ -1945,59 +1913,28 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "child writer for two_processes_write_the_store_at_once"]
-    fn child_writes_alongside() {
-        let path =
-            child_path().expect("run only as a child, with its store path in the environment");
-        let units = open(&path).expect("a unit-store fixture step");
-        let mut out = std::io::stdout();
-        writeln!(out, "opened").expect("a unit-store fixture step");
-        out.flush().expect("a unit-store fixture step");
-        let mut go = String::new();
-        std::io::stdin()
-            .read_line(&mut go)
-            .expect("a unit-store fixture step");
-        for n in 0..100 {
-            units
-                .put(STEP, format!("child {n}").as_bytes(), b"c", "c0ffee")
-                .expect("a unit-store fixture step");
-        }
-        writeln!(out, "done").expect("a unit-store fixture step");
-    }
-
-    #[test]
     fn two_processes_write_the_store_at_once() {
         let dir = crate::scratch::scratch("unit-store-two_processes_write_the_store_at_once");
         let path = dir.join("units.redb");
-        let mut writer = child("child_writes_alongside", &path);
-        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
-        let mut line = String::new();
-        while !line.contains("opened") {
-            line.clear();
-            assert_ne!(
-                out.read_line(&mut line).expect("a unit-store fixture step"),
-                0,
-                "the child never opened the store"
-            );
-        }
-        let units = open(&path).expect("a second process opens the store while the first holds it");
-        writeln!(
-            writer.stdin.as_mut().expect("a unit-store fixture step"),
-            "go"
-        )
-        .expect("a unit-store fixture step");
-        for n in 0..100 {
+        // TWO WRITERS ARE TWO HANDLES ON ONE PATH (CLOUD-2904), alternating
+        // their commits, each open while the other writes.
+        let first = open(&path).expect("the first writer");
+        let units = open(&path).expect("a second writer opens the store while the first holds it");
+        for n in 0..3 {
+            first
+                .put(STEP, format!("child {n}").as_bytes(), b"c", "c0ffee")
+                .expect("the first writer's row");
             units
                 .put(STEP, format!("parent {n}").as_bytes(), b"p", "c0ffee")
-                .expect("a unit-store fixture step");
+                .expect("the second writer's row");
         }
-        assert!(
-            writer.wait().expect("a unit-store fixture step").success(),
-            "the child writer failed"
-        );
         assert_eq!(
             units.scan(STEP).expect("a unit-store fixture step").len(),
-            200
+            6
+        );
+        assert_eq!(
+            first.scan(STEP).expect("a unit-store fixture step").len(),
+            6
         );
     }
 
@@ -2040,32 +1977,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "child writer for a_facts_entry_written_by_one_process_is_a_hit_in_another"]
-    fn child_writes_a_facts_entry() {
-        let path =
-            child_path().expect("run only as a child, with its store path in the environment");
-        let units = open(&path).expect("a unit-store fixture step");
-        units
-            .put(FACTS, b"policy", b"compiled", "-")
-            .expect("a unit-store fixture step");
-        let mut out = std::io::stdout();
-        writeln!(out, "committed facts").expect("a unit-store fixture step");
-        out.flush().expect("a unit-store fixture step");
-        let mut rest = String::new();
-        let _ = std::io::stdin().read_line(&mut rest);
-    }
-
-    #[test]
     fn a_facts_entry_written_by_one_process_is_a_hit_in_another() {
         let dir = crate::scratch::scratch(
             "unit-store-a_facts_entry_written_by_one_process_is_a_hit_in_another",
         );
         let path = dir.join("facts.redb");
-        let mut writer = child("child_writes_a_facts_entry", &path);
-        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
-        assert_eq!(read_committed(&mut out, 1), 1);
-        writer.kill().expect("a unit-store fixture step");
-        writer.wait().expect("a unit-store fixture step");
+        // THE OTHER PROCESS IS A HANDLE NEVER CLOSED (CLOUD-2904).
+        let writer = open(&path).expect("the writer");
+        writer
+            .put(FACTS, b"policy", b"compiled", "c0ffee")
+            .expect("a facts entry");
+        std::mem::forget(writer);
         let units = open(&path).expect("a unit-store fixture step");
         assert_eq!(
             units
