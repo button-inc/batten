@@ -1218,24 +1218,23 @@ impl Spool {
         if bytes.is_empty() {
             return Ok(());
         }
-        let data = match &mut self.data {
-            Some(data) => data,
-            None => {
-                std::fs::create_dir_all(&self.dir).with_context(|| {
-                    format!("create the live capture directory {}", self.dir.display())
-                })?;
-                // Truncating a fresh spool, not appending: a pid can be reused,
-                // and inheriting a dead run's bytes under a live handle would be
-                // worse than losing them.
-                let data = std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(self.fresh)
-                    .append(!self.fresh) // stream: watermark-committed spool
-                    .open(&self.data_path)
-                    .with_context(|| format!("open the spool {}", self.data_path.display()))?;
-                self.data.insert(data)
-            }
+        let data = if let Some(data) = &mut self.data {
+            data
+        } else {
+            std::fs::create_dir_all(&self.dir).with_context(|| {
+                format!("create the live capture directory {}", self.dir.display())
+            })?;
+            // Truncating a fresh spool, not appending: a pid can be reused,
+            // and inheriting a dead run's bytes under a live handle would be
+            // worse than losing them.
+            let data = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(self.fresh)
+                .append(!self.fresh) // stream: watermark-committed spool
+                .open(&self.data_path)
+                .with_context(|| format!("open the spool {}", self.data_path.display()))?;
+            self.data.insert(data)
         };
         data.write_all(bytes)
             .with_context(|| format!("append to the spool {}", self.data_path.display()))?;
