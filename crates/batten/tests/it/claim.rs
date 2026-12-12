@@ -127,21 +127,21 @@ pub(crate) fn ready_to_pull_with(name: &str, body: &str) -> (PathBuf, serde_json
     (dir, payload)
 }
 
+/// What the real checkout reads: the branch log, whether the branch exists,
+/// the receipt store, and the claim base.
+type CheckoutFacts = (
+    Option<String>,
+    bool,
+    Option<PathBuf>,
+    anyhow::Result<String>,
+);
+
 /// THE REAL CHECKOUT'S READS, IN PROCESS (CLOUD-3129). `claim_cases` hands each
 /// fact to the verb through a fake site, so these four reads were reached by no
 /// case: with `branch_log` planted to `None`, all 83 claim cases still passed.
 /// A gix-written repository: `main` and `origin/main` at the trunk commit, the
 /// checkout on `feature/claim` one commit ahead, its message naming the key.
-fn checkout_facts() -> (
-    PathBuf,
-    String,
-    (
-        Option<String>,
-        bool,
-        Option<PathBuf>,
-        anyhow::Result<String>,
-    ),
-) {
+fn checkout_facts() -> (PathBuf, String, CheckoutFacts) {
     let dir = common::scratch("claim-checkout-facts");
     let config = "version = 1\nmust_land_on = \"origin/main\"\n";
     std::fs::write(dir.join("batten.toml"), config).expect("the authority");

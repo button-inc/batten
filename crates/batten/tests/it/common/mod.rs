@@ -5661,11 +5661,18 @@ pub(crate) fn index_head(dir: &Path) {
         .tree_id()
         .expect("its tree")
         .detach();
-    let state = gix::index::State::from_tree(&tree, &repo.objects, Default::default())
-        .expect("an index from the tree");
+    let state = gix::index::State::from_tree(
+        &tree,
+        &repo.objects,
+        gix::validate::path::component::Options::default(),
+    )
+    .expect("an index from the tree");
     let mut file = gix::index::File::from_state(state, repo.index_path());
-    file.write(Default::default(), Default::default())
-        .expect("write the index");
+    file.write(
+        gix::index::write::Options::default(),
+        gix_fs::SharedPermissions::default(),
+    )
+    .expect("write the index");
 }
 
 /// A gix-written repository holding `config` and `files` alone, HEAD on
@@ -5709,7 +5716,10 @@ impl Ran {
         let code = match answered {
             Ok(code) => code.code(),
             Err(failure) => {
-                err.push_str(&format!("{failure:#}\n"));
+                {
+                    use std::fmt::Write as _;
+                    let _ = writeln!(err, "{failure:#}");
+                }
                 if failure.downcast_ref::<batten::UsageError>().is_some() {
                     batten::exit::ExitCode::Usage.code()
                 } else {
@@ -5763,12 +5773,12 @@ impl Said for Ran {
 /// UNLIKE [`run`], it reads THIS process's environment: a case whose verb reads
 /// a variable the spawned helpers scrub ([`case_scrubbed`]) stays on [`run`].
 pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
-    let argv: Vec<std::ffi::OsString> = std::iter::once("batten")
+    let command_line: Vec<std::ffi::OsString> = std::iter::once("batten")
         .chain(args.iter().copied())
         .map(std::ffi::OsString::from)
         .collect();
     let entry = batten::Entry::in_process();
-    let cli = match batten::cli::try_parse(entry.followed(), &argv) {
+    let cli = match batten::cli::try_parse(entry.followed(), &command_line) {
         Ok(cli) => cli,
         Err(refused) => {
             return Ran {
