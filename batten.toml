@@ -20705,6 +20705,10 @@ depends_on = [
   "record-verdicts",
   "signing-posture-record",
   "evaluator-io-record",
+  "hooks-doctor",
+  "macos-link-derive",
+  "evaluator-closure-derive",
+  "ntia-sbom",
 ]
 run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 # KEEPS `.` (CLOUD-2784): every tree rule globs the whole tracked tree.
@@ -22553,7 +22557,11 @@ no_fix_reason = "class 3 (a design choice): CLOUD-2996 took this count to zero b
 # `${FILES}`: hk still chooses the file list, and the row owns the command.
 [[step]]
 id = "mcp-timeout-budget"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "bound guard missing"]
 inputs = [".claude/settings.json", "policy/mcp-timeout-budget.rego"]
@@ -22561,7 +22569,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "hook-profile-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "hook declare other"]
 # KEEPS `.` AS hk-drift DOES (CLOUD-2835): the rule reads `tree.plan`, which
@@ -22745,7 +22757,11 @@ tools = [["rustfmt", "--version"], ["batten", "step", "untraced"]]
 # THE TASKS HK RAN, AS ROWS (CLOUD-2974): each `run` is the task's body.
 [[step]]
 id = "hk-version"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "tool pin other"]
 # THE RULE'S OWN MODULE IS AN INPUT (8 Dec, step 1): traced once the walk left.
@@ -22754,7 +22770,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "no-docs-tree"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "prose place refused"]
 inputs = ["."]
@@ -22762,7 +22782,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "no-armed-ripcord"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "path ship refused"]
 inputs = ["."]
@@ -22792,7 +22816,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "rules-drift"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "rule watch other"]
 # TRACED (8 Dec, step 1): the watch reads every rule file, the doctrine that
@@ -22835,7 +22863,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "hooks-wiring-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean", "hooks-doctor"]
 run = ["batten", "check", "--rule", "hook wire missing"]
 inputs = [
@@ -22885,7 +22917,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "release-tracking-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "release wire other"]
 # TRACED (8 Dec, step 1): the rule reads every workflow, not the two named.
@@ -22894,7 +22930,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "lock-complete"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "lock cover partial"]
 inputs = ["mise.lock", "mise.toml", ".github/workflows", "policy/lock-complete.rego"]
@@ -22927,7 +22967,11 @@ tools = [
 
 [[step]]
 id = "macos-link-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean", "macos-link-derive"]
 run = ["batten", "check", "--rule", "workspace carry unsafe"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "policy/macos-link.rego"]
@@ -22964,7 +23008,11 @@ tools = [
 
 [[step]]
 id = "evaluator-closure-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean", "evaluator-closure-derive"]
 run = ["batten", "check", "--rule", "layer reach unsafe"]
 # KEEPS `.` AS enforce-tree DOES (CLOUD-2904): `check` loads the whole
@@ -23010,7 +23058,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "memories-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "memory point missing"]
 inputs = ["*.md", "policy/memories.rego"]
@@ -23168,7 +23220,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "prose-only-check"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "diff ship early"]
 inputs = ["."]
@@ -23176,7 +23232,11 @@ tools = [["batten", "step", "config"]]
 
 [[step]]
 id = "test-cover-never"
-group = "ci"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "test cover never"]
 inputs = ["."]
@@ -23307,6 +23367,10 @@ run = [
 # `signing-posture-derive`, ran the same argv again in this group.
 [[step]]
 id = "signing-posture-check"
-group = "commit-lint"
+# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
+# `enforce` half, which the lap runs once after the records it reads. In
+# `rule-views`, a group the lap does not run, the row stays addressable by id
+# for hk and CI, which judge the one rule outside a lap.
+group = "rule-views"
 depends_on = ["tree-clean", "signing-posture-record"]
 run = ["batten", "check", "--rule", "commit grade unsafe"]
