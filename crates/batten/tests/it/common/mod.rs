@@ -5018,6 +5018,11 @@ pub(crate) fn adjudicate_as(
     // The verb resolves its authority from `.`; nextest gives this case its own
     // process, so entering the fixture is this case's alone.
     std::env::set_current_dir(dir).expect("enter the fixture");
+    // THE BOUNDARY'S OPEN SCOPE (CLOUD-3129): `enter` holds one over the hook
+    // call, so its repository discoveries share one open. Without it each
+    // in-process call walked and opened the fixture afresh, ~48 discoveries a
+    // call, which is a cost the binary never pays.
+    let _opens = batten::git::open_scope();
     let mut out = Vec::new();
     let mut err = Vec::new();
     let answered = batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err);
