@@ -2913,7 +2913,8 @@ pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<Exi
     // A CHECK ANSWERS AND NEVER PUBLISHES (CLOUD-2904): draining belongs to the
     // publish path.
     crate::land::receipts::answer_only();
-    let answer = check(step, args, None, (None, None));
+    let command = declared_command(step);
+    let answer = check(step, args, command.as_deref(), (None, None));
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -2935,7 +2936,22 @@ pub fn run_record(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record(step, args, (None, None), None, out, err)
+    let command = declared_command(step);
+    record(step, args, (command.as_deref(), None), None, out, err)
+}
+
+/// The command a row's `run` declares, as `step run <step>` resolves it with
+/// nothing after `--`; `None` for a row without one.
+///
+/// A CHECK KEYS WHAT `run` KEYS (CLOUD-2904): the command is key material, so
+/// a `step check` or `step record` that left it out formed a key no run ever
+/// minted, and missed every receipt — measured, `step run lint:clippy` hit
+/// `eb9a3c16f962` while `step check lint:clippy` asked for `1e4baa91ad1a`.
+fn declared_command(step: &str) -> Option<Vec<String>> {
+    match resolve_command(step, &[]) {
+        Ok(Resolved::Run(command)) => Some(command),
+        Ok(Resolved::NoFiles) | Err(_) => None,
+    }
 }
 
 /// `batten step run <step> [--arg V]... -- <command...>`: the pair composed.
