@@ -22684,9 +22684,12 @@ run = [
   "--input",
   "resolve=any",
 ]
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo"]
+# THE PATTERNS ARE AN INPUT (CLOUD-2904): the walk's roots and the crates it
+# looks for are `[[pattern]]` rows, so the whole config keys the record, and
+# a pattern edit misses the receipt and walks again.
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "batten.toml"]
 tools = [
-  ["batten", "step", "config"],
+  ["batten", "step", "config", "--raw"],
   ["batten", "step", "exists", "--", "crates"],
 ]
 
@@ -22695,8 +22698,10 @@ id = "evaluator-closure-check"
 group = "ci"
 depends_on = ["tree-clean", "evaluator-closure-derive"]
 run = ["batten", "check", "--rule", "layer reach unsafe"]
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "policy/evaluator-closure.rego"]
-tools = [["batten", "step", "config"]]
+# KEEPS `.` AS enforce-tree DOES (CLOUD-2904): `check` loads the whole
+# authority and its modules, 376 paths traced beyond the four once listed.
+inputs = ["."]
+tools = [["batten", "step", "config", "--raw"]]
 
 [[step]]
 id = "ntia-sbom"
