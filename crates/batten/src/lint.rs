@@ -493,7 +493,7 @@ pub fn smells(
     // THE FULL PATTERN CHECK (CLOUD-2904): load checks a `[[pattern]]` row's
     // syntax alone; its translation — an unknown Unicode class, a class able to
     // match invalid UTF-8 — is refused here, by the step every edit passes.
-    crate::pattern::validate_full(config.patterns())?;
+    config::validate_patterns(config.patterns())?;
     let located: Located =
         toml::from_str(text).map_err(|err| config::config_error(source, text, &err))?;
 

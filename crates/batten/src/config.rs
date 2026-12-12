@@ -1613,6 +1613,21 @@ fn validate_remedy_tables(config: &Config) -> Result<()> {
 /// Their own function rather than two calls inside [`validate_tables`], which is
 /// at the line budget: the lint refusing a 101st line is what says a sequence
 /// this long wants grouping rather than one more entry.
+/// The `[[pattern]]` table in full, under its declared class (CLOUD-2904):
+/// what a verb that judges the config runs, since load checks ids alone. A row
+/// that will not parse or translate is a `pattern declare refused` usage error,
+/// exactly as the load-time check reported it before it went lazy.
+///
+/// # Errors
+///
+/// A classed [`UsageError`] naming the offending row.
+pub fn validate_patterns(patterns: &[crate::pattern::NamedPattern]) -> Result<()> {
+    under(
+        Native::PatternTableRefused,
+        crate::pattern::validate_full(patterns),
+    )
+}
+
 fn validate_module_vocabulary(config: &Config) -> Result<()> {
     under(
         Native::PatternTableRefused,

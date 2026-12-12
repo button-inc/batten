@@ -209,10 +209,6 @@ fn the_server_is_this_process_after_one_record_and_owns_stdout() {
     }
 }
 
-/// Fails by: a launch line that could not exec leaving only its launch record,
-/// which `mcp posture` reads as a child that ran and did not answer
-/// (CLOUD-2327). The failure is appended while this process still exists.
-
 /// Fails by: a bare launch program that a committed `[[provision]]` row ships
 /// but `PATH` does not hold is exec'd as-is and refused (`could not become`).
 /// That is how serena failed to attach on every cold container: the client ran

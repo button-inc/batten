@@ -5435,6 +5435,11 @@ fn run_capture(
 /// [`exec::become_argv`], which returns only on failure, since success
 /// replaces this process. A failure is recorded before it returns, for
 /// `mcp posture` (CLOUD-2327).
+///
+/// # Errors
+///
+/// What `become_launch` returns when the launch fails, after the failure is
+/// recorded.
 pub fn mcp_spawn_with(
     root: &Path,
     server: &str,
@@ -36785,6 +36790,10 @@ fn run_rules(
     // and files from another.
     let root = anchor();
     let config = resolve::resolve(&root, overrides)?;
+    // THE PATTERN TABLE IN FULL (CLOUD-2904): load checks a row's id alone, so a
+    // verb that judges the tree is where a malformed `[[pattern]]` row is still
+    // refused as the usage error `pattern declare refused` names.
+    config::validate_patterns(&config.patterns)?;
     announce_config(mode, err, &config)?;
     // The whole `Scan`, not just its findings: `not_evaluated` is what keeps the
     // store's resolve pass fail-closed (CLOUD-81), and the enforce surface now
