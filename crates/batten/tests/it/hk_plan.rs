@@ -295,14 +295,24 @@ fn a_row_naming_an_unplannable_surface_is_refused() {
 /// The case that has to keep passing. `enforce` rather than `check`, because the
 /// fact is `Cost::Effect` and the read verb structurally refuses a rule set that
 /// spawns — which is itself the row's effect claim, asserted by the exit code.
-#[test]
-fn this_repositorys_plan_row_is_clean_today() {
-    let root = common::committed_repo().to_path_buf();
-    let output = common::run(&root, &["enforce", "--rule", "plan require missing"]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "the committed plan row refuses this checkout.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+///
+/// WHOLE-TREE (CLOUD-2904): it judges this checkout, which no per-case 10 ms
+/// budget holds, so the `tree-gates` step runs it once per verify.
+mod over_the_tree {
+    use super::*;
+
+    #[test]
+    #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
+    fn this_repositorys_plan_row_is_clean_today() {
+        let root = common::committed_repo().to_path_buf();
+        // PROCESS-BOUNDARY: the row's effect claim is the exit code `enforce`
+        // returns over the committed checkout.
+        let output = common::run(&root, &["enforce", "--rule", "plan require missing"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "the committed plan row refuses this checkout.\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
