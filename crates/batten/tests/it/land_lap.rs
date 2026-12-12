@@ -937,6 +937,26 @@ fn every_call_is_placed_in_the_directory_it_acts_in() {
         !sites.is_empty() && sites.iter().all(|(_, at)| at.starts_with(b)),
         "a redirect from A into B writes B: {sites:?}"
     );
+    // AN ASSIGNMENT THAT ALSO REDIRECTS STILL WRITES its target: only a bare
+    // assignment is recorded and skipped.
+    let assigned = batten::hook::write_sites(&shell("/w/a", "S=1 > /w/b/out.txt"), a)
+        .expect("an assignment's redirect is placed");
+    assert!(
+        assigned.iter().any(|(_, at)| at.starts_with(b)),
+        "`S=1 > /w/b/out.txt` writes B: {assigned:?}"
+    );
+    // A GIT PROGRAM IS REPORTED BY ITS SUBCOMMAND, which is what the module
+    // judges as moving the head or the index.
+    let committed = batten::hook::write_sites(&shell("/w/a", "git -C /w/b commit -m wip"), a)
+        .expect("a git program is placed");
+    assert_eq!(
+        committed
+            .iter()
+            .map(|(subject, _)| subject.clone())
+            .collect::<Vec<_>>(),
+        vec![serde_json::json!({"git": "commit"})],
+        "the program's subcommand: {committed:?}"
+    );
     let written = batten::hook::acting_dirs(
         &call(
             "/w/a",
@@ -1067,6 +1087,46 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
          another lap's gate; a write already made reads no lap"
     );
     assert!(!released, "nothing is held once the lap has ended");
+}
+
+/// **THE HOOK HOLDS A WRITE INTO A LIVE LAP'S TREE, END TO END** (CLOUD-2781):
+/// the one case through the whole decision (`batten adjudicate`, in process),
+/// where the hook reads liveness only for a call some registered module judges.
+/// The deciders' own cases above prove what is held; this proves the hook asks.
+///
+/// Fails by: the live-lap read skipped where the module IS registered, so no
+/// write is ever held.
+#[test]
+fn the_hook_holds_a_write_into_a_live_laps_tree() {
+    let (owner, lap) = live_lap_bench("land-lap-held-hook");
+    let module = std::fs::read_to_string(common::at_root("policy/lap-tree-held.rego"))
+        .expect("the module is readable");
+    std::fs::create_dir_all(lap.join("policy")).expect("the policy directory");
+    std::fs::write(lap.join("policy/lap-tree-held.rego"), module).expect("the module");
+    std::fs::write(
+        lap.join("batten.toml"),
+        "version = 1\n\n[[rule]]\nid = \"path write held\"\nkind = \"policy\"\n\
+         scope = \"mediated_call\"\nmodule = \"policy/lap-tree-held.rego\"\n\
+         severity = \"deny\"\n",
+    )
+    .expect("the config");
+    let git_dir = batten::git::git_dir(&owner).expect("the checkout has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let payload = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": lap.to_string_lossy(),
+        "tool_name": "Write",
+        "tool_input": {"file_path": lap.join("x").to_string_lossy(), "content": "x"},
+    })
+    .to_string();
+    let (code, _, err) = common::adjudicate_as(&lap, &["--harness", "exit-code"], &payload);
+    batten::task::singleton_release(&git_dir, "land");
+    assert_eq!(code, Some(2), "the write is refused: {err}");
+    assert!(err.contains(HELD), "under `{HELD}`: {err}");
 }
 
 /// A forge read naming one pull request, `draft` or ready, at `head`.
