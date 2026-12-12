@@ -4104,10 +4104,10 @@ impl Compiled {
         // interpreter, which answers as OPA does (#1276).
         // ONE RENDER OF THE AST for the refusals and the guard (CLOUD-2830).
         let ast = bundle.ast();
-        if let Some(ast) = ast {
-            if let Some(refusal) = miscompile_refusal(ast) {
-                return Err(refusal);
-            }
+        if let Some(ast) = ast
+            && let Some(refusal) = miscompile_refusal(ast)
+        {
+            return Err(refusal);
         }
         Self::compile_guarded(bundle, data, ast)
     }
