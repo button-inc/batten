@@ -17679,10 +17679,31 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
     // A red answer filed under this task by an earlier gate is not this
     // gate's (CLOUD-2253): the stall is built once per gate, just before it.
     step::clear_red(&git_dir, pid);
+    // THE BEAT IN MILLISECONDS, WHERE ASKED (CLOUD-2904): `$LAND_STALL_BEAT_MS`
+    // spells the stall arm's own beat below the lease's whole second, so a
+    // case judging the arm at the process boundary drives it as data rather
+    // than waiting out real seconds. Read here and nowhere else: the lease's
+    // heartbeat, and every reader of it, keep their seconds.
+    let beat = std::env::var("LAND_STALL_BEAT_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or_else(
+            || std::time::Duration::from_secs(beat.unsigned_abs()),
+            std::time::Duration::from_millis,
+        );
+    // THE RED SLOT'S CADENCE, WHERE ASKED (CLOUD-2904): `$LAND_STALL_RED_MS`,
+    // for the same reason and the same reader as the beat above.
+    let red_every = std::env::var("LAND_STALL_RED_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(land::RED_EVERY, std::time::Duration::from_millis);
     Some(land::Stall {
         git_dir,
         pid,
-        beat: std::time::Duration::from_secs(beat.unsigned_abs()),
+        beat,
+        red_every,
         beats,
         progress: stall_progress,
         red: step::red_under,
@@ -39943,10 +39964,10 @@ mod tests {
     /// (CLOUD-2904).
     #[test]
     fn a_phase_push_moves_the_stalls_progress() {
-        let repo = crate::scratch::scratch("lib-stall-progress");
-        crate::testing::contain_state(&repo.join("state"));
-        crate::gitwrite::init_on_main(&repo).unwrap();
-        let git_dir = crate::git::git_dir(&repo).unwrap();
+        // The registry lives under whatever directory it is handed, so a
+        // plain one stands in for a repository's: no init to pay for.
+        let git_dir = crate::scratch::scratch("lib-stall-progress");
+        crate::testing::contain_state(&git_dir.join("state"));
         batten_base::task::register(&git_dir, "land", "424242", "verify", 100);
         let before = super::stall_progress(&git_dir, 424_242).expect("a registered task reads");
         batten_base::task::push(
