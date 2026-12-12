@@ -3786,11 +3786,11 @@ fn launched<C: Launched>(
     decision: GroupDecision,
     grace: Duration,
     spawn: impl FnOnce() -> Result<C>,
+    in_the_window: impl FnOnce(),
 ) -> Result<(Forwarding, C, Reaper)> {
     let forwarding = Forwarding::arm(decision, grace)?;
     let child = spawn()?;
-    #[cfg(test)]
-    tests::in_the_spawn_window();
+    in_the_window();
     let reaper = Reaper::arm(child.id(), decision);
     forwarding.adopt(child.id())?;
     Ok((forwarding, child, reaper))
@@ -3884,16 +3884,21 @@ fn run_one(
     // toolchain manifest and lock (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
     let tools_root = tools_root(lap_tree.as_ref(), repo_root);
-    let (forwarding, mut child, reaper) = launched(decision, decided.grace, || {
-        spawn_child(
-            tools_root,
-            program,
-            args,
-            published,
-            lap_tree.as_ref(),
-            decision,
-        )
-    })?;
+    let (forwarding, mut child, reaper) = launched(
+        decision,
+        decided.grace,
+        || {
+            spawn_child(
+                tools_root,
+                program,
+                args,
+                published,
+                lap_tree.as_ref(),
+                decision,
+            )
+        },
+        || {},
+    )?;
 
     // A missing pipe is unreachable — both were just requested as `piped()` — but
     // the workspace lints forbid unwrapping on a path the compiler cannot rule
@@ -5878,20 +5883,6 @@ mod tests {
         (forwarder, pid)
     }
 
-    thread_local! {
-        /// What [`launched`] runs between its spawn and its adopt, in a case
-        /// that set it: the window CLOUD-746 S3 was about.
-        static SPAWN_WINDOW: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
-    }
-
-    /// The seam [`launched`] calls between the spawn and the adopt. A no-op
-    /// unless the running case set [`SPAWN_WINDOW`].
-    pub(super) fn in_the_spawn_window() {
-        if let Some(act) = SPAWN_WINDOW.with(std::cell::Cell::take) {
-            act();
-        }
-    }
-
     /// Fails by: `launched` arming the forwarder AFTER the spawn. A TERM landing
     /// between the spawn and the adopt then meets the default disposition and
     /// kills this case outright, as it killed Batten and orphaned the group
@@ -5907,17 +5898,22 @@ mod tests {
         if !cfg!(unix) {
             return;
         }
-        let dir = crate::scratch::scratch("exec-signal-window");
-        let pid = Fifo::at(dir.join("pid"));
-        let script = format!("{}; {}", pid.write("$$"), spin());
-        SPAWN_WINDOW.with(|window| window.set(Some(term_self)));
-        let (forwarder, _child, _reaper) = launched(GroupDecision::OWNED, GROUP_GRACE, || {
-            super::spawn_detached(Path::new("/bin/sh"), &["-c".to_owned(), script], &[], None)
-                .ok_or_else(|| anyhow::anyhow!("the detached group did not start"))
-        })
+        // THE PID FROM THE SPAWN, NEVER FROM THE CHILD: a TERM in the window
+        // can end `sh` before it could report itself, and a read waiting on
+        // that report would wait forever.
+        let script = spin();
+        let (forwarder, child, _reaper) = launched(
+            GroupDecision::OWNED,
+            GROUP_GRACE,
+            || {
+                super::spawn_detached(Path::new("/bin/sh"), &["-c".to_owned(), script], &[], None)
+                    .ok_or_else(|| anyhow::anyhow!("the detached group did not start"))
+            },
+            term_self,
+        )
         .expect("launched");
         let mut group = Group {
-            pid: pid.awaited(),
+            pid: child.to_string(),
             reaped: false,
         };
         reap(&mut group);
