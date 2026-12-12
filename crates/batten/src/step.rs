@@ -6056,24 +6056,7 @@ fn graph_phase(
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.
-        // A GRAPH RUN IN PROCESS RUNS A KEYED NODE IN PROCESS (CLOUD-2904):
-        // the same `step run <id>` its spawn would be, through the runner the
-        // library installs; a node handed paths, and every spawned graph,
-        // spawns as before.
-        let in_process = crate::exec::published_var("BATTEN_BIN")
-            .is_some()
-            .then(|| NODE_RUNNER.get().copied())
-            .flatten()
-            .filter(|_| row.is_keyed() && narrowed.is_none());
-        let ran = match in_process {
-            Some(runner) => {
-                let mut lines = Vec::new();
-                let ran = runner(&row.id, &mut lines);
-                let _ = std::io::stderr().write_all(&lines);
-                ran
-            }
-            None => spawn_node(&argv, &settings, &mut report),
-        };
+        let ran = run_node(row, narrowed.is_none(), &argv, &settings, &mut report);
         let code = match ran {
             Ok(code) => code.code(),
             Err(error) => error
@@ -6101,6 +6084,31 @@ fn graph_phase(
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// A node's run (CLOUD-2904): in process through the installed [`NodeRunner`]
+/// where the graph runs in process (a published `BATTEN_BIN`) and the node is
+/// keyed and handed no paths, its lines echoed to stderr; else spawned, as
+/// every node of a spawned graph is.
+fn run_node(
+    row: &Step,
+    unnarrowed: bool,
+    argv: &[String],
+    settings: &crate::config_model::ExecConfig,
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
+    let runner = crate::exec::published_var("BATTEN_BIN")
+        .is_some()
+        .then(|| NODE_RUNNER.get().copied())
+        .flatten()
+        .filter(|_| row.is_keyed() && unnarrowed);
+    let Some(runner) = runner else {
+        return spawn_node(argv, settings, report);
+    };
+    let mut lines = Vec::new();
+    let ran = runner(&row.id, &mut lines);
+    let _ = std::io::stderr().write_all(&lines);
+    ran
 }
 
 /// The library's `step run <id>`, for a node a graph run in process runs in
