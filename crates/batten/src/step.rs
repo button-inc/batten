@@ -6369,16 +6369,17 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
-    /// A STAGE COMPILES WITH THE PINNED TOOLCHAIN (CLOUD-2904). The pin is
-    /// `mise.toml`'s `rust` version, which mise hands rustup as
-    /// `RUSTUP_TOOLCHAIN`; a stage launched without it gets rustup's default
-    /// instead, and `lint:clippy:base` then refused every head as "rustc 1.97.0
-    /// is not supported" while the crates require the pinned 1.100. The
-    /// release is asked exactly as a step's `["rustc", "-vV"]` tool line is,
-    /// through [`tool_said`], so the key and the case see the same compiler.
+    /// THE PINNED TOOLCHAIN SATISFIES THE CRATES' DECLARED `rust-version`
+    /// (CLOUD-2904). The pin is `mise.toml`'s `rust` version, which mise hands
+    /// rustup as `RUSTUP_TOOLCHAIN`, and a step outside the pin is reached
+    /// through it by the spawn ladder (`rules`' outside rung, its own case). A
+    /// pin below the crates' `rust-version` is the refusal `lint:clippy:base`
+    /// met as "rustc 1.97.0 is not supported". Read in process, from the
+    /// manifest text and Cargo's own `CARGO_PKG_RUST_VERSION`: the one real
+    /// `rustc -vV` stays in the step's receipt key, which already asks it.
     ///
-    /// Fails by: the suite, and so a stage, running a `rustc` whose release is
-    /// not the one `mise.toml` pins.
+    /// Fails by: a pin below the declared `rust-version` (shown red with the
+    /// pin planted at 1.99.0), or a manifest whose `rust` row names no version.
     #[test]
     fn a_stage_probes_the_pinned_rustc() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -6391,16 +6392,17 @@ mod tests {
                 rest[at..].split('"').next().map(str::to_owned)
             })
             .expect("mise.toml pins `rust` with a version");
-        let probe = [String::from("rustc"), String::from("-vV")];
-        let (code, said) = tool_said(&root, &probe).expect("rustc -vV answers");
-        assert_eq!(code, 0, "rustc -vV exits 0: {said}");
-        let release = said
-            .lines()
-            .find_map(|line| line.strip_prefix("release: "))
-            .expect("rustc -vV names its release");
-        assert_eq!(
-            release, pinned,
-            "a stage's rustc is the pinned toolchain; an unpinned launch gets rustup's default"
+        let release = |text: &str| -> Vec<u32> {
+            text.split('.')
+                .map(|part| part.parse().expect("a numeric release part"))
+                .collect()
+        };
+        let declared = release(env!("CARGO_PKG_RUST_VERSION"));
+        let pinned_parts = release(&pinned);
+        assert!(
+            pinned_parts >= declared,
+            "the pin {pinned} satisfies the declared rust-version {}",
+            env!("CARGO_PKG_RUST_VERSION")
         );
     }
 

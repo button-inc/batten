@@ -8562,6 +8562,9 @@ struct Toolchain {
     cached: fn(&Path) -> crate::pinned::PinnedFacts,
     repaired: fn(&Path) -> crate::pinned::PinnedFacts,
     re_resolved: fn(&Path) -> crate::pinned::PinnedFacts,
+    /// Whether this process stands outside the pin's environment
+    /// ([`crate::pinned::outside`]).
+    outside: fn(&Path) -> bool,
 }
 
 /// The pin [`spawn_resolving`] asks outside a case.
@@ -8569,6 +8572,7 @@ const TOOLCHAIN: Toolchain = Toolchain {
     cached: crate::pinned::cached,
     repaired: crate::pinned::repaired,
     re_resolved: crate::pinned::re_resolved,
+    outside: crate::pinned::outside,
 };
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
@@ -8632,6 +8636,21 @@ fn spawn_resolving_pinned<T>(
         .then(std::env::current_exe)
         .and_then(Result::ok);
     let mut spawn = spawn;
+    // OUTSIDE THE PIN, A PINNED PROGRAM RUNS THROUGH IT (CLOUD-2904), even
+    // where the ambient `PATH` finds it: a pin that selects a program (rustup's
+    // proxy, chosen by `RUSTUP_TOOLCHAIN`) is found bare and runs another
+    // release. The mediator itself is never wrapped in itself.
+    if let Some(root) = root
+        && program != crate::pinned::MEDIATOR
+        && matches!(&pinned, crate::facts::Look::Is(programs) if programs.contains(program))
+        && (toolchain.outside)(root)
+    {
+        let (mediator, prefix) = crate::pinned::mediated(program);
+        let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
+        if let Ok(ok) = spawn(mediator, &prefix) {
+            return Ok(ok);
+        }
+    }
     let first = spawn_resolving_on_image(
         path.as_deref(),
         root,
@@ -14594,6 +14613,63 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         crate::facts::Look::CouldNotLook
     }
 
+    /// This process carries the pin's environment.
+    fn inside(_: &Path) -> bool {
+        false
+    }
+
+    /// This process lacks a variable the pin composes.
+    fn outside(_: &Path) -> bool {
+        true
+    }
+
+    /// The pin's answer naming `sh`, which every `PATH` here resolves.
+    fn pins_sh(_: &Path) -> crate::pinned::PinnedFacts {
+        crate::facts::Look::Is(std::iter::once(String::from("sh")).collect())
+    }
+
+    /// The first program the ladder tried for `sh` under `toolchain`, with a
+    /// spawn that accepts anything.
+    fn first_attempt_for_sh(toolchain: &Toolchain) -> String {
+        let mut attempts = Vec::new();
+        let _ = spawn_resolving_pinned(toolchain, Some(Path::new(".")), "sh", |program, _| {
+            attempts.push(program.to_owned());
+            Ok::<(), std::io::Error>(())
+        });
+        attempts.first().cloned().unwrap_or_default()
+    }
+
+    /// OUTSIDE THE PIN, A PINNED PROGRAM THE AMBIENT `PATH` FINDS STILL RUNS
+    /// THROUGH THE PIN (CLOUD-2904): rustup's proxy is on every `PATH`, so a
+    /// `batten` started outside the pin ran `cargo` and `rustc` bare and got
+    /// rustup's default release, and a step's key and compile both followed it.
+    ///
+    /// Fails by: the outside rung dropped (the bare `sh` is tried first), or
+    /// firing inside the pin (the mediator is tried first there).
+    #[test]
+    fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
+        let outside_pin = Toolchain {
+            cached: pins_sh,
+            repaired: pins_sh,
+            re_resolved: pins_sh,
+            outside,
+        };
+        assert_eq!(
+            first_attempt_for_sh(&outside_pin),
+            crate::pinned::MEDIATOR,
+            "outside the pin, the found program is reached through it"
+        );
+        let inside_pin = Toolchain {
+            outside: inside,
+            ..outside_pin
+        };
+        assert_eq!(
+            first_attempt_for_sh(&inside_pin),
+            "sh",
+            "inside the pin, the found program is spawned as found"
+        );
+    }
+
     /// Every program `spawn_resolving_pinned` tried, under a spawn that only
     /// the mediator answers.
     fn attempts_under(toolchain: &Toolchain) -> (bool, Vec<String>) {
@@ -14621,6 +14697,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             cached: unread,
             repaired: pins_it,
             re_resolved: unread,
+            outside: inside,
         });
         assert!(ran, "{attempts:?}");
         assert_eq!(attempts, [crate::pinned::MEDIATOR], "{attempts:?}");
@@ -14637,6 +14714,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             cached: unread,
             repaired: unread,
             re_resolved: pins_it,
+            outside: inside,
         });
         assert!(ran, "{attempts:?}");
         assert_eq!(
@@ -14659,6 +14737,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             cached: unread,
             repaired: unread,
             re_resolved: unread,
+            outside: inside,
         });
         assert!(!ran, "{attempts:?}");
         assert!(
