@@ -2530,9 +2530,9 @@ fn run(
     // `registry_for` is the one authority on it, and a vendored class replaces a
     // consumer row of the same token, so resolving a module's token against
     // anything narrower would answer for half the classes a module may raise.
-    // SHARED, never copied (CLOUD-2904): the run only reads it, and the owned
-    // copy plus its drop were 1.2M Ir of a 50M ci_parity case.
-    let registry = crate::policy::registry_shared(vocabulary.verdicts)?;
+    // SHARED, never copied, and merged on first read (CLOUD-2904): the run only
+    // reads it to render a remedy, and a run that finds nothing never does.
+    let registry = Registry::merging(vocabulary.verdicts);
     let tables = RunTables::new(vocabulary, root, &files)?;
 
     let inputs = RunInputs {
@@ -3066,10 +3066,42 @@ struct RunInputs<'a> {
     /// Here rather than re-resolved per violation: it is config, fixed for the
     /// life of the run, and this is the shape `Vocabulary` already threads for
     /// exactly that reason.
-    verdicts: &'a [crate::config_model::DeclaredVerdict],
+    verdicts: &'a Registry<'a>,
     /// The declared tables a `reference` row and a traversal read, resolved
     /// once for the run (CLOUD-2005, CLOUD-1868).
     tables: &'a RunTables<'a>,
+}
+
+/// A run's verdict registry, merged the first time a row reads it
+/// (CLOUD-2904).
+///
+/// Read only to render a finding's remedy, so a run that finds nothing never
+/// pays for the merge: 2.1M of a 46M-Ir clean ci_parity case.
+pub(crate) enum Registry<'a> {
+    /// Exactly these rows, merged with nothing.
+    Fixed(&'a [crate::config_model::DeclaredVerdict]),
+    /// [`crate::policy::registry_merged`] over these rows, built on first read.
+    Merging(
+        &'a [crate::config_model::DeclaredVerdict],
+        std::sync::OnceLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
+    ),
+}
+
+impl<'a> Registry<'a> {
+    /// The registry over a config's declared rows.
+    pub(crate) fn merging(declared: &'a [crate::config_model::DeclaredVerdict]) -> Self {
+        Self::Merging(declared, std::sync::OnceLock::new())
+    }
+
+    /// Its rows, merged now if this is the first read.
+    pub(crate) fn rows(&self) -> &[crate::config_model::DeclaredVerdict] {
+        match self {
+            Self::Fixed(rows) => rows,
+            Self::Merging(declared, merged) => {
+                merged.get_or_init(|| crate::policy::registry_merged(declared))
+            }
+        }
+    }
 }
 
 /// The per-run tables the reference kind and the traversal fact read.
@@ -5752,12 +5784,7 @@ pub const MODULE_PIN_STALE: &str = "module pin stale";
 ///
 /// A pointer and two numbers, never a diff (rule 4): what changed upstream is
 /// the release notes' to say, and merging it is the consumer's call.
-fn ejected_behind(
-    rule: &Rule,
-    root: &Path,
-    registry: &[crate::config_model::DeclaredVerdict],
-    findings: &mut Vec<Finding>,
-) {
+fn ejected_behind(rule: &Rule, root: &Path, registry: &Registry<'_>, findings: &mut Vec<Finding>) {
     let paths: Vec<String> = match (rule.module.as_deref(), rule.bundle.as_deref()) {
         (Some(module), _) => vec![module.to_owned()],
         (None, Some(bundle)) => {
@@ -5813,7 +5840,7 @@ fn ejected_behind(
             line: Some(1),
             identity: identity_of(rule, identity::FindingKind::Code, default),
             check: Check::Reevaluate,
-            remediation: policy_remediation(registry, MODULE_PIN_STALE),
+            remediation: policy_remediation(registry.rows(), MODULE_PIN_STALE),
             reason: None,
         });
     }
@@ -6076,7 +6103,7 @@ fn policy_rule(
             // absent. No row's `fix` column is consulted for a policy finding — a
             // second spelling of a remedy the registry already carries is the
             // duplication that registry exists to remove.
-            remediation: policy_remediation(registry, &violation.verdict),
+            remediation: policy_remediation(registry.rows(), &violation.verdict),
             identity,
             reason: None,
             carried: carried_subjects(&violation.subjects),
@@ -11503,11 +11530,15 @@ mod tests {
                 // how a deny case passes for the wrong reason
                 // (`rules/policy-modules.md`), and the tier that DOES
                 // drive a module is the compiled-binary one.
-                verdicts: &[],
+                verdicts: &NO_REGISTRY,
                 tables: &NO_TABLES,
             }
         }
     }
+
+    /// No registry at all, not even the shipped one: the harness above builds
+    /// no bundle, so nothing resolves a class.
+    static NO_REGISTRY: Registry<'static> = Registry::Fixed(&[]);
 
     static NO_TABLES: super::RunTables<'static> = super::RunTables {
         registers: &[],
@@ -16255,7 +16286,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&dir, "pol/notes.txt", &ejected_header("0.0.0"));
         let warned = |rule: Rule| {
             let mut findings = Vec::new();
-            ejected_behind(&rule, &dir, &[], &mut findings);
+            ejected_behind(&rule, &dir, &Registry::Fixed(&[]), &mut findings);
             findings
                 .into_iter()
                 .map(|finding| (finding.rule, finding.path))
