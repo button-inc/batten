@@ -1491,7 +1491,7 @@ fn write_lap_fixture(dir: &std::path::Path) {
          [user]\n\tname = lap\n\temail = lap@localhost\n",
     )
     .expect("the config, with a committer as a replay needs");
-    let repo = gix::open(&dir).expect("open the fixture");
+    let repo = gix::open(dir).expect("open the fixture");
     let blob = |text: &str| repo.write_blob(text).expect("a blob").detach();
     let tree = |files: &[(&str, gix::ObjectId)]| {
         let entries = files
@@ -1572,59 +1572,119 @@ fn quick_checkout(dir: &std::path::Path) {
     std::fs::write(dir.join("a.txt"), "a\n").expect("the file");
 }
 
-/// A LAP TREE PROVISIONED TWICE IN ONE PROCESS STILL OPENS (CLOUD-2904, filed
-/// as CLOUD-3126). The entry push provisions the tree at the local head to
-/// publish from it, then lap 1 provisions it again at the head the push
-/// produced: a `RUNNING` tree, so it is removed and relinked at the same path.
-/// The replay's first question of it — is it shallow — answered "is not a git
-/// repository" on every lap that followed an entry push.
+/// **A LAP TREE IS REUSED ONLY GREEN, LINKED AND CLEAN** (CLOUD-2971):
+/// `lap_tree::reusable`, the decision `provision` takes before it touches the
+/// tree. A red, killed or unmarked tree, a directory that is not a linked
+/// worktree, an edit left in it, or a dirty read that failed: each is relinked.
 ///
-/// Fails by: the second provision leaving a tree the replay cannot open.
+/// Fails by: a green worktree with an edit in it reused, so the lap judges a
+/// tree no commit holds; or a green one relinked, rewriting cargo's
+/// fingerprints.
 #[test]
-fn a_tree_provisioned_again_at_another_commit_still_opens() {
-    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-twice");
-    let (first, _) = batten::lap_tree::provision(&dir, &tip).expect("provision at the tip");
+fn a_lap_tree_is_reused_only_green_linked_and_clean() {
+    let marker = |state: &str| batten::git::Marker {
+        state: state.to_owned(),
+        commit: String::from("c"),
+        owner: std::path::PathBuf::from("/w/owner"),
+    };
+    let (green, running) = (marker("green"), marker("running"));
+    let reusable = batten::lap_tree::reusable;
     assert!(
-        batten::git::shallow(&first.dir).is_ok(),
-        "the first provision opens"
+        reusable(Some(&green), true, Some(0)),
+        "green, linked, clean"
     );
-    let (second, _) =
-        batten::lap_tree::provision(&dir, &trunk).expect("provision again at another commit");
-    assert_eq!(second.dir, first.dir, "the same tree, relinked");
-    let opened = batten::git::shallow(&second.dir);
+    for (marker, linked, dirty, why) in [
+        (Some(&running), true, Some(0), "a running tree"),
+        (None, true, Some(0), "an unmarked tree"),
+        (Some(&green), false, Some(0), "not a linked worktree"),
+        (Some(&green), true, Some(1), "an edit left in it"),
+        (Some(&green), true, None, "a dirty read that failed"),
+    ] {
+        assert!(!reusable(marker, linked, dirty), "{why} is relinked");
+    }
+}
+
+/// **A DROPPED GUARD REMOVES ONLY A TREE STILL ITS OWN** (CLOUD-3126):
+/// `lap_tree::abandons`. The entry push's early guard, dropped after lap 1
+/// relinked the tree at the same path at another commit, leaves it: the marker
+/// names lap 1's commit, not the guard's.
+///
+/// Fails by: the early guard removing lap 1's relinked tree, which then answers
+/// "is not a git repository" (the `still_ours` check, `b69113b17`).
+#[test]
+fn a_dropped_guard_removes_only_a_tree_still_its_own() {
+    let abandons = batten::lap_tree::abandons;
+    assert!(
+        abandons(false, Some("a"), Some("a")),
+        "its own red tree goes"
+    );
+    assert!(
+        !abandons(false, Some("b"), Some("a")),
+        "a tree another lap re-provisioned stays"
+    );
+    assert!(
+        !abandons(false, None, Some("a")),
+        "an unmarked tree is not its own"
+    );
+    assert!(
+        !abandons(true, Some("a"), Some("a")),
+        "a green tree is kept"
+    );
+}
+
+/// **A LAP TREE RELINKED OVER A RUNNING ONE OPENS** (CLOUD-3126). The entry
+/// push provisions the tree at the local head; lap 1 provisions it again at
+/// the head the push produced, finds it `RUNNING`, and removes and relinks it
+/// at the same path. The replay's first question of it, whether it is shallow,
+/// answered "is not a git repository" on every lap after an entry push.
+///
+/// // PROCESS-BOUNDARY: a worktree relink is filesystem work no pure decision
+/// holds. ONE provision: the `RUNNING` tree it relinks over is written by hand
+/// at the path and id `lap_tree::of` names. Which tree a dropped guard may
+/// remove is `a_dropped_guard_removes_only_a_tree_still_its_own`.
+///
+/// Fails by: the relink leaving a tree the replay cannot open, or one at
+/// another commit or path.
+#[test]
+fn a_tree_relinked_over_a_running_one_opens() {
+    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-relinked");
+    let tree = batten::lap_tree::of(&dir).expect("the lap tree's place");
+    let admin = tree.common.join("worktrees").join(&tree.id);
+    std::fs::create_dir_all(&admin).expect("the running tree's admin directory");
+    std::fs::create_dir_all(&tree.dir).expect("the running tree");
+    for (file, text) in [
+        ("HEAD", format!("{tip}\n")),
+        ("commondir", String::from("../..\n")),
+        ("gitdir", format!("{}\n", tree.dir.join(".git").display())),
+        (
+            batten::git::MARKER,
+            format!("running {tip} {}\n", dir.display()),
+        ),
+    ] {
+        std::fs::write(admin.join(file), text).expect("an admin file");
+    }
+    std::fs::write(
+        tree.dir.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .expect("the running tree's link");
+    let (relinked, provisioned) =
+        batten::lap_tree::provision(&dir, &trunk).expect("provision over the running tree");
+    assert_eq!(
+        provisioned,
+        batten::lap_tree::Provisioned::Linked,
+        "relinked"
+    );
+    assert_eq!(relinked.dir, tree.dir, "the same tree, relinked");
+    let opened = batten::git::shallow(&relinked.dir);
     assert!(
         matches!(opened, Ok(false)),
         "the relinked tree opens as a complete clone: {opened:?}"
     );
     assert_eq!(
-        batten::git::head_commit(&second.dir).expect("its head reads"),
+        batten::git::head_commit(&relinked.dir).expect("its head reads"),
         trunk,
         "the relinked tree is at the commit asked for"
-    );
-}
-
-/// THE EARLY GUARD, DROPPED AFTER LAP 1 RELINKED ITS TREE (CLOUD-2904, filed
-/// as CLOUD-3126). `land` takes the early tree with its lock under an
-/// [`batten::lap_tree::Abandon`] guard; the entry push provisions the tree
-/// again and publishes from it; lap 1 provisions it again at the pushed head;
-/// and `the_lap_tree` drops the early guard only on return. The guard's tree is
-/// no longer its own, so the drop must leave it.
-///
-/// Fails by: the early guard removing lap 1's relinked tree, which then answers
-/// "is not a git repository" (the `still_ours` check, `b69113b17`).
-#[test]
-fn a_dropped_early_guard_leaves_lap_ones_relinked_tree() {
-    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-early-guard");
-    let (early, _) = batten::lap_tree::provision(&dir, &tip).expect("the early tree");
-    let early = batten::lap_tree::Abandon::new(early);
-    batten::lap_tree::provision(&dir, &tip).expect("the entry push's tree");
-    let (lap, _) = batten::lap_tree::provision(&dir, &trunk).expect("lap 1's tree");
-    let lap = batten::lap_tree::Abandon::new(lap);
-    drop(early);
-    let opened = batten::git::shallow(&lap.tree().dir);
-    assert!(
-        matches!(opened, Ok(false)),
-        "lap 1's tree opens as a complete clone: {opened:?}"
     );
 }
 
