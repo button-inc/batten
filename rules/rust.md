@@ -110,13 +110,16 @@ no longer a reason. **Measured violations at `90cfa3e69` (CLOUD-2904):** eager
 all-facts projection at `hook.rs:9800` and `rules.rs:5655`; eager fact
 acquisition in `Facts`; `program_reach` recomputed five times per call; 627
 whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
-landed; `async fn` in 5 files. **The gate is four `batten.toml` ratchet rows**
+landed; `async fn` in 5 files. **The gate is five `batten.toml` ratchet rows**
 against `origin/main`, judged at the call and in `enforce-tree`: `source read
 ahead` (every `read_to_string(` spelling, `fsio` included), `path read ahead`
-(`fs::read(` and `fsio::read(`), `fact read loose` (`in Fact::ALL`) and `spawn
-add ahead` (`thread::spawn(`, `thread::scope(`). A count may only fall. The
-`fsio` migration is neutral to them; a new whole-file read, eager projection or
-thread is a rise. A whole-tree count is a gate, never a test case (the 10 ms
+(`fs::read(` and `fsio::read(`), `fact read loose` (`in Fact::ALL`), `spawn
+add ahead` (`thread::spawn(`, `thread::scope(`) and `input bind ahead`
+(`thread_local!`: a thread-scoped seam is ambient state, and wrong once an async
+task resumes on another thread). A count may only fall. The `fsio` migration is
+neutral to them; a new whole-file read, eager projection, thread or thread-scoped
+value is a rise. The rows that bring each count down are CLOUD-1525 (reads),
+CLOUD-3134 (fact acquisition) and CLOUD-3135 (threads and thread-scoped seams). A whole-tree count is a gate, never a test case (the 10 ms
 trophy). A groom checks each row against these
 principles (`skills/groom/SKILL.md`, check 8).
 
