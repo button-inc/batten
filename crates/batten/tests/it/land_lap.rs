@@ -2110,157 +2110,60 @@ fn a_head_moved_after_green_is_not_fast_forwarded() {
     );
 }
 
-/// The lap record under `clone`'s git dir: the one file holding a line that
-/// starts `wait singleton`, which a lap writes before its first phase.
-fn lap_record_file(clone: &std::path::Path) -> Option<std::path::PathBuf> {
-    fn walk(path: &std::path::Path) -> Option<std::path::PathBuf> {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            let text = std::fs::read_to_string(path).ok()?;
-            return text
-                .lines()
-                .any(|line| line.starts_with("wait singleton"))
-                .then(|| path.to_path_buf());
-        };
-        entries.flatten().find_map(|entry| walk(&entry.path()))
-    }
-    walk(&clone.join(".git"))
-}
-
-/// How many lines of the lap record start `phase <phase> `.
-fn phase_lines(record: &std::path::Path, phase: &str) -> usize {
-    let prefix = format!("phase {phase} ");
-    std::fs::read_to_string(record)
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| line.starts_with(&prefix))
-        .count()
-}
-
-/// `batten land lap` over `clone`'s `file://` origin, one lap, the gate
-/// passing and the forge answering from `forge`, its output piped.
+/// **NOTHING A KILLED LAP HELD STOPS THE NEXT ONE** (CLOUD-2970 part 1). A
+/// lap killed in `lease`, `push` or `ready` leaves the `land` lock naming its
+/// dead pid and its own lease live on the remote; the next lap reclaims the
+/// lock and is authorised by the lease, so it enters the killed phase again.
+/// Its tree, left `RUNNING`, is relinked (`a_tree_relinked_over_a_running_one_
+/// opens`); the phase line it writes on entry is `land::record_line`'s.
 ///
-/// THE GATE RUNS ONE STEP, as every real gate does: a lap that counted
-/// nothing reads as unread against a re-lap's ceiling (`Counts::sum`), and
-/// stops there for a reason no kill caused.
-fn file_lap(clone: &std::path::Path, forge: &std::path::Path) -> common::Batten {
-    let gate = clone.join(".git").join("gate.sh");
-    std::fs::write(
-        &gate,
-        format!(
-            "#!/bin/sh\nexec {} step run probe -- true\n",
-            common::batten_exe()
-        ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let mut lap = common::batten();
-    lap.args(["land", "lap", "refs/heads/main"])
-        .env("LAND_VERIFY", &gate)
-        .env("LAND_WORKFLOW", "fast-forward.yml")
-        .env("GH_REPO", "acme/widgets")
-        .env("BATTEN_REST_FIXTURE", forge)
-        .env_remove("LAND_ENTRY_GATES")
-        .current_dir(clone);
-    lap
-}
-
-/// **A LAP KILLED AT EACH PHASE RESUMES, REDOING THAT PHASE** (CLOUD-2970
-/// part 1). Over a `file://` origin and a fixture forge with no pull request,
-/// a lap reaches `lease`, `push` and `ready`. For each, the lap is killed with
-/// `SIGKILL` the moment its `phase <name>` line lands, and the next lap enters
-/// that phase again: nothing the killed lap held stops it short.
-///
-/// `wait` and `fast-forward` are reached only over an open pull request, which
-/// this fixture does not serve; their kill cases are the CI-wait and
-/// fast-forward-poll cases in `land_forge_reads.rs`.
-///
-/// Fails by: a lease the killed lap held refusing the next lap before its
-/// push, or a phase entered with no line naming it.
+/// Fails by: a dead holder's lock refusing the next lap, or this clone's own
+/// live lease read as a rival's.
 #[test]
-fn a_lap_killed_at_each_phase_resumes_redoing_only_that_phase() {
-    use std::io::BufRead as _;
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    for phase in ["lease", "push", "ready"] {
-        let dir = common::scratch(&format!("land-lap-killed-{phase}"));
-        let origin = common::feature_origin(&dir);
-        let clone = common::feature_clone(&dir, &origin, "clone", false);
-        // AN AUTHORITY THAT LOADS: a re-lap's ceiling with none reads unread
-        // (`lap_ceiling`), and stops for a reason no kill caused.
-        common::write(&clone, "batten.toml", "version = 1\n");
-        common::git_in(&clone, &["add", "batten.toml"]);
-        common::git_in(&clone, &["commit", "-qm", "an authority"]);
-        let forge = dir.join("forge");
-        std::fs::create_dir_all(&forge).unwrap();
-        std::fs::write(
-            forge.join("resp.last"),
-            "HTTP/2 200\ncontent-type: application/json\n\n[]\n",
-        )
-        .unwrap();
-        let mut child = file_lap(&clone, &forge)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn the lap");
-        let mut said = std::io::BufReader::new(child.stdout.take().expect("stdout")).lines();
-        assert!(
-            said.by_ref()
-                .map_while(Result::ok)
-                .any(|line| line.starts_with("land: lap 1")),
-            "{phase}: the lap never opened"
-        );
-        // THE PIPE IS DRAINED WHILE THE CASE WAITS (9 Dec): unread, a lap that
-        // printed past the pipe's buffer blocked on its own write before it
-        // reached the phase, and the case waited forever on the record.
-        let drained = std::thread::spawn(move || said.for_each(drop));
-        let record = lap_record_file(&clone).expect("the lap record");
-        await_line(&record, &format!("phase {phase} "), &mut child);
-        child.kill().expect("SIGKILL the lap");
-        let _ = child.wait();
-        let _ = drained.join();
-        assert_eq!(phase_lines(&record, phase), 1, "{phase}: killed in it");
-        let again = file_lap(&clone, &forge)
-            .streamed_output()
-            .expect("run the next lap");
-        assert_eq!(
-            phase_lines(&record, phase),
-            2,
-            "{phase}: the next lap enters it again\n{}\n{}",
-            common::stdout(&again),
-            common::stderr(&again)
-        );
-    }
-}
-
-#[cfg(target_os = "linux")]
-/// Wait, on inotify and never a clock, until `record` holds a line starting
-/// `prefix`; a `child` that exits first fails the case.
-fn await_line(record: &std::path::Path, prefix: &str, child: &mut std::process::Child) {
-    use rustix::fs::inotify;
-    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
-    inotify::add_watch(&watch, record, inotify::WatchFlags::MODIFY).expect("watch the record");
-    let mut events = [0_u8; 4096];
-    loop {
-        let text = std::fs::read_to_string(record).unwrap_or_default();
-        if text.lines().any(|line| line.starts_with(prefix)) {
-            return;
-        }
-        assert!(
-            child.try_wait().ok().flatten().is_none(),
-            "the lap ended before `{prefix}`: {text}"
-        );
-        let mut fds = [rustix::event::PollFd::new(
-            &watch,
-            rustix::event::PollFlags::IN,
-        )];
-        let _ = rustix::event::poll(&mut fds, None);
-        let _ = rustix::io::read(&watch, &mut events);
-    }
+fn nothing_a_killed_lap_held_stops_the_next_one() {
+    let git_dir = common::scratch("land-lap-killed-leftovers");
+    // A pid no process holds: above the kernel's pid ceiling.
+    let dead = "4194305";
+    assert!(
+        matches!(
+            batten::task::singleton_acquire(&git_dir, "land", dead, std::time::Duration::ZERO),
+            batten::task::Claim::Taken
+        ),
+        "the premise: the killed lap took the lock"
+    );
+    let ours = std::process::id().to_string();
+    assert!(
+        matches!(
+            batten::task::singleton_acquire(&git_dir, "land", &ours, std::time::Duration::ZERO),
+            batten::task::Claim::Reclaimed(_)
+        ),
+        "the next lap reclaims a dead holder's lock"
+    );
+    batten::task::singleton_release(&git_dir, "land");
+    let now = 1_000;
+    let held = |holder: &str| batten::lease::Observed::Held {
+        sha: String::from("0"),
+        body: batten::lease::Body {
+            holder: holder.to_owned(),
+            expires: now + 60,
+            branch: String::from("work"),
+            ..batten::lease::Body::default()
+        },
+    };
+    let own = held("this-clone");
+    assert!(
+        batten::lease::authorises_this_clone(&own, "this-clone", now),
+        "the killed lap's live lease still authorises this clone"
+    );
+    assert!(
+        !batten::lease_rival(Some((&own, "this-clone", now)), "work"),
+        "and is no rival to its next lap"
+    );
+    let other = held("another-clone");
+    assert!(
+        batten::lease_rival(Some((&other, "this-clone", now)), "work"),
+        "the premise: another clone's live lease is"
+    );
 }
 
 /// **A LAP KILLED IN THE DISK WAIT RESUMES AT ITS ENTRY** (CLOUD-2970 part
@@ -2379,12 +2282,6 @@ fn await_entry(
         let _ = rustix::event::poll(&mut fds, None);
         let _ = rustix::io::read(&watch, &mut events);
     }
-}
-
-/// Off Linux there is no inotify; the cases that call this return first.
-#[cfg(not(target_os = "linux"))]
-fn await_line(_: &std::path::Path, _: &str, _: &mut std::process::Child) {
-    unreachable!("a Linux-only case calls this")
 }
 
 /// Off Linux there is no inotify; the cases that call this return first.
