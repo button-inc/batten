@@ -288,21 +288,17 @@ pub(crate) fn reclaim_superseded(root: &Path, keep: usize, halt: Halt<'_>) -> (u
         // (CLOUD-2789): a root not rebuilt since an edit still links the older
         // one, and removing it costs that root a rebuild.
         let live = fingerprints.as_deref().map_or_default(live_units);
-        for victims in superseded_in(&deps, keep).values() {
-            for victim in victims.iter().filter(|victim| {
-                !victim
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(artifact_hash)
-                    .is_some_and(|hash| live.contains(hash))
-            }) {
-                let size = victim.metadata().map_or(0, |meta| meta.len());
-                if std::fs::remove_file(victim).is_ok() {
-                    pruned += 1;
-                    bytes += size;
-                    if let Some(fingerprints) = &fingerprints {
-                        forget_fingerprint(fingerprints, victim);
-                    }
+        let identities = fingerprints.as_deref().map_or_default(unit_identities);
+        // SCAN, PLAN, APPLY (CLOUD-2904): the listing is read once, the decision
+        // is `plan_superseded`'s alone, and only its names are touched.
+        for name in plan_superseded(&scan_deps(&deps), &identities, &live, keep) {
+            let victim = deps.join(&name);
+            let size = victim.metadata().map_or(0, |meta| meta.len());
+            if std::fs::remove_file(&victim).is_ok() {
+                pruned += 1;
+                bytes += size;
+                if let Some(fingerprints) = &fingerprints {
+                    forget_fingerprint(fingerprints, &victim);
                 }
             }
         }
@@ -365,7 +361,7 @@ fn reclaim_orphaned_debuginfo(deps: &Path, fingerprints: &Path) -> (usize, u64) 
     let mut removed = 0;
     let mut bytes = 0;
     for entry in files.flatten() {
-        // A FILE BY ITS OWN TYPE, never through a link, for `superseded_in`'s reason.
+        // A FILE BY ITS OWN TYPE, never through a link, for `scan_deps`'s reason.
         if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
@@ -411,7 +407,7 @@ fn reclaim_superseded_debuginfo(deps: &Path) -> (usize, u64) {
     let mut by_owner: std::collections::BTreeMap<String, Vec<PathBuf>> =
         std::collections::BTreeMap::new();
     for entry in files.flatten() {
-        // A FILE BY ITS OWN TYPE, never through a link, for `superseded_in`'s reason.
+        // A FILE BY ITS OWN TYPE, never through a link, for `scan_deps`'s reason.
         if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
@@ -519,7 +515,7 @@ fn forget_fingerprint(fingerprints: &Path, victim: &Path) {
             .file_name()
             .to_str()
             .is_some_and(|name| name.ends_with(&suffix));
-        // A DIRECTORY BY ITS OWN TYPE, never through a link, for `superseded_in`'s
+        // A DIRECTORY BY ITS OWN TYPE, never through a link, for `scan_deps`'s
         // reason: removing through a link deletes something outside this tree.
         if named_for_it && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -846,35 +842,54 @@ fn graph_node(dir: &Path) -> Option<GraphNode> {
     (!node.kind.is_empty()).then_some(node)
 }
 
-/// Files grouped by `(stem, kind, unit identity)`, each group holding only what
-/// is past `keep`.
+/// One file in a `deps` directory, as the superseded plan reads it: the scan's
+/// whole output, so the decision below never touches the disk (CLOUD-2904).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// The file's name inside `deps`.
+    pub name: String,
+    /// When it was last written; the newest `keep` of a group survive.
+    pub modified: std::time::SystemTime,
+    /// Whether its executable bit is set — the only signal an extension-less
+    /// name is an artifact and not somebody's scratch.
+    pub executable: bool,
+}
+
+/// The names in `artifacts` the superseded pass removes: every copy past the
+/// newest `keep` of its `(stem, kind, unit identity)` group that `live` does not
+/// hold by hash. PURE (CLOUD-2904): `reclaim_superseded` scans the disk once and
+/// calls this, and a case asserts it over a listing.
 ///
-/// The identity is empty for an artifact with no readable fingerprint, which
-/// leaves it grouped by stem exactly as before CLOUD-1975.
-///
-/// Sorted newest-first by mtime, so the tail is what the next build will not
-/// read.
-fn superseded_in(deps: &Path, keep: usize) -> BTreeMap<(String, String, String), Vec<PathBuf>> {
-    let mut by_key: BTreeMap<(String, String, String), Vec<(std::time::SystemTime, PathBuf)>> =
+/// `identities` maps a unit's hash to its fingerprint identity
+/// ([`unit_identities`]); an artifact with none groups by stem alone, exactly as
+/// before CLOUD-1975. `live` is the hashes the current build graph still reads
+/// ([`live_units`]): a generation it reads is not superseded (CLOUD-2789).
+#[must_use]
+pub fn plan_superseded(
+    artifacts: &[Artifact],
+    identities: &BTreeMap<String, String>,
+    live: &std::collections::HashSet<String>,
+    keep: usize,
+) -> Vec<String> {
+    superseded_groups(artifacts, identities, keep)
+        .into_values()
+        .flatten()
+        .filter(|name| !artifact_hash(name).is_some_and(|hash| live.contains(hash)))
+        .collect()
+}
+
+/// Names grouped by `(stem, kind, unit identity)`, each group holding only what
+/// is past `keep`, sorted newest-first by mtime so the tail is what the next
+/// build will not read.
+fn superseded_groups(
+    artifacts: &[Artifact],
+    identities: &BTreeMap<String, String>,
+    keep: usize,
+) -> BTreeMap<(String, String, String), Vec<String>> {
+    let mut by_key: BTreeMap<(String, String, String), Vec<(std::time::SystemTime, &str)>> =
         BTreeMap::new();
-    let identities = deps
-        .parent()
-        .map_or_default(|profile| unit_identities(&profile.join(".fingerprint")));
-    let Ok(entries) = std::fs::read_dir(deps) else {
-        return BTreeMap::new();
-    };
-    for entry in entries.flatten() {
-        // A REGULAR FILE BY THE ENTRY'S OWN TYPE, never through a link. `find
-        // -type f` did not follow either, and removing a link because its target
-        // looks superseded deletes something that is not in this tree at all.
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
+    for artifact in artifacts {
+        let name = artifact.name.as_str();
         let Some((stem, kind)) = artifact_key(name) else {
             continue;
         };
@@ -883,7 +898,7 @@ fn superseded_in(deps: &Path, keep: usize) -> BTreeMap<(String, String, String),
         // and not somebody's scratch, so it stays; for `.rlib`/`.rmeta` the
         // extension already carries that, and requiring the bit there is what
         // made the whole class unreachable while reading as a safety check.
-        if kind.is_empty() && !is_executable(&meta) {
+        if kind.is_empty() && !artifact.executable {
             continue;
         }
         let identity = artifact_hash(name)
@@ -893,9 +908,8 @@ fn superseded_in(deps: &Path, keep: usize) -> BTreeMap<(String, String, String),
         by_key
             .entry((stem.to_owned(), kind.to_owned(), identity))
             .or_default()
-            .push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), path));
+            .push((artifact.modified, name));
     }
-
     by_key
         .into_iter()
         .map(|(key, mut copies)| {
@@ -905,9 +919,34 @@ fn superseded_in(deps: &Path, keep: usize) -> BTreeMap<(String, String, String),
                 copies
                     .into_iter()
                     .skip(keep)
-                    .map(|(_, path)| path)
+                    .map(|(_, name)| name.to_owned())
                     .collect(),
             )
+        })
+        .collect()
+}
+
+/// The regular files in `deps`, as [`plan_superseded`] reads them.
+fn scan_deps(deps: &Path) -> Vec<Artifact> {
+    let Ok(entries) = std::fs::read_dir(deps) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            // A REGULAR FILE BY THE ENTRY'S OWN TYPE, never through a link. `find
+            // -type f` did not follow either, and removing a link because its
+            // target looks superseded deletes something that is not in this tree
+            // at all.
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            Some(Artifact {
+                name: entry.file_name().to_str()?.to_owned(),
+                modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                executable: is_executable(&meta),
+            })
         })
         .collect()
 }
@@ -1618,14 +1657,15 @@ mod tests {
         for name in ["note-c3c3c3c3c3c3c3c3", "note-d4d4d4d4d4d4d4d4"] {
             put(&deps.join(name), b"x");
         }
-        let mut stems: Vec<String> = superseded_in(&deps, 1)
-            .into_values()
-            .flatten()
-            .filter_map(|path| {
-                let name = path.file_name()?.to_str()?;
-                Some(name.split('-').next()?.to_owned())
-            })
-            .collect();
+        let mut stems: Vec<String> = plan_superseded(
+            &scan_deps(&deps),
+            &BTreeMap::new(),
+            &std::collections::HashSet::new(),
+            1,
+        )
+        .into_iter()
+        .filter_map(|name| Some(name.split('-').next()?.to_owned()))
+        .collect();
         stems.sort();
         let expected: &[&str] = if cfg!(unix) {
             &["cli"]
