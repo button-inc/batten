@@ -45,6 +45,10 @@ pub struct LapEnv {
     pub body_source: Option<String>,
     /// [`VERIFY_RECEIPT`].
     pub verify_receipt: Option<String>,
+    /// Variables the lap hands its gate's environment, beside the ones it
+    /// publishes itself: what a spawned lap inherited from its caller's
+    /// environment, which a library caller cannot set (CLOUD-2904).
+    pub published: Vec<(String, String)>,
 }
 
 impl LapEnv {
@@ -67,6 +71,19 @@ impl LapEnv {
         };
         Some(held.as_deref())
     }
+}
+
+/// The scoped [`LapEnv`]'s [`LapEnv::published`] pairs; none outside a scope,
+/// where the gate inherits this process's environment as it always has.
+#[must_use]
+pub fn published() -> Vec<(String, String)> {
+    SCOPED.with(|scoped| {
+        scoped
+            .borrow()
+            .as_ref()
+            .map(|env| env.published.clone())
+            .unwrap_or_default()
+    })
 }
 
 thread_local! {
