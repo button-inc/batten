@@ -119,6 +119,14 @@ fn spawn(dir: &Path, server: &str, launcher: &Path, args: &[&str]) -> std::proce
         .streamed_output()
         .expect("run batten mcp spawn")
 }
+/// A repository for an in-process case: `gix::init` in place of the template
+/// copy `bench` makes, which alone took a case past 10 ms (CLOUD-2904).
+fn bench_in(name: &str) -> (PathBuf, PathBuf) {
+    let dir = common::scratch_outside_tree("batten-mcp-spawn", name);
+    gix::init(&dir).expect("a scratch repository");
+    let ledger = dir.join(".git").join("batten-mcp-spawns");
+    (dir, ledger)
+}
 
 /// `mcp spawn`'s decision IN PROCESS (CLOUD-2904): `batten::mcp_spawn_with`
 /// over `dir`, with the exec replaced by `become_launch`. A case that wants the
@@ -160,15 +168,19 @@ fn ledger_lines(ledger: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// THE ONE REAL EXEC (CLOUD-2904), and the only property no in-process case
+/// can show: the server's pid IS the pid recorded before the launch, because
+/// Batten became it rather than forking it. Folded into it: the launch line
+/// runs verbatim, exactly one record names the server, and nothing but the
+/// server writes to stdout, the MCP transport. Every other `mcp spawn` claim is
+/// decided in process through `mcp_spawn_with`.
 #[test]
-fn a_launch_appends_one_record_naming_the_server_and_becomes_the_launch_line() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
+fn the_server_is_this_process_after_one_record_and_owns_stdout() {
     if !cfg!(unix) {
         return;
     }
-    let (dir, launcher, ledger) = bench("one-record");
+    let (dir, launcher, ledger) = bench("one-exec");
+    // PROCESS-BOUNDARY: exec replacing this process is the subject; pid identity cannot be shown in process
     let output = spawn(
         &dir,
         "serena",
@@ -184,69 +196,17 @@ fn a_launch_appends_one_record_naming_the_server_and_becomes_the_launch_line() {
     let lines = ledger_lines(&ledger);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0][1], "serena");
-}
-
-#[test]
-fn the_servers_pid_is_this_processs_it_execs_rather_than_forks() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
-    if !cfg!(unix) {
-        return;
-    }
-    // NON-NEGOTIABLE FOR THIS DESIGN, and the one property only a compiled-binary
-    // tier can see. After `exec` there is no process left, so the verb
-    // structurally cannot become the supervisor or retry loop CLOUD-714 forbids.
-    // A fork would also leave the recorded pid pointing at a process that is not
-    // the server, which is a wrong answer to the question being asked.
-    let (dir, launcher, ledger) = bench("exec-not-fork");
-    let output = spawn(&dir, "serena", &launcher, &["x"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let lines = ledger_lines(&ledger);
-    let recorded = &lines[0][2];
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
-        text.contains(&format!("pid={recorded}")),
-        "the recorded pid must BE the server's: recorded {recorded}, said {text}"
+        text.contains(&format!("pid={}", lines[0][2])),
+        "the recorded pid must BE the server's: recorded {}, said {text}",
+        lines[0][2]
     );
-}
-
-#[test]
-fn stdout_carries_only_the_servers_bytes() {
-    // STDOUT IS THE MCP TRANSPORT. One stray byte corrupts the JSON-RPC stream
-    // and takes the server down in a way that looks exactly like the bug this
-    // records, so Batten writes nothing there — not a pointer, not a
-    // confirmation, not a diagnostic.
-    let (dir, launcher, _) = bench("stdout-clean");
-    let output = spawn(&dir, "serena", &launcher, &["x"]);
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
     for line in text.lines() {
         assert!(
-            line.starts_with("pid="),
+            line.starts_with("pid=") || line.starts_with("args="),
             "only the launched program may write to stdout: {line}"
         );
     }
-}
-
-#[test]
-fn an_unwritable_ledger_never_stops_the_server_from_starting() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
-    if !cfg!(unix) {
-        return;
-    }
-    // A ledger that cannot be written must never be the reason a server does not
-    // start. The launch is the product; the record is the diagnosis.
-    let (dir, launcher, ledger) = bench("ledger-unwritable");
-    // A DIRECTORY where the ledger goes: opening it for append fails on every
-    // platform, without needing a permission bit that a root-running container
-    // ignores.
-    std::fs::create_dir_all(&ledger).unwrap();
-    let output = spawn(&dir, "serena", &launcher, &["x"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(text.contains("pid="), "the server still started: {text}");
 }
 
 /// Fails by: a launch line that could not exec leaving only its launch record,
@@ -428,7 +388,7 @@ fn the_committed_launch_never_installs_on_demand() {
 /// runs_verbatim` over the binary.)
 #[test]
 fn the_launch_line_reaches_the_exec_verbatim_and_the_record_names_the_server() {
-    let (dir, _, ledger) = bench("in-process-verbatim");
+    let (dir, ledger) = bench_in("in-process-verbatim");
     let seen = std::cell::RefCell::new(Vec::new());
     let line = ["/bin/true", "--flag", "--", "after"];
     let _ = spawn_in(&dir, "serena", &line, capture(&seen));
@@ -444,7 +404,7 @@ fn the_launch_line_reaches_the_exec_verbatim_and_the_record_names_the_server() {
 /// is_recorded_as_failed`.)
 #[test]
 fn a_launch_that_cannot_start_is_refused_and_recorded_as_failed() {
-    let (dir, _, ledger) = bench("in-process-exec-fails");
+    let (dir, ledger) = bench_in("in-process-exec-fails");
     let missing = dir.join("not-a-program");
     let missing = missing.to_str().expect("a UTF-8 scratch path");
     let refused = spawn_in(&dir, "serena", &[missing], |launch| {
@@ -475,4 +435,17 @@ fn a_launch_outside_a_checkout_still_reaches_the_exec() {
     let _ = spawn_in(&dir, "serena", &["/bin/true"], capture(&seen));
     assert_eq!(*seen.borrow(), ["/bin/true"], "the launch still happens");
     assert!(!dir.join(".git").exists(), "and nothing invented a ledger");
+}
+
+/// Fails by: a ledger that cannot be written stopping the launch. The ledger
+/// path is a directory, so the append fails; the exec must still be reached.
+/// (Was `an_unwritable_ledger_never_stops_the_server_from_starting` over the
+/// binary.)
+#[test]
+fn an_unwritable_ledger_still_reaches_the_exec() {
+    let (dir, ledger) = bench_in("in-process-ledger-unwritable");
+    std::fs::create_dir_all(&ledger).expect("a directory where the ledger goes");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let _ = spawn_in(&dir, "serena", &["/bin/true"], capture(&seen));
+    assert_eq!(*seen.borrow(), ["/bin/true"], "the launch still happens");
 }
