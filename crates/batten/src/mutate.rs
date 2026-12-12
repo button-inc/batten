@@ -5922,6 +5922,27 @@ fn record_document(
     (ran.passed() && crate::durable::replace(into, document).is_ok()).then_some(())
 }
 
+/// Whether a sweep over `names` owes the cargo build ([`build_if_owed`]): a
+/// row the registry declares, not recorded caught, that runs under a cargo
+/// suite.
+fn build_owed(
+    root: &Path,
+    names: &[String],
+    registry: &Registry,
+    caught: &std::collections::HashSet<String>,
+) -> bool {
+    names
+        .iter()
+        .filter_map(|name| resolve(root, name))
+        .any(|gate| {
+            gate.rows.iter().any(|row| {
+                registry.declares(row)
+                    && !caught.contains(&row_key(root, &gate, row))
+                    && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
+            })
+        })
+}
+
 /// BUILD ONCE, BEFORE ANY ROW IS TIMED (CLOUD-1910), and record the build so no
 /// row repeats it ([`Prebuilt`]). Best effort: a build that fails answers `None`,
 /// and every Cargo row then reports `suite-did-not-run` without spawning, which
@@ -5938,16 +5959,7 @@ fn build_if_owed(
     staged: &Staged,
     progress: &mut dyn std::io::Write,
 ) -> Option<Prebuilt> {
-    let owed = names
-        .iter()
-        .filter_map(|name| resolve(root, name))
-        .any(|gate| {
-            gate.rows.iter().any(|row| {
-                registry.declares(row)
-                    && !caught.contains(&row_key(root, &gate, row))
-                    && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
-            })
-        });
+    let owed = build_owed(root, names, registry, caught);
     // A record from an earlier sweep describes binaries this one may not have.
     let dir = prebuilt_dir(root);
     let _ = fs::remove_dir_all(&dir);
@@ -9973,18 +9985,7 @@ mod tests {
             "policy/probe.rego",
             &format!("#{SUITE}crates/k/tests/it/a.rs\n#{ROW}one|s/x/y/|case_a\n"),
         );
-        let staged = Staged {
-            dir: fixture("build-owed-staged"),
-            dirty: None,
-            tree: String::new(),
-            controls: std::collections::HashMap::new(),
-        };
         let names = [String::from("probe")];
-        let said = |registry: &Registry, caught: &std::collections::HashSet<String>| {
-            let mut progress = Vec::new();
-            let _ = build_if_owed(&root, &names, registry, caught, &staged, &mut progress);
-            String::from_utf8(progress).expect("utf-8")
-        };
         let none = std::collections::HashSet::new();
         let elsewhere = Registry::parse("cargo-mutants=policy/*.rego").expect("parses");
         let Some(gate) = resolve(&root, "probe") else {
@@ -9995,18 +9996,17 @@ mod tests {
             .iter()
             .map(|row| row_key(&root, &gate, row))
             .collect();
-        assert_eq!(
-            said(&elsewhere, &none),
-            "",
+        // THE DECISION, NEVER THE BUILD (CLOUD-2904): asked through
+        // `build_if_owed`, the owed case built the cargo suites, 74 ms.
+        assert!(
+            !build_owed(&root, &names, &elsewhere, &none),
             "a row the registered runner owns"
         );
-        assert_eq!(
-            said(&Registry::default(), &caught),
-            "",
+        assert!(
+            !build_owed(&root, &names, &Registry::default(), &caught),
             "every row recorded caught"
         );
-        let owed = said(&Registry::default(), &none);
-        assert!(owed.contains("building the cargo suites"), "{owed}");
+        assert!(build_owed(&root, &names, &Registry::default(), &none));
     }
 
     /// Fails by: a row's caught key answered as a constant (`row_key` read as
