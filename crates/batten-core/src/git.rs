@@ -3592,8 +3592,20 @@ pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
     if let Some(own) = git_dir_off_files(dir) {
         return Some(own);
     }
-    let repo = found_isolated(dir, ceiling_dirs(), true)?;
-    Some(canonical(repo.git_dir()))
+    // THE WALK, NOT AN OPEN (CLOUD-2904): the answer is a path, and an open
+    // parses the repository's config to produce it — ~2M Ir of a one-row
+    // decision, every process. The walk is the one `found_isolated` takes,
+    // ceilings and the fall-through refusal included.
+    let ceilings: Vec<PathBuf> = ceiling_dirs()
+        .into_iter()
+        .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
+        .collect();
+    let start = dir.canonicalize();
+    let start = start.as_deref().unwrap_or(dir);
+    let (found, _trust) = gix::discover::upwards_opts(start, discovery(&ceilings)).ok()?;
+    let (git_dir, _worktree) = found.into_repository_and_work_tree_directories();
+    crate::testing::refuse_fall_through(start, &git_dir);
+    Some(canonical(&git_dir))
 }
 
 /// The git directory `dir`'s own `.git` names, read off the files without
@@ -10216,6 +10228,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The git directory is found by the walk alone, without opening the
+    /// repository (CLOUD-2904): an open parses the config, ~2M Ir of a
+    /// one-row decision, for an answer that is a path. Fails by: the lookup
+    /// going back through an open, which a config gix cannot parse refuses.
+    #[test]
+    fn a_git_dir_is_found_without_reading_its_config() {
+        let dir = scratch("found-git-dir-path-only");
+        let git_dir = dir.join(".git");
+        for sub in ["objects", "refs/heads"] {
+            fs::create_dir_all(git_dir.join(sub)).unwrap();
+        }
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(git_dir.join("config"), "[core\n\tbroken = \n").unwrap();
+        // FROM BELOW THE ROOT, so the walk answers and not the read of the
+        // start directory's own `.git` (`git_dir_off_files`).
+        let below = dir.join("nested");
+        fs::create_dir_all(&below).unwrap();
+        assert_eq!(found_git_dir(&below), Some(canonical(&git_dir)));
     }
 
     /// A `--depth 1` clone's first-parent walk is its one commit (CLOUD-3044,
