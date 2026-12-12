@@ -20180,7 +20180,7 @@ run = [
   "mise",
   "run",
   "dist",
-  "${DIST_HOST:-${BATTEN_HOST}}",
+  "${DIST_HOST}",
   "--build-tool",
   "cargo-dist",
 ]
@@ -20319,9 +20319,9 @@ run = [
   "batten",
   "sbom",
   "--binary",
-  "${CARGO_TARGET_DIR:-target}/${DIST_HOST:-${BATTEN_HOST}}/dist/${DIST_BINARY:-batten}",
+  "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY:-batten}",
   "--target",
-  "${DIST_HOST:-${BATTEN_HOST}}",
+  "${DIST_HOST}",
 ]
 inputs = [
   ".batten",
