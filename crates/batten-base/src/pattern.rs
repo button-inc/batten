@@ -75,11 +75,9 @@ pub struct NamedPattern {
     pub id: String,
     /// The expression itself.
     ///
-    /// PARSED at load by [`validate`], so a malformed pattern is a config fault
-    /// at exit `1` rather than an evaluation failure on the mediated path —
-    /// house style §8's placement, and the same one `forbid`'s `regex` column
-    /// already takes. Parsed rather than COMPILED, for the measured reason
-    /// [`validate`] states.
+    /// VALIDATED WHERE IT IS READ and in full by [`validate_full`], which
+    /// `batten config lint` runs over every edit of the authority (CLOUD-2904):
+    /// load reads no expression, for the measured reason [`validate`] states.
     pub regex: String,
 }
 
@@ -111,36 +109,26 @@ pub fn compiled(patterns: &[NamedPattern]) -> CompiledPatterns {
 
 pub use batten_facts::pattern_table::CompiledPatterns;
 
-/// Refuse a malformed pattern table, at load.
+/// Refuse a malformed pattern table, at load: an id is non-empty and unique.
 ///
-/// Two rules, and both are about the table rather than about any predicate that
-/// might use it:
+/// That rule is about the table rather than about any predicate that might use
+/// it, and it costs nothing per row.
 ///
-/// * an id is non-empty and unique;
-/// * the expression is a well-formed regular expression.
-///
-/// # The second rule PARSES; it does not compile
+/// # No expression is read here
 ///
 /// The registry is a table every config load walks, and a load happens on every
 /// mediated call — the one path an agent waits on. So the cost of a row is paid
 /// by every `batten hook`, whether or not any predicate on that call reads it,
-/// and it is paid again for each row the campaign adds. `regex::Regex::new`
-/// answers "is this well formed" and builds the matcher in one step, and the
-/// second half is the expensive one: measured on this container, ten
-/// `(?i)…[\s\S]*` rows cost **110 ms** through `Regex::new` and nothing
-/// distinguishable from noise through the parser. Twenty-two rows of Ready
-/// vocabulary took `wired` from 35.4 ms to 78.7 ms and `perf-compare` refused
-/// the branch at 2.223x against a 1.30x threshold — the gate working, over a
-/// cost the table's shape guarantees will keep growing.
+/// and it is paid again for each row the campaign adds. Compiling was measured
+/// first (ten `(?i)…[\s\S]*` rows, **110 ms** through `Regex::new`), then
+/// parsing with `regex-syntax` (30.9M Ir of a cold case translated, 14.6M as
+/// syntax alone, CLOUD-2904). Neither belongs on a path that reads no row.
 ///
-/// **The answer is not weaker, it is the same answer asked at the layer that
-/// holds it.** `regex-syntax` is `regex`'s own front end, at the version the
-/// same lock already resolves, and it is what rejects a malformed expression
-/// there too; `utf8(true)` is set explicitly rather than left to the default so
-/// that a pattern able to match invalid UTF-8 — which `Regex` also refuses — is
-/// refused here rather than at first use. What is no longer decided at load is
-/// the compiled matcher's SIZE limit, which is a property of the built automaton
-/// and not of the declaration; the site that builds it still names the id.
+/// **A row is validated where it is read**: a module's regorus match compiles
+/// it from the `data` document, and [`CompiledPatterns`] on its first lookup.
+/// **And every edit is validated in full** by [`validate_full`], which
+/// `batten config lint` — the `config-loads` step, keyed on the authority's
+/// content — runs before the edit lands.
 ///
 /// # Errors
 ///
@@ -164,19 +152,13 @@ pub fn validate(patterns: &[NamedPattern]) -> anyhow::Result<()> {
                 pattern.id, pattern.id
             )));
         }
-        // SYNTAX ONLY AT LOAD (CLOUD-2904): the AST parser refuses a malformed
-        // expression; translating it to HIR — Unicode classes and all — was
-        // 30.9M of a cold 71.9M-instruction case's 39.4M parse (callgrind, 12
-        // Dec), paid by every load. [`validate_full`] still runs it, in
-        // `batten config lint`, the step every edit of the authority passes.
-        regex_syntax::ast::parse::Parser::new()
-            .parse(&pattern.regex)
-            .map_err(|err| {
-                UsageError::raise(format!(
-                    "pattern `{}`: `{}` is not a valid expression: {err}",
-                    pattern.id, pattern.regex
-                ))
-            })?;
+        // NO EXPRESSION IS READ AT LOAD (CLOUD-2904): a row is validated where
+        // it is first read — a module's regorus match compiling it from the
+        // `data` document, or `CompiledPatterns::get` — and in full by
+        // [`validate_full`], which `batten config lint` runs over every edit of
+        // the authority. Parsing every row at load cost a cold case 30.9M Ir
+        // translated, and 14.6M as syntax alone (callgrind, 12 Dec), for rows
+        // most calls never read.
     }
     Ok(())
 }
@@ -234,6 +216,13 @@ mod tests {
         }
     }
 
+    fn full_refusal(patterns: &[NamedPattern], why: &str) -> String {
+        match validate_full(patterns) {
+            Ok(()) => panic!("{why}"),
+            Err(err) => format!("{err}"),
+        }
+    }
+
     fn refusal(patterns: &[NamedPattern], why: &str) -> String {
         match validate(patterns) {
             Ok(()) => panic!("{why}"),
@@ -241,11 +230,10 @@ mod tests {
         }
     }
 
-    /// The load-time refusal survived the move from compiling to parsing, which
-    /// is the whole claim [`validate`]'s doc comment makes about it.
+    /// The full check refuses a malformed expression and names its id.
     #[test]
-    fn a_malformed_expression_is_refused_at_load_and_names_its_id() {
-        let text = refusal(
+    fn a_malformed_expression_is_refused_by_the_full_check_and_names_its_id() {
+        let text = full_refusal(
             &[row("tracker-key", "(unclosed")],
             "an unbalanced group is not a regular expression",
         );
@@ -309,13 +297,25 @@ mod tests {
         );
     }
 
-    /// A syntax error is still refused at load, by the AST parser alone.
+    /// A SYNTAX ERROR LOADS, AND IS REFUSED WHERE THE ROW IS READ (CLOUD-2904):
+    /// load reads no expression, so the full check and the first compile are
+    /// what refuse it.
     ///
-    /// Fails by: the load path checking nothing.
+    /// Fails by: load parsing expressions again, or `validate_full` skipping
+    /// a row's syntax.
     #[test]
-    fn a_syntax_error_is_still_refused_at_load() {
-        let text = refusal(&[row("broken", "a{2,1}")], "a reversed repetition range");
+    fn a_syntax_error_loads_and_is_refused_where_it_is_read() {
+        let raw = format!("{}{}", "a{2", ",1}");
+        let rows = [row("broken", &raw)];
+        if let Err(err) = validate(&rows) {
+            panic!("load reads no expression: {err}");
+        }
+        let text = match validate_full(&rows) {
+            Ok(()) => panic!("a reversed repetition range is refused by the full check"),
+            Err(err) => format!("{err}"),
+        };
         assert!(text.contains("broken"), "{text}");
+        assert!(regex::Regex::new(&raw).is_err(), "and at first compile");
     }
 
     /// One concept, one spelling — the rule that is about the table rather than

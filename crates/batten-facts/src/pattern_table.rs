@@ -17,9 +17,10 @@
 //!
 //! # Why a malformed row answers `None` rather than refusing
 //!
-//! The same contract the eager table had: the registry refuses a malformed row
-//! at config LOAD (`pattern::validate`), so a config that loaded carries none,
-//! and a refusal here would make a boundary the reason work stops.
+//! A malformed row is refused before it lands, by `pattern::validate_full` in
+//! `batten config lint` — the step every edit of the authority passes — and no
+//! longer at every load (CLOUD-2904). A refusal here would make a boundary the
+//! reason work stops, so a row that will not compile reads as absent.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

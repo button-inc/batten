@@ -4649,10 +4649,10 @@ impl Policy {
     /// Compiled HERE rather than held compiled, because this is the one caller
     /// and it is reached only once a recorder has already matched the tool — so
     /// the overwhelming majority of mediated calls never pay for it. A pattern
-    /// that will not compile is dropped rather than raised: `pattern::validate`
-    /// has already refused it at load, so reaching this with a bad one is
-    /// impossible for a config that loaded, and a panic here would be a hook
-    /// becoming the reason work stops.
+    /// that will not compile is dropped rather than raised:
+    /// `pattern::validate_full` refuses it in `batten config lint` before an
+    /// edit lands, and a panic here would be a hook becoming the reason work
+    /// stops.
     #[must_use]
     pub fn compiled_patterns(&self) -> crate::pattern::CompiledPatterns {
         crate::pattern::compiled(&self.patterns)
