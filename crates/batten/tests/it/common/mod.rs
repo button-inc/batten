@@ -2526,11 +2526,8 @@ pub(crate) fn post_tool(
         "tool_input": input,
         "tool_response": response,
     });
-    let output = run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope.to_string(),
-    );
+    // In process (CLOUD-2904): the verb's decision, not a spawn per event.
+    let output = adjudicate_output(dir, &["--harness", "exit-code"], &envelope.to_string());
     assert_eq!(output.status.code(), Some(0), "the post-tool hook ran");
 }
 
