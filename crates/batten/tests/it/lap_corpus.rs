@@ -660,34 +660,51 @@ fn ratcheted_repo(name: &str, stage: &str, committed: &str, working: &str) -> st
     root
 }
 
-/// THE REFUSAL READS BOTH SIDES OFF DISK (CLOUD-3123): this tree's ratchets
-/// and the reference's. A ratchet loosened in the tree against `main` exits
-/// 2 and names it; the same ratchet unchanged passes. Fails by: the refusal
-/// never consulted, or the tree's ratchets read as none (every one dropped).
+/// THE TREE'S RATCHETS ARE READ OFF DISK, one per stage file, by file name.
+/// No repository: the read is a directory listing. Fails by: the tree read as
+/// holding no ratchet (every reference ratchet would read as dropped), or as
+/// one it does not hold.
 #[test]
-fn a_ratchet_loosened_against_the_reference_is_refused_and_an_unchanged_one_is_not() {
+fn the_trees_ratchets_are_each_stage_files() {
+    let root = common::scratch("corpus-held");
+    ratchet(&root, "t", "m2 100\n");
+    ratchet(&root, "u", "m1 900\n");
+    let name = |stage: &str| {
+        corpus::ratchet_path(Path::new(""), stage)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a file name")
+            .to_owned()
+    };
+    let expected: BTreeMap<String, corpus::Ratchet> = [
+        (name("t"), corpus::parse_ratchet("m2 100\n")),
+        (name("u"), corpus::parse_ratchet("m1 900\n")),
+    ]
+    .into();
+    assert_eq!(corpus::held_ratchets(&root), expected);
+}
+
+/// THE REFUSAL IS WIRED TO THE REFERENCE (CLOUD-3123): `run_from` against
+/// `main` reads its ratchet out of git and refuses the tree's looser one with
+/// exit 2, naming it. The decision itself is the pure cases above
+/// (`loosenings`, `refuse_loosenings`); this one holds only the reference
+/// read. Fails by: the refusal never consulted.
+#[test]
+fn a_ratchet_loosened_against_the_reference_is_refused() {
     let ask = corpus::Ask {
         against: Some("main"),
         ..corpus::Ask::default()
     };
-    let answer = |root: &Path| {
-        let mut out = Vec::new();
-        let code = corpus::run_from(root, &ask, &corpus::Lap::default(), &mut out)
-            .expect("land corpus answers");
-        (code as i32, String::from_utf8(out).expect("utf-8"))
-    };
+    let root = ratcheted_repo("corpus-loosened", "t", "m2 100\n", "m2 200\n");
+    let mut out = Vec::new();
+    let code = corpus::run_from(&root, &ask, &corpus::Lap::default(), &mut out)
+        .expect("land corpus answers");
+    let out = String::from_utf8(out).expect("utf-8");
     let file = corpus::ratchet_path(Path::new(""), "t");
     let file = file
         .file_name()
         .and_then(|name| name.to_str())
-        .expect("a file name")
-        .to_owned();
-    let loosened = ratcheted_repo("corpus-loosened", "t", "m2 100\n", "m2 200\n");
-    let (code, out) = answer(&loosened);
-    assert_eq!(code, 2, "{out}");
+        .expect("a file name");
+    assert_eq!(code as i32, 2, "{out}");
     assert_eq!(out, format!("lap corpus loosened {file} m2\n"));
-    let unchanged = ratcheted_repo("corpus-unchanged", "t", "m2 100\n", "m2 100\n");
-    let (code, out) = answer(&unchanged);
-    assert_ne!(code, 2, "nothing loosened: {out}");
-    assert!(!out.contains("loosened"), "{out}");
 }

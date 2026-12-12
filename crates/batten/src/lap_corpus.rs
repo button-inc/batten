@@ -479,7 +479,9 @@ pub struct Ask<'a> {
 }
 
 /// Every stage's ratchet the tree holds, by stage file name.
-fn held_ratchets(root: &Path) -> BTreeMap<String, Ratchet> {
+#[doc(hidden)]
+#[must_use]
+pub fn held_ratchets(root: &Path) -> BTreeMap<String, Ratchet> {
     std::fs::read_dir(root.join(DIR))
         .into_iter()
         .flatten()
@@ -555,13 +557,17 @@ fn refused_loosening(
     if found.is_empty() {
         return Ok(None);
     }
-    let head = crate::git::head_commit(root)?;
-    let changed = crate::git::paths_changed_between(root, against, &head)?;
-    refuse_loosenings(
-        &found,
-        cases.is_some_and(|cases| changed.contains(cases)),
-        out,
-    )
+    // THE RANGE IS READ ONLY WHERE A CASES FILE COULD BE IN IT (lazy
+    // evaluation, `rules/rust.md`): with none declared, no change excuses a
+    // loosening, and the two git reads answer nothing.
+    let cases_changed = match cases {
+        Some(cases) => {
+            let head = crate::git::head_commit(root)?;
+            crate::git::paths_changed_between(root, against, &head)?.contains(cases)
+        }
+        None => false,
+    };
+    refuse_loosenings(&found, cases_changed, out)
 }
 
 /// What a lap handed its `land corpus` step: its stages' probes, and what it
