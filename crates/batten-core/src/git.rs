@@ -6077,11 +6077,48 @@ pub fn merge_base_of(dir: &Path, one: &str, other: &str) -> Result<Option<String
     let (Ok(one), Ok(other)) = (repo.rev_parse_single(one), repo.rev_parse_single(other)) else {
         return Ok(None);
     };
-    Ok(repo
-        .merge_base(one.detach(), other.detach())
+    let (one, other) = (one.detach(), other.detach());
+    // A MERGE BASE IS A FUNCTION OF ITS TWO COMMIT IDS (CLOUD-2904): history is
+    // content-addressed, so the walk is kept under the ids it was asked about.
+    // Measured, the walk was 199M of a held `step check`'s 297M instructions —
+    // every pack object on the way inflated again, on every check.
+    let entry = merge_base_entry(&repo, one, other);
+    if let Some((path, key)) = &entry
+        && let Some(body) = batten_facts::cache::read(path, key)
+        && let Ok(said) = std::str::from_utf8(&body)
+    {
+        return Ok(gix::ObjectId::from_hex(said.as_bytes())
+            .ok()
+            .map(|found| found.to_string()));
+    }
+    let found = repo
+        .merge_base(one, other)
         .ok()
         .flatten()
-        .map(|found| found.detach().to_string()))
+        .map(|found| found.detach().to_string());
+    if let Some((path, key)) = &entry {
+        batten_facts::cache::write(path, key, found.as_deref().unwrap_or("none").as_bytes());
+    }
+    Ok(found)
+}
+
+/// The format of a kept merge base: a hex id, or `none` for no shared history.
+const MERGE_BASE_FORMAT: &str = "merge-base/1";
+
+/// Where this repository keeps the merge base of `one` and `other`, and its
+/// key, or `None` for a bare repository or an unresolvable state directory.
+fn merge_base_entry(
+    repo: &gix::Repository,
+    one: gix::ObjectId,
+    other: gix::ObjectId,
+) -> Option<(PathBuf, String)> {
+    let state = crate::state::repo_state_dir(repo.workdir()?).ok()?;
+    let path = batten_facts::cache::root_under(&state)?.join("merge-base");
+    let (one, other) = (one.to_hex().to_string(), other.to_hex().to_string());
+    Some((
+        path,
+        batten_facts::cache::content_key(MERGE_BASE_FORMAT, &[one.as_bytes(), other.as_bytes()]),
+    ))
 }
 
 /// Whether `ancestor` is `descendant` or reachable from it (CLOUD-2033 G2), or
@@ -9818,6 +9855,26 @@ mod tests {
         assert_eq!(
             merge_base(&dir, "refs/remotes/origin/main").unwrap(),
             Some(second)
+        );
+    }
+
+    /// Fails by: a merge base walked again for two commit ids whose base is
+    /// already kept — the kept entry, overwritten here, is what answers.
+    #[test]
+    fn a_kept_merge_base_answers_without_the_walk() {
+        let (dir, [first, second, third]) = history("merge-base-kept");
+        assert_eq!(
+            merge_base_of(&dir, &third, &second).unwrap(),
+            Some(second.clone())
+        );
+        let repo = open(&dir).unwrap();
+        let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).unwrap();
+        let (path, key) = merge_base_entry(&repo, id(&third), id(&second)).expect("a kept entry");
+        batten_facts::cache::write(&path, &key, first.as_bytes());
+        assert_eq!(
+            merge_base_of(&dir, &third, &second).unwrap(),
+            Some(first),
+            "the kept answer, not a fresh walk"
         );
     }
 
