@@ -23033,9 +23033,9 @@ run = [
   "HEAD",
   "--fetch",
   "--answered",
-  "${CI_ANSWERED_CONCLUSIONS}",
+  "${CI_ANSWERED_CONCLUSIONS:-success,neutral,failure,timed_out,action_required}",
   "--fanin",
-  "${CI_FANIN_CHECK}",
+  "${CI_FANIN_CHECK:-final}",
 ]
 
 # `commit-lint`'s third check, which its task ran beside the two range rows.
