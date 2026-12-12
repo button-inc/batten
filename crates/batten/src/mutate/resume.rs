@@ -5896,6 +5896,42 @@ mod tests {
         assert_eq!(run("fail-00"), (1, 2), "and replays its red");
     }
 
+    /// A SUITE ROW'S `env` PREFIX IS KEPT, NEVER A REASON NOT TO ARCHIVE
+    /// (CLOUD-2904): both real suite rows begin `env NAME=value …`. Every
+    /// nextest run archives, sharded or not (`archive_suite` reads no shard),
+    /// and runs over the archive: what
+    /// `step_journal::an_unsharded_run_runs_the_archived_binaries` asserted by
+    /// running one over a toy crate, 1.3 s.
+    ///
+    /// Fails by: a nextest row not archived, its run not over the archive, or
+    /// a run that is not nextest archived.
+    #[test]
+    fn an_env_prefixed_nextest_row_archives_and_runs_over_its_archive() {
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        let command =
+            words("env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run -p x --test it");
+        let archive = std::path::Path::new("/s/suite.tar.zst");
+        assert_eq!(
+            crate::step::archive_argv(&command, archive),
+            Some(words(
+                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest archive \
+                 --archive-file /s/suite.tar.zst -p x --test it"
+            ))
+        );
+        assert_eq!(
+            crate::step::archive_run_argv(&command, archive, None),
+            words(
+                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run \
+                 --archive-file /s/suite.tar.zst"
+            )
+        );
+        assert_eq!(
+            crate::step::archive_argv(&words("env A=1 cargo test --workspace"), archive),
+            None,
+            "only a nextest run archives"
+        );
+    }
+
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(

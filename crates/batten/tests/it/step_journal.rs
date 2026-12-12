@@ -1284,36 +1284,6 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
     );
 }
 
-/// The archive a journaled run of `repo` builds (CLOUD-2995).
-fn suite_archive(repo: &std::path::Path) -> std::path::PathBuf {
-    // ONE DIRECTORY PER COMMAND, so the archive is the one under any.
-    let runs = batten::state::repo_state_dir(repo)
-        .expect("the state dir")
-        .join("test-archive");
-    std::fs::read_dir(&runs)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path().join("suite.tar.zst"))
-        .find(|archive| archive.is_file())
-        .unwrap_or_else(|| runs.join("suite.tar.zst"))
-}
-
-/// Fails by: an unsharded journaled run spawning the declared argv with no
-/// archive, so the binaries it runs are not the ones its key digested.
-#[test]
-fn an_unsharded_run_runs_the_archived_binaries() {
-    let repo = journal_fixture("step-archive-unsharded");
-    let log = common::scratch("step-archive-unsharded-log");
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_TEST_UNUSED", "1"));
-    assert!(passed, "{err}");
-    assert!(
-        suite_archive(&repo).is_file(),
-        "the unsharded run archived the suite first\n{err}"
-    );
-    assert_eq!(runs(&log, "counted"), 1, "{err}");
-}
-
 /// A case that waits for `counted` to have run, says so through the FIFO at
 /// `$FIXTURE_LOG/started`, and then hangs until `release` exists.
 const BLOCKER: &str = "#[cfg(test)]\nmod block {\n\

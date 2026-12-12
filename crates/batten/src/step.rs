@@ -3621,7 +3621,7 @@ fn env_prefix(argv: &[String]) -> (&[String], &[String]) {
 
 /// The `cargo nextest archive` building what `command`, a `cargo nextest run`,
 /// would run, into `archive`; `None` for any other command.
-fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
+pub(crate) fn archive_argv(command: &[String], archive: &Path) -> Option<Vec<String>> {
     let (env, command) = env_prefix(command);
     let (head, _) = split_tail(command);
     let options = head.get(3..)?;
@@ -3776,7 +3776,11 @@ fn running_argv(declared_run: &[String], archive: Option<&Path>, from: &Path) ->
 /// The journaled run over `archive` (CLOUD-2995): its build scope dropped and
 /// `--archive-file` added ahead of any `--`, so it runs the archived binaries
 /// and builds none.
-fn archive_run_argv(journaled: &[String], archive: &Path, extract: Option<&Path>) -> Vec<String> {
+pub(crate) fn archive_run_argv(
+    journaled: &[String],
+    archive: &Path,
+    extract: Option<&Path>,
+) -> Vec<String> {
     over_archive(journaled, (archive, extract), &[])
 }
 
@@ -8089,35 +8093,6 @@ mod tests {
         assert!(refused.contains("1 unlisted"), "{refused}");
         let refused = super::shard_coverage(&std::collections::BTreeSet::new(), &four).unwrap_err();
         assert!(refused.contains("lists no case"), "{refused}");
-    }
-
-    // A SUITE ROW'S `env` PREFIX IS KEPT, NEVER A REASON NOT TO ARCHIVE
-    // (CLOUD-2904): both real suite rows begin `env NAME=value …`.
-    #[test]
-    fn an_env_prefixed_nextest_row_archives_and_runs_over_its_archive() {
-        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
-        let command =
-            words("env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run -p x --test it");
-        let archive = std::path::Path::new("/s/suite.tar.zst");
-        assert_eq!(
-            super::archive_argv(&command, archive),
-            Some(words(
-                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest archive \
-                 --archive-file /s/suite.tar.zst -p x --test it"
-            ))
-        );
-        assert_eq!(
-            super::archive_run_argv(&command, archive, None),
-            words(
-                "env INSTA_UPDATE=no NEXTEST_PROFILE=narrow cargo nextest run \
-                 --archive-file /s/suite.tar.zst"
-            )
-        );
-        assert_eq!(
-            super::archive_argv(&words("env A=1 cargo test --workspace"), archive),
-            None,
-            "only a nextest run archives"
-        );
     }
 
     /// Fails by: an archived run extracting under `$TMPDIR`, where a case that
