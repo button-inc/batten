@@ -49,6 +49,15 @@ type Built = Result<(), Box<dyn std::error::Error>>;
 
 fn main() -> Built {
     println!("cargo:rerun-if-changed=build.rs");
+    // TEST BINARIES LINK NON-PIE ON linux-gnu (CLOUD-2904): a PIE `it` makes the
+    // loader apply ~300k relocations before main, ~3 ms on every per-case
+    // process. Objects stay PIC, so proc-macros and shipped musl/macOS builds are
+    // untouched; only the test link changes.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        println!("cargo:rustc-link-arg-tests=-no-pie");
+    }
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo sets CARGO_MANIFEST_DIR")?,
     );
