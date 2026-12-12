@@ -5491,11 +5491,13 @@ mod tests {
     /// or started on CI.
     #[test]
     fn a_passing_runs_seed_waits_for_the_lap_and_none_runs_on_ci() {
-        let scratch = crate::scratch::scratch("resume-seed-gated");
+        let scratch = crate::fixture_root::fixture_root("resume-seed-gated");
         crate::testing::contain_state(&scratch.join("state"));
         let root = scratch.join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        crate::gitwrite::init_on_main(&root).unwrap();
+        // A `.git` HOLDING `HEAD` IS WHAT EVERY READ HERE TAKES
+        // (`git_dir_off_files`): no repository is opened, so none is made.
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
         let state = steps_state(&run_root(&root).unwrap(), "suite");
         std::fs::create_dir_all(state.join(RAN)).unwrap();
