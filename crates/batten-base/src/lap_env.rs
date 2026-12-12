@@ -1,8 +1,10 @@
 //! The environment settings a land lap reads, through one seam (CLOUD-3126):
 //! `LAND_VERIFY`, `LAND_WORKFLOW`, `GH_REPO`, `LAND_ENTRY_GATES`,
-//! `LAND_BODY_GATES`, `LAND_BODY_SOURCE` and `LAND_VERIFY_RECEIPT` — every one
-//! the repository's own `mise.toml` sets, so a lap run in process under `mise`
-//! inherited all of them.
+//! `LAND_BODY_GATES`, `LAND_BODY_SOURCE`, `LAND_VERIFY_RECEIPT`,
+//! `LEASE_BEAT_NOTE` and `LEASE_STOP_NOTE` — every one a consumer's task
+//! runner may export for a lap to act on, so a lap run in process under that
+//! runner inherited all of them, and the two notes spawned a program at every
+//! lap.
 //!
 //! **THE SAME SEAM [`crate::rest::with_fixture`] IS, FOR THE SAME REASON.** A
 //! library caller cannot set the environment (the workspace forbids the
@@ -27,6 +29,10 @@ pub const BODY_GATES: &str = "LAND_BODY_GATES";
 pub const BODY_SOURCE: &str = "LAND_BODY_SOURCE";
 /// `$LAND_VERIFY_RECEIPT`: the receipt a pulled verify verdict is read from.
 pub const VERIFY_RECEIPT: &str = "LAND_VERIFY_RECEIPT";
+/// `$LEASE_BEAT_NOTE`: the census beat a landing writes as it opens.
+pub const BEAT_NOTE: &str = "LEASE_BEAT_NOTE";
+/// `$LEASE_STOP_NOTE`: the census stop a landing writes as it ends.
+pub const STOP_NOTE: &str = "LEASE_STOP_NOTE";
 
 /// The settings, each `None` where unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,6 +51,10 @@ pub struct LapEnv {
     pub body_source: Option<String>,
     /// [`VERIFY_RECEIPT`].
     pub verify_receipt: Option<String>,
+    /// [`BEAT_NOTE`].
+    pub beat_note: Option<String>,
+    /// [`STOP_NOTE`].
+    pub stop_note: Option<String>,
     /// Variables the lap hands its gate's environment, beside the ones it
     /// publishes itself: what a spawned lap inherited from its caller's
     /// environment, which a library caller cannot set (CLOUD-2904).
@@ -67,6 +77,8 @@ impl LapEnv {
             BODY_GATES => &self.body_gates,
             BODY_SOURCE => &self.body_source,
             VERIFY_RECEIPT => &self.verify_receipt,
+            BEAT_NOTE => &self.beat_note,
+            STOP_NOTE => &self.stop_note,
             _ => return None,
         };
         Some(held.as_deref())

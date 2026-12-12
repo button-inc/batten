@@ -14758,8 +14758,8 @@ fn run_land_lap(
     // singleton, because the census store is this worktree's and the singleton is
     // what makes this the one landing in it: a second land refused above wrote
     // nothing, so it cannot mask a live one.
-    let beat_note = std::env::var("LEASE_BEAT_NOTE").unwrap_or_default();
-    let stop_note = std::env::var("LEASE_STOP_NOTE").unwrap_or_default();
+    let beat_note = lap_env::var(lap_env::BEAT_NOTE).unwrap_or_default();
+    let stop_note = lap_env::var(lap_env::STOP_NOTE).unwrap_or_default();
     let mut run = Laps {
         root,
         url,
