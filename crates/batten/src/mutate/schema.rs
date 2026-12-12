@@ -16663,11 +16663,11 @@ mod tests {
     /// case in it moves.
     #[test]
     fn the_named_part_memo_holds_no_cases_names() {
-        let mut parts = NamedParts::default();
-        let mut names_seen = 0_usize;
         // THE SHAPE, NOT THE OOM'S SCALE (CLOUD-2904): one digest per case is
         // exact at any count, so 64 cases of 64 names each prove it in-budget.
         const CASES: usize = 64;
+        let mut parts = NamedParts::default();
+        let mut names_seen = 0_usize;
         for case in 0..CASES {
             let ran: BTreeSet<usize> = (case..case + 8).collect();
             let outside: BTreeSet<String> = (0..64)
@@ -20689,12 +20689,14 @@ mod tests {
                 2,
             ),
         ];
-        let (genre, source, switches) = fixtures[index];
+        let Some(&(genre, source, expected)) = fixtures.get(index) else {
+            panic!("genre {index} has no fixture");
+        };
         let (switched, error) = renders_switched(source, Some(genre))
             .unwrap_or_else(|| panic!("{genre}: the fixture parses"));
         assert_eq!(error, None, "{genre}: the rendering parses");
         assert_eq!(
-            switched, switches,
+            switched, expected,
             "{genre}: switches its fixture's mutants"
         );
     }
