@@ -828,7 +828,7 @@ const BREAKING_FOOTER: &str = r"BREAKING CHANGE:";
 /// A scope suffix on a commit type, stripped before the type is read.
 const SCOPE_SUFFIX: &str = r"[(][^)]*[)]";
 
-/// The ```json fence's body in `text`, by [`CLAIMS_FENCE`]: built only for a
+/// The json fence's body in `text`, by [`CLAIMS_FENCE`]: built only for a
 /// text carrying the fence's opening literal, which it cannot match without
 /// (CLOUD-3122), so a body with no fence never compiles its `(?s).`.
 fn claims_fence(text: &str) -> Option<&str> {
