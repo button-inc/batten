@@ -60,7 +60,9 @@ So a promotion is a four-part conjunction:
 2. `graph-check` — the board labels the row honestly
 3. **acceptance-read against the released tree** — every Acceptance clause resolves
    to a mechanism that actually exists
-4. **MUTANT-directive presence** where the row declares one
+4. **MUTANT-directive presence** where the row declares one: a `#MUTANT` row for a
+   Rego or manifest obligation, never for a `.rs` file, whose mutants cargo-mutants
+   generates (`MUTANT_RUNNERS`)
 
 **A per-row suite re-run is NOT one of them**, and the reason is measured rather than
 argued. `policy.rs` claimed `no_evaluator_feature_admits_io` at `1a5ab50`

@@ -1982,7 +1982,10 @@ fn check_claimed_tests(claims: &serde_json::Value, line: usize, report: &mut Rep
                 });
             }
         }
-        // `mutation` NAMES A DECLARED `#MUTANT` SLUG (CLOUD-472). The field
+        // `mutation` NAMES A DECLARED `#MUTANT` SLUG (CLOUD-472), or, for a file
+        // `MUTANT_RUNNERS` gives a runner (every `.rs` file), that runner's id:
+        // `cargo-mutants` generates the mutants there, and a hand-written
+        // `//MUTANT` row in a `.rs` file is refused as `runner-owned`. The field
         // landed under CLOUD-418 as prose describing the mutation that would
         // kill the case — which is a better claim than nothing and is still not
         // joinable to anything. A slug is: `batten mutate` resolves it, applies
