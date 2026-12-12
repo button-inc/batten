@@ -90,7 +90,7 @@ fn fixture(name: &str, claims: bool) -> (History, String) {
          {table}\n{}",
         common::declared_patterns()
     );
-    let dir = Fixture::new(name).config(&config).build();
+    let dir = Fixture::lean(name).config(&config).build();
     let repo = GixRepo::init(&dir);
     let files = vec![
         ("batten.toml".to_owned(), config),

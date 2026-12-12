@@ -138,7 +138,7 @@ fn config() -> String {
 
 /// A checkout carrying the `[prune]` table and a workspace manifest beside it.
 fn repo(name: &str) -> PathBuf {
-    Fixture::new(name)
+    Fixture::lean(name)
         .config(&config())
         .file("Cargo.toml", "[workspace]\n")
         .build()
@@ -433,7 +433,7 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
 /// read and ignored, while the pin moves (CLOUD-2198's commit A).
 #[test]
 fn an_undeclared_band_collects_at_the_default() {
-    let repo = Fixture::new("target-prune-unbanded")
+    let repo = Fixture::lean("target-prune-unbanded")
         .config(
             "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\n\n\
              [prune.warm]\nmb = 6000\nworst_mb = 6000\nmultiplier = 1\nmeasured = \"2026-08-22\"\n\n\
@@ -987,7 +987,7 @@ fn an_unbuilt_tree_beside_a_manifest_collects_nothing_at_exit_zero() {
 fn no_build_directory_and_no_manifest_is_could_not_look() {
     // Exit 3: the cwd is not a workspace root, so nothing was examined, which is
     // not the same as nothing to collect.
-    let repo = Fixture::new("target-prune-elsewhere")
+    let repo = Fixture::lean("target-prune-elsewhere")
         .config(&config())
         .build();
 
@@ -1053,7 +1053,7 @@ fn target_is_a_noun_that_performs_no_default_action() {
 #[test]
 fn a_repository_declaring_no_prune_table_reports_rather_than_refusing() {
     // Not a refusal, because nothing was asked for (non-negotiable rule 1).
-    let repo = Fixture::new("target-prune-no-table")
+    let repo = Fixture::lean("target-prune-no-table")
         .config("version = 1\n[[rule]]\nid = \"noop\"\nkind = \"forbid\"\nglob = \"*.nothing\"\npattern = \"x\"\nseverity = \"warn\"\nscope = \"tree\"\n")
         .file("Cargo.toml", "[workspace]\n")
         .build();
@@ -1123,7 +1123,7 @@ fn outran(name: &str, prune_key: Option<&str>) -> PathBuf {
             1,
         )
         .replacen("keep = 2\n", &format!("keep = 2\n{extra}"), 1);
-    Fixture::new(name)
+    Fixture::lean(name)
         .config(&config)
         .file("Cargo.toml", "[workspace]\n")
         .build()

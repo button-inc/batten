@@ -3541,6 +3541,18 @@ impl Fixture {
         }
     }
 
+    /// A scratch fixture under [`scratch`] whose `.git` is only the layout git
+    /// reads ([`GixRepo::init`]), for an IN-PROCESS case (CLOUD-2904) that needs
+    /// a repository root and never runs `git`: [`Fixture::new`]'s template copy
+    /// and its removal were ~200 of a prune case's ~3,000 syscalls (strace,
+    /// 12 Dec). A case that commits through `git` keeps [`Fixture::new`].
+    #[must_use]
+    pub(crate) fn lean(name: &str) -> Self {
+        let fixture = Fixture::at(scratch(name));
+        GixRepo::init(&fixture.dir);
+        fixture
+    }
+
     /// Keep [`Fixture::base_commit`] from declaring the pinned base the trunk,
     /// for a case whose SUBJECT is the config as written — a trunk nobody
     /// declared, or a base config compared byte-for-byte against a working one.
