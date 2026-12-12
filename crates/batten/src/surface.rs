@@ -510,23 +510,6 @@ fn parent_of(path: &str) -> &str {
     path.rsplit_once(' ').map_or("", |(parent, _)| parent)
 }
 
-/// Whether `prefix` is `path`'s parent: `parent_of(path) == prefix`, decided
-/// without searching `path` backwards for its last space.
-///
-/// Building the tree asks this of every row for every node, twice (attach and
-/// [`has_children`]), and the backward search was 74% of the instructions
-/// `batten --version` ran (CLOUD-2315). A row under another parent fails here
-/// on its first differing byte.
-fn is_child_of(path: &str, prefix: &str) -> bool {
-    let rest = if prefix.is_empty() {
-        Some(path)
-    } else {
-        path.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix(' '))
-    };
-    rest.is_some_and(|rest| !rest.contains(' '))
-}
-
 /// The trailing segment of a command path, which is the name `clap` knows it by.
 fn leaf_of(path: &str) -> &str {
     path.rsplit_once(' ').map_or(path, |(_, leaf)| leaf)
@@ -609,7 +592,28 @@ fn arg_of(decl: &FlagDecl) -> Arg {
 
 /// Whether any row declares `path` as its parent.
 fn has_children(path: &str) -> bool {
-    SURFACE.iter().any(|decl| is_child_of(decl.path, path))
+    children_of(path).next().is_some()
+}
+
+/// The rows whose parent is `prefix`, in [`SURFACE`]'s order.
+///
+/// INDEXED ONCE, NOT SCANNED PER NODE (CLOUD-3129). Building the tree asked
+/// [`is_child_of`] of every row for every node, twice (attach and
+/// [`has_children`]): 265 rows made that ~140k calls a whole-tree build, 4M
+/// instructions of a parse (callgrind, one `record census` parse in process).
+/// The index is one pass over the table; each node then reads its own children.
+fn children_of(prefix: &str) -> impl Iterator<Item = &'static CommandDecl> {
+    static CHILDREN: std::sync::LazyLock<
+        std::collections::HashMap<&'static str, Vec<&'static CommandDecl>>,
+    > = std::sync::LazyLock::new(|| {
+        let mut index: std::collections::HashMap<&'static str, Vec<&'static CommandDecl>> =
+            std::collections::HashMap::new();
+        for decl in SURFACE {
+            index.entry(parent_of(decl.path)).or_default().push(decl);
+        }
+        index
+    });
+    CHILDREN.get(prefix).into_iter().flatten().copied()
 }
 
 /// The effect a `batten` argv runs with: the declared effect of the deepest
@@ -708,9 +712,7 @@ pub fn is_noun(decl: &CommandDecl) -> bool {
 // `memcpy` (CLOUD-2315). `args` and `subcommands` take the lot in one move.
 fn attach_only(parent: Command, prefix: &str, only: Option<&str>) -> Command {
     parent.subcommands(
-        SURFACE
-            .iter()
-            .filter(|decl| is_child_of(decl.path, prefix))
+        children_of(prefix)
             .filter(|decl| only.is_none_or(|name| leaf_of(decl.path) == name))
             .map(|decl| {
                 let sub = Command::new(leaf_of(decl.path))
@@ -777,27 +779,30 @@ pub fn command_for(verb: Option<&str>) -> Command {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod narrowed_tests {
-    use super::{command, command_for, is_child_of, parent_of};
+    use super::{children_of, command, command_for, parent_of};
     #[cfg(test)]
     use crate::surface_table::SURFACE;
 
-    /// The prefix test answers as the backward search it replaced, for every
-    /// declared path against every declared parent (and the root).
+    /// The children index answers as the scan it replaced: for every declared
+    /// parent (and the root, and two near-miss prefixes), exactly the rows
+    /// whose parent it is, in the table's order (CLOUD-3129).
+    ///
+    /// Fails by: a row filed under the wrong parent, a row dropped or doubled,
+    /// or the order changed (clap lists subcommands in insertion order).
     #[test]
-    fn the_prefix_test_answers_as_the_parent_search() {
+    fn the_children_index_answers_as_the_parent_search() {
         let prefixes: Vec<&str> = std::iter::once("")
             .chain(SURFACE.iter().map(|decl| decl.path))
             .chain(["adjudicat", "config "])
             .collect();
-        for decl in SURFACE {
-            for prefix in &prefixes {
-                assert_eq!(
-                    is_child_of(decl.path, prefix),
-                    parent_of(decl.path) == *prefix,
-                    "{:?} under {prefix:?}",
-                    decl.path
-                );
-            }
+        for prefix in &prefixes {
+            let scanned: Vec<&str> = SURFACE
+                .iter()
+                .filter(|decl| parent_of(decl.path) == *prefix)
+                .map(|decl| decl.path)
+                .collect();
+            let indexed: Vec<&str> = children_of(prefix).map(|decl| decl.path).collect();
+            assert_eq!(indexed, scanned, "children of {prefix:?}");
         }
     }
 
