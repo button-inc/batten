@@ -14790,7 +14790,6 @@ fn no_refusal_names_a_task_runner() {
 #[test]
 #[ignore = "reads the whole committed config; the tree-gates step runs it"]
 fn no_refusal_names_a_task_runner_over_the_tree() {
-    let committed = fs::read_to_string(common::at_root("batten.toml")).expect("the authority");
-    let named = task_runner_remedies(&committed);
+    let named = task_runner_remedies(&common::committed_config_text());
     assert!(named.is_empty(), "{named:#?}");
 }

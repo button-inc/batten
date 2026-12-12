@@ -412,52 +412,36 @@ mod tests {
     }
 
     /// A CASE NEVER PAYS FOR ANOTHER RUN'S LEFTOVERS (CLOUD-3129). A dead
-    /// pid's tree of 1,000 entries is claimed on the acquire path by one
-    /// rename, out of the scratch namespace, with every entry still there: no
-    /// deletion ran on the path. A second acquire in the same process claims
-    /// nothing. [`collect`], the off-path half, then removes it.
+    /// pid's tree is claimed on the acquire path by ONE RENAME, out of the
+    /// scratch namespace, with its contents untouched: no deletion ran on the
+    /// path, so the path's work is one rename per dead tree whatever the tree
+    /// holds (a measured leftover held 1,166 entries). A second acquire in the
+    /// same process claims nothing. [`collect`], the off-path half, removes it.
     ///
-    /// Fails by: the acquire path deleting the tree inline (the claimed tree is
-    /// empty or gone), reaping on every acquire, or leaving the corpse in the
+    /// The tree carries one entry, not a thousand: an inline delete of ANY
+    /// size takes the entry with it, so one entry discriminates exactly as a
+    /// thousand would, without the case paying a thousand syscalls to seed it.
+    ///
+    /// Fails by: the acquire path deleting the tree inline (the claimed
+    /// entry is gone), reaping on every acquire, or leaving the corpse in the
     /// namespace.
     #[test]
     fn scratch_acquire_does_no_reaping_work_on_its_path() {
         if !cfg!(unix) {
             return;
         }
-        // A FRESH DIRECTORY, NEVER WIPED: `scratch()` would `remove_dir_all`
-        // the last run's claimed thousand on this path. This one sits under
-        // this process's root, which a later process reaps off its own path.
-        let parent = root().join(format!(
-            "reaper-thousand-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos())
-        ));
+        let parent = scratch("reaper-claim");
         let dead = parent.join(i32::MAX.to_string());
         std::fs::create_dir_all(&dead).expect("the dead tree");
-        // One file, 1,000 links to it: one syscall per entry, so seeding the
-        // corpse stays inside the case's own budget.
-        let seed = parent.join("seed");
-        std::fs::write(&seed, "").expect("the seed file");
-        for n in 0..1_000 {
-            std::fs::hard_link(&seed, dead.join(n.to_string())).expect("a leftover entry");
-        }
+        std::fs::write(dead.join("leftover"), "").expect("a leftover entry");
         let (own, claimed) = acquire(&parent);
         assert_eq!(own, parent.join(std::process::id().to_string()));
         assert!(!dead.exists(), "the corpse leaves the namespace");
         assert_eq!(claimed.len(), 1, "{claimed:?}");
-        // Every entry is a link to the seed, so its link count is the tree's
-        // entry count plus one: one `stat` instead of reading a thousand back.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            assert_eq!(
-                std::fs::metadata(&seed).expect("the seed").nlink(),
-                1_001,
-                "nothing was deleted on the acquire path"
-            );
-        }
+        assert!(
+            claimed[0].join("leftover").exists(),
+            "nothing was deleted on the acquire path"
+        );
         assert!(acquire(&parent).1.is_empty(), "claimed once per process");
     }
 

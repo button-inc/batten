@@ -392,7 +392,7 @@ fn the_binary_task_produces_and_its_check_task_decides() {
     }
     // THE ROWS WHOLE (CLOUD-2974): `committed_config`'s view strips `run`. Each
     // row's own `[[step]]` block is parsed, not the 20k-line file (CLOUD-3129).
-    let config = fs::read_to_string(at_root("batten.toml")).expect("the authority");
+    let config = common::committed_config_text();
     let row = |id: &str| -> String {
         let at = config
             .find(&format!("\nid = \"{id}\"\n"))

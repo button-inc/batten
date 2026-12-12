@@ -14208,7 +14208,7 @@ A key outside the set mise emits was written by an install on somebody's machine
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "lock reach missing"
@@ -14220,7 +14220,7 @@ Scoped to the REQUIRED platforms deliberately: mise emits a provenance-only stub
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "tool pin missing"
@@ -14232,7 +14232,7 @@ Whether locking nothing is fine depends on the BACKEND, never on the absence: np
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "tool declare missing"
@@ -14244,7 +14244,7 @@ A different sentence from `tool pin missing` and a different remedy: that one sa
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "tool pin absent"
@@ -14256,7 +14256,7 @@ The omission every other class here is blind to, because each of them judges an 
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "pin read stale"
@@ -14268,7 +14268,7 @@ class = """
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "lock write unsafe"
@@ -14328,7 +14328,7 @@ Could-not-look, and it is conditioned on there being a subject rather than fired
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run lock-check"
+target = "regenerate the lock and diff it: `mise lock`, then `git diff --exit-code -- mise.lock`"
 
 [[verdict]]
 id = "lock write partial"
@@ -15173,19 +15173,19 @@ severity = "warn"
 
 [[verdict]]
 id = "program measure first"
-gloss = "a profiler is run by hand; `batten step run <step>` with step profile, and the profiling skill, carry the recipe"
+gloss = "a profiler is run by hand; the profile tool and the profiling skill carry the recipe"
 class = """
 Measured on #1276: one session profiled `stop` four times and lost a run each \
 time to a step the recipe already knew — the stripped binary, a payload only \
 the first iteration read, a sysctl left to restore by hand, a 700-line stack \
-dump. `PROFILE_ARM=<arm> batten step run profile --arg <arm>` does every step and answers in ranked rows; \
+dump. The profile tool's `record <arm>` does every step and answers in ranked rows; \
 the skill carries the loop around it.
 """
 
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "PROFILE_ARM=<arm> batten step run profile --arg <arm>, backgrounded (noop, check, hook, passthrough, posttool, stop)"
+target = "cargo run --release -q --manifest-path tools/batten-profile/Cargo.toml -- record <arm>, backgrounded (noop, check, hook, passthrough, posttool, stop)"
 
 [[verdict.route]]
 id = "prompt read first"
@@ -16425,7 +16425,7 @@ produces over a file it never opened.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run hooks"
+target = "hk check --all"
 
 # --- the formatters-only subset (CLOUD-681) ----------------------------------
 
@@ -16478,7 +16478,7 @@ vacuous pass this engine exists to keep inexpressible.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "batten step run hooks"
+target = "hk check --all"
 
 [[verdict]]
 id = "shell retire missing"
@@ -19881,6 +19881,8 @@ tools = [
 [[step]]
 id = "tree-gates"
 group = "suite"
+# UNDER THE ONE `receipt clean` (CLOUD-3129): every row hangs off tree-clean.
+depends_on = ["tree-clean"]
 run = [
   "sh",
   "-c",
@@ -22693,58 +22695,6 @@ depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "lock cover partial"]
 inputs = ["mise.lock", "mise.toml", ".github/workflows", "policy/lock-complete.rego"]
 tools = [["batten", "step", "config"]]
-
-# THE LOCK REGENERATED AND DIFFED, AS A ROW (CLOUD-3129): the `lock *` classes'
-# routes name `batten step run lock-check`, never a task runner. Was the
-# `lock-check` task's body.
-[[step]]
-id = "lock-check"
-group = "ci"
-depends_on = ["tree-clean"]
-run = [
-  "env",
-  "MISE_LOCKED_SCOPES=project",
-  "MISE_LOCKFILE=true",
-  "MISE_LOCKED=false",
-  "MISE_AQUA_GITHUB_ATTESTATIONS=false",
-  "sh",
-  "-c",
-  "mise lock && git --no-pager diff --stat --exit-code -- mise.lock",
-]
-inputs = ["mise.lock", "mise.toml"]
-tools = [["mise", "--version"]]
-
-# THE GATE RUNNER OVER EVERY FILE, AS A ROW (CLOUD-3129): the hk wiring
-# classes' routes name `batten step run hooks`. Was the `hooks` task's body.
-[[step]]
-id = "hooks"
-group = "ci"
-depends_on = ["tree-clean"]
-run = ["hk", "check", "--all"]
-inputs = ["."]
-tools = [["hk", "--version"]]
-
-# ONE PERF ARM SAMPLED (CLOUD-3129): `PROFILE_ARM=<arm> batten step run
-# profile --arg <arm>`, the `profile skip loose` route. The arm keys the
-# receipt through `--arg`. Was the `profile` task's body.
-[[step]]
-id = "profile"
-group = "diagnose"
-run = [
-  "cargo",
-  "run",
-  "--release",
-  "-q",
-  "--manifest-path",
-  "tools/batten-profile/Cargo.toml",
-  "--target-dir",
-  "target/profile-tool",
-  "--",
-  "record",
-  "${PROFILE_ARM}",
-]
-inputs = ["."]
-tools = [["rustc", "-vV"]]
 
 [[step]]
 id = "macos-link-derive"
