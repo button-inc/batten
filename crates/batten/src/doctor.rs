@@ -1244,9 +1244,7 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // no fault, and the repair this verdict names — the local build — would be a
     // cold `cargo build --release` on every session start for nothing. Only a
     // source pin makes the checkout's build the engine to compare against.
-    let source_pinned = std::fs::read_to_string(dir.join(crate::config::CONFIG_FILE))
-        .ok()
-        .and_then(|text| crate::engine::declared(&text))
+    let source_pinned = crate::worktree_pin(Some(dir))
         .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Source(_)));
     if !source_pinned {
         return Mediator::NotApplicable;
