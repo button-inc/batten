@@ -399,6 +399,37 @@ fn group_is_empty(pgid: rustix::process::Pid) -> bool {
         .is_err_and(|errno| errno == rustix::io::Errno::SRCH)
 }
 
+/// Make this process the subreaper of its descendants, so an owned tree's
+/// orphan is reparented here rather than to PID 1 (Linux only; best effort).
+fn become_subreaper() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
+    }
+}
+
+/// Reap every dead member of `pgid` this process has adopted, once its leader
+/// is reaped (CLOUD-2904).
+///
+/// THE LEADER IS NEVER TAKEN HERE: it is Batten's direct child, and the main
+/// thread's `child.wait()` owns its reap. Its pid is the pgid, so `/proc/<pgid>`
+/// gone means it is reaped and every zombie left in the group is an orphan
+/// [`become_subreaper`] adopted. A reused pid only defers the reap to a later
+/// poll; it never takes a process that is not the group's.
+fn reap_orphans(pgid: rustix::process::Pid) {
+    #[cfg(target_os = "linux")]
+    {
+        if std::path::Path::new(&format!("/proc/{}", pgid.as_raw_nonzero())).exists() {
+            return;
+        }
+        while let Ok(Some(_)) =
+            rustix::process::waitpgid(pgid, rustix::process::WaitOptions::NOHANG)
+        {}
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pgid;
+}
+
 /// Send `signal` to the process group led by `pgid`, best effort.
 ///
 /// Best effort is the honest contract: the group may already be gone, which is
@@ -1749,6 +1780,7 @@ impl Forwarding {
             // the common case — costs one poll interval and not the whole grace.
             let deadline = std::time::Instant::now() + grace;
             while std::time::Instant::now() < deadline {
+                reap_orphans(pgid);
                 if group_is_empty(pgid) {
                     return None;
                 }
@@ -3642,6 +3674,15 @@ fn run_one(
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
     let forwarding = Forwarding::arm(decision, decided.grace)?;
+    // AN OWNED TREE'S ORPHANS ARE BATTEN'S TO REAP (CLOUD-2904). A member
+    // whose own parent dies is reparented to the nearest subreaper, else to
+    // PID 1; under a lazy init the dead orphan stays a zombie in the group,
+    // `kill(-pgid, 0)` keeps finding it, and the forwarder waited out that
+    // init's sweep (1.8 s measured) before re-raising. As the subreaper, Batten
+    // adopts it and [`reap_orphans`] collects it on the next poll.
+    if decision.groups() {
+        become_subreaper();
+    }
     // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.
