@@ -32297,7 +32297,7 @@ pub mod hook_work {
                 let words: Vec<&str> = text.split_whitespace().collect();
                 words
                     .windows(2)
-                    .filter(|pair| matches!(pair[0], "Closes" | "Fixes"))
+                    .filter(|pair| matches!(pair[0], "CLOSES" | "FIXES"))
                     .map(|pair| pair[1].to_owned())
                     .collect()
             }
