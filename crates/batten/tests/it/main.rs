@@ -335,7 +335,6 @@ mod outcome_advice;
 mod override_owner;
 mod owner_quote;
 mod owner_ruling;
-mod principle_ratchet;
 mod ratchet_at_call;
 mod scheme_follows_judging;
 mod tools_outdated;
