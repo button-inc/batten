@@ -1270,7 +1270,60 @@ fn a_job_installs_what_its_mise_steps_say() {
 /// mise-action step with no `install_args` installs every `[tools]` entry.
 #[test]
 fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
-    use yaml_rust2::YamlLoader;
+    // THE JUDGEMENT OVER A SYNTHETIC MANIFEST AND WORKFLOW, THE TREE IN
+    // `tree-gates` (CLOUD-2904): a job that runs the suite through a suite
+    // task and installs every `[tools]` entry passes; the same job with
+    // `install_args` naming only `rust` is named for the tool it omits; a
+    // requirement no `[tools]` entry pins, and a pinned tool spawned by name,
+    // are each named. Every case's requirements, `mise.toml` and every workflow
+    // are `ci_tools_over_the_tree`'s.
+    let manifest: toml::Value = toml::from_str(
+        "[tools]\nrust = \"1\"\n\"aqua:jqlang/jq\" = \"1\"\n\
+         [tasks.ci]\nrun = \"cargo nextest run --workspace\"\n",
+    )
+    .unwrap();
+    let job = |with: &str| {
+        format!(
+            "jobs:\n  ci:\n    steps:\n      - uses: jdx/mise-action@v2\n{with}      - run: mise run ci\n"
+        )
+    };
+    let required: BTreeSet<String> = ["jq".to_owned()].into();
+    let all = [("ci.yml".to_owned(), job(""))];
+    let (jobs, problems) = judge(&required, &[], &manifest, &all);
+    assert_eq!(jobs, ["ci.yml:ci"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let narrow = [(
+        "ci.yml".to_owned(),
+        job("        with:\n          install_args: rust\n"),
+    )];
+    let (_, problems) = judge(&required, &[], &manifest, &narrow);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("ci.yml:ci jq")),
+        "{problems:?}"
+    );
+    let unpinned: BTreeSet<String> = ["pkl".to_owned()].into();
+    let (_, problems) = judge(&unpinned, &[], &manifest, &all);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("does not pin")),
+        "{problems:?}"
+    );
+    let spawned = [("jq".to_owned(), PathBuf::from("a.rs"))];
+    let (_, problems) = judge(&required, &spawned, &manifest, &all);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("spawns a pinned tool") && problem.contains("a.rs")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn ci_tools_over_the_tree() {
     let (required, spawned) = required_tools();
     for floor in ["cargo-dist", "pkl", "node", "jq"] {
         assert!(
@@ -1280,18 +1333,59 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
     }
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
+    let workflows: Vec<(String, String)> = std::fs::read_dir(common::at_root(".github/workflows"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "yml" || ext == "yaml")
+        })
+        .map(|path| {
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            (file, std::fs::read_to_string(&path).unwrap())
+        })
+        .collect();
+    let (suite_jobs, problems) = judge(&required, &spawned, &manifest, &workflows);
+    for expected in [
+        "ci.yml:ci",
+        "rust.yml:musl",
+        "coverage.yml:coverage",
+        "release-plz.yml:cache-warm-musl",
+    ] {
+        assert!(
+            suite_jobs.iter().any(|job| job == expected),
+            "{expected} runs the suite but was not found: {suite_jobs:?}"
+        );
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every suite-running job across `workflows` (`(file, text)`), and what is
+/// wrong against `manifest`: a requirement it does not pin, two `[tools]`
+/// entries sharing a name, a pinned tool spawned by name, and a suite job
+/// omitting a required tool.
+fn judge(
+    required: &BTreeSet<String>,
+    spawned: &[(String, PathBuf)],
+    manifest: &toml::Value,
+    workflows: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    use yaml_rust2::YamlLoader;
+    let mut problems = Vec::new();
     let keys = manifest["tools"].as_table().expect("[tools]");
     let pinned: BTreeSet<String> = keys.keys().map(|key| tool_name(key)).collect();
-    assert_eq!(
-        pinned.len(),
-        keys.len(),
-        "two [tools] entries share a last segment, so one could satisfy the other"
-    );
+    if pinned.len() != keys.len() {
+        problems.push(
+            "two [tools] entries share a last segment, so one could satisfy the other".to_owned(),
+        );
+    }
     let unpinned: Vec<&String> = required.difference(&pinned).collect();
-    assert!(
-        unpinned.is_empty(),
-        "a case requires a tool mise.toml does not pin: {unpinned:?}"
-    );
+    if !unpinned.is_empty() {
+        problems.push(format!(
+            "a case requires a tool mise.toml does not pin: {unpinned:?}"
+        ));
+    }
     // A pinned tool spawned by name is reached around the resolver: whatever
     // `PATH` holds answers, and no job is held to installing it.
     // The program each pinned tool provides, where it is not the tool's name:
@@ -1314,27 +1408,17 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
         .filter(|(program, _)| programs.contains(program.as_str()))
         .map(|(program, path)| format!("{}: Command::new(\"{program}\")", path.display()))
         .collect();
-    assert!(
-        around.is_empty(),
-        "a case spawns a pinned tool by name; resolve it with common::require_tool: {around:?}"
-    );
+    if !around.is_empty() {
+        problems.push(format!(
+            "a case spawns a pinned tool by name; resolve it with common::require_tool: {around:?}"
+        ));
+    }
 
-    let suite = suite_tasks(&manifest);
+    let suite = suite_tasks(manifest);
     let mut suite_jobs = Vec::new();
     let mut missing = Vec::new();
-    for entry in std::fs::read_dir(common::at_root(".github/workflows"))
-        .unwrap()
-        .flatten()
-    {
-        let path = entry.path();
-        if !path
-            .extension()
-            .is_some_and(|ext| ext == "yml" || ext == "yaml")
-        {
-            continue;
-        }
-        let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let docs = YamlLoader::load_from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (file, text) in workflows {
+        let docs = YamlLoader::load_from_str(text).unwrap();
         let Some(jobs) = docs.first().and_then(|doc| doc["jobs"].as_hash()) else {
             continue;
         };
@@ -1350,27 +1434,18 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
             }
             suite_jobs.push(format!("{file}:{name}"));
             missing.extend(
-                job_missing(steps, &required)
+                job_missing(steps, required)
                     .into_iter()
                     .map(|tool| format!("{file}:{name} {tool}")),
             );
         }
     }
-    for expected in [
-        "ci.yml:ci",
-        "rust.yml:musl",
-        "coverage.yml:coverage",
-        "release-plz.yml:cache-warm-musl",
-    ] {
-        assert!(
-            suite_jobs.iter().any(|job| job == expected),
-            "{expected} runs the suite but was not found: {suite_jobs:?}"
-        );
+    if !missing.is_empty() {
+        problems.push(format!(
+            "a suite-running job omits a pinned tool a case requires: {missing:?}"
+        ));
     }
-    assert!(
-        missing.is_empty(),
-        "a suite-running job omits a pinned tool a case requires: {missing:?}"
-    );
+    (suite_jobs, problems)
 }
 
 /// The suite predicate counts what runs the suite, through any wrapper task,

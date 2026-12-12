@@ -156,6 +156,19 @@ fn bare() -> String {
 
 #[test]
 fn this_repository_is_clean_today() {
+    // THE JUDGEMENT OVER A FIXTURE, THE CHECKOUT IN `tree-gates` (CLOUD-2904):
+    // a workflow installing the pinned version is clean, and the same workflow
+    // one version off is found. Running the preset over this whole checkout,
+    // every workflow and the full `batten.toml`, is `clean_over_the_tree`'s.
+    let pinned = tree("clean-today", PINS, &declaring("2026.9.1"));
+    assert!(findings(&pinned).is_empty(), "{:?}", findings(&pinned));
+    let drifted = tree("clean-today-drift", PINS, &declaring("2026.9.2"));
+    assert!(!findings(&drifted).is_empty(), "a drifted version is found");
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn clean_over_the_tree() {
     // ITS OWN STATE ROOT (CLOUD-2936): the policy load writes its cache, and
     // against the developer's store one recording wrote it and the next read it.
     common::scratch_state_root();
