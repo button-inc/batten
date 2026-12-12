@@ -202,12 +202,38 @@ fn it_stays_a_check_never_a_build() {
 
 #[test]
 fn cross_check_denies_warnings_so_a_dead_cfg_gated_helper_fails() {
-    // CLOUD-397. The flag is the predicate and not the run's exit code, because a
-    // green run cannot distinguish "no warnings" from "warnings tolerated".
+    // CLOUD-397. The level is the predicate and not the run's exit code, because
+    // a green run cannot distinguish "no warnings" from "warnings tolerated".
+    // CLOUD-2907 H2: the deny lives in `[workspace.lints.rust]`, which reaches
+    // the workspace crates only. A `RUSTFLAGS` on the check would re-key every
+    // dependency unit of the target and rebuild what other builds compiled.
     for check in checks() {
-        assert!(check.contains("RUSTFLAGS="), "no RUSTFLAGS: {check}");
-        assert!(check.contains("-D warnings"), "warnings tolerated: {check}");
+        assert!(
+            !check.contains("RUSTFLAGS="),
+            "cross-check forks the dependency units with RUSTFLAGS: {check}"
+        );
     }
+    let manifest: toml::Value = toml::from_str(
+        &std::fs::read_to_string(common::at_root("Cargo.toml")).expect("the workspace manifest"),
+    )
+    .expect("the workspace manifest parses");
+    let level = manifest
+        .get("workspace")
+        .and_then(|w| w.get("lints"))
+        .and_then(|l| l.get("rust"))
+        .and_then(|r| r.get("warnings"))
+        .map(|w| {
+            w.get("level")
+                .unwrap_or(w)
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        });
+    assert_eq!(
+        level.as_deref(),
+        Some("deny"),
+        "[workspace.lints.rust] warnings is not denied, so warnings are tolerated"
+    );
 }
 
 /// The compiler does the reduction to one `path:line:col: error: …` line per
