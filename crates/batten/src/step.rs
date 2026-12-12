@@ -1247,6 +1247,80 @@ fn closed_records(root: &Path, step: &str, run: &str) -> Option<BTreeMap<String,
     )
 }
 
+/// The closed records a lap may compare against, in the order it asks them
+/// (CLOUD-3044, CLOUD-2904): one on the branch's own commits, the one written
+/// last under the branch's name (a rebase's base), and the nearest on the
+/// target. Chosen over in-memory records, so the choice is judged without a
+/// store or a repository.
+#[derive(Debug, Clone, Copy)]
+struct Bases<'r> {
+    /// The newest record on one of the branch's own commits.
+    on_branch: Option<&'r StepRecord>,
+    /// The record written last under the branch's name.
+    named: Option<&'r StepRecord>,
+    /// The nearest record on the target's walk.
+    on_target: Option<&'r StepRecord>,
+}
+
+impl<'r> Bases<'r> {
+    /// `records` by commit; `branch_commits` newest first, `None` where none
+    /// resolved; `branch` the lap's branch name; `target_commits` the target
+    /// walk, nearest first.
+    fn of(
+        records: &'r BTreeMap<String, StepRecord>,
+        branch_commits: Option<Vec<String>>,
+        branch: &str,
+        target_commits: Vec<String>,
+    ) -> Self {
+        let on = |commits: Vec<String>| commits.into_iter().find_map(|commit| records.get(&commit));
+        Self {
+            on_branch: branch_commits.and_then(on),
+            named: records
+                .values()
+                .filter(|record| record.branch == branch)
+                .max_by_key(|record| record.seq),
+            on_target: on(target_commits),
+        }
+    }
+
+    /// The bases asked, in order, each with the base its diff is against.
+    fn in_order(self) -> impl Iterator<Item = (&'r StepRecord, DiffBase)> {
+        [
+            self.on_branch.map(|record| (record, DiffBase::Record)),
+            self.named.map(|record| (record, DiffBase::Record)),
+            self.on_target.map(|record| (record, DiffBase::Target)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Which base `record`, the one the comparison used, is.
+    fn answered(self, record: &StepRecord) -> crate::lap_counts::Base {
+        let same =
+            |found: Option<&StepRecord>| found.is_some_and(|found| std::ptr::eq(found, record));
+        if same(self.on_branch) {
+            crate::lap_counts::Base::Branch
+        } else if same(self.named) {
+            crate::lap_counts::Base::Last
+        } else {
+            crate::lap_counts::Base::MergeBase
+        }
+    }
+
+    /// Which bases held a record (CLOUD-3123): judged against availability,
+    /// never reuse share alone.
+    fn held(self) -> Vec<crate::lap_counts::Base> {
+        [
+            (self.on_branch.is_some(), crate::lap_counts::Base::Branch),
+            (self.named.is_some(), crate::lap_counts::Base::Last),
+            (self.on_target.is_some(), crate::lap_counts::Base::MergeBase),
+        ]
+        .into_iter()
+        .filter_map(|(held, base)| held.then_some(base))
+        .collect()
+    }
+}
+
 /// [`base_answer`] where the closed record is at this very commit.
 fn answer_at_head(
     root: &Path,
@@ -1318,49 +1392,18 @@ fn base_answer(
         Some(target) => crate::git::commits_in_range(root, target, &at.head).ok(),
         None => crate::git::first_parents(root, &at.head, ANCESTOR_WINDOW).ok(),
     };
-    let on_branch = branch_commits.and_then(|commits| {
-        commits.into_iter().find_map(|commit| {
-            records
-                .get(&commit)
-                .map(|record| (record, DiffBase::Record))
-        })
-    });
     // BASE 3, A REBASE'S BASE: the record written last under this branch's
     // name, by its write order. A rebase gives every commit a new id, so none
     // of the branch's records is on `target..HEAD`, but its last one still
     // holds the tree the branch was judged at.
     let branch = crate::record::origin(root).1;
-    let named = || {
-        records
-            .values()
-            .filter(|record| record.branch == branch)
-            .max_by_key(|record| record.seq)
-            .map(|record| (record, DiffBase::Record))
-    };
-    let on_target = || {
-        target_walk(root, target.as_deref(), &at.head)
-            .into_iter()
-            .find_map(|commit| {
-                records
-                    .get(&commit)
-                    .map(|record| (record, DiffBase::Target))
-            })
-    };
-    // WHICH BASES HELD A RECORD (CLOUD-3123): judged against availability,
-    // never reuse share alone.
-    let (held_branch, held_last, held_merge) = (
-        on_branch.is_some(),
-        named().is_some(),
-        on_target().is_some(),
+    let bases = Bases::of(
+        &records,
+        branch_commits,
+        &branch,
+        target_walk(root, target.as_deref(), &at.head),
     );
-    let held: Vec<crate::lap_counts::Base> = [
-        (held_branch, crate::lap_counts::Base::Branch),
-        (held_last, crate::lap_counts::Base::Last),
-        (held_merge, crate::lap_counts::Base::MergeBase),
-    ]
-    .into_iter()
-    .filter_map(|(held, base)| held.then_some(base))
-    .collect();
+    let held = bases.held();
     let Some(inputs) = row.inputs.clone() else {
         bases_to_supervisor(step, &held, None);
         return None;
@@ -1369,15 +1412,11 @@ fn base_answer(
     // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
     // (its commit pruned, or never fetched) moves the lookup to the next base,
     // never out of the lookup altogether.
-    let (record, kind, diffs) = std::iter::once(on_branch)
-        .chain(std::iter::once_with(named))
-        .chain(std::iter::once_with(on_target))
-        .flatten()
-        .find_map(|(record, kind)| {
-            crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
-                .ok()
-                .map(|diffs| (record, kind, diffs))
-        })?;
+    let (record, kind, diffs) = bases.in_order().find_map(|(record, kind)| {
+        crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
+            .ok()
+            .map(|diffs| (record, kind, diffs))
+    })?;
     let nonfile = current_nonfile(root, &row, args, command)?;
     let label = match kind {
         DiffBase::Record => "record",
@@ -1396,17 +1435,11 @@ fn base_answer(
         answer_for(step, record.key.as_deref()?)
     };
     // THE BASE THAT ANSWERED: the one whose record the comparison used.
-    let same = |found: Option<(&StepRecord, DiffBase)>| {
-        found.is_some_and(|(found, _)| std::ptr::eq(found, record))
-    };
-    let base = if same(on_branch) {
-        crate::lap_counts::Base::Branch
-    } else if same(named()) {
-        crate::lap_counts::Base::Last
-    } else {
-        crate::lap_counts::Base::MergeBase
-    };
-    bases_to_supervisor(step, &held, answer.is_some().then_some(base));
+    bases_to_supervisor(
+        step,
+        &held,
+        answer.is_some().then(|| bases.answered(record)),
+    );
     answer
 }
 
@@ -8776,5 +8809,120 @@ mod decide_tests {
             Decided::Miss,
             "not ready"
         );
+    }
+}
+
+/// The base choice over in-memory records (CLOUD-2904): which closed record a
+/// lap compares against, in the order it asks, with no store or repository.
+#[cfg(test)]
+mod bases_tests {
+    use std::collections::BTreeMap;
+
+    use super::{Bases, DiffBase, StepRecord};
+    use crate::lap_counts::Base;
+
+    fn record(tree: &str, branch: &str, seq: u64) -> StepRecord {
+        StepRecord {
+            tree: tree.to_owned(),
+            nonfile: String::from("n"),
+            branch: branch.to_owned(),
+            engine: String::from("e"),
+            key: Some(format!("k-{tree}")),
+            owed: false,
+            inproc: String::from("-"),
+            seq,
+        }
+    }
+
+    fn commits(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    fn trees<'r>(bases: Bases<'r>) -> Vec<(&'r str, DiffBase)> {
+        bases
+            .in_order()
+            .map(|(record, kind)| (record.tree.as_str(), kind))
+            .collect()
+    }
+
+    /// D1: a branch moving forward compares against its own newest record,
+    /// nearest first along its commits.
+    #[test]
+    fn the_branchs_own_newest_record_comes_first() {
+        let records = BTreeMap::from([
+            (String::from("c1"), record("t1", "work", 1)),
+            (String::from("c2"), record("t2", "work", 2)),
+        ]);
+        let bases = Bases::of(&records, Some(commits(&["c2", "c1"])), "work", Vec::new());
+        assert_eq!(trees(bases)[0], ("t2", DiffBase::Record), "D1");
+        assert_eq!(bases.answered(&records["c2"]), Base::Branch, "D1");
+    }
+
+    /// D3: a rebase gave every commit a new id, so no record is on the
+    /// branch's commits; the one written last under its name is the base.
+    #[test]
+    fn a_rebased_branch_falls_back_to_its_last_named_record() {
+        let records = BTreeMap::from([
+            (String::from("old1"), record("t1", "work", 1)),
+            (String::from("old2"), record("t2", "work", 7)),
+            (String::from("other"), record("t3", "else", 9)),
+        ]);
+        let bases = Bases::of(
+            &records,
+            Some(commits(&["new2", "new1"])),
+            "work",
+            Vec::new(),
+        );
+        assert_eq!(trees(bases), [("t2", DiffBase::Record)], "D3");
+        assert_eq!(bases.answered(&records["old2"]), Base::Last, "D3");
+        assert_eq!(bases.held(), [Base::Last], "D3");
+    }
+
+    /// E1: a branch off the target with no record of its own compares
+    /// against the nearest record on the target, as a target diff.
+    #[test]
+    fn a_branch_off_the_target_compares_against_the_target() {
+        let records = BTreeMap::from([
+            (String::from("m1"), record("t1", "main", 1)),
+            (String::from("m2"), record("t2", "main", 2)),
+        ]);
+        let bases = Bases::of(&records, Some(Vec::new()), "work", commits(&["m2", "m1"]));
+        assert_eq!(trees(bases), [("t2", DiffBase::Target)], "E1");
+        assert_eq!(bases.answered(&records["m2"]), Base::MergeBase, "E1");
+        assert_eq!(bases.held(), [Base::MergeBase], "E1");
+    }
+
+    /// D2: every held base is asked in order: branch, last named, then target.
+    #[test]
+    fn every_held_base_is_asked_in_order() {
+        let records = BTreeMap::from([
+            (String::from("b1"), record("tb", "work", 3)),
+            (String::from("n1"), record("tn", "work", 5)),
+            (String::from("m1"), record("tm", "main", 1)),
+        ]);
+        let bases = Bases::of(&records, Some(commits(&["b1"])), "work", commits(&["m1"]));
+        assert_eq!(
+            trees(bases),
+            [
+                ("tb", DiffBase::Record),
+                ("tn", DiffBase::Record),
+                ("tm", DiffBase::Target)
+            ],
+            "D2"
+        );
+        assert_eq!(
+            bases.held(),
+            [Base::Branch, Base::Last, Base::MergeBase],
+            "D2"
+        );
+    }
+
+    /// No records: no base, and none held, so the key decides.
+    #[test]
+    fn no_records_hold_no_base() {
+        let records = BTreeMap::new();
+        let bases = Bases::of(&records, None, "work", commits(&["m1"]));
+        assert!(trees(bases).is_empty(), "A0");
+        assert!(bases.held().is_empty(), "A0");
     }
 }
