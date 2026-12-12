@@ -5967,27 +5967,48 @@ fn runner_owned(registry: &Registry, runnable: &[(&String, Gate)]) -> Vec<Findin
 type ShardRow<'a> = (&'a String, &'a Gate, &'a Row);
 
 /// `mine` less the rows that run under nextest where `cargo nextest` does not
-/// answer, and the one [`NEXTEST`] `runner-absent` that says so.
+/// answer, and the findings that say so.
 ///
-/// ONE `runner-absent` FOR A CONSUMER WITHOUT NEXTEST (CLOUD-2466 item 4),
-/// probed once before anything is staged, where every Cargo row used to read
-/// `suite-did-not-run` on its own. Those rows are not judged; the rest are. A
-/// row its own module judges in process needs no nextest.
+/// PROBED ONCE FOR A CONSUMER WITHOUT NEXTEST (CLOUD-2466 item 4), before
+/// anything is staged. Those rows are not judged; the rest are. A row its own
+/// module judges in process needs no nextest.
+///
+/// EACH UNJUDGED ROW IS NAMED (CLOUD-3129). One aggregate `runner-absent`
+/// hid which declarations went unjudged: three of `report-only`'s four rows
+/// read as enforced while the sweep never applied them.
 fn without_absent_nextest<'a>(
     root: &Path,
     mine: Vec<ShardRow<'a>>,
-) -> (Vec<ShardRow<'a>>, Option<Finding>) {
+) -> (Vec<ShardRow<'a>>, Vec<Finding>) {
     let runs_nextest = |(_, gate, row): &ShardRow<'_>| {
         !declares_own_case(root, row) && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
     };
     let absent = mine.iter().any(runs_nextest) && !cargo_answers(root, "nextest");
     if !absent {
-        return (mine, None);
+        return (mine, Vec::new());
     }
-    (
-        mine.into_iter().filter(|row| !runs_nextest(row)).collect(),
-        Some(runner_absent(NEXTEST)),
-    )
+    let (dropped, kept): (Vec<_>, Vec<_>) = mine.into_iter().partition(runs_nextest);
+    let unjudged = absent_runner_findings(
+        dropped
+            .iter()
+            .map(|(name, gate, row)| (name.as_str(), row.slug.as_str(), gate.owner.clone())),
+    );
+    (kept, unjudged)
+}
+
+/// The [`NEXTEST`] `runner-absent`, then one `runner-absent` per row `dropped`
+/// names as `(gate, slug, owner)`, so each unjudged declaration is reported.
+fn absent_runner_findings<'a>(
+    dropped: impl IntoIterator<Item = (&'a str, &'a str, Option<String>)>,
+) -> Vec<Finding> {
+    std::iter::once(runner_absent(NEXTEST))
+        .chain(dropped.into_iter().map(|(gate, slug, owner)| Finding {
+            gate: gate.to_owned(),
+            slug: Some(slug.to_owned()),
+            verdict: Verdict::RunnerAbsent,
+            owner,
+        }))
+        .collect()
 }
 
 /// Every row verdict recorded for `work` and in `record`, none when
@@ -7051,6 +7072,39 @@ pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// EACH ROW NEXTEST COULD NOT JUDGE IS NAMED (CLOUD-3129). Fails by: the
+    /// dropped rows folding back into the one aggregate `runner-absent`, so a
+    /// gate whose rows never ran reads as enforced.
+    #[test]
+    fn a_row_nextest_could_not_judge_is_named() {
+        let found = absent_runner_findings([
+            ("report-only", "report-group-unfiltered", None),
+            (
+                "report-only",
+                "report-no-lap-unread",
+                Some(String::from("CLOUD-1")),
+            ),
+        ]);
+        let named: Vec<(&str, Option<&str>)> = found
+            .iter()
+            .map(|finding| (finding.gate.as_str(), finding.slug.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (NEXTEST, None),
+                ("report-only", Some("report-group-unfiltered")),
+                ("report-only", Some("report-no-lap-unread")),
+            ]
+        );
+        assert!(
+            found
+                .iter()
+                .all(|finding| finding.verdict == Verdict::RunnerAbsent)
+        );
+        assert_eq!(found[2].owner.as_deref(), Some("CLOUD-1"));
+    }
 
     /// A `policy:` SUITE IS THE MODULE'S OWN `test_` RULES (CLOUD-2904): the
     /// prefix names it and only a `.rego` path takes it, a bare `.rego` stays
