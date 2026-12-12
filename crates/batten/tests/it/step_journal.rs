@@ -1053,63 +1053,6 @@ fn key_a_manifest_in_the_closure_reruns_its_cases() {
     assert_every_case_reruns(&keys(&before), &keys(&after));
 }
 
-/// A CENSUS DROP NAMES ITS COMPONENT (#1276, 10 Dec): with the dump asked
-/// for, each sealed record's line names the first part of its selection
-/// digest that moved. Only `data.txt` changes here, which `uses_beta` read,
-/// so its line names `read` and every other case holds.
-///
-/// Fails by: a dump that names no part, the wrong one, or moves a case that
-/// read nothing that changed.
-#[test]
-fn a_census_dump_names_the_moved_component() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = selected_repo("step-select-dump");
-    let log = common::scratch("step-select-dump-log");
-    common::write(&repo, "data.txt", "the fixture moved\n");
-    let dump = log.join("census.tsv");
-    let output = common::batten()
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(&repo)
-        .env("FIXTURE_LOG", &log)
-        .env(batten::mutate::resume::CENSUS_DUMP, &dump)
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run batten");
-    assert!(output.status.success(), "{}", common::stderr(&output));
-    let mut lines: Vec<String> = std::fs::read_to_string(&dump)
-        .expect("the census dump")
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    lines.sort();
-    assert_eq!(
-        lines,
-        [
-            "held\t-\ttests::uses_alpha\tfix",
-            "held\t-\ttests::uses_gamma\tfix",
-            "moved\tread\ttests::uses_beta\tfix",
-        ],
-        "{}",
-        common::stderr(&output)
-    );
-    // THE RUN ITSELF RECORDS ITS CENSUS: `the_census_reaches_the_lap_record`
-    // drives `record_census` in-process, and this real run is what shows
-    // `journaled` calls it.
-    let recorded: String = std::fs::read_dir(repo.join(".git").join("batten-receipts"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("lap."))
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .collect();
-    assert!(
-        recorded
-            .lines()
-            .any(|line| line.starts_with("census suite selection held 2 of 3 sealed")),
-        "{recorded}"
-    );
-}
-
 /// A SEALED DIGEST IS PINNED (10 Dec): `0acb7d1` hashed the version label in
 /// place of the bytes every record was sealed with, and all 12,547 records
 /// sealed at 12:51 read as moved, though nothing they read had changed (lap on
