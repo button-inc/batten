@@ -8244,7 +8244,7 @@ mod tests {
             .map(String::from)
             .to_vec();
         let command = suite_command(
-            Path::new("."),
+            &crate::fixture_root::fixture_root("suite-command"),
             Program::Cargo,
             &[],
             &[(String::from("A"), String::from("1"))],

@@ -5631,7 +5631,12 @@ mod tests {
         let inherited = [crate::step::TASK_PID, crate::lap_counts::STEP, "PATH"]
             .map(String::from)
             .to_vec();
-        let command = case_command(Path::new("."), "case", &[], inherited);
+        let command = case_command(
+            &crate::fixture_root::fixture_root("case-command"),
+            "case",
+            &[],
+            inherited,
+        );
         let removed: Vec<String> = command
             .get_envs()
             .filter(|(_, value)| value.is_none())
