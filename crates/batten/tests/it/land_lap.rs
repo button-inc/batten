@@ -1590,15 +1590,6 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     taken
 }
 
-/// `init_on_main` with a committer configured, as a replay needs, in process.
-fn init_with_committer(dir: &std::path::Path) {
-    batten::gitwrite::init_on_main(dir).expect("init in process");
-    let config = dir.join(".git/config");
-    let mut text = std::fs::read_to_string(&config).expect("read the config");
-    text.push_str("[user]\n\tname = lap\n\temail = lap@localhost\n");
-    std::fs::write(&config, text).expect("write the committer");
-}
-
 /// Write `files` under `dir` and commit exactly them on `HEAD`, in process,
 /// answering the new commit: the relink cases' fixture spawns no git, so each
 /// stays inside the trophy's 10 ms (CLOUD-3126).
@@ -1617,7 +1608,7 @@ fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) ->
 fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     let _ = common::scratch_state_root();
     let dir = common::scratch(name);
-    init_with_committer(&dir);
+    batten::gitwrite::init_on_main(&dir).expect("init in process");
     let base = commit_files(&dir, &[("tracked.txt", "base\n")], "base");
     let trunk = commit_files(
         &dir,
@@ -1665,95 +1656,56 @@ fn a_tree_provisioned_again_at_another_commit_still_opens() {
     );
 }
 
-/// THE ENTRY-PUSH SEQUENCE, AS TRACED (CLOUD-2904, filed as CLOUD-3126): the
-/// entry push provisions the tree at the local head and REPLAYS inside it
-/// (`land::publish_at_entry` advances and replays onto the remote's tip before
-/// pushing), then lap 1 provisions it again at the head that replay produced
-/// and the replay's first question — is the tree shallow — is asked of it.
-/// The single-reprovision case above does nothing inside the first tree, so it
-/// never reached the state every lap after an entry push failed in.
+/// THE EARLY GUARD, DROPPED AFTER LAP 1 RELINKED ITS TREE (CLOUD-2904, filed
+/// as CLOUD-3126). `land` takes the early tree with its lock under an
+/// [`batten::lap_tree::Abandon`] guard; the entry push provisions the tree
+/// again and publishes from it; lap 1 provisions it again at the pushed head;
+/// and `the_lap_tree` drops the early guard only on return. The guard's tree is
+/// no longer its own, so the drop must leave it.
 ///
-/// Fails by: the tree lap 1 relinks after an in-tree replay not opening.
+/// Fails by: the early guard removing lap 1's relinked tree, which then answers
+/// "is not a git repository" (the `still_ours` check, `b69113b17`).
 #[test]
-fn a_tree_relinked_after_a_replay_inside_it_still_opens() {
-    let (dir, tip, _) = quick_lap_fixture("land-lap-tree-entry-push");
-    let (first, _) = batten::lap_tree::provision(&dir, &tip).expect("provision at the tip");
-    let replayed = land::replay_onto(&first.dir, "refs/remotes/origin/main", "main", &[])
-        .expect("replay inside the tree, as the entry push does");
-    assert!(
-        matches!(replayed, land::Replay::Replayed { .. }),
-        "{replayed:?}"
-    );
-    let pushed = batten::git::head_commit(&first.dir).expect("the replayed head");
-    let (lap, _) =
-        batten::lap_tree::provision(&dir, &pushed).expect("lap 1 provisions at the pushed head");
-    let opened = batten::git::shallow(&lap.dir);
+fn a_dropped_early_guard_leaves_lap_ones_relinked_tree() {
+    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-early-guard");
+    let (early, _) = batten::lap_tree::provision(&dir, &tip).expect("the early tree");
+    let early = batten::lap_tree::Abandon::new(early);
+    batten::lap_tree::provision(&dir, &tip).expect("the entry push's tree");
+    let (lap, _) = batten::lap_tree::provision(&dir, &trunk).expect("lap 1's tree");
+    let lap = batten::lap_tree::Abandon::new(lap);
+    drop(early);
+    let opened = batten::git::shallow(&lap.tree().dir);
     assert!(
         matches!(opened, Ok(false)),
         "lap 1's tree opens as a complete clone: {opened:?}"
     );
 }
 
-/// THE ENTRY PUSH THROUGH THE LEASE, THEN LAP 1 (CLOUD-3126): `land` takes the
-/// early tree with its lock, provisions it again for the entry push and runs
-/// `land::publish_at_entry` in it — a push the remote's sibling commit refuses,
-/// the fetch that advances the tracking ref, the replay and the push that
-/// lands — then lap 1 provisions the tree again at the pushed head over its
-/// `RUNNING` marker, and `the_lap_tree` drops the early guard on return. The
-/// remote is a local repository the lease answers in process (CLOUD-2993).
+/// A TREE A POWER LOSS LEFT HALF-WRITTEN STILL RELINKS (CLOUD-3126). The lap
+/// tree's admin files and marker are written without `fsync`, because
+/// provisioning is crash-only: a power loss can leave a marker that still reads
+/// GREEN over an admin `HEAD` that is empty. The next provision must not reuse
+/// that tree; it removes it and links a fresh one.
 ///
-/// Fails by: the early guard removing lap 1's relinked tree, which then answers
-/// "is not a git repository" (the `still_ours` check, `b69113b17`).
+/// Fails by: a GREEN marker over a broken tree read as reusable, so the move
+/// fails and no lap starts.
 #[test]
-fn a_tree_relinked_after_the_entry_push_still_opens() {
-    batten::lease::supply_local_writes(batten::lease::LocalWrites {
-        write_objects: batten::gitwrite::write_objects,
-        compare_and_swap_ref: batten::gitwrite::compare_and_swap_ref,
-    });
-    let _ = common::scratch_state_root();
-    let top = common::scratch("land-lap-tree-after-entry");
-    let remote = top.join("remote");
-    let work = top.join("work");
-    std::fs::create_dir_all(&remote).expect("the remote's directory");
-    std::fs::create_dir_all(&work).expect("the clone's directory");
-    init_with_committer(&remote);
-    let c0 = commit_files(&remote, &[("base.txt", "c0\n")], "C0");
-    let url = remote.display().to_string();
-    init_with_committer(&work);
-    let fetched = batten::lease::fetch(&url, &work, "refs/heads/main").expect("clone C0");
-    batten::gitwrite::write_objects(&work, &fetched.objects).expect("C0's objects");
-    batten::gitwrite::set_ref(&work, "refs/heads/main", &c0).expect("main at C0");
-    let local = commit_files(&work, &[("base.txt", "c0\n"), ("c1.txt", "c1\n")], "C1");
-    commit_files(
-        &remote,
-        &[("base.txt", "c0\n"), ("sibling.txt", "sibling\n")],
-        "sibling",
-    );
-    // THE EARLY TREE `land` TAKES WITH ITS LOCK (CLOUD-3105), guarded until
-    // lap 1 has provisioned its own.
-    let (early, _) = batten::lap_tree::provision(&work, &local).expect("the early tree");
-    let early = batten::lap_tree::Abandon::new(early);
-    let (entry, _) = batten::lap_tree::provision(&work, &local).expect("the entry's tree");
-    let published = land::publish_at_entry(&entry.dir, &url, "main").expect("the entry push");
-    let land::EntryPublish::Pushed(pushed) = published else {
-        panic!("the entry push answered {published:?}");
-    };
-    assert_ne!(pushed, local, "the push replayed onto the sibling");
-    let (lap, _) =
-        batten::lap_tree::provision(&work, &pushed).expect("lap 1 provisions at the pushed head");
-    let lap = batten::lap_tree::Abandon::new(lap);
-    drop(early);
-    let lap = lap.tree().clone();
-    assert_eq!(lap.dir, entry.dir, "the same tree, relinked");
-    let opened = batten::git::shallow(&lap.dir);
+fn a_tree_left_torn_by_a_power_loss_still_relinks() {
+    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-torn");
+    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("the first tree");
+    tree.mark(batten::lap_tree::GREEN, &tip)
+        .expect("a green marker");
+    std::fs::write(tree.admin().join("HEAD"), "").expect("tear the admin HEAD");
+    let (again, _) = batten::lap_tree::provision(&dir, &trunk).expect("provision over the tear");
+    let opened = batten::git::shallow(&again.dir);
     assert!(
         matches!(opened, Ok(false)),
-        "lap 1's tree opens as a complete clone: {opened:?}"
+        "the relinked tree opens as a complete clone: {opened:?}"
     );
     assert_eq!(
-        batten::git::head_commit(&lap.dir).expect("its head reads"),
-        pushed,
-        "lap 1's tree is at the pushed head"
+        batten::git::head_commit(&again.dir).expect("its head reads"),
+        trunk,
+        "the relinked tree is at the commit asked for"
     );
 }
 

@@ -1693,7 +1693,13 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
             deref: false,
         })
         .map_err(|err| anyhow::anyhow!("worktree: {branch} will not write: {err}"))?;
-        write_link(&admin, &dir, &format!("ref: {branch}"), head)
+        write_link(
+            &admin,
+            &dir,
+            &format!("ref: {branch}"),
+            head,
+            crate::durable::Persist::Synced,
+        )
     })();
     if let Err(why) = written {
         let _ = std::fs::remove_dir_all(&dir);
@@ -1746,7 +1752,15 @@ pub fn unlink_worktree(worktree: &Path) -> Result<(std::path::PathBuf, Option<St
 /// Write the admin directory and `.git` pointer of a linked worktree at `dir`
 /// whose admin `HEAD` reads `head`, then check `commit` out from the empty tree.
 /// [`link_worktree`] and [`link_detached`] share it; the caller undoes on error.
-fn write_link(admin: &Path, dir: &Path, head: &str, commit: gix::ObjectId) -> Result<()> {
+/// `persist` is the caller's: a branch worktree is synced, and a detached lap
+/// tree is crash-only, relinked by its next provision, so it waits for no disk.
+fn write_link(
+    admin: &Path,
+    dir: &Path,
+    head: &str,
+    commit: gix::ObjectId,
+    persist: crate::durable::Persist,
+) -> Result<()> {
     std::fs::create_dir_all(admin)
         .map_err(|err| anyhow::anyhow!("worktree: admin dir will not write: {err}"))?;
     std::fs::create_dir_all(dir)
@@ -1757,11 +1771,15 @@ fn write_link(admin: &Path, dir: &Path, head: &str, commit: gix::ObjectId) -> Re
         ("gitdir", format!("{}\n", dir.join(".git").display())),
     ];
     for (file, body) in admin_files {
-        crate::durable::replace(admin.join(file), body)
+        crate::durable::replace_as(admin.join(file), body, persist)
             .map_err(|err| anyhow::anyhow!("worktree: admin {file} will not write: {err}"))?;
     }
-    crate::durable::replace(dir.join(".git"), format!("gitdir: {}\n", admin.display()))
-        .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
+    crate::durable::replace_as(
+        dir.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+        persist,
+    )
+    .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
     let linked = crate::git::open_for_write(dir)?;
     let empty = gix::ObjectId::empty_tree(linked.object_hash());
     checkout_between(&linked, empty, tree_of(&linked, commit)?)
@@ -1791,7 +1809,16 @@ pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Resul
         .rev_parse_single(commit)
         .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
         .detach();
-    let written = write_link(&admin, dir, &head.to_hex().to_string(), head);
+    // CRASH-ONLY, SO UNSYNCED (CLOUD-3126): a lap or staged tree a power loss
+    // leaves half-written is removed and relinked by its next provision, so an
+    // `fsync` per admin file buys nothing and cost each provision ~6 ms.
+    let written = write_link(
+        &admin,
+        dir,
+        &head.to_hex().to_string(),
+        head,
+        crate::durable::Persist::Atomic,
+    );
     if let Err(why) = written {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(&admin);
@@ -1825,8 +1852,12 @@ pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
         .rev_parse_single(commit)
         .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
         .detach();
-    crate::durable::replace(admin.join("HEAD"), format!("{}\n", now.to_hex()))
-        .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not write: {err}"))?;
+    crate::durable::replace_as(
+        admin.join("HEAD"),
+        format!("{}\n", now.to_hex()),
+        crate::durable::Persist::Atomic,
+    )
+    .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not write: {err}"))?;
     checkout_between(&linked, tree_of(&linked, was)?, tree_of(&linked, now)?)
 }
 
