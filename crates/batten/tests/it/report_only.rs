@@ -1,11 +1,12 @@
-//! A report task stays off the landing path, decided by the engine in process
-//! over a fixture (CLOUD-582, ported from `mise-tasks/report-only-check.sh`
-//! under CLOUD-843; the landing path is `[land] groups` since CLOUD-3129).
+//! A report task stays off the landing path (CLOUD-582, ported from
+//! `mise-tasks/report-only-check.sh` under CLOUD-843; the landing path is
+//! `[land] groups` since CLOUD-3129).
 //!
-//! **What is decidable only here.** `policy/report-only.rego` carries load-time
-//! cases pinning the predicate, and each fabricates `input.tree.documents` — so
-//! it is green whether or not the engine PARSES `batten.toml` and the workflows
-//! at all. A fabricated document asserts that structure into existence.
+//! **The module's own decision, in process.** Each case loads the committed
+//! `policy/report-only.rego` once and judges an in-memory tree: the module
+//! takes the parsed `[land] groups`, their rows and the workflows, so no
+//! repository is needed. The one case that parses the real files goes through
+//! a spawned engine over the committed tree.
 //
 // carried: mise-tasks/report-only-check.sh policy/report-only.rego crates/batten/tests/it/report_only.rs
 // carried: tests/report-only-check.bats policy/report-only.rego crates/batten/tests/it/report_only.rs
@@ -26,190 +27,169 @@
 
 use crate::common;
 
-use std::path::PathBuf;
+use serde_json::{Value, json};
 
-use common::{Fixture, Ran, git_in};
+/// The committed module, loaded once as the tree surface loads it.
+fn module() -> &'static batten::policy::Bundle {
+    static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        common::scratch_state_root();
+        let row: batten::config_model::Rule = serde_json::from_value(json!({
+            "id": "gate report silent",
+            "kind": "policy",
+            "scope": "tree",
+            "sources": ["batten.toml", ".github/workflows/*.yml"],
+            "module": "policy/report-only.rego",
+            "severity": "deny",
+        }))
+        .expect("the row the committed config declares");
+        batten::policy::load(
+            &common::at_root("."),
+            &[row],
+            batten::policy::Vocabulary::EMPTY,
+            batten::policy::ModuleChecks::SkipOnHotPath,
+            None,
+        )
+        .expect("the module loads")
+        .remove(0)
+    })
+}
 
-const RULES: &str = "version = 1\n\n\
-     [[verdict]]\n\
-     id = \"task judge silent\"\n\
-     gloss = \"a task runs somewhere its verdict is not wanted\"\n\
-     class = \"A report emits a number for a human; binding it to landing makes a gate of a tool's opinion.\"\n\n\
-     [[verdict.route]]\n\
-     id = \"prose read first\"\n\
-     kind = \"document\"\n\
-     target = \"AGENTS.md\"\n\n\
-     [[verdict]]\n\
-     id = \"task guard missing\"\n\
-     gloss = \"the task a rule judges against is not declared\"\n\
-     class = \"With no lap groups there is nothing to judge a report against, and clean would be a false green.\"\n\n\
-     [[verdict.route]]\n\
-     id = \"prose read first\"\n\
-     kind = \"document\"\n\
-     target = \"AGENTS.md\"\n\n\
-     [[rule]]\n\
-     id = \"gate report silent\"\n\
-     kind = \"policy\"\n\
-     scope = \"tree\"\n\
-     sources = [\"batten.toml\", \".github/workflows/*.yml\"]\n\
-     module = \"policy/report-only.rego\"\n\
-     severity = \"deny\"\n\n";
-
-/// A repository whose config is [`RULES`] followed by `lap`: a `[land]` table
-/// and the `[[step]]` rows it runs.
-fn report_repo(name: &str, lap: &str, workflow: Option<&str>) -> PathBuf {
-    let mut fixture = Fixture::new(name)
-        .config(&format!("{RULES}{lap}"))
-        .file("AGENTS.md", "the consumer's own authority\n");
-    if let Some(body) = workflow {
-        fixture = fixture.file(".github/workflows/report.yml", body);
+/// Each finding as `(verdict, first subject's path)`, over `documents`.
+fn judged(documents: &Value) -> Vec<(String, String)> {
+    let input = json!({"tree": {"documents": documents}}).to_string();
+    match batten::policy::deny(module(), &input) {
+        batten::facts::Look::Is(violations) => violations
+            .iter()
+            .map(|violation| {
+                let path = serde_json::to_value(&violation.subjects)
+                    .ok()
+                    .and_then(|subjects| subjects.get(0)?.get("path")?.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                (violation.verdict.clone(), path)
+            })
+            .collect(),
+        _ => panic!("the module could not judge:\n{input}"),
     }
-    let dir = fixture.git().build();
-    common::write(
-        &dir,
-        "policy/report-only.rego",
-        &std::fs::read_to_string(common::at_root("policy/report-only.rego")).unwrap(),
-    );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    dir
 }
 
-fn check(dir: &std::path::Path) -> Ran {
-    common::run_in(dir, &["check", "--rule", "gate report silent"])
+/// A config whose lap runs group `g`, holding one row that runs `run`.
+fn lap(run: &[&str]) -> Value {
+    json!({"land": {"groups": ["g=1"]}, "step": [{"id": "r", "group": "g", "run": run}]})
 }
 
-/// A lap of one group whose one row runs `run`.
-fn lap(run: &str) -> String {
-    format!("[land]\ngroups = [\"g=1\"]\n\n[[step]]\nid = \"r\"\ngroup = \"g\"\nrun = {run}\n")
+/// `documents` with a pull-request workflow whose one step runs `run`.
+fn with_workflow(config: Value, trigger: Value, run: &str) -> Value {
+    json!({
+        "batten.toml": config,
+        ".github/workflows/report.yml": {"on": trigger, "jobs": {"j": {"steps": [{"run": run}]}}},
+    })
 }
 
 #[test]
 fn a_clean_lap_and_workflow_pass() {
-    let dir = report_repo(
-        "report-clean",
-        &lap("[\"mise\", \"run\", \"ci\"]"),
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run ci\n"),
+    let docs = with_workflow(
+        lap(&["mise", "run", "ci"]),
+        json!({"pull_request": {}}),
+        "mise run ci",
     );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 0, "{}", ran.out);
+    assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
 }
 
 /// `#MUTANT report-lap-unread` reddens here: a report run by a row of a lap
 /// group is on the landing path, and the finding names the config.
 #[test]
 fn a_report_run_by_a_lap_row_is_refused() {
-    let dir = report_repo(
-        "report-in-lap",
-        &lap("[\"mise\", \"run\", \"coverage\"]"),
-        None,
-    );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 2, "{}", ran.out);
-    assert!(
-        ran.out.contains("batten.toml"),
-        "the finding points at the config: {}",
-        ran.out
+    let found = judged(&json!({"batten.toml": lap(&["mise", "run", "coverage"])}));
+    assert_eq!(
+        found,
+        [(
+            String::from("task judge silent"),
+            String::from("batten.toml")
+        )]
     );
 }
 
-/// A row in a group the lap does not run is not the landing path: the same
-/// report, one group over, is clean. Discriminates the group filter.
+/// `#MUTANT report-group-unfiltered` reddens here: the same report, one group
+/// over, is not the landing path.
 #[test]
 fn a_report_in_a_group_the_lap_does_not_run_is_not_refused() {
-    let dir = report_repo(
-        "report-off-lap",
-        "[land]\ngroups = [\"g\"]\n\n[[step]]\nid = \"r\"\ngroup = \"other\"\nrun = [\"mise\", \"run\", \"coverage\"]\n",
-        None,
-    );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 0, "{}", ran.out);
+    let config = json!({
+        "land": {"groups": ["g"]},
+        "step": [{"id": "r", "group": "other", "run": ["mise", "run", "coverage"]}],
+    });
+    assert!(judged(&json!({"batten.toml": config})).is_empty());
 }
 
 #[test]
 fn a_report_run_by_a_pull_request_workflow_is_refused() {
-    let dir = report_repo(
-        "report-on-pr",
-        &lap("[\"mise\", \"run\", \"ci\"]"),
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n"),
+    let docs = with_workflow(
+        lap(&["mise", "run", "ci"]),
+        json!({"pull_request": {}}),
+        "mise run scorecard",
     );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 2, "{}", ran.out);
-    assert!(
-        ran.out.contains(".github/workflows/report.yml"),
-        "and at the workflow, not the config: {}",
-        ran.out
+    assert_eq!(
+        judged(&docs),
+        [(
+            String::from("task judge silent"),
+            String::from(".github/workflows/report.yml")
+        )]
     );
 }
 
+/// `#MUTANT report-on-pull-request-passes` reddens here. DISCRIMINATING: a gate
+/// that judged every trigger would refuse the reason the report exists at all.
 #[test]
 fn a_report_run_by_a_scheduled_workflow_is_the_point_not_a_violation() {
-    // DISCRIMINATING. A gate that judged every trigger would refuse the reason
-    // the report exists at all.
-    let dir = report_repo(
-        "report-on-schedule",
-        &lap("[\"mise\", \"run\", \"ci\"]"),
-        Some(
-            "on:\n  schedule:\n    - cron: \"0 0 * * 0\"\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n",
-        ),
+    let docs = with_workflow(
+        lap(&["mise", "run", "ci"]),
+        json!({"schedule": [{"cron": "0 0 * * 0"}]}),
+        "mise run scorecard",
     );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 0, "a scheduled report was refused: {}", ran.out);
+    assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
 }
 
 #[test]
 fn a_longer_identifier_merely_containing_the_name_does_not_fire() {
-    let dir = report_repo(
-        "report-longer-identifier",
-        &lap("[\"mise\", \"run\", \"coverage-report-check\"]"),
-        None,
-    );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 0, "{}", ran.out);
+    let found = judged(&json!({"batten.toml": lap(&["mise", "run", "coverage-report-check"])}));
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
 fn both_routes_are_reported_together_not_one_at_a_time() {
-    let dir = report_repo(
-        "report-both-routes",
-        &lap("[\"mise\", \"run\", \"coverage\"]"),
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n"),
+    let docs = with_workflow(
+        lap(&["mise", "run", "coverage"]),
+        json!({"pull_request": {}}),
+        "mise run scorecard",
     );
-    let ran = check(&dir);
-    assert_eq!(ran.code, 2);
+    let paths: Vec<String> = judged(&docs).into_iter().map(|(_, path)| path).collect();
     assert!(
-        ran.out.contains("batten.toml") && ran.out.contains(".github/workflows/report.yml"),
-        "a reader fixing one must see the other in the same run: {:?}",
-        ran.out
+        paths.contains(&String::from("batten.toml"))
+            && paths.contains(&String::from(".github/workflows/report.yml")),
+        "a reader fixing one must see the other in the same run: {paths:?}"
     );
 }
 
 /// `#MUTANT report-no-lap-unread` reddens here. Exactly one finding, naming the
 /// config: a regression that answered through a report arm would name a
-/// workflow, or the config twice. The verdict is pinned one tier down by
-/// `test_no_lap_groups_is_could_not_look`.
+/// workflow, or the config twice.
 #[test]
 fn a_config_with_no_lap_groups_cannot_be_judged_and_says_so() {
-    let dir = report_repo("report-no-lap", "", None);
-    let ran = check(&dir);
+    let found = judged(&json!({"batten.toml": {"land": {}}}));
     assert_eq!(
-        ran.code, 2,
-        "no lap groups is could-not-look, never a clean board: {}",
-        ran.out
-    );
-    let lines: Vec<&str> = ran.out.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(
-        lines,
-        vec!["batten deny gate report silent at batten.toml"],
-        "the could-not-look arm names the config, once: {lines:?}"
+        found,
+        [(
+            String::from("task guard missing"),
+            String::from("batten.toml")
+        )]
     );
 }
 
 #[test]
 fn the_repos_real_manifest_and_workflows_are_clean_today() {
-    // PROCESS-BOUNDARY: the committed repository is judged under the scrubbed
-    // environment a spawned engine gets; in process the session's own
-    // variables reach the verb and it refuses before judging.
+    // PROCESS-BOUNDARY: the one case that parses the real files, judged under
+    // the scrubbed environment a spawned engine gets; in process the session's
+    // own variables reach the verb and it refuses before judging.
     let output = common::run(
         common::committed_repo(),
         &["check", "--rule", "gate report silent"],
