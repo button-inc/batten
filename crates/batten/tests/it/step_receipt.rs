@@ -3627,7 +3627,7 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 19] = [
+const WHOLE_TREE: [(&str, &str); 23] = [
     (
         "hook-profile-check",
         "its rule reads `tree.plan`, which runs hk with `--all` over every tracked file: the lap traced 2,163 reads outside the two entries it once declared (8 Dec)",
@@ -3699,6 +3699,22 @@ const WHOLE_TREE: [(&str, &str); 19] = [
     (
         "mutant-changed",
         "keyed per mutant only through its carry, CLOUD-2959's",
+    ),
+    (
+        "shape-census",
+        "the census reads the whole committed config and its modules, and the suite's fixtures, as enforce-tree does",
+    ),
+    (
+        "hk-drift-caller-skip",
+        "hk drift projects every runner plan over the whole tree, as hk-drift does",
+    ),
+    (
+        "mutant-census",
+        "the census opens every tracked file in `[mutate].scope` for `#MUTANT` lines, so its inputs are that scope less the test trees it excludes (CLOUD-2789: the trace lint refused 852 reads)",
+    ),
+    (
+        "evaluator-closure-check",
+        "`check` loads the whole authority and its modules: 376 paths traced beyond the four once listed (CLOUD-2904)",
     ),
     (
         "mutant-sweep",

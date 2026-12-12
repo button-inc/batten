@@ -65,10 +65,8 @@ fn line(label: &str, raw: &str) -> String {
 
 #[test]
 fn every_committed_row_decides_as_it_did() {
-    let config: toml::Table = toml::from_str(
-        &std::fs::read_to_string(common::at_root("batten.toml")).expect("read batten.toml"),
-    )
-    .expect("the committed config is TOML");
+    let config: toml::Table =
+        toml::from_str(&common::committed_config()).expect("the committed config is TOML");
     let mut lines = Vec::new();
     for row in config["rule"].as_array().expect("[[rule]] rows") {
         let shaped = row.get("kind").and_then(toml::Value::as_str) == Some("shape")

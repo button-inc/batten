@@ -4343,6 +4343,13 @@ pub(crate) fn link_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
     dead_code,
     reason = "not every test binary stages the committed config"
 )]
+pub(crate) fn committed_config_text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
+    std::fs::read_to_string(&path).expect("this repository's batten.toml is readable")
+}
+
+/// [`committed_config_text`]'s view: the pin and scheduling removed.
+#[allow(dead_code, reason = "not every test binary reads the view")]
 pub(crate) fn committed_config() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
     let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
