@@ -1,13 +1,15 @@
-//! The four environment settings a land lap reads, through one seam
-//! (CLOUD-3126): `LAND_VERIFY`, `LAND_WORKFLOW`, `GH_REPO` and
-//! `LAND_ENTRY_GATES`.
+//! The environment settings a land lap reads, through one seam (CLOUD-3126):
+//! `LAND_VERIFY`, `LAND_WORKFLOW`, `GH_REPO`, `LAND_ENTRY_GATES`,
+//! `LAND_BODY_GATES`, `LAND_BODY_SOURCE` and `LAND_VERIFY_RECEIPT` — every one
+//! the repository's own `mise.toml` sets, so a lap run in process under `mise`
+//! inherited all of them.
 //!
 //! **THE SAME SEAM [`crate::rest::with_fixture`] IS, FOR THE SAME REASON.** A
 //! library caller cannot set the environment (the workspace forbids the
 //! `unsafe` `set_var` needs), so a lap was configurable only from a spawned
 //! binary, and a lap run in process inherited whatever the host's environment
 //! declared — a container's `LAND_ENTRY_GATES` stopped it at the entry gates.
-//! [`with_env`] scopes a [`LapEnv`] to the calling thread and replaces all four
+//! [`with_env`] scopes a [`LapEnv`] to the calling thread and replaces every one
 //! settings at once, so nothing the host set leaks into the run. Outside a
 //! scope, [`var`] reads the environment, as the binary always has.
 
@@ -19,8 +21,14 @@ pub const WORKFLOW: &str = "LAND_WORKFLOW";
 pub const REPO: &str = "GH_REPO";
 /// `$LAND_ENTRY_GATES`: the entry gates asked of the pull request body.
 pub const ENTRY_GATES: &str = "LAND_ENTRY_GATES";
+/// `$LAND_BODY_GATES`: the gates the ready step asks of the body.
+pub const BODY_GATES: &str = "LAND_BODY_GATES";
+/// `$LAND_BODY_SOURCE`: the program that reads the pull request's body.
+pub const BODY_SOURCE: &str = "LAND_BODY_SOURCE";
+/// `$LAND_VERIFY_RECEIPT`: the receipt a pulled verify verdict is read from.
+pub const VERIFY_RECEIPT: &str = "LAND_VERIFY_RECEIPT";
 
-/// The four settings, each `None` where unset.
+/// The settings, each `None` where unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LapEnv {
     /// [`VERIFY`].
@@ -31,17 +39,26 @@ pub struct LapEnv {
     pub repo: Option<String>,
     /// [`ENTRY_GATES`].
     pub entry_gates: Option<String>,
+    /// [`BODY_GATES`].
+    pub body_gates: Option<String>,
+    /// [`BODY_SOURCE`].
+    pub body_source: Option<String>,
+    /// [`VERIFY_RECEIPT`].
+    pub verify_receipt: Option<String>,
 }
 
 impl LapEnv {
     /// The setting `name` holds, or `None` for a name that is not one of the
-    /// four.
+    /// lap's.
     fn get(&self, name: &str) -> Option<Option<&str>> {
         let held = match name {
             VERIFY => &self.verify,
             WORKFLOW => &self.workflow,
             REPO => &self.repo,
             ENTRY_GATES => &self.entry_gates,
+            BODY_GATES => &self.body_gates,
+            BODY_SOURCE => &self.body_source,
+            VERIFY_RECEIPT => &self.verify_receipt,
             _ => return None,
         };
         Some(held.as_deref())
@@ -54,7 +71,7 @@ thread_local! {
 }
 
 /// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
-/// thread and `name` is one of the four, else the environment's.
+/// thread and `name` is one of the lap's, else the environment's.
 #[must_use]
 pub fn var(name: &str) -> Option<String> {
     let scoped = SCOPED.with(|scoped| {
@@ -69,7 +86,7 @@ pub fn var(name: &str) -> Option<String> {
     }
 }
 
-/// Run `body` with `env` answering all four settings on this thread, the
+/// Run `body` with `env` answering every lap setting on this thread, the
 /// previous scope restored on the way out, unwinding included.
 #[cfg(any(test, feature = "seam"))]
 pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
@@ -92,7 +109,7 @@ mod tests {
     /// unset one in the scope falling through to it, or the scope outliving
     /// its body (CLOUD-3126).
     #[test]
-    fn a_scoped_lap_env_replaces_all_four_and_ends_with_its_body() {
+    fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
         let path = std::env::var("PATH").ok();
         let env = LapEnv {
             verify: Some(String::from("true")),
@@ -104,7 +121,7 @@ mod tests {
             assert_eq!(
                 var("PATH"),
                 path,
-                "a name outside the four reads the environment"
+                "a name outside the lap's reads the environment"
             );
         });
         assert_eq!(var(VERIFY), std::env::var(VERIFY).ok(), "the scope ended");
