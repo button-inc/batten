@@ -3813,6 +3813,16 @@ fn run_suite(
     let Ok(ran) = spawn_arm(&arm, &env, suite_bound(suite)) else {
         return Selection::default();
     };
+    let selection = selection_of(&ran, suite, want, dir, &junit);
+    let _ = fs::remove_file(&junit);
+    selection
+}
+
+/// What a finished suite run `ran` selected, read by the suite's own reader,
+/// and [`ended_at_bound`] where its bound ended it (CLOUD-1860): the half of
+/// [`run_suite`] after the spawn, a function of the run alone, so the bound's
+/// branch is reached in process (CLOUD-2904).
+fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) -> Selection {
     let selection = match suite {
         Suite::Cargo { .. } => Selection {
             selected: libtest_lines(&ran.output) + nextest_lines(&ran.output),
@@ -3826,10 +3836,9 @@ fn run_suite(
             conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
         }
         Suite::Pytest { .. } => {
-            pytest_verdict(&crate::fsio::read_to_string(&junit).unwrap_or_default())
+            pytest_verdict(&crate::fsio::read_to_string(junit).unwrap_or_default())
         }
     };
-    let _ = fs::remove_file(&junit);
     if ran.outcome == Outcome::TimedOut {
         if let Some(stopped) = stopped_at(&ran.output) {
             use std::io::Write as _;
@@ -10540,16 +10549,13 @@ mod tests {
         let suite = Suite::Cargo {
             path: String::from("tests/toy.rs"),
         };
-        let verdict = unreported(
-            &ended_at_bound(Selection {
-                selected: 0,
-                ok: false,
-                reach: Reach::Reported,
-            }),
-            &suite,
-            &row,
-        )
-        .expect("a timed-out run reports no case");
+        // THE SWEEP'S OWN READING OF THE KILLED RUN: `run_suite`'s half after
+        // the spawn, over the run the bound just ended, reaches `TimedOut`
+        // whatever the suite printed before.
+        let selection = selection_of(&ran, &suite, &row.want, &dir, &dir.join("junit.xml"));
+        assert_eq!(selection.reach, Reach::TimedOut, "{selection:?}");
+        let verdict =
+            unreported(&selection, &suite, &row).expect("a timed-out run reports no case");
         assert!(
             matches!(verdict, Verdict::SuiteTimedOut { .. }),
             "{verdict}"
