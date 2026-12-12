@@ -10615,8 +10615,13 @@ fn parsed_file<'p>(
         .entry(file.to_owned())
         .or_insert_with(|| {
             let bytes = crate::fsio::read(root.join(file)).ok()?;
+            // THE REPOSITORY'S STORE FIRST, then the machine's (CLOUD-2904): a
+            // file's tests' own texts are this module's code's alone, so a
+            // fixture process with a fresh store reads what another derived.
             let tests = derived(store, "own", &bytes, || {
-                own_file(&String::from_utf8_lossy(&bytes))
+                derived(shared_store(), "own", &bytes, || {
+                    own_file(&String::from_utf8_lossy(&bytes))
+                })
             });
             Some((bytes, tests))
         })
@@ -15935,6 +15940,13 @@ pub fn dependency_index(
     Ok(index)
 }
 
+/// This process's handle on the machine-wide store ([`Derived::shared`]),
+/// opened once: what is derived from this module's code alone.
+fn shared_store() -> Option<&'static Derived> {
+    static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| Derived::shared("code")).as_ref()
+}
+
 /// `source`, the tree's file `file`, rendered for selection with no mutant and
 /// probed from `probe_from` ([`dependency_index`]).
 ///
@@ -15960,23 +15972,17 @@ fn selection_render(
     // ONCE PER MACHINE, ACROSS PROCESSES (CLOUD-2904): a rendering is a
     // function of this module's code and its key alone, so the shared store
     // answers a process that never rendered the file.
-    static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
     let mut bytes = format!("{file}\x1f{probe_from:?}\x1f").into_bytes();
     bytes.extend_from_slice(source.as_bytes());
-    let rendered = std::sync::Arc::new(derived(
-        SHARED.get_or_init(|| Derived::shared("selection")).as_ref(),
-        "select",
-        &bytes,
-        || {
-            render_in(
-                source,
-                &[],
-                none,
-                probe_from,
-                &FileScope::unscoped().at(file),
-            )
-        },
-    ));
+    let rendered = std::sync::Arc::new(derived(shared_store(), "select", &bytes, || {
+        render_in(
+            source,
+            &[],
+            none,
+            probe_from,
+            &FileScope::unscoped().at(file),
+        )
+    }));
     if let Ok(mut held) = memo.lock() {
         held.insert(key, std::sync::Arc::clone(&rendered));
     }
@@ -25379,12 +25385,13 @@ mod tests {
         assert_eq!(edited[&t], first[&t]);
         assert_ne!(edited[&u], first[&u]);
         let (_, other_build) = sweep(Some(&Derived::at(&state, "another build")));
-        // A TEST FILE'S OWN TEXTS ARE THE PROCESS'S, NOT THE BUILD'S
-        // ([`own_file`]): the two test files are not parsed for them again.
-        assert_eq!(
-            other_build,
-            parsed - 2,
-            "another build derives every file afresh but its tests' own texts"
+        // A TEST FILE'S OWN TEXTS ARE THE CODE'S, NOT THE BUILD'S
+        // ([`own_file`], [`shared_store`]): the process or the machine may
+        // already hold the two test files', so they are parsed again or not.
+        assert!(
+            other_build > 0 && other_build <= parsed && other_build + 2 >= parsed,
+            "another build derives every file afresh but its tests' own texts: \
+             {other_build} of {parsed}"
         );
     }
 
