@@ -183,12 +183,60 @@ pub fn declare_for_process(dir: &Path) {
     if declared_from_cache(&text, &path.to_string_lossy()) {
         return;
     }
-    let Ok(only) = toml::from_str::<ForgeOnly>(&text) else {
+    // THE ONE TABLE, NOT THE DOCUMENT (CLOUD-3139). The lenient parse used to
+    // tokenize the whole authority to read `forge`: 54.8 M of `batten spec`'s
+    // 73.1 M instructions on a cold cache. `forge_text` keeps the root keys and
+    // the `forge` sections only, which is every place TOML can define `forge`.
+    let Ok(only) = toml::from_str::<ForgeOnly>(&forge_text(&text)) else {
         return;
     };
     if let Some(forge) = only.forge {
         crate::rest::declare(forge);
     }
+}
+
+/// The part of a TOML document that can define the top-level `forge` key: the
+/// root keys before the first header, plus every `[forge]`, `[forge.*]` and
+/// `[[forge.*]]` section.
+///
+/// A header is recognized only outside a multi-line string, so a `[` line
+/// inside a `'''` or `"""` block is content, never a section. Any other
+/// spelling of `forge` would sit inside some other table, where it is a
+/// different key.
+fn forge_text(text: &str) -> String {
+    let mut kept = String::new();
+    let mut keep = true;
+    let mut open: Option<&str> = None;
+    for line in text.lines() {
+        if open.is_none() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('[') {
+                let name: String = trimmed
+                    .trim_start_matches('[')
+                    .split(']')
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                keep = name == "forge" || name.starts_with("forge.");
+            }
+        }
+        if keep {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        for delimiter in ["'''", "\"\"\""] {
+            if line.matches(delimiter).count() % 2 == 1 {
+                open = match open {
+                    Some(d) if d == delimiter => None,
+                    None => Some(delimiter),
+                    other => other,
+                };
+            }
+        }
+    }
+    kept
 }
 
 /// The other direction of [`parse`]: a [`Config`] back to TOML text.
@@ -4358,6 +4406,46 @@ mod tests {
     #[cfg(test)]
     use crate::error::UsageError;
     use std::fs;
+
+    /// `forge` as the whole document reads it, and as [`forge_text`]'s slice
+    /// reads it.
+    fn forge_both_ways(text: &str) -> (Option<toml::Value>, Option<toml::Value>) {
+        let whole: toml::Table = toml::from_str(text).expect("the whole document parses");
+        let slice: toml::Table = toml::from_str(&forge_text(text)).expect("the slice parses");
+        (whole.get("forge").cloned(), slice.get("forge").cloned())
+    }
+
+    /// Fails by: the slice dropping or changing any part of the real
+    /// authority's `forge` (CLOUD-3139). Embedded at compile time, so the case
+    /// judges the authority this build was made from and reads nothing.
+    #[test]
+    fn the_forge_slice_reads_the_authoritys_forge_exactly() {
+        let (whole, slice) = forge_both_ways(include_str!("../../../batten.toml"));
+        assert!(whole.is_some(), "premise: the authority declares a forge");
+        assert_eq!(whole, slice);
+    }
+
+    /// Fails by: an inline root `forge`, a `[forge.*]` subtable, or a header
+    /// lookalike inside a multi-line string reading differently through the
+    /// slice.
+    #[test]
+    fn the_forge_slice_keeps_root_keys_and_skips_headers_inside_strings() {
+        let inline = "version = 1\nforge = { kind = \"x\" }\n\n[other]\nk = 1\n";
+        let (whole, slice) = forge_both_ways(inline);
+        assert!(whole.is_some());
+        assert_eq!(whole, slice, "an inline root forge");
+
+        let hidden = "version = 1\n\n[other]\nnote = '''\n[forge]\nkind = \"fake\"\n'''\n\n[forge]\nkind = \"real\"\n\n[forge.sub]\na = 1\n\n[after]\nb = 2\n";
+        let (whole, slice) = forge_both_ways(hidden);
+        assert_eq!(whole, slice, "a [forge] inside a string is content");
+        assert_eq!(
+            slice
+                .as_ref()
+                .and_then(|f| f.get("kind"))
+                .and_then(toml::Value::as_str),
+            Some("real")
+        );
+    }
 
     // --- `[perf]` and the version floor --------------------------------------
 
