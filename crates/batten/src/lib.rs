@@ -12139,8 +12139,8 @@ fn run_override_spend(
         String::new,
         |record| record.binding.anchor.token(),
     );
-    // THIS RULE'S EPOCH (CLOUD-2779), never the whole surface's.
-    let epoch = epoch::for_rule(root, overrides.config_from.as_deref(), rule, token)?;
+    // WHAT IT ADMITS (CLOUD-2779, narrowed to the subject 12 Dec).
+    let epoch = epoch::for_admission(root, overrides.config_from.as_deref(), rule, token, subject)?;
     // AN OWNER-ONLY ROUTE IS THE OWNER'S TO OPEN (CLOUD-2926). `request` takes
     // the agent's answers on stdin, so an address and a situation hash alone let
     // an agent admit its own write to the rules it is judged by, which two
@@ -12759,7 +12759,13 @@ fn run_override_request(
     //
     // THIS RULE'S EPOCH (CLOUD-2779): the surface that decides `rule` and its
     // verdict, so an unrelated config edit leaves the admission bound.
-    let epoch = epoch::for_rule(root, overrides.config_from.as_deref(), rule, &resolved.id)?;
+    let epoch = epoch::for_admission(
+        root,
+        overrides.config_from.as_deref(),
+        rule,
+        &resolved.id,
+        subject,
+    )?;
     // `user.email` rather than a name: it is the accountable identity
     // `[attribution]` already decides over, and it is never a model identity
     // (`rules/commits.md`). An unset one is the empty string rather than
@@ -26490,15 +26496,14 @@ fn admit_mediated(decision: hook::Decision, out: &mut dyn Write) -> Result<hook:
     let Ok(head) = git::head_commit(root) else {
         return Ok(decision);
     };
-    // CACHED (#1276): a hook call's deny reached this every time, and the cold
-    // `describe` re-read and fingerprinted the whole tracked surface each call,
-    // measured at 61% of a warm `wired` call's instructions. The cached value is
-    // byte-identical or a bug (`describe_cached`). Per rule since CLOUD-2779,
-    // through the same cache.
-    let Ok(epoch) = epoch::for_rule_cached(root, None, refusal.rule(), class) else {
-        return Ok(decision);
-    };
     for subject in refusal.bindings() {
+        // WHAT THIS ADMISSION ADMITS, never the whole config generation: this
+        // rule's row, its verdict rows, its module and the subject's own path
+        // ([`epoch::for_admission`]), so another session's push to an unrelated
+        // row leaves an owner's answer bound.
+        let Ok(epoch) = epoch::for_admission(root, None, refusal.rule(), class, subject) else {
+            continue;
+        };
         let mut found = None;
         for anchor in call_anchors(root, refusal.rule(), subject, &head) {
             found = admission::admitted(root, refusal.rule(), class, subject, &anchor, &epoch)?;
@@ -26751,6 +26756,28 @@ fn moved_in_by_history(
         .collect()
 }
 
+/// Whether a spent `path write refused` admission names `path`, a protected
+/// path a shell call just changed, at `head`. `false` with no `head`.
+///
+/// READ AT `HEAD`, BEFORE THE WRITE: this runs after the call, so the working
+/// tree holds the admitted write's own bytes, and the subject's content an
+/// admission binds is what it was issued against.
+fn write_admitted(root: &Path, head: Option<&str>, path: &str) -> Result<bool> {
+    let Some(head) = head else {
+        return Ok(false);
+    };
+    let (rule, verdict) = (hook::PROTECTED_MUTATION, "path write refused");
+    let Ok(epoch) = epoch::for_admission(root, Some("HEAD"), rule, verdict, path) else {
+        return Ok(false);
+    };
+    for anchor in call_anchors(root, rule, path, head) {
+        if admission::admitted_path(root, rule, verdict, path, &anchor, &epoch)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A protected path a shell call changed without naming it (step 14): its
 /// `PostToolUse` re-reads the set its `PreToolUse` snapshotted, and any path
 /// that moved with no spent `path write refused` admission naming it is a
@@ -26796,29 +26823,10 @@ fn protected_escape(
     if changed.is_empty() {
         return Ok(None);
     }
-    let situation = git::head_commit(&root)
-        .ok()
-        .zip(epoch::for_rule_cached(&root, None, "protected-mutation", "path write refused").ok());
+    let head = git::head_commit(&root).ok();
     let mut unnamed = Vec::new();
     for changed_path in changed {
-        let mut admitted = false;
-        if let Some((head, epoch)) = &situation {
-            for anchor in call_anchors(&root, hook::PROTECTED_MUTATION, &changed_path, head) {
-                admitted = admission::admitted_path(
-                    &root,
-                    hook::PROTECTED_MUTATION,
-                    "path write refused",
-                    &changed_path,
-                    &anchor,
-                    epoch,
-                )?
-                .is_some();
-                if admitted {
-                    break;
-                }
-            }
-        }
-        if !admitted {
+        if !write_admitted(&root, head.as_deref(), &changed_path)? {
             unnamed.push(changed_path);
         }
     }
@@ -35626,9 +35634,9 @@ fn apply_admissions(
     // The HEAD term is gone from this path (CLOUD-1125): a tree finding is
     // anchored by its own fingerprint, which no commit enters. `epoch` still
     // resolves here, and could-not-look still admits nothing.
-    // PER RULE (CLOUD-2779), resolved once per rule and class: one that will
-    // not resolve admits nothing for that rule, as the whole surface's did.
-    let mut epochs: std::collections::BTreeMap<(String, String), Option<String>> =
+    // PER ADMITTED SUBJECT ([`epoch::for_admission`]), resolved once per rule,
+    // class and path: one that will not resolve admits nothing for it.
+    let mut epochs: std::collections::BTreeMap<(String, String, String), Option<String>> =
         std::collections::BTreeMap::new();
     // THE COMMIT'S OWN COPY (CLOUD-1674). The store is the spending host's and
     // nowhere else, so a runner reading the same commit found no record and
@@ -35665,8 +35673,10 @@ fn apply_admissions(
         };
         let anchor = admission::Anchor::Finding(fingerprint.clone()).token();
         let resolved = epochs
-            .entry((finding.rule.clone(), class.clone()))
-            .or_insert_with(|| epoch::for_rule_cached(root, config_from, &finding.rule, class).ok())
+            .entry((finding.rule.clone(), class.clone(), finding.path.clone()))
+            .or_insert_with(|| {
+                epoch::for_admission(root, config_from, &finding.rule, class, &finding.path).ok()
+            })
             .clone();
         let Some(epoch) = resolved else {
             kept.push(finding);

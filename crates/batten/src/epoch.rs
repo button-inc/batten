@@ -390,6 +390,92 @@ pub fn for_rule(dir: &Path, base_ref: Option<&str>, rule: &str, verdict: &str) -
     Ok(surface_fingerprint(&entries).to_hex())
 }
 
+/// The generation an ADMISSION binds: what it admits, and nothing else.
+///
+/// Of `batten.toml`, this rule's own `[[rule]]` rows and the `[[verdict]]` rows
+/// that name this rule or verdict; the rule's module source; the subject's own
+/// path ([`crate::admission::subject_path`]) where it names a file; and the
+/// engine version. An edit to any of those unbinds the admission, as it
+/// should: the question it answered has changed.
+///
+/// **NOT THE WHOLE CONFIG GENERATION.** Bound to [`for_rule`], an owner's
+/// answer went `unbound` whenever anyone pushed an unrelated row or file to
+/// the branch, which several sessions sharing one branch did within minutes
+/// (`eba66262`, `2d907ce9`, 12 Dec): the owner's Admit died before it was spent.
+/// A rule whose row names a `bundle` directory keeps [`for_rule`]'s wider
+/// reading, which this projection does not enumerate.
+///
+/// # Errors
+///
+/// As [`for_rule`].
+pub fn for_admission(
+    dir: &Path,
+    base_ref: Option<&str>,
+    rule: &str,
+    verdict: &str,
+    subject: &str,
+) -> Result<String> {
+    let config_file = crate::config_model::CONFIG_FILE;
+    let text = read_tracked(dir, config_file, base_ref)?;
+    let table: toml::Table = std::str::from_utf8(&text)
+        .ok()
+        .and_then(|text| toml::from_str(text).ok())
+        .ok_or_else(|| UsageError::raise(String::from("batten.toml will not parse as TOML")))?;
+    let rows = |key: &str, keep: &dyn Fn(&toml::Value) -> bool| -> Vec<toml::Value> {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .map_or_default(|rows| rows.iter().filter(|row| keep(row)).cloned().collect())
+    };
+    let id_is =
+        |row: &toml::Value, id: &str| row.get("id").and_then(toml::Value::as_str) == Some(id);
+    let own = rows("rule", &|row| id_is(row, rule));
+    if own.iter().any(|row| row.get("bundle").is_some()) {
+        return for_rule(dir, base_ref, rule, verdict);
+    }
+    let names = |row: &toml::Value| {
+        row.as_table().is_some_and(|fields| {
+            fields.values().any(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|text| text == rule || text == verdict)
+            })
+        })
+    };
+    let verdicts = rows("verdict", &names);
+    let mut projection = toml::Table::new();
+    projection.insert(String::from("rule"), toml::Value::Array(own.clone()));
+    projection.insert(String::from("verdict"), toml::Value::Array(verdicts));
+    let projected = toml::to_string(&projection)
+        .map_err(|err| UsageError::raise(format!("cannot project batten.toml: {err}")))?;
+    let mut entries = vec![(String::from(config_file), projected.into_bytes())];
+    if let Some(module) = own
+        .iter()
+        .find_map(|row| row.get("module").and_then(toml::Value::as_str))
+    {
+        let path = canonical_repo_path(module)?;
+        let contents = read_tracked(dir, &path, base_ref)?;
+        entries.push((path, contents));
+    }
+    // THE SUBJECT AS COMMITTED, never the working tree: an admitted write
+    // changes its own path, and a second edit under one admission before any
+    // commit is the same admitted change (`mediated_admission::a_spent_
+    // admission_admits_the_next_edit_before_any_commit`). Another session's
+    // push to the path moves `HEAD`'s copy, and unbinds it.
+    let path = crate::admission::subject_path(subject);
+    if !path.is_empty()
+        && let Ok(path) = canonical_repo_path(path)
+        && let Ok(contents) = read_tracked(dir, &path, Some(base_ref.unwrap_or("HEAD")))
+    {
+        entries.push((format!("subject:{path}"), contents));
+    }
+    entries.push((
+        String::from("engine"),
+        env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
+    ));
+    Ok(surface_fingerprint(&entries).to_hex())
+}
+
 /// [`for_rule`], served from the cache while [`describe_cached`]'s whole-surface
 /// epoch is unchanged: the per-rule value is a function of that surface, the
 /// rule's module and the engine, so an unchanged surface key with an unchanged
@@ -863,6 +949,74 @@ mod tests {
 
     fn parse(text: &str) -> Config {
         config::parse(text, "test").unwrap()
+    }
+
+    /// The admitted rule `owned` with its module, an unrelated rule `other`,
+    /// and a verdict row naming `owned`.
+    const ADMITTED: &str = "[[rule]]\nid = \"owned\"\nmodule = \"policy/owned.rego\"\n\n\
+         [[rule]]\nid = \"other\"\nseverity = \"warn\"\n\n\
+         [[verdict]]\nid = \"other refused\"\nrule = \"other\"\n\n\
+         [[verdict]]\nid = \"owned refused\"\nrule = \"owned\"\n";
+
+    /// [`ADMITTED`] as `batten.toml`, its module, and the admitted subject
+    /// `src/held.rs` beside an unrelated `src/other.rs`.
+    fn admission_fixture(name: &str) -> PathBuf {
+        let dir = crate::scratch::scratch(name);
+        fs::create_dir_all(dir.join("policy")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("policy/owned.rego"), "package owned\n").unwrap();
+        fs::write(dir.join("src/held.rs"), "held\n").unwrap();
+        fs::write(dir.join("src/other.rs"), "other\n").unwrap();
+        fs::write(dir.join("batten.toml"), ADMITTED).unwrap();
+        dir
+    }
+
+    fn admission_epoch(dir: &std::path::Path) -> String {
+        super::for_admission(dir, None, "owned", "owned refused", "src/held.rs Edit").unwrap()
+    }
+
+    /// AN OWNER'S ADMIT SURVIVES ANOTHER SESSION'S PUSH (12 Dec): an edit to an
+    /// unrelated rule row, a new table, or another file leaves the admission's
+    /// epoch where it was. Fails by: the whole config generation bound, which
+    /// unbound `eba66262` and `2d907ce9` within minutes of the owner's answer.
+    #[test]
+    fn an_unrelated_change_keeps_an_admission_bound() {
+        let dir = admission_fixture("epoch-admission-kept");
+        let issued = admission_epoch(&dir);
+        let moved = ADMITTED
+            .replace("severity = \"warn\"", "severity = \"deny\"")
+            .replace(
+                "rule = \"other\"\n",
+                "rule = \"other\"\nreason = \"moved\"\n",
+            )
+            + "\n[[verb]]\nid = \"added\"\n";
+        fs::write(dir.join("batten.toml"), moved).unwrap();
+        fs::write(dir.join("src/other.rs"), "moved\n").unwrap();
+        assert_eq!(admission_epoch(&dir), issued);
+    }
+
+    /// WHAT IT ADMITS STILL UNBINDS IT: the rule's own row, a verdict row
+    /// naming it, or its module, each changed alone; the subject's own path is
+    /// read as committed, so its direction is `mediated_admission`'s, over a
+    /// repository. Fails by: any one of them left out of the binding.
+    #[test]
+    fn a_change_to_what_it_admits_unbinds_an_admission() {
+        let row = ADMITTED.replace(
+            "module = \"policy/owned.rego\"\n",
+            "module = \"policy/owned.rego\"\nseverity = \"warn\"\n",
+        );
+        let verdict = format!("{ADMITTED}reason = \"moved\"\n");
+        let edits = [
+            ("row", "batten.toml", row.as_str()),
+            ("verdict", "batten.toml", verdict.as_str()),
+            ("module", "policy/owned.rego", "package owned\n# moved\n"),
+        ];
+        for (what, path, text) in edits {
+            let dir = admission_fixture(&format!("epoch-admission-{what}"));
+            let issued = admission_epoch(&dir);
+            fs::write(dir.join(path), text).unwrap();
+            assert_ne!(admission_epoch(&dir), issued, "a changed {what} unbinds");
+        }
     }
 
     /// GIT'S RACY RULE, held (CLOUD-2315): an entry vouches only for files whose

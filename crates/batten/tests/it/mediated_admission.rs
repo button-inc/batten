@@ -508,6 +508,32 @@ fn a_spent_admission_admits_the_next_edit_before_any_commit() {
     );
 }
 
+/// THE ADMISSION'S SCOPE (12 Dec): bound to the subject's own path as
+/// committed, a push to another path leaves an owner's answer bound, and a
+/// commit to the admitted path unbinds it. Fails by: the subject left out of
+/// the binding, or the whole tree bound in its place.
+#[test]
+fn a_commit_to_the_admitted_path_unbinds_and_one_elsewhere_does_not() {
+    let dir = doc_fixture("mediated-admission-subject-scope");
+    let epoch = || batten::epoch::for_admission(&dir, None, RULE, CLASS, DOC).expect("an epoch");
+    let issued = epoch();
+    common::write(&dir, ORDINARY, "another session's push\n");
+    common::git_in(&dir, &["commit", "-qam", "elsewhere"]);
+    assert_eq!(
+        epoch(),
+        issued,
+        "a push elsewhere keeps the admission bound"
+    );
+    common::write(&dir, DOC, "another session's edit\n");
+    assert_eq!(
+        epoch(),
+        issued,
+        "an uncommitted edit is the admitted change"
+    );
+    common::git_in(&dir, &["commit", "-qam", "the admitted path, moved"]);
+    assert_ne!(epoch(), issued, "a commit to the admitted path unbinds it");
+}
+
 /// An admission spent before this change carries `call:<head>`, and it still
 /// reads and admits at that HEAD exactly as it did.
 ///
@@ -520,7 +546,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let dir = doc_fixture("mediated-admission-legacy-call");
     assert_eq!(verdict(&dir, DOC), Some(2), "the premise");
     let head = batten::git::head_commit(&dir).expect("a head");
-    let epoch = batten::epoch::for_rule(&dir, None, RULE, CLASS).expect("an epoch");
+    let epoch = batten::epoch::for_admission(&dir, None, RULE, CLASS, DOC).expect("an epoch");
     let anchor = Anchor::Call { head };
     let token = anchor.token();
     let issued = admission::issue(
