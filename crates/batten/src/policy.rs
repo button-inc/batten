@@ -1428,13 +1428,19 @@ fn check_tables(
     verdicts: &[crate::config_model::DeclaredVerdict],
     checks: ModuleChecks,
 ) -> Result<(
-    Option<Vec<crate::config_model::DeclaredVerdict>>,
+    Option<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
     BTreeSet<String>,
 )> {
     if checks == ModuleChecks::SkipOnHotPath {
         return Ok((None, BTreeSet::new()));
     }
-    Ok((Some(registry_for(verdicts)?), collidable_tokens(verdicts)))
+    // THE SHARED TABLE, NOT A COPY OF IT (CLOUD-2904): a config with no
+    // `[[verdict]]` row borrows the process's one shipped registry, where
+    // `registry_for`'s copy cloned every row's doc on every checked load.
+    Ok((
+        Some(registry_shared(verdicts)?),
+        collidable_tokens(verdicts),
+    ))
 }
 
 /// Refuse a preset enabled at a scope none of its modules decide (CLOUD-1181,
@@ -4626,12 +4632,19 @@ fn collidable_tokens(verdicts: &[crate::config_model::DeclaredVerdict]) -> BTree
     // the VENDORED PRESETS — the third is the one that bites: `trunk push
     // forced` is a preset's class, and a set built from the first two refuses
     // a name the collapse arm requires.
-    let vendored = crate::config_check::preset::verdict_rows();
+    // THE PRESETS' IDS, READ ONCE PER PROCESS (CLOUD-2904): a projection of
+    // compiled-in manifests, rebuilt row by row on every checked load before.
+    static VENDORED: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        crate::config_check::preset::verdict_rows()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    });
     verdicts
         .iter()
         .filter(|entry| !entry.retired())
         .map(|entry| entry.id.clone())
-        .chain(vendored.into_iter().map(|entry| entry.id))
+        .chain(VENDORED.iter().cloned())
         .chain(
             crate::verdict::native_tokens()
                 .iter()
