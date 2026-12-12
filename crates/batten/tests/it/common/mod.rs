@@ -4890,14 +4890,13 @@ impl GixRepo {
 
     /// Point the full ref `name` at `id`.
     pub(crate) fn point(&self, name: &str, id: gix::ObjectId) {
-        self.repo
-            .reference(
-                name,
-                id,
-                gix::refs::transaction::PreviousValue::Any,
-                "fixture",
-            )
-            .expect("a ref");
+        // A LOOSE REF WRITTEN AS A FILE, NO REFLOG (CLOUD-2904): gix's ref
+        // transaction signs a reflog line, and resolving that signature reads
+        // the local time zone — 3.9M of a 56.9M-instruction case (callgrind,
+        // 12 Dec). A fixture's history is never read through its reflog.
+        let path = self.repo.git_dir().join(name);
+        fs::create_dir_all(path.parent().expect("a ref has a parent")).expect("the ref directory");
+        fs::write(path, format!("{id}\n")).expect("a ref");
     }
 
     /// An annotated tag `name` over `target`, its ref written.
@@ -5216,39 +5215,59 @@ pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
     let text = TEXT.get_or_init(|| {
         std::fs::read_to_string(at_root("batten.toml")).expect("the committed config reads")
     });
-    // FOUND BY SEARCH, NOT BY SCANNING EVERY LINE (CLOUD-2904): each wanted
-    // `key = "value"` line is located with the standard library's substring
-    // search, then widened to its block — the `[[table]]` header right above it
-    // and every line up to the next header that is not one of its sub-tables.
+    // THE LINE SCAN RUNS ONCE PER CONFIG, NOT ONCE PER CASE (CLOUD-2904): any
+    // whole-text scan is ~20M instructions at this profile's opt-level 0
+    // (callgrind, 12 Dec: `match_indices` 20M, a `read_until` walk 33M), and
+    // each case is its own process. The offsets are kept in the target's tmp
+    // dir, keyed by the file's length and mtime, and every one is checked
+    // against the text before it is used, so a stale index costs a rescan and
+    // never a wrong row.
+    let wanted: Vec<String> = selected
+        .iter()
+        .map(|(_, key, value)| format!("{key} = \"{value}\""))
+        .collect();
+    let lines = line_index(text);
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for (which, want) in wanted.iter().enumerate() {
+        // Row lines are sorted by their text, so each wanted line is a binary
+        // search and nothing in the index is decoded that the search skips.
+        let first = partition(lines.keyed_len(), |at| {
+            line_text(text, lines.keyed(at)) < want.as_str()
+        });
+        for at in first..lines.keyed_len() {
+            let offset = lines.keyed(at);
+            if line_text(text, offset) != want {
+                break;
+            }
+            if offset == 0 || text.as_bytes()[offset - 1] == b'\n' {
+                hits.push((which, offset));
+            }
+        }
+    }
+    let line_at = |start: usize| line_text(text, start).trim_end();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (table, key, value) in selected {
-        let line = format!("\n{key} = \"{value}\"\n");
+    for (index, (table, key, value)) in selected.iter().enumerate() {
         let header = format!("[[{table}]]");
+        let nested_aot = format!("[[{table}.");
+        let nested_tab = format!("[{table}.");
         let mut hit = false;
-        for (at, _) in text.match_indices(&line) {
-            // The header this line sits under: the nearest line opening `[`.
-            let Some(open) = text[..=at].rfind("\n[") else {
+        for (_, row) in hits.iter().filter(|(which, _)| *which == index) {
+            // The header this line sits under: the nearest header above it.
+            let above = partition(lines.headers_len(), |at| lines.header(at) < *row);
+            let Some(start) = above.checked_sub(1).map(|at| lines.header(at)) else {
                 continue;
             };
-            let start = open + 1;
-            let head_end = text[start..].find('\n').map_or(text.len(), |n| start + n);
-            if text[start..head_end].trim_end() != header {
+            if line_at(start) != header {
                 continue;
             }
             // The block ends at the next header that is not `[[table.` or `[table.`.
-            let nested_aot = format!("[[{table}.");
-            let nested_tab = format!("[{table}.");
-            let mut end = text.len();
-            let mut from = head_end;
-            while let Some(next) = text[from..].find("\n[") {
-                let at_header = from + next + 1;
-                let rest = &text[at_header..];
-                if !(rest.starts_with(&nested_aot) || rest.starts_with(&nested_tab)) {
-                    end = at_header;
-                    break;
-                }
-                from = at_header;
-            }
+            let end = (above..lines.headers_len())
+                .map(|at| lines.header(at))
+                .find(|next| {
+                    let rest = &text[*next..];
+                    !(rest.starts_with(&nested_aot) || rest.starts_with(&nested_tab))
+                })
+                .unwrap_or(text.len());
             ranges.push((start, end));
             hit = true;
         }
@@ -5272,6 +5291,148 @@ pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The line of `text` starting at byte `start`, without its newline.
+fn line_text(text: &str, start: usize) -> &str {
+    let rest = &text[start..];
+    rest.split_once('\n').map_or(rest, |(line, _)| line)
+}
+
+/// Whether `line` opens a `[`-header or is an `ident = "…"` row line: the two
+/// shapes [`committed_rows`] selects by.
+fn indexed(line: &str) -> bool {
+    line.starts_with('[')
+        || line.split_once(" = \"").is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        })
+}
+
+/// The first position in `0..len` where `before` stops holding.
+fn partition(len: usize, before: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if before(mid) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The committed config's line offsets as stored: little-endian `u32`s,
+/// header offsets ascending, then row-line offsets sorted by their line's text.
+/// Read in place, so a lookup decodes only the entries it touches.
+struct LineIndex {
+    bytes: Vec<u8>,
+    headers: usize,
+    keyed: usize,
+}
+
+impl LineIndex {
+    fn word(&self, at: usize) -> usize {
+        let at = 8 + at * 4;
+        let mut word = [0; 4];
+        word.copy_from_slice(&self.bytes[at..at + 4]);
+        u32::from_le_bytes(word) as usize
+    }
+
+    fn headers_len(&self) -> usize {
+        self.headers
+    }
+
+    fn header(&self, at: usize) -> usize {
+        self.word(at)
+    }
+
+    fn keyed_len(&self) -> usize {
+        self.keyed
+    }
+
+    fn keyed(&self, at: usize) -> usize {
+        self.word(self.headers + at)
+    }
+
+    /// `bytes` as an index of `text`, when its counts fit and its entries point
+    /// inside the text.
+    fn over(bytes: Vec<u8>, text: &str) -> Option<Self> {
+        let count = |at: usize| -> Option<usize> {
+            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
+        };
+        let (headers, keyed) = (count(0)?, count(4)?);
+        (bytes.len() == 8 + (headers + keyed) * 4).then_some(())?;
+        let index = Self {
+            bytes,
+            headers,
+            keyed,
+        };
+        let last = index.headers.checked_sub(1).map(|at| index.header(at));
+        last.is_none_or(|at| at < text.len()).then_some(index)
+    }
+}
+
+/// The committed config's index, from the cache when its stamp — the file's
+/// length and mtime — still describes the config, else from one scan that
+/// rewrites it. The offsets a lookup uses are re-read against the text by the
+/// caller, so an index the stamp failed to invalidate cannot select a wrong row.
+fn line_index(text: &str) -> LineIndex {
+    let config = at_root("batten.toml");
+    let stamp = fs::metadata(&config)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+        .and_then(|(len, modified)| {
+            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{len} {}\n", since.as_nanos()))
+        });
+    // BESIDE THE SCRATCH PARENT, NOT IN IT: the reaper collects every lockless
+    // entry under it, so an index kept there lived one run.
+    let home = scratch_parent();
+    let home = home.parent().unwrap_or(&home).to_path_buf();
+    let cache = home.join("committed-rows.idx");
+    if let Some(stamp) = &stamp
+        && let Ok(body) = fs::read(&cache)
+        && let Some(rest) = body.strip_prefix(stamp.as_bytes())
+        && let Some(index) = LineIndex::over(rest.to_vec(), text)
+    {
+        return index;
+    }
+    let mut headers: Vec<u32> = Vec::new();
+    let mut keyed: Vec<u32> = Vec::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        if line.starts_with('[') {
+            headers.push(u32::try_from(at).expect("the config fits a u32"));
+        } else if indexed(line) {
+            keyed.push(u32::try_from(at).expect("the config fits a u32"));
+        }
+        at += line.len() + 1;
+    }
+    keyed.sort_by(|left, right| {
+        line_text(text, *left as usize).cmp(line_text(text, *right as usize))
+    });
+    let mut bytes = Vec::with_capacity(8 + (headers.len() + keyed.len()) * 4);
+    bytes.extend_from_slice(&u32::try_from(headers.len()).expect("a count").to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(keyed.len()).expect("a count").to_le_bytes());
+    for word in headers.iter().chain(&keyed) {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    if let Some(stamp) = stamp {
+        let mut body = stamp.into_bytes();
+        body.extend_from_slice(&bytes);
+        // Written beside, then renamed: a parallel case reads the old index or
+        // the new one, never half of one.
+        let partial = cache.with_extension(format!("idx.{}", std::process::id()));
+        let _ = fs::create_dir_all(&home);
+        if fs::write(&partial, body).is_ok() {
+            let _ = fs::rename(&partial, &cache);
+        }
+    }
+    LineIndex::over(bytes, text).expect("a fresh index describes its text")
 }
 
 /// A gix-written repository holding `config` and `files` alone, HEAD on
