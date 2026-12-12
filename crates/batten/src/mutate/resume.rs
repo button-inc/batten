@@ -358,7 +358,8 @@ pub fn journaled(
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
-    wrap(root, &state, &inputs, command)
+    let skip = selected.map(|census| census.skip).unwrap_or_default();
+    wrap(root, &state, &inputs, command, &skip)
 }
 
 /// Under the run state: each archived test binary's file name and digest, one
@@ -694,6 +695,7 @@ pub fn wrap(
     state: &Path,
     key: &str,
     command: &[String],
+    skip: &[(String, String)],
 ) -> Result<Vec<String>> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
@@ -701,7 +703,7 @@ pub fn wrap(
     std::fs::create_dir_all(&journal)?;
     let config = state.join("nextest.toml");
     let wrapper = pinned_wrapper(state, &std::env::current_exe()?, &super::running_image()?)?;
-    crate::durable::replace(&config, config_text(config_root, &wrapper, &journal)?)?;
+    crate::durable::replace(&config, config_text(config_root, &wrapper, &journal, skip)?)?;
     Ok(with_config(command, &config.to_string_lossy()))
 }
 
@@ -861,9 +863,19 @@ fn select(
     let (held, mut census) = held_census(root, resources, &env)?;
     let expected = expectations(&held, whole_tree);
     census.held -= held.len() - expected.len();
+    let mut skip = Vec::new();
     for ((name, binary), key) in &expected {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
+        // HELD BEFORE THE RUN (CLOUD-2904, promise 2): a case whose pass is
+        // already receipted under its dependency key is tallied a hit here
+        // and filtered out of the run, never started to be replayed.
+        if held_took(state, key).is_some() {
+            std::fs::create_dir_all(state.join(HIT))?;
+            crate::durable::replace(state.join(HIT).join(expect_name(name, binary)), "")?;
+            skip.push((name.clone(), binary.clone()));
+        }
     }
+    census.skip = skip;
     Ok(census)
 }
 
@@ -921,7 +933,7 @@ fn names_whole_tree(name: &str, whole_tree: &[String]) -> bool {
 /// What one reading of the reach store held, and why each record it did not
 /// hold went: the counts `ci-suite`'s gate log was missing when selection held
 /// 0 of 12,128 (CLOUD-2784 part 1, open question 2).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Census {
     /// Sealed records the store holds.
     pub sealed: usize,
@@ -946,6 +958,9 @@ pub struct Census {
     pub unread: usize,
     /// The command does not build as the sweep did, so nothing was read.
     pub unswept: bool,
+    /// Held cases whose pass is already receipted (name, binary id): filtered
+    /// out of the run rather than started (CLOUD-2904, promise 2).
+    pub skip: Vec<(String, String)>,
 }
 
 impl Census {
@@ -2430,7 +2445,12 @@ fn prune_others(state: &Path, keep: &Path) -> Result<()> {
 /// # Errors
 ///
 /// The repository's nextest config does not parse.
-pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String> {
+pub fn config_text(
+    root: &Path,
+    wrapper: &Path,
+    journal: &Path,
+    skip: &[(String, String)],
+) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
         .parse()
         .context("parse nextest.toml")?;
@@ -2471,6 +2491,13 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
     {
         doc["store"]["dir"] = toml_edit::value(state.join("nextest-store").display().to_string());
     }
+    // A HELD CASE IS NEVER STARTED (CLOUD-2904, promise 2): a case whose
+    // dependency key already has a pass is filtered out of the run by the
+    // profile's `default-filter`, which nextest intersects with any filter
+    // the command names, rather than started and answered by the wrapper.
+    if let Some(filter) = held_filter(&doc, &profile, skip) {
+        doc["profile"][&profile]["default-filter"] = toml_edit::value(filter);
+    }
     let mut config = doc.to_string();
     config.push_str(&stanza);
     let wrapper = toml_edit::Value::from(wrapper.to_string_lossy().into_owned());
@@ -2481,6 +2508,54 @@ pub fn config_text(root: &Path, wrapper: &Path, journal: &Path) -> Result<String
          [[profile.default.scripts]]\nfilter = \"all()\"\nrun-wrapper = \"{WRAPPER}\"\n"
     );
     Ok(config)
+}
+
+/// The `default-filter` for `profile` that leaves out every case of `skip`
+/// (name, binary id), intersected with the one `doc` already gives it (or,
+/// failing that, `default`'s, which nextest would inherit). `None` with
+/// nothing to skip, so a run with no receipts keeps its config as it was.
+fn held_filter(
+    doc: &toml_edit::DocumentMut,
+    profile: &str,
+    skip: &[(String, String)],
+) -> Option<String> {
+    if skip.is_empty() {
+        return None;
+    }
+    let existing = [profile, "default"].iter().find_map(|name| {
+        doc.get("profile")
+            .and_then(|profiles| profiles.get(name))
+            .and_then(|table| table.get("default-filter"))
+            .and_then(|filter| filter.as_str())
+            .map(str::to_owned)
+    });
+    let held = skip
+        .iter()
+        .map(|(name, binary)| {
+            format!(
+                "(binary_id(={}) & test(={}))",
+                filter_atom(binary),
+                filter_atom(name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let base = existing.unwrap_or_else(|| String::from("all()"));
+    Some(format!("({base}) - ({held})"))
+}
+
+/// `text` as a nextest filterset equality argument: written in the
+/// `/regex/`-free form, with the characters the parser treats as closing
+/// the argument escaped.
+fn filter_atom(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, ')' | ',' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// The `JUnit` report a journaled run writes where its profile names none.
@@ -3220,6 +3295,28 @@ pub fn case_target(program: &str, package_dir: &Path, digest: Option<&str>) -> R
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a held case — its pass already receipted under its
+    /// dependency key — started by nextest and answered by the wrapper rather
+    /// than filtered out of the run (CLOUD-2904, promise 2); or a run with
+    /// nothing held given a filter at all, or the profile's own filter dropped.
+    #[test]
+    fn a_held_case_is_filtered_out_of_the_run_never_started() {
+        let skip = [(String::from("a::b(c)"), String::from("batten::it"))];
+        let bare: toml_edit::DocumentMut = "".parse().unwrap();
+        assert_eq!(super::held_filter(&bare, "default", &[]), None);
+        assert_eq!(
+            super::held_filter(&bare, "default", &skip).as_deref(),
+            Some(r"(all()) - ((binary_id(=batten::it) & test(=a::b(c\))))")
+        );
+        let own: toml_edit::DocumentMut = "[profile.default]\ndefault-filter = \"kind(test)\"\n"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            super::held_filter(&own, "ci", &skip).as_deref(),
+            Some(r"(kind(test)) - ((binary_id(=batten::it) & test(=a::b(c\))))")
+        );
+    }
+
     /// Fails by: a lap worktree and the owner checkout, which share one run
     /// state, writing one `start`, so a run in the owner's checkout moved the
     /// key a lap's run compared against (CLOUD-3037).
