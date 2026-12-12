@@ -39883,6 +39883,36 @@ mod tests {
         );
     }
 
+    /// Fails by: `stall_progress` reading anything but the registered task's
+    /// own phase, so a gate that reports a new step reads as standing still,
+    /// or one that wedged reads as moving (CLOUD-2369). The registry half of
+    /// `land::a_verify_that_never_advances_stops_itself`, in process
+    /// (CLOUD-2904).
+    #[test]
+    fn a_phase_push_moves_the_stalls_progress() {
+        let repo = crate::scratch::scratch("lib-stall-progress");
+        crate::testing::contain_state(&repo.join("state"));
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let git_dir = crate::git::git_dir(&repo).unwrap();
+        batten_base::task::register(&git_dir, "land", "424242", "verify", 100);
+        let before = super::stall_progress(&git_dir, 424_242).expect("a registered task reads");
+        batten_base::task::push(
+            &git_dir,
+            "424242",
+            batten_base::task::Signal::Phase,
+            "wedged",
+            100,
+        );
+        let after = super::stall_progress(&git_dir, 424_242).expect("still registered");
+        assert_ne!(before, after, "a new phase in the same second is a move");
+        assert!(after.ends_with(" wedged"), "the phase is read: {after}");
+        assert_eq!(
+            super::stall_progress(&git_dir, 1),
+            None,
+            "an unregistered task has no progress to read"
+        );
+    }
+
     /// Fails by: a lap whose engine sources moved never building them (the
     /// digest test inverted, so the gate falls back to `cargo run` per step),
     /// or an engine no build of this tree attests handed to the gate
