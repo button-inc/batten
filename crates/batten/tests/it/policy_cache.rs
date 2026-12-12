@@ -123,6 +123,48 @@ const CALLS: [&str; 5] = [
     r#"{"call":{"operation":"exec","command":"git status"}}"#,
 ];
 
+/// One load of `root`'s module under the fixed row id `id`, at `checks`.
+fn load_as(root: &std::path::Path, id: &str, checks: policy::ModuleChecks) -> policy::Bundle {
+    let verdicts: &'static [batten::config_model::DeclaredVerdict] =
+        Box::leak(common::verdicts_in(root).into_boxed_slice());
+    let vocabulary = policy::Vocabulary {
+        verdicts,
+        ..policy::Vocabulary::EMPTY
+    };
+    policy::load(root, &[row(id, "cached.rego")], vocabulary, checks, None)
+        .expect("the fixture loads")
+        .remove(0)
+}
+
+/// THE ENTRY IS THE CONTENT'S, NOT THE ROW ID'S (CLOUD-2904). Two modules
+/// loaded under one row id both stay cached: each second load, hot-path and
+/// checked, compiles no engine. Filed by row id, the second module's entry
+/// replaced the first's, so every case that reused a fixture id re-compiled
+/// the other's module on every load.
+///
+/// Fails by: an entry's path derived from the row id alone.
+#[test]
+fn two_modules_under_one_row_id_both_stay_cached() {
+    let id = format!("policy-shared-id-{}", std::process::id());
+    let first = root_with("shared-id-first", ANSWERS_EVERY_RULE);
+    let second = root_with("shared-id-second", EDITED);
+    for checks in [
+        policy::ModuleChecks::SkipOnHotPath,
+        policy::ModuleChecks::RunOverSelection,
+    ] {
+        let _ = load_as(&first, &id, checks);
+        let _ = load_as(&second, &id, checks);
+        let before = policy::engines_constructed();
+        let _ = load_as(&first, &id, checks);
+        let _ = load_as(&second, &id, checks);
+        assert_eq!(
+            policy::engines_constructed() - before,
+            0,
+            "at {checks:?}, both modules under one id must answer from the cache"
+        );
+    }
+}
+
 #[test]
 fn a_warm_load_compiles_no_engine() {
     let root = root_with("warm", ANSWERS_EVERY_RULE);
