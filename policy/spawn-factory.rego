@@ -139,15 +139,11 @@ test_the_named_factories_pass if {
 }
 
 test_the_hk_plan_factory_passes if {
-	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": [
-		"pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {",
-	]}}}
+	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": ["pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {"]}}}
 }
 
 test_an_unnamed_hk_factory_is_refused if {
-	count(violation) == 1 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": [
-		"pub fn other_command(root: &Path) -> std::process::Command {",
-	]}}}
+	count(violation) == 1 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": ["pub fn other_command(root: &Path) -> std::process::Command {"]}}}
 }
 
 test_clap_is_not_a_spawn if {
