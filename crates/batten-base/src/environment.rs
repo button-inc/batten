@@ -70,7 +70,7 @@ const DISPOSABLE: &str = "disposable";
 /// neither, and each repairs only as its environment licenses.
 #[must_use]
 pub fn disposable(signal: Option<HostSignal>, marker: Option<&std::path::Path>) -> bool {
-    let read = |key: &str| std::env::var(key).ok();
+    let read = |key: &str| crate::lap_env::host::var(key);
     disposable_with(signal, marker, &read)
 }
 
@@ -151,7 +151,7 @@ impl Host {
 /// detected, on the owner's instruction.)
 #[must_use]
 pub fn host(signal: Option<HostSignal>) -> Host {
-    let read = |key: &str| std::env::var(key).ok();
+    let read = |key: &str| crate::lap_env::host::var(key);
     host_of(signal, &read)
 }
 

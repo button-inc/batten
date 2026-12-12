@@ -138,10 +138,17 @@ fn documents(payload: &str) -> Vec<serde_json::Value> {
     ))
 }
 
-/// [`documents`] with the host's background maximum raised to `ms`, through
-/// the host-environment seam rather than a spawned child's environment.
+/// [`documents`] with the host's background maximum raised to `ms`.
 fn documents_at_host_max(ms: &str, payload: &str) -> Vec<serde_json::Value> {
-    let env = common::spawn_env().set("BASH_MAX_TIMEOUT_MS", ms);
+    documents_with(&[("BASH_MAX_TIMEOUT_MS", ms)], payload)
+}
+
+/// [`documents`] with each of `vars` set on the spawn's environment, through
+/// the host-environment seam rather than a spawned child's (CLOUD-2904).
+fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<serde_json::Value> {
+    let env = vars.iter().fold(common::spawn_env(), |env, (name, value)| {
+        env.set(name, *value)
+    });
     let (code, out, err) =
         common::adjudicate_under(env, &root(), &["--harness", "claude-code"], payload);
     assert_ne!(code, Some(3), "the verb answered: {err}");
@@ -348,8 +355,8 @@ fn pinned_store(name: &str, programs: &[&str]) -> PathBuf {
 fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
     let data = pinned_store("pin-rewrite-store", &["cargo"]);
     let rewritten = |command: &str| {
-        let documents = documents_from(
-            common::batten().env("MISE_DATA_DIR", &data),
+        let documents = documents_with(
+            &[("MISE_DATA_DIR", &data.to_string_lossy())],
             &shell("default", command),
         );
         let text = serde_json::to_string(&documents).expect("documents");
@@ -382,8 +389,8 @@ fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
 #[test]
 fn the_bypass_variable_keeps_a_pinned_call_bare() {
     let data = pinned_store("pin-rewrite-bypass", &["cargo"]);
-    let documents = documents_from(
-        common::batten().env("MISE_DATA_DIR", &data),
+    let documents = documents_with(
+        &[("MISE_DATA_DIR", &data.to_string_lossy())],
         &shell("default", "BATTEN_PIN_BYPASS=1 cargo metadata --no-deps"),
     );
     assert!(
@@ -402,8 +409,8 @@ fn the_bypass_variable_keeps_a_pinned_call_bare() {
 #[test]
 fn a_bare_call_another_row_refuses_is_not_rewritten() {
     let data = pinned_store("pin-rewrite-other", &["gh"]);
-    let documents = documents_from(
-        common::batten().env("MISE_DATA_DIR", &data),
+    let documents = documents_with(
+        &[("MISE_DATA_DIR", &data.to_string_lossy())],
         &shell("default", "gh pr merge 42"),
     );
     assert!(
@@ -829,9 +836,7 @@ fn a_worktree_spawn_is_refused_in_auto() {
         "Agent",
         &serde_json::json!({ "subagent_type": "general-purpose", "isolation": "worktree", "prompt": "x" }),
     );
-    let mut disposable = common::batten();
-    disposable.env("CLAUDE_CODE_REMOTE", "true");
-    let (decision, reason) = documents_from(&mut disposable, &worktree)
+    let (decision, reason) = documents_with(&[("CLAUDE_CODE_REMOTE", "true")], &worktree)
         .iter()
         .find_map(|document| {
             let inner = document.get("hookSpecificOutput")?;
@@ -848,11 +853,8 @@ fn a_worktree_spawn_is_refused_in_auto() {
     // refusal this case once asserted for every host now holds only on a
     // disposable one. Pinned here beside the refusal, so the host is the one
     // thing that moves the decision, with both of the host's signals absent.
-    let mut machine = common::batten();
-    machine
-        .env_remove("CLAUDE_CODE_REMOTE")
-        .env_remove("BATTEN_ENVIRONMENT");
-    let refused = documents_from(&mut machine, &worktree)
+    // The spawn's scope holds both host signals unset.
+    let refused = documents(&worktree)
         .iter()
         .find_map(|document| {
             let inner = document.get("hookSpecificOutput")?;
@@ -1361,15 +1363,15 @@ fn a_plan_mode_session_attaches_its_state_repository() {
             "tool_name": tool,
             "tool_input": { "owner": "acme", "repo": "state", "access": "push" },
         });
-        let mut command = common::batten();
-        command.env("BATTEN_STATE_REPO", "acme/state");
-        let outcome = common::stdin_run(
-            &mut command,
+        let (_, out, _) = common::adjudicate_under(
+            common::spawn_env().set("BATTEN_STATE_REPO", "acme/state"),
             &dir,
-            &["adjudicate", "--harness", "claude-code"],
+            &["--harness", "claude-code"],
             &payload.to_string(),
         );
-        parsed(&outcome)
+        out.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect::<Vec<_>>()
             .iter()
             .find_map(|document| {
                 let inner = document.get("hookSpecificOutput")?;

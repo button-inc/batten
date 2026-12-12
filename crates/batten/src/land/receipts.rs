@@ -1682,7 +1682,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     {
         return;
     }
-    let value = std::env::var(crate::session::STATE_REPO_ENV).ok();
+    let value = batten_base::lap_env::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -1928,7 +1928,7 @@ pub fn pushed_line() -> Option<String> {
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
 pub fn pull_at_start(root: &Path) -> Option<usize> {
-    let value = std::env::var(crate::session::STATE_REPO_ENV).ok();
+    let value = batten_base::lap_env::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()
