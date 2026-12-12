@@ -561,11 +561,11 @@ fn the_workflow_contract_lands_without_prescribing_its_parts() {
 fn the_skill_carries_the_engines_legend_verbatim() {
     let text = fs::read_to_string(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
         .expect("the shipped skill is readable");
-    let legend = batten::refusal::LEGEND;
+    let legend = batten::sighting::LEGEND;
     assert!(
         text.lines()
             .any(|line| line.strip_prefix("> ") == Some(legend)),
-        "skills/batten/SKILL.md must quote `refusal::LEGEND` on one `> ` line: {legend}"
+        "skills/batten/SKILL.md must quote `sighting::LEGEND` on one `> ` line: {legend}"
     );
 }
 

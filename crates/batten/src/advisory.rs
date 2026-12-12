@@ -94,7 +94,7 @@ impl Advice {
     ) -> Advice {
         let line = repair.rendered();
         let text = match legend {
-            Some((home, context)) => crate::refusal::with_legend(home, context, &line),
+            Some((home, context)) => crate::sighting::with_legend(home, context, &line),
             None => line,
         };
         Advice {
