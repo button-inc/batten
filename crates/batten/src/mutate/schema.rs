@@ -16001,6 +16001,59 @@ pub fn dependency_index(
     Ok(index)
 }
 
+/// Each case's selection digest over `root` and the parts it was taken with
+/// ([`test_digests`], [`collecting_parts`]), read from the machine-wide
+/// store where a census over the same cases, resources and format was kept
+/// ([`census_held`]); else taken, over `index` or one built here, and kept.
+///
+/// THE INDEX ONLY WHERE A CENSUS IS TAKEN (CLOUD-2904): one kept for these
+/// inputs needs none, and building it was most of a warm case.
+///
+/// # Errors
+///
+/// The tree's sources cannot be read to build the index.
+pub fn census_over(
+    root: &std::path::Path,
+    index: Option<&DependencyIndex>,
+    format: &Format,
+    cases: &std::collections::BTreeMap<Case, Ran>,
+    resources: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<(
+    std::collections::BTreeMap<Case, Option<String>>,
+    std::collections::BTreeMap<Case, Parts>,
+)> {
+    type Kept = (Vec<(Case, Option<String>)>, Vec<(Case, Parts)>);
+    let compute = || -> anyhow::Result<Kept> {
+        let computed;
+        let index = if let Some(index) = index {
+            index
+        } else {
+            computed = dependency_index(root, format)?;
+            &computed
+        };
+        let (now, parts) =
+            collecting_parts(|| test_digests(root, index, &format.dirs, cases, resources));
+        Ok((now.into_iter().collect(), parts.into_iter().collect()))
+    };
+    // AS PAIRS, NEVER A MAP KEYED BY A CASE: JSON keys are strings, so a map
+    // keyed by `(name, binary)` serializes to nothing, and a key that cannot
+    // be taken takes no census from the store.
+    let pairs: Vec<_> = cases.iter().collect();
+    let kept = match serde_json::to_vec(&(&pairs, resources, format)) {
+        Ok(inputs) => {
+            if let Some(kept) = census_held::<Kept>(&inputs) {
+                kept
+            } else {
+                let kept = compute()?;
+                census_keep(&inputs, &kept);
+                kept
+            }
+        }
+        Err(_) => compute()?,
+    };
+    Ok((kept.0.into_iter().collect(), kept.1.into_iter().collect()))
+}
+
 /// A census of a format's records, digests and parts, kept in the
 /// machine-wide store under `inputs`, every input the census reads
 /// serialized ([`census_keep`]): a census over a tree and format another
@@ -16696,19 +16749,11 @@ pub fn seal_tested_with(
         return Ok((0, 0));
     }
     let key = format.store(base)?;
-    let computed_index;
-    let index = if let Some(index) = index {
-        index
-    } else {
-        computed_index = dependency_index(root, format)?;
-        &computed_index
-    };
     let cases: std::collections::BTreeMap<Case, Ran> = todo
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
         .collect();
-    let (digests, parts) =
-        collecting_parts(|| test_digests(root, index, &format.dirs, &cases, resources));
+    let (digests, parts) = census_over(root, index, format, &cases, resources)?;
     let from = Provenance::taken("seal_tested", resources);
     let mut sealed = 0;
     for (dir, case, _) in &todo {

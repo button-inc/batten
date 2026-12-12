@@ -1334,43 +1334,9 @@ pub fn held_census_over(
             .map(|record| (record.case.clone(), record.ran.clone()))
             .collect();
         let keyed = keyed_resources(resources, &format);
-        // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904): a
-        // function of its cases, the keyed tree (the index is the tree's and
-        // the format's) and the format alone, kept whole with its parts.
-        // AS PAIRS, NEVER A MAP KEYED BY A CASE: JSON keys are strings, so a
-        // map keyed by `(name, binary)` serializes to nothing, and a key
-        // that cannot be taken takes no census from the store.
-        let compute = || -> Result<_> {
-            let computed;
-            let index = if let Some(index) = index {
-                index
-            } else {
-                computed = schema::dependency_index(root, &format)?;
-                &computed
-            };
-            Ok(schema::collecting_parts(|| {
-                schema::test_digests(root, index, &format.dirs, &cases, &keyed)
-            }))
-        };
-        let pairs: Vec<_> = cases.iter().collect();
-        let (now, parts) = match serde_json::to_vec(&(&pairs, &keyed, &format)) {
-            Ok(inputs) => {
-                type Kept = (
-                    Vec<((String, String), Option<String>)>,
-                    Vec<((String, String), schema::Parts)>,
-                );
-                let kept: Kept = if let Some(kept) = schema::census_held(&inputs) {
-                    kept
-                } else {
-                    let (now, parts) = compute()?;
-                    let kept: Kept = (now.into_iter().collect(), parts.into_iter().collect());
-                    schema::census_keep(&inputs, &kept);
-                    kept
-                };
-                (kept.0.into_iter().collect(), kept.1.into_iter().collect())
-            }
-            Err(_) => compute()?,
-        };
+        // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904), kept
+        // whole with its parts ([`schema::census_over`]).
+        let (now, parts) = schema::census_over(root, index, &format, &cases, &keyed)?;
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
             &records,
