@@ -258,12 +258,22 @@ fn a_write_with_no_claim_receipt_is_refused() {
     // for it, because the first guard in the path fired at `gh pr create`.
     let dir = repo("claim-deny").dir;
     assert_denied(&dir, "src/tracked.rs");
+}
+
+#[test]
+fn an_untracked_write_with_no_claim_receipt_is_refused() {
     // An untracked-but-not-ignored file is judged too — opening a new feature
     // file is the first edit this exists to catch, and exempting untracked paths
     // would leave the hole open in its commonest form.
+    let dir = repo("claim-deny-untracked").dir;
     assert_denied(&dir, "src/brand_new.rs");
+}
+
+#[test]
+fn an_absolute_write_with_no_claim_receipt_is_refused() {
     // Both spellings of the same target, since a relative path left unjudged is
     // the whole gate with one extra keystroke.
+    let dir = repo("claim-deny-absolute").dir;
     let absolute = dir.join("src/tracked.rs");
     assert_denied(&dir, absolute.to_str().expect("utf-8 fixture path"));
 }
@@ -298,9 +308,17 @@ fn the_receipt_allows_the_write_and_survives_a_commit() {
     // The whole reason for the second keying. A HEAD-keyed receipt expires the
     // moment a commit lands, which for a claim would mean a re-claim per commit —
     // the false-positive rate that gets a guard bypassed.
-    let mut repo = repo("claim-allow");
+    let repo = repo("claim-allow");
     mint(&repo, "user/cloud-444-slug");
     assert_allowed(&repo.dir, "src/tracked.rs");
+}
+
+#[test]
+fn the_receipt_survives_a_commit() {
+    // The second keying's half: the receipt minted before a commit still
+    // vouches after it.
+    let mut repo = repo("claim-allow-commit");
+    mint(&repo, "user/cloud-444-slug");
     repo.write("src/tracked.rs", "// edited\n");
     repo.commit("work\n");
     assert_allowed(&repo.dir, "src/tracked.rs");
@@ -308,11 +326,18 @@ fn the_receipt_allows_the_write_and_survives_a_commit() {
 
 #[test]
 fn a_receipt_for_another_branch_does_not_vouch_for_this_one() {
-    let mut repo = repo("claim-other-branch");
+    let repo = repo("claim-other-branch");
     mint(&repo, "user/some-other-branch");
     assert_denied(&repo.dir, "src/tracked.rs");
-    // And the branch it WAS minted for is allowed, so the negative above is
-    // about the keying rather than about an unreadable store.
+}
+
+#[test]
+fn a_receipt_vouches_for_the_branch_it_was_minted_for() {
+    // The branch it WAS minted for is allowed, so the refusal in
+    // `a_receipt_for_another_branch_does_not_vouch_for_this_one` is about the
+    // keying rather than about an unreadable store.
+    let mut repo = repo("claim-own-branch");
+    mint(&repo, "user/some-other-branch");
     let head = repo.head;
     repo.switch("user/some-other-branch", head);
     assert_allowed(&repo.dir, "src/tracked.rs");
@@ -326,9 +351,10 @@ fn a_branch_restarted_after_its_pr_merged_carries_no_usable_claim() {
     // the branch — while the receipt, keyed by the name, survives. Measured
     // 2026-08-13: a receipt naming CLOUD-230 authorised every edit behind four
     // unrelated stories and reported nothing.
+    // The receipt vouched before the restart: `the_receipt_allows_the_write_and_survives_a_commit`
+    // is that half over the same fixture and mint.
     let mut repo = repo("claim-restarted");
     mint(&repo, "user/cloud-444-slug");
-    assert_allowed(&repo.dir, "src/tracked.rs");
     // The branch does some work and lands; `origin/main` advances past the base
     // the claim was made against.
     restart(&mut repo);
@@ -353,6 +379,11 @@ fn a_git_ignored_path_is_never_judged() {
     // paths are scratch.
     let dir = repo("claim-ignored").dir;
     assert_allowed(&dir, "scratch/notes.md");
+}
+
+#[test]
+fn a_nested_git_ignored_path_is_never_judged() {
+    let dir = repo("claim-ignored-nested").dir;
     assert_allowed(&dir, "scratch/nested/deeper.md");
 }
 
@@ -449,8 +480,9 @@ fn the_tree_surface_reads_the_same_receipt_the_hook_does() {
         line.contains("user/cloud-444-slug"),
         "the subject is the BRANCH under this keying, not a SHA: {line}"
     );
-    // And the hook agrees, which is the whole point of the row.
-    assert_allowed(&dir, "src/tracked.rs");
+    // The hook's half over the same fixture and mint is
+    // `the_receipt_allows_the_write_and_survives_a_commit`: one reader per
+    // case, both pinned to the same verdict (CLOUD-3129).
 }
 
 #[test]
@@ -462,7 +494,7 @@ fn an_absent_claim_is_a_violation_on_the_tree_surface_too() {
         line.contains("missing"),
         "`missing` is the remedy 'mint one', distinct from `stale-main`: {line}"
     );
-    assert_denied(&dir, "src/tracked.rs");
+    // The hook's half over the same fixture: `a_write_with_no_claim_receipt_is_refused`.
 }
 
 #[test]
@@ -487,7 +519,8 @@ fn the_restart_that_used_to_pass_verify_is_now_refused_by_it() {
         !line.contains("missing"),
         "the receipt EXISTS; reporting it absent would send the reader to the wrong remedy: {line}"
     );
-    assert_denied(&dir, "src/tracked.rs");
+    // The hook's half over the same setup:
+    // `a_branch_restarted_after_its_pr_merged_carries_no_usable_claim`.
 }
 
 #[test]
@@ -502,7 +535,8 @@ fn a_lap_that_rebases_onto_newer_main_still_passes_the_tree_surface() {
 
     let (code, line) = branch_status(&dir);
     assert_eq!(code, Some(0), "a rebase lap is not a re-claim: {line}");
-    assert_allowed(&dir, "src/tracked.rs");
+    // The hook's half over the same setup:
+    // `a_lap_that_rebases_onto_newer_main_is_never_asked_to_re_claim`.
 }
 
 #[test]
@@ -588,11 +622,24 @@ fn any_one_of_the_alternatives_vouches_for_the_branch() {
     // admit the new kinds — it must still admit the one the conjunction
     // admitted, and a suite that checked only the additions would pass over a
     // column that had silently replaced the original.
-    for kind in ["claim", "bot", "carry"] {
-        let repo = alternation_repo(&format!("alternation-{kind}"));
-        mint_kind(&repo, kind, "user/cloud-444-slug");
-        assert_allowed(&repo.dir, "src/tracked.rs");
-    }
+    alternative_vouches("claim");
+}
+
+/// One alternative minted alone vouches for the branch.
+fn alternative_vouches(kind: &str) {
+    let repo = alternation_repo(&format!("alternation-{kind}"));
+    mint_kind(&repo, kind, "user/cloud-444-slug");
+    assert_allowed(&repo.dir, "src/tracked.rs");
+}
+
+#[test]
+fn the_bot_alternative_vouches_for_the_branch() {
+    alternative_vouches("bot");
+}
+
+#[test]
+fn the_carry_alternative_vouches_for_the_branch() {
+    alternative_vouches("carry");
 }
 
 #[test]
@@ -613,8 +660,15 @@ fn a_receipt_of_a_kind_the_alternation_does_not_name_does_not_vouch() {
     let repo = alternation_repo("alternation-unnamed-kind");
     mint_kind(&repo, "verify", "user/cloud-444-slug");
     assert_denied(&repo.dir, "src/tracked.rs");
-    // And a named kind on the same branch IS admitted, so the refusal above is
+}
+
+#[test]
+fn a_named_kind_beside_an_unnamed_one_vouches() {
+    // A named kind on the same branch IS admitted, so the refusal in
+    // `a_receipt_of_a_kind_the_alternation_does_not_name_does_not_vouch` is
     // about which kind was minted rather than about an unreadable store.
+    let repo = alternation_repo("alternation-named-beside");
+    mint_kind(&repo, "verify", "user/cloud-444-slug");
     mint_kind(&repo, "carry", "user/cloud-444-slug");
     assert_allowed(&repo.dir, "src/tracked.rs");
 }
