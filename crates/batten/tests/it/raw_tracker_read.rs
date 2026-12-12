@@ -56,7 +56,15 @@ use common::{Fixture, run, stderr, stdout};
 /// that restated the row would assert over a table this repository does not
 /// ship, which is the one thing a committed-table tier exists to rule out.
 fn repo(name: &str) -> PathBuf {
-    common::committed_policy_repo(name, "", "main")
+    // ROWS-ONLY (CLOUD-2904): the row under test, copied out of the committed
+    // `batten.toml` by id. That the whole config refuses the raw read by this
+    // row is the shape census's (`cli::shape_census_*`, the `shape-census` step).
+    common::rows_repo(
+        name,
+        &common::committed_rows(&[("rule", "id", "issue read loose")]),
+        "main",
+        &[],
+    )
 }
 
 fn payload(tool: &str) -> String {
