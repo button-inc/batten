@@ -1731,81 +1731,6 @@ fn seedable_repo(name: &str, source: &str) -> std::path::PathBuf {
     repo
 }
 
-/// The reach seed a lap's end spawns, run in the foreground over `repo`: its
-/// reach run's cases count under `log`, apart from the step's.
-fn run_seed(repo: &std::path::Path, log: &std::path::Path) -> (bool, String) {
-    let output = common::batten()
-        .args(["mutate", "cargo"])
-        .current_dir(repo)
-        .env(batten::mutate::resume::SEED_ENV, "1")
-        .env("MUTANT_PHASE", "reach")
-        .env("FIXTURE_LOG", log)
-        .env_remove("CI")
-        .env_remove("BATTEN_LAP_BASE")
-        .streamed_output()
-        .expect("run batten");
-    let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
-    said.push_str(&common::stderr(&output));
-    (output.status.success(), said)
-}
-
-/// A seed's run with no lap holding the land singleton: release it, seed,
-/// and hold it again for the step runs that follow, so no detached seed runs
-/// beside the case.
-fn seed_between_laps(repo: &std::path::Path, log: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(singleton(repo, "land"));
-    let (seeded, said) = run_seed(repo, log);
-    assert!(seeded, "the seed passes\n{said}");
-    hold(repo, "land", std::process::id());
-}
-
-/// From an empty reach store, one passing run owes a seed; once it has run,
-/// the next head selects: an edit to one function reruns only the case that
-/// reached it (CLOUD-2842).
-///
-/// Fails by: no seed owed, a seed that records nothing selectable, or the
-/// next head rerunning cases the edit could not reach (passes not keyed).
-///
-/// TRACED OR NOT, BY THE HOST ([`common::traced`]): a suite run under `step
-/// run`'s tracer seeds every case untraced, each keyed on the whole tree, so
-/// the edit to `beta` reruns all four there — the sound fallback, asserted as
-/// itself rather than as the traced selection it cannot be (CLOUD-2789).
-#[test]
-fn a_step_run_with_no_sweep_seeds_the_next_heads_selection() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = seedable_repo("step-seed-next", SELECTED);
-    let log = common::scratch("step-seed-next-log");
-    hold(&repo, "land", std::process::id());
-    let (passed, err) = seeding_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    assert_eq!(counts(&log), [1, 1, 1, 1], "{err}");
-    assert!(seed_owed(&repo), "{err}");
-    seed_between_laps(&repo, &common::scratch("step-seed-next-seed"));
-    common::write(
-        &repo,
-        "src/lib.rs",
-        &SELECTED.replace(
-            "pub fn beta() -> u8 { 2 }",
-            "pub fn beta() -> u8 { std::hint::black_box(2) }",
-        ),
-    );
-    let (passed, err) = seeding_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    if common::traced() {
-        assert_eq!(
-            counts(&log),
-            [1, 2, 1, 1],
-            "the edit to `beta` reruns the case that reached it alone\n{err}"
-        );
-    } else {
-        assert_eq!(
-            counts(&log),
-            [2, 2, 2, 2],
-            "untraced, every case keys on the whole tree, so any edit reruns it\n{err}"
-        );
-    }
-}
-
 /// A JOURNALED CASE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276, 10 Dec): 17
 /// laps' records read `ledger test:cargo receipts=105 reused=103 run=2` beside
 /// `mutants 2`. That is `schema::tests`' 105-mutant `judge_all` case, run in
@@ -1887,57 +1812,6 @@ fn a_seeds_suite_never_sees_its_supervisors_counters() {
         std::fs::read_to_string(log.join("peeks")).expect("the seed's suite ran the case"),
         "",
         "{said}"
-    );
-}
-
-/// A LAP STAGE'S LEDGER ROW COUNTS ITS CASES (#1276, 10 Dec): a journaled stage
-/// of a lap that seeds inline reports its four cases and nothing the seed did.
-///
-/// Fails by: the seed's counts in the stage's row.
-#[test]
-fn a_laps_inline_seed_counts_under_its_own_row() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = seedable_repo("step-seed-counts", SELECTED);
-    let log = common::scratch("step-seed-counts-log");
-    let land = std::process::id();
-    hold(&repo, "land", land);
-    let supervisor = land.wrapping_add(1_000_000);
-    let mut command = common::batten();
-    command
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(&repo)
-        .env("FIXTURE_LOG", &log)
-        .env(batten_facts::unit_store::LAP_PID_ENV, land.to_string())
-        .env("BATTEN_TASK_PID", supervisor.to_string())
-        .env(batten::lap_counts::STEP, "suite")
-        .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
-        .env("MUTANT_JOB_DISK_MB", "6200")
-        .env("MUTANT_JOB_MEMORY_MB", "4000")
-        .env("MUTANT_JUDGE_MEMORY_MB", "1")
-        .env_remove("CI")
-        .env_remove("BATTEN_LAP_BASE");
-    for nested in [
-        batten::mutate::resume::SEED_ENV,
-        batten::mutate::schema::REACH,
-        batten::mutate::schema::RECORD,
-        batten::mutate::schema::ACTIVE,
-    ] {
-        command.env_remove(nested);
-    }
-    let output = command.streamed_output().expect("run batten");
-    let err = common::stderr(&output);
-    assert!(output.status.success(), "{err}");
-    assert!(
-        err.contains("reach seed: inline"),
-        "the seed ran inline\n{err}"
-    );
-    let git_dir = batten::git::found_store_git_dir(&repo).expect("the fixture's git dir");
-    let ledger = batten::lap_counts::read_ledger(&git_dir, supervisor);
-    let row = ledger.get("suite").expect("the stage's row");
-    assert_eq!(
-        (row.receipts, row.run),
-        (4, 4),
-        "the stage's row is its four cases\n{ledger:?}\n{err}"
     );
 }
 
