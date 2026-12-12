@@ -254,26 +254,6 @@ fn an_in_review_issue_the_tag_shipped_is_movable_and_others_are_left_alone() {
 }
 
 #[test]
-fn an_issue_holding_itself_open_is_held() {
-    let held = issue(
-        "CLOUD-2",
-        "In Review",
-        "blocked, DO-NOT-CLOSE until the matrix is green",
-        PR,
-        "",
-    );
-    let (code, text) = decided("v0.0.2", &set(std::slice::from_ref(&held)));
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains(&row("CLOUD-2", "review", "held")), "{text}");
-    assert!(points_at(&text, "CLOUD-2"), "{text}");
-    // A held issue does not suppress the movable one beside it.
-    let (code, text) = decided("v0.0.2", &set(&[held, in_review("CLOUD-3")]));
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains(&row("CLOUD-3", "review", "free")), "{text}");
-    assert!(!points_at(&text, "CLOUD-3"), "{text}");
-}
-
-#[test]
 fn the_marker_holds_only_in_review_and_is_opt_in() {
     let done = issue("CLOUD-2", "Done", "DO-NOT-CLOSE", PR, "");
     let (code, text) = decided("v0.0.2", &set(&[done]));
@@ -365,45 +345,46 @@ fn an_absent_tag_or_unreadable_stdin_is_could_not_look() {
     assert_eq!(decided("v0.0.2", "not json").0, Some(1));
 }
 
+/// One release carrying every In Review outcome the reading and the preset
+/// tell apart, so one decision proves each and that none suppresses another:
+/// no attachment at all and a non-PR attachment are both REFUSED by rule
+/// (`in-review-no-pr`), the marker is HELD, and the plain row beside them still
+/// moves. What the preset decides over the record is its own `test_released_*`
+/// rules' (CLOUD-3136); this case is the reading that writes that record.
 #[test]
-fn an_in_review_issue_with_no_pr_is_refused_by_rule() {
-    let bare = issue("CLOUD-2", "In Review", "", "[]", "");
-    let (code, text) = decided("v0.0.2", &set(std::slice::from_ref(&bare)));
-    assert_eq!(code, Some(2), "{text}");
-    assert!(
-        text.contains("refusal\tCLOUD-2\tin-review-no-pr\n"),
-        "{text}"
+fn held_and_refused_are_both_reported() {
+    let bare = issue("CLOUD-2", "In Review", "x", "[]", "");
+    let held = issue(
+        "CLOUD-3",
+        "In Review",
+        "blocked, DO-NOT-CLOSE until the matrix is green",
+        PR,
+        "",
     );
-    assert!(points_at(&text, "CLOUD-2"), "{text}");
-    // A non-PR attachment is not a linked PR.
     let doc = issue(
-        "CLOUD-2",
+        "CLOUD-4",
         "In Review",
         "",
         r#"[{"url":"https://example.com/notes"}]"#,
-        "",
+        &format!(r#","commit":"{TIP}""#),
     );
-    let (code, text) = decided("v0.0.2", &set(&[doc]));
+    // CLOUD-4 and CLOUD-5 ship by commit: `v0.0.2` names only 2 and 3.
+    let free = with_commit("CLOUD-5", TIP, "");
+    let (code, text) = decided("v0.0.2", &set(&[bare, held, doc, free]));
     assert_eq!(code, Some(2), "{text}");
-    assert!(points_at(&text, "CLOUD-2"), "{text}");
-    // A refused issue does not suppress the movable one beside it.
-    let (code, text) = decided("v0.0.2", &set(&[bare, in_review("CLOUD-3")]));
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains(&row("CLOUD-3", "review", "free")), "{text}");
-    assert!(!points_at(&text, "CLOUD-3"), "{text}");
-}
-
-#[test]
-fn held_and_refused_are_both_reported() {
-    let refused = issue("CLOUD-2", "In Review", "x", "[]", "");
-    let held = issue("CLOUD-3", "In Review", "DO-NOT-CLOSE", PR, "");
-    let (code, text) = decided("v0.0.2", &set(&[refused, held]));
-    assert_eq!(code, Some(2), "{text}");
+    for refused in ["CLOUD-2", "CLOUD-4"] {
+        assert!(
+            points_at(&text, refused)
+                && text.contains(&format!("refusal\t{refused}\tin-review-no-pr\n")),
+            "{refused}: {text}"
+        );
+    }
     assert!(
-        points_at(&text, "CLOUD-2")
-            && text.contains("refusal\tCLOUD-2\tin-review-no-pr\n")
-            && points_at(&text, "CLOUD-3")
-            && text.contains(&row("CLOUD-3", "review", "held")),
+        points_at(&text, "CLOUD-3") && text.contains(&row("CLOUD-3", "review", "held")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&row("CLOUD-5", "review", "free")) && !points_at(&text, "CLOUD-5"),
         "{text}"
     );
 }
@@ -497,25 +478,6 @@ fn a_board_check_that_did_not_run_is_could_not_look() {
     assert!(
         text.contains("could not run") && !text.contains("issue\tCLOUD-2"),
         "{text}"
-    );
-}
-
-/// THE CENSUS CLOSES THE RECORD: one written without it is torn, and refused as
-/// torn rather than judged as though it were the whole release.
-#[test]
-fn a_released_record_without_its_census_is_torn() {
-    let found =
-        batten::released::refusals("issue\tCLOUD-2\treview\tfree\n").expect("the preset decides");
-    let pointers: Vec<String> = found
-        .iter()
-        .filter(|violation| violation.rule.as_deref() == Some(RULE))
-        .map(|violation| batten::verdict::render_subjects(&violation.subjects))
-        .collect();
-    assert!(
-        pointers
-            .iter()
-            .any(|pointer| pointer == "0" || pointer.starts_with("0 ")),
-        "the census count is the pointer: {pointers:?}"
     );
 }
 

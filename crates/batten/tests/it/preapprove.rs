@@ -182,47 +182,36 @@ fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<serde_json::Value
         .collect()
 }
 
-/// THE TWO PATHS DECIDE ALIKE (CLOUD-2904): the in-process verb and the
-/// spawned hook print the same documents for the inputs on which they once
-/// split — the host's raised background ceiling, and a host whose global git
-/// config signs through a program the posture refuses.
+/// THE TWO PATHS SEE ONE ENVIRONMENT (CLOUD-2904): every variable the
+/// in-process scope (`common::spawn_env`) settles is settled the same way on
+/// the spawned hook's command — set to the same value, or removed — so the
+/// in-process verb decides over the environment the hook would. The inputs on
+/// which the two once split were the host's raised background ceiling and a
+/// host whose global git config signs through a program the posture refuses:
+/// `BASH_MAX_TIMEOUT_MS`, `HOME` and `GIT_CONFIG_GLOBAL` are among the names.
 ///
-/// Fails by: the engine reading `BASH_MAX_TIMEOUT_MS` or the user git config
-/// past the host-environment seam, so an in-process verdict follows the host.
+/// Fails by: a variable the scope settles left to the host on the hook's
+/// command, or settled to a different value.
 #[test]
 fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
-    for payload in [
-        background(&serde_json::json!({
-            "command": "mise run mutant",
-            "run_in_background": true,
-        })),
-        background(&serde_json::json!({
-            "command": "mise run land --hold",
-            "run_in_background": true,
-            "timeout": 7_200_000,
-        })),
-        shell("plan", "git stash list"),
-    ] {
-        assert_eq!(
-            documents(&payload),
-            // The subject is the spawned hook's environment against the
-            // in-process verb's, so one side must be the process.
-            // PROCESS-BOUNDARY: the spawned hook's environment is the subject.
-            documents_from(&mut common::batten(), &payload),
-            "{payload}"
-        );
+    let hook = common::batten();
+    let names = common::case_scrubbed().into_iter().chain([
+        "HOME",
+        "USERPROFILE",
+        "GIT_CONFIG_GLOBAL",
+        "BASH_MAX_TIMEOUT_MS",
+        "BASH_DEFAULT_TIMEOUT_MS",
+        "BATTEN_TASK_PROGRAM_ROOT",
+    ]);
+    for name in names {
+        let scoped = batten_base::lap_env::host::with_env(common::spawn_env(), || {
+            batten_base::lap_env::host::scoped(name)
+        });
+        let Some(scoped) = scoped else {
+            panic!("the in-process scope settles {name}");
+        };
+        assert_eq!(hook.env_of(name), Some(scoped), "{name}");
     }
-}
-
-/// [`documents`], through a hook the caller has already configured.
-fn documents_from(hook: &mut common::Batten, payload: &str) -> Vec<serde_json::Value> {
-    let outcome = common::stdin_run(
-        hook,
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        payload,
-    );
-    parsed(&outcome)
 }
 
 fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {
