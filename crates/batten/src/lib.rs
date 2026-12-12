@@ -1129,7 +1129,7 @@ fn run_forge_intake(
         Ok(if wake { ExitCode::Success } else { code })
     };
     let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_err() {
+    if input::read_into(&mut raw).is_err() {
         return fault(ExitCode::Usage, "stdin is not text", err);
     }
     let parsed = if wake {
@@ -3787,7 +3787,7 @@ fn run_design_audit(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
     );
 
     let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
+    input::read_into(&mut raw)?;
     // A malformed corpus is exit 1, never 2: the policy verdict is reserved for
     // a claim about the evidence, and "this is not the format" is a claim about
     // the invocation.
@@ -4644,7 +4644,7 @@ fn run_defects_add(
     let (declared, path) = declared_ledger(overrides)?;
 
     let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
+    input::read_into(&mut raw)?;
     let incoming = defects::parse(&raw)?;
     if incoming.is_empty() {
         return Err(UsageError::raise(
@@ -5786,7 +5786,7 @@ fn run_mcp_grant(
     let ask = if request.guard {
         // UNREADABLE STDIN IS SILENCE, never a refusal of the event: the payload
         // is the host's, and a guard that could not read it has nothing to apply.
-        let _ = std::io::stdin().read_to_string(&mut stdin);
+        let _ = input::read_into(&mut stdin);
         mcp_grant::Ask::Guard
     } else if request.aliases {
         mcp_grant::Ask::Aliases
@@ -6944,7 +6944,7 @@ fn run_landed_check(
     };
 
     let mut payload = String::new();
-    std::io::stdin().read_to_string(&mut payload)?;
+    input::read_into(&mut payload)?;
     if payload.trim().is_empty() {
         return Err(UsageError::raise(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
@@ -7201,7 +7201,7 @@ fn run_landed_abandoned(
     };
 
     let mut payload = String::new();
-    std::io::stdin().read_to_string(&mut payload)?;
+    input::read_into(&mut payload)?;
     if payload.trim().is_empty() {
         return Err(UsageError::raise(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
@@ -7456,7 +7456,7 @@ fn run_checks(
         }
     } else {
         let mut raw = String::new();
-        std::io::stdin().read_to_string(&mut raw)?;
+        input::read_into(&mut raw)?;
         // `--repo` QUALIFIES A FETCH. Beside a piped reading it would be a
         // repository nobody reads, which a caller could take for a scope. Refused
         // AFTER the pipe is drained, so a writer is never cut off mid-reading.
@@ -8166,7 +8166,7 @@ fn run_review(
         return Ok(ExitCode::Usage);
     };
     let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw)?;
+    input::read_into(&mut raw)?;
     match subagent_report::submit(&store, &raw) {
         Ok(written) => {
             writeln!(out, "{written}")?;
@@ -8324,7 +8324,7 @@ fn run_pr_unsubscribed(
         unsubscribe::Verb::Drop => unsubscribe::drop_subscription(&git_dir, &host, pr, out),
         unsubscribe::Verb::Record => {
             let mut answer = String::new();
-            std::io::stdin().read_to_string(&mut answer)?;
+            input::read_into(&mut answer)?;
             unsubscribe::record(&git_dir, &host, pr, &answer, out, err)
         }
         unsubscribe::Verb::Check => {
@@ -9694,7 +9694,7 @@ fn run_board_check(
 ) -> Result<ExitCode> {
     let text = if issues.is_empty() {
         let mut raw = String::new();
-        std::io::stdin().read_to_string(&mut raw)?;
+        input::read_into(&mut raw)?;
         raw
     } else {
         board_check_payloads(&board_root(), issues)?
@@ -9991,7 +9991,7 @@ fn run_ready_lint(
 fn ready_payload(repo: &Path, issue: Option<&str>) -> Result<ready::Payload> {
     let Some(key) = issue else {
         let mut body = String::new();
-        std::io::stdin().read_to_string(&mut body)?;
+        input::read_into(&mut body)?;
         return ready::Payload::parse(&parse_json(&body)?);
     };
     // `get_issue` AND `save_issue`, newest wins (CLOUD-1118): a lint run straight
@@ -10060,7 +10060,7 @@ fn run_board_sweep(
     let root = board_root();
     let text = if issues.is_empty() {
         let mut raw = String::new();
-        std::io::stdin().read_to_string(&mut raw)?;
+        input::read_into(&mut raw)?;
         raw
     } else {
         stored_payloads(&root, issues)?
@@ -10664,7 +10664,7 @@ fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>>
         })?
     } else {
         let mut body = String::new();
-        std::io::stdin().read_to_string(&mut body)?;
+        input::read_into(&mut body)?;
         body
     };
     claim_issues(&text)
@@ -12724,7 +12724,7 @@ fn run_override_request(
     let subject = bound.as_str();
 
     let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_err() {
+    if input::read_into(&mut raw).is_err() {
         raw.clear();
     }
     let answers = parse_answers(&raw);
@@ -13180,7 +13180,7 @@ fn run_perf(
                 return Ok(ExitCode::Violation);
             }
             let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input)?;
+            input::read_into(&mut input)?;
             match perf::record_series(root, &input) {
                 Ok(pointer) => {
                     writeln!(out, "{pointer}")?;
@@ -13194,7 +13194,7 @@ fn run_perf(
         }
         cli::PerfCommand::Compare => {
             let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input)?;
+            input::read_into(&mut input)?;
             report_comparison(perf::compare(&input), out, err)
         }
         cli::PerfCommand::Gate { null } => {
@@ -23204,7 +23204,7 @@ fn run_hook_field(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_err() {
+    if input::read_into(&mut raw).is_err() {
         return Ok(ExitCode::Success);
     }
     if let Some(value) = hook::field(harness, &raw, field) {

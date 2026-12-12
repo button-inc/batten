@@ -41,6 +41,19 @@ pub fn is_terminal() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
+/// [`read_to_string`] appended to `buf`, as `Read::read_to_string` appends:
+/// the drop-in for a `std::io::stdin().read_to_string(&mut buf)` call site,
+/// answering the byte count read.
+///
+/// # Errors
+///
+/// As [`read_to_string`].
+pub fn read_into(buf: &mut String) -> std::io::Result<usize> {
+    let text = read_to_string()?;
+    buf.push_str(&text);
+    Ok(text.len())
+}
+
 /// Read all of stdin: the scoped input, taken once (a second read finds the
 /// pipe drained, as a real one would), or the process's own.
 ///
