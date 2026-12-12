@@ -1250,11 +1250,30 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
     // A GRAPH NODE IS NAMED BY ITS GROUP (CLOUD-2785): a row in a group is
     // reached through `step graph run <group>`, so it is an orphan only when no
     // line runs its group.
+    // And the lap's own `[land] groups` (CLOUD-3129), which the engine runs with
+    // no call site spelling them, a `=jobs` suffix aside.
+    let config = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let land: String = config
+        .lines()
+        .skip_while(|line| *line != "[land]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let land: toml::Table = toml::from_str(&land).expect("the `[land]` block parses");
     let groups: Vec<String> = sources
         .iter()
         .flat_map(|text| text.lines())
         .filter(|line| !line.trim_start().starts_with('#'))
         .flat_map(common::graph_groups)
+        .chain(
+            land.get("groups")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .map(|group| group.split('=').next().unwrap_or(group).to_owned()),
+        )
         .collect();
     let reached = |id: &str| {
         rows.iter().any(|row| {

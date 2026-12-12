@@ -2783,21 +2783,6 @@ run = "{{vars.batten}} check --rule 'path measure wrong'"
 # entire twelve releases the pin sat stale, because the two numbers agreed —
 # agreeing on a stale number is exactly what it was built to confirm.
 
-[tasks."build:debug"]
-#MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
-#MUTANT engine-unpinned|s@^env = { CARGO_TARGET_DIR = .*$@@|the_gate_set_runs_the_engine_it_built_first
-#MUTANT engine-profile-moved|s@ --bin batten"$@ --bin batten --release"@|the_gate_set_runs_the_engine_it_built_first
-description = "Build the tree's engine once, the binary `verify:gated` names in `BATTEN_BIN` (CLOUD-2924)"
-# `cargo run` per gate re-fingerprinted the engine under cargo's lock on every
-# step, hit or miss; one build up front lets every later step start at once.
-#
-# THE TARGET DIR IS PINNED to the expression `BATTEN_BIN` is built from, so a
-# user-level `build.target-dir` or `CARGO_BUILD_TARGET_DIR` cannot send the
-# build somewhere `BATTEN_BIN` does not name: cargo reads `CARGO_TARGET_DIR`
-# ahead of both, and an argv entry has no shell to read cargo's path back.
-env = { CARGO_TARGET_DIR = "{{ get_env(name='CARGO_TARGET_DIR', default=config_root ~ '/target') }}" }
-run = "cargo build --quiet -p batten --bin batten"
-
 [tasks."build:release"]
 description = "Build the release binary the hook registrations execute"
 # NO `depends` ON `target-prune` (CLOUD-2198): the floor model it judged is
@@ -4080,25 +4065,6 @@ run = "hk check --all"
 # the table inverted. Callers read the old numbers, so this maps them back, which
 # is the shim shape CLOUD-1170 established and the reason `land.sh` and
 # `tests/tree-clean.bats` need no edit to keep working.
-# CLOUD-193's precondition, ported off `mise-tasks/tree-clean.sh` under
-# CLOUD-1753.
-#
-# THE TASK NAME SURVIVES THE MIGRATION, for `perf-pair`'s reason and with a
-# sharper edge here: `verify:gated` names it in BOTH `depends` and its run
-# array, and `crates/batten/tests/it/verify_chain.rs` asserts the literal name in
-# each place, including that the array's first step PRECEDES the `receipt record`
-# it guards (`the_receipt_is_the_last_step_and_follows_the_lap_close`). A renamed
-# task would need that tier edited alongside it.
-#
-# A ONE-LINE WRAPPER, and the whole predicate is the engine's. `receipt clean`
-# and the guard inside `receipt record` both call one `receipt::tree_state`, so
-# this is a call site rather than a second authority — which is what the retired
-# program could never quite be, since its own header had to argue the point in
-# prose instead of resting on a shared function.
-#
-# `run = "…"` rather than a `'''` block, deliberately:
-# `inline-task-bodies-not-growing` ratchets the multi-line form, and a wrapper
-# that needs one line must not spend the budget a real body would.
 # CLOUD-65's install contract, ported onto `release install` under CLOUD-1716.
 #
 # THE TASK SURVIVES THE PROGRAM, deliberately. `hk.pkl`'s gate, two release
@@ -4123,18 +4089,6 @@ run = "{{vars.batten}} release install"
 [tasks.dist]
 description = "Effect: build the release binary for a target and stage its archive in dist/, printing archive= and binary= pointers"
 run = "cargo run --quiet --locked -p batten -- dist"
-
-[tasks."tree-clean"]
-#MUTANT-SUITE crates/batten/tests/it/verify_chain.rs
-#MUTANT engine-unbuilt|s@^depends = \["build:debug"\]$@@|the_gate_set_runs_the_engine_it_built_first
-description = "Gate: the working tree is the bytes at HEAD, so a receipt keyed to HEAD names what was actually validated"
-# THE ENGINE EXISTS BEFORE THIS RUNS IT (CLOUD-2924): `verify:gated` runs this
-# first, as its `depends` and as its first body entry, and its `env` names in
-# `BATTEN_BIN` the binary `build:debug` writes, so every route here builds that
-# binary first. A dirty tree's build is wasted work, never a wrong verdict:
-# this still refuses before any gate runs.
-depends = ["build:debug"]
-run = "{{vars.batten}} receipt clean"
 
 [tasks."verified"]
 description = "Gate: is HEAD verified? Answers from the receipts, so no shell idiom can mask the verdict"
