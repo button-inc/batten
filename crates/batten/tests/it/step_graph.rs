@@ -10,9 +10,13 @@ use crate::common;
 use std::path::PathBuf;
 use std::process::Output;
 
-/// A node: logs `start <name>`, waits so siblings can overlap, logs `end
-/// <name>`, and exits with `$2` (0 when absent).
-const NODE: &str = "#!/bin/sh\necho \"start $1\" >>\"$GRAPH_LOG\"\nsleep 0.3\necho \"end $1\" >>\"$GRAPH_LOG\"\nexit \"${2:-0}\"\n";
+/// A node: logs `start <name>`, holds for `$GRAPH_HOLD` seconds where a case
+/// sets it, logs `end <name>`, and exits with `$2` (0 when absent).
+///
+/// NO HOLD UNLESS ASKED (CLOUD-2904): only a case whose subject is how many
+/// nodes run at once needs siblings to overlap, and it sets the hold. Every
+/// node once slept 0.3 s, which chained into a second of every case.
+const NODE: &str = "#!/bin/sh\necho \"start $1\" >>\"$GRAPH_LOG\"\n[ -n \"$GRAPH_HOLD\" ] && sleep \"$GRAPH_HOLD\"\necho \"end $1\" >>\"$GRAPH_LOG\"\nexit \"${2:-0}\"\n";
 
 /// A slow node: [`NODE`] holding until the case releases it, so a line written
 /// when another node ends is plainly read while this one still runs.
@@ -73,11 +77,21 @@ impl Graph {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_held(args, None)
+    }
+
+    /// [`Graph::run`] with every [`NODE`] held `hold` seconds, for the one
+    /// subject that needs siblings to overlap.
+    fn run_held(&self, args: &[&str], hold: Option<&str>) -> Output {
         // Nothing here waits on a slow node, so it is released up front.
         self.release();
         let mut all = vec!["step", "graph", "run"];
         all.extend_from_slice(args);
-        common::batten()
+        let mut command = common::batten();
+        if let Some(hold) = hold {
+            command.env("GRAPH_HOLD", hold);
+        }
+        command
             .args(&all)
             .current_dir(&self.dir)
             .env("GRAPH_LOG", &self.log)
@@ -517,7 +531,8 @@ fn dependants_of_a_failure_are_skipped_and_siblings_run() {
 fn no_more_than_jobs_run_at_once() {
     let rows = ["w", "x", "y", "z"].map(|id| node(id, 0, &[])).concat();
     let graph = Graph::new("jobs", &rows);
-    let out = graph.run(&["g", "--jobs", "2"]);
+    // THE ONE HELD CASE: overlap is its subject, so its nodes must coexist.
+    let out = graph.run_held(&["g", "--jobs", "2"], Some("0.3"));
     let stderr = common::stderr(&out);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(
