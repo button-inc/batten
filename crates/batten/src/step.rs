@@ -4091,6 +4091,10 @@ fn with_progress_to<T>(
 /// The progress line owed once the journal holds `counts` (hit, ran), when
 /// another `every` cases have finished since the last line said; `printed`
 /// is how many such steps were said, moved on as one is.
+///
+/// Built where its callers are: `watch_progress` is Linux's, and the case
+/// that shows the rule as data runs everywhere.
+#[cfg(any(target_os = "linux", test))]
 fn progress_due(
     (step, every): (&str, usize),
     printed: &mut usize,
