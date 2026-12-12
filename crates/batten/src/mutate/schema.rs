@@ -5253,11 +5253,25 @@ fn record_reuse(
     mutants: &[Listed],
     (tree, known): (&str, &Known),
 ) -> Option<Reuse> {
+    record_reuse_with((target, state), mutants, (tree, known), |args, into| {
+        cargo_document(work, args, into)
+    })
+}
+
+/// [`record_reuse`] with cargo's documents taken by `document`: each the argv
+/// cargo is run with and the file its JSON answer is kept in, answering that
+/// line. THE BUILD AS DATA (CLOUD-2904): what is recorded and packed is
+/// decided over the listing, whichever cargo wrote it.
+fn record_reuse_with(
+    (target, state): (&std::path::Path, &std::path::Path),
+    mutants: &[Listed],
+    (tree, known): (&str, &Known),
+    document: impl Fn(&[String], &std::path::Path) -> Option<String>,
+) -> Option<Reuse> {
     let dir = state.join("reuse");
     // A record from an earlier sweep names binaries this build may not have.
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).ok()?;
-    let document = |args: &[String], into: &std::path::Path| cargo_document(work, args, into);
     // THE BUILD'S OWN SELECTION AND DIRECTORIES, so cargo finds it fresh and
     // the list names exactly the binaries the build wrote.
     let mut list: Vec<String> = [
@@ -29280,21 +29294,32 @@ pub fn repo() -> u8 {{ scratch() }}
     /// shard renders every refused mutant switched and rebuilds cold).
     #[test]
     fn the_clean_build_is_recorded_and_packed_with_its_sets() {
-        let work = crate::scratch::scratch("schema-record-work");
+        // THE BUILD'S DOCUMENTS AS DATA (CLOUD-2904): nextest's listing of the
+        // one binary and cargo's metadata, each kept where cargo's would be.
         let state = crate::scratch::scratch("schema-record-state");
-        std::fs::create_dir_all(work.join("src")).unwrap();
-        std::fs::write(
-            work.join("Cargo.toml"),
-            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
-        )
-        .unwrap();
-        std::fs::write(work.join("src/lib.rs"), "#[test]\nfn t() {}\n").unwrap();
         let target = state.join("target");
         let mut mutant = listed("FnValue", "()", (1, 1), (1, 2));
         mutant.package = String::from("p");
         let unprobed = BTreeSet::from([String::from("src/lib.rs")]);
         let known = Known::of(&BTreeSet::from([3]), &BTreeSet::from([4]), &unprobed);
-        let reuse = record_reuse((&work, &target, &state), &[mutant], ("tree-1", &known))
+        let built = target.join("debug/deps/p-0");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, "binary").unwrap();
+        let listing = serde_json::json!({
+            "rust-build-meta": { "target-directory": target },
+            "rust-binaries": { "p": { "binary-path": built } },
+        })
+        .to_string();
+        let document = |args: &[String], into: &std::path::Path| {
+            let answer = if args.first().is_some_and(|verb| verb == "nextest") {
+                listing.clone()
+            } else {
+                String::from("{}")
+            };
+            std::fs::write(into, &answer).ok()?;
+            Some(answer)
+        };
+        let reuse = record_reuse_with((&target, &state), &[mutant], ("tree-1", &known), document)
             .expect("the clean build's binaries");
         assert_eq!(reuse.ids, BTreeSet::from([String::from("p")]));
         let dir = state.join("reuse");
@@ -29308,6 +29333,11 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(packed.unviable, BTreeSet::from([3]));
         assert_eq!(packed.handed, BTreeSet::from([4]));
         assert_eq!(packed.unprobed, unprobed);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(PACKED).join("debug/deps/p-0")).unwrap(),
+            "binary",
+            "the listed binary is packed"
+        );
     }
 
     /// The clean build's listing inherits no `NEXTEST_*` or `MUTANT_*`, though
