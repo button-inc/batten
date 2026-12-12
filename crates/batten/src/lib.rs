@@ -9643,19 +9643,39 @@ fn run_board_check(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
-    let grammar = board_grammar(overrides)?;
-    let root = board_root();
     let text = if issues.is_empty() {
         let mut raw = String::new();
         std::io::stdin().read_to_string(&mut raw)?;
         raw
     } else {
-        board_check_payloads(&root, issues)?
+        board_check_payloads(&board_root(), issues)?
     };
+    board_check_over(&text, cites, refs, overrides, out, err)
+}
+
+/// [`run_board_check`] over payloads already in hand: the verb once its input
+/// is read, so a caller holding the text runs it without a process (the
+/// integration suite, CLOUD-3129).
+///
+/// # Errors
+///
+/// [`UsageError`] when the consumer has not declared the vocabulary the asked
+/// question needs.
+#[doc(hidden)]
+pub fn board_check_over(
+    text: &str,
+    cites: bool,
+    refs: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let config = resolve::resolve(Path::new("."), overrides)?;
+    let grammar = board_grammar(overrides)?;
+    let root = board_root();
     board_check::run(
         &board_check::Ask {
-            text: &text,
+            text,
             cites,
             refs,
             now: boundary_epoch(),
