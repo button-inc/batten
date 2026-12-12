@@ -325,10 +325,10 @@ pub fn journaled(
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
     // comment edit that rebuilds a byte-identical binary keeps its passes.
-    let inputs = match artifacts {
-        None => build_inputs(root, &resources)?,
-        Some(_) => archived_inputs(root, &resources)?,
-    };
+    // EVERY RUN, ARCHIVED OR NOT, keys its journal without the Rust files
+    // (CLOUD-2904, promise 4): each case's binary digest ([`case`]) proves
+    // its code held, so a comment edit no binary sees reruns no case.
+    let inputs = archived_inputs(root, &resources)?;
     retire_legacy(&state)?;
     match artifacts {
         Some(artifacts) => {
@@ -363,6 +363,42 @@ pub fn journaled(
         Err(_) => Vec::new(),
     };
     wrap(root, &state, &inputs, command, &skip)
+}
+
+/// The marker a case with no binary digest is pointed at: a name no case key
+/// spells and no run writes, so such a case is neither held nor replayed red.
+const DIGESTLESS: &str = "digestless";
+
+/// Under the run state: the cached digest of each test binary a run built,
+/// one file per binary path, `len\tmtime\tdigest` ([`built_digest`]).
+const DIGESTS: &str = "digests";
+
+/// The digest ([`crate::artifact::artifact_digest`]) of the test binary at
+/// `program`, cached under `state` while its length and mtime stand, so a
+/// binary's ~hundreds of cases digest it once. `None` where it cannot be read.
+fn built_digest(state: &Path, program: &str) -> Option<String> {
+    let meta = std::fs::metadata(program).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let stamp = format!("{}\t{mtime}\t", meta.len());
+    let cache = state
+        .join(DIGESTS)
+        .join(blake3::hash(program.as_bytes()).to_hex().as_str());
+    if let Ok(text) = crate::fsio::read_to_string(&cache)
+        && let Some(digest) = text.strip_prefix(&stamp)
+        && !digest.is_empty()
+    {
+        return Some(digest.to_owned());
+    }
+    let digest = crate::artifact::artifact_digest(Path::new(program)).ok()?;
+    // An economy: a digest that cannot be cached is taken again next case.
+    let _ = std::fs::create_dir_all(state.join(DIGESTS));
+    let _ = crate::durable::replace(&cache, format!("{stamp}{digest}"));
+    Some(digest)
 }
 
 /// Under the run state: each archived test binary's file name and digest, one
@@ -2731,9 +2767,20 @@ fn case(args: &[String]) -> Result<u8> {
     let journal = PathBuf::from(journal);
     let (program, rest) = test.split_first().context("no case to run")?;
     let state = journal.parent().and_then(Path::parent);
-    let digest = state.and_then(|state| archived_digest(state, program));
+    // EVERY RUN KEYS ITS CASES ON THEIR BINARY'S DIGEST (CLOUD-2904, promise
+    // 4): an archive names it ([`archived_digest`]); otherwise the case takes
+    // it of its own binary, cached per binary ([`built_digest`]). A case with
+    // no digest neither reads nor writes a target marker, since the journal's
+    // key leaves the Rust files out and only the digest proves they held.
+    let digest = state
+        .and_then(|state| archived_digest(state, program).or_else(|| built_digest(state, program)));
     let target = case_target(program, &std::env::current_dir()?, digest.as_deref())?;
     let marker = journal.join(case_key(Key::Target(&target), test));
+    let marker = if digest.is_some() {
+        marker
+    } else {
+        journal.join(DIGESTLESS)
+    };
     let tally = |dir: &str| {
         if let Some(state) = state {
             let _ = std::fs::create_dir_all(state.join(dir));
@@ -2792,12 +2839,14 @@ fn case(args: &[String]) -> Result<u8> {
     // ONLY A CASE'S OWN EXIT IS A VERDICT: one killed by a signal (its run
     // stopped, CLOUD-2970) or a timeout answered nothing about this binary,
     // so it is run again, never replayed red.
-    if code != 0 && said {
+    if code != 0 && said && digest.is_some() {
         // An economy: a red that cannot be kept is run again next time.
         let _ = crate::durable::replace(&red, format!("{code}\n{took}"));
     }
-    if code == 0 {
+    if code == 0 && digest.is_some() {
         crate::durable::replace(&marker, took.to_string())?;
+    }
+    if code == 0 {
         // An economy: a pending pass that cannot be written costs the next head
         // a rerun, never this case its pass.
         if let (Some(state), Some(key)) = (state, dependency.as_deref()) {
@@ -3356,6 +3405,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(state.path());
     }
 
+    /// Fails by: a run without an archive keying its cases on every Rust
+    /// file, so a comment edit that relinks a byte-identical binary reran all
+    /// of them (CLOUD-2904, promise 4: 0 of 12,847 reused), counted: of two
+    /// binaries relinked after a comment, the identical one keeps its digest,
+    /// the changed one moves, and each is digested into one cache entry.
+    #[test]
+    fn a_relinked_identical_binary_keeps_its_digest() {
+        let dir = std::env::temp_dir().join(format!("built-digest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Dir(dir);
+        let (same, changed) = (state.path().join("same"), state.path().join("changed"));
+        std::fs::write(&same, b"\x7fELF same code").unwrap();
+        std::fs::write(&changed, b"\x7fELF old code").unwrap();
+        let digest = |path: &std::path::Path| {
+            super::built_digest(state.path(), path.to_str().unwrap()).unwrap()
+        };
+        let before = (digest(&same), digest(&changed));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::fs::write(&same, b"\x7fELF same code").unwrap();
+        std::fs::write(&changed, b"\x7fELF new code").unwrap();
+        let after = (digest(&same), digest(&changed));
+        let cached = std::fs::read_dir(state.path().join(super::DIGESTS))
+            .unwrap()
+            .count();
+        assert_eq!(
+            (before.0 == after.0, before.1 == after.1, cached),
+            (true, false, 2),
+            "identical kept, changed moved, one cache entry per binary"
+        );
+        let _ = std::fs::remove_dir_all(state.path());
+    }
+
     /// A scratch directory, by path.
     struct Dir(std::path::PathBuf);
 
@@ -3731,21 +3813,30 @@ mod tests {
     #[test]
     fn a_rebuilt_binary_over_an_unchanged_tree_keeps_its_pass() {
         let base = crate::scratch::scratch("test-run-rebuilt");
-        let journal = base.join("journal");
+        let journal = base.join(BIN).join("journal");
         std::fs::create_dir_all(&journal).unwrap();
         let bin = base.join("fix-0123456789abcdef");
         std::fs::write(&bin, "one build").unwrap();
         let program = bin.to_string_lossy().into_owned();
         let test = [program.as_str(), "--exact", "tests::a", "--nocapture"].map(String::from);
-        let target = case_target(&program, &std::env::current_dir().unwrap(), None).unwrap();
+        // KEYED ON THE BINARY'S DIGEST (CLOUD-2904, promise 4): a relink whose
+        // loaded bytes stand keeps the pass; the digest proves the code held.
+        let digest = crate::artifact::artifact_digest(&bin).unwrap();
+        let target =
+            case_target(&program, &std::env::current_dir().unwrap(), Some(&digest)).unwrap();
         // A SEALED PASS CARRIES ITS DURATION (CLOUD-2904): `case` runs a seal
         // with no time again rather than read it as fast, so an empty marker
         // here made the wrapper run the unexecutable binary.
         std::fs::write(journal.join(case_key(Key::Target(&target), &test)), "1000").unwrap();
-        std::fs::write(&bin, "a relinked build, other bytes").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::fs::write(&bin, "one build").unwrap();
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
-        assert_eq!(case(&args).unwrap(), 0, "the pass holds across the relink");
+        assert_eq!(
+            case(&args).unwrap(),
+            0,
+            "the pass holds across an identical relink"
+        );
         assert_ne!(
             target,
             case_target(
