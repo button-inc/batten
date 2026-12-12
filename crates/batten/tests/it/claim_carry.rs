@@ -9,7 +9,9 @@
 //! decision surface, which is the failure `rules/policy-modules.md`
 //! records for exactly this shape.
 //!
-//! So these cases build real repositories and run the real verb.
+//! So ONE case builds a real repository and runs the real verb: the premise.
+//! Every refusal is a decision `carry::judge` already makes over strings, so it
+//! is asserted there, in process, once (`batten-base/src/carry.rs`).
 //!
 //! # The premise case is not decoration
 //!
@@ -85,7 +87,7 @@ fn receipt(dir: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// THE PREMISE. Every refusal below is a refusal against this.
+/// THE PREMISE: the engine reads both tables and the other paths, and mints.
 #[test]
 fn a_branch_carrying_one_row_forward_mints_the_receipt() {
     let head = format!(
@@ -99,98 +101,4 @@ fn a_branch_carrying_one_row_forward_mints_the_receipt() {
     // The base line is what gives this receipt CLOUD-516's staleness rule, the
     // same way `bot.<branch>` gets it. A receipt without one is trusted forever.
     assert!(recorded.contains("\nbase "), "records its base: {recorded}");
-}
-
-/// Pointer-only (rule 4): the receipt records a count and a path, never a
-/// licence or a holder — those are the bytes the table exists to hold.
-#[test]
-fn the_receipt_records_no_licence_and_no_holder() {
-    let head = format!(
-        "{BASE}tool/runner-action@ccc\tMIT\tCopyright (c) 2018 A Holder and contributors\n"
-    );
-    let dir = carry_branch("carry-pointer", &head);
-    assert_eq!(carry(&dir).0, Some(0));
-    let recorded = receipt(&dir).expect("the receipt is written");
-    assert!(!recorded.contains("MIT"), "no licence: {recorded}");
-    assert!(!recorded.contains("A Holder"), "no holder: {recorded}");
-}
-
-/// A second changed path is refused and NAMED, so an author knows which.
-#[test]
-fn a_branch_touching_a_second_path_is_refused() {
-    let head = format!(
-        "{BASE}tool/runner-action@ccc\tMIT\tCopyright (c) 2018 A Holder and contributors\n"
-    );
-    let dir = carry_branch("carry-second-path", &head);
-    write(&dir, "notes.md", "an unrelated edit\n");
-    commit(
-        &dir,
-        &["batten.toml", TABLE, "notes.md"],
-        "ci(deps): and a note",
-    );
-
-    let (code, report, _) = carry(&dir);
-    assert_eq!(code, Some(2), "a second path is not a carry");
-    assert!(report.contains("notes.md"), "names the path: {report}");
-    assert!(receipt(&dir).is_none(), "and mints nothing");
-}
-
-/// The case that makes this more than a diff-size check: a repo with no recorded
-/// verdict has nothing to carry, so admitting it would ASSERT a licence.
-#[test]
-fn a_row_for_an_unmapped_repo_is_refused_over_the_binary() {
-    let head = format!("{BASE}brand/new-action@ddd\tMIT\tCopyright (c) 2026 Somebody\n");
-    let dir = carry_branch("carry-unmapped", &head);
-    let (code, report, _) = carry(&dir);
-    assert_eq!(code, Some(2));
-    assert!(report.contains("no-prior-row"), "{report}");
-    assert!(
-        report.contains("brand/new-action"),
-        "names the repo: {report}"
-    );
-    assert!(receipt(&dir).is_none());
-}
-
-/// A carry changes the sha and nothing else; a moved licence is a new claim.
-#[test]
-fn a_row_whose_licence_moved_is_refused_over_the_binary() {
-    let head = format!(
-        "{BASE}tool/runner-action@ccc\tGPL-3.0\tCopyright (c) 2018 A Holder and contributors\n"
-    );
-    let dir = carry_branch("carry-relicensed", &head);
-    let (code, report, _) = carry(&dir);
-    assert_eq!(code, Some(2));
-    assert!(report.contains("verdict-changed"), "{report}");
-    // Pointer-only: the refusal names the repo, never the licence it compared.
-    assert!(
-        !report.contains("GPL-3.0"),
-        "no licence in the line: {report}"
-    );
-    assert!(receipt(&dir).is_none());
-}
-
-/// Rewriting an existing row must not read as an addition — the prefix
-/// comparison is what makes that true, and this drives it over the binary.
-#[test]
-fn rewriting_a_row_in_place_is_refused_over_the_binary() {
-    let head = "# how each row was sourced\n\
-tool/runner-action@aaa\tGPL-3.0\tCopyright (c) 2018 A Holder and contributors\n\
-tool/install-action@bbb\tApache-2.0 OR MIT\tNONE\n";
-    let dir = carry_branch("carry-rewrite", head);
-    let (code, report, _) = carry(&dir);
-    assert_eq!(code, Some(2));
-    assert!(report.contains("not-append-only"), "{report}");
-    assert!(receipt(&dir).is_none());
-}
-
-/// A branch that changed nothing has nothing to attest. Without this, any branch
-/// touching no tracked file would earn a receipt — which is the branch-name
-/// exemption arriving by another door.
-#[test]
-fn a_branch_that_changed_nothing_earns_no_receipt() {
-    let dir = carry_branch("carry-empty", BASE);
-    let (code, report, _) = carry(&dir);
-    assert_eq!(code, Some(2), "nothing carried is not a carry: {report}");
-    assert!(report.contains("nothing-carried"), "{report}");
-    assert!(receipt(&dir).is_none());
 }

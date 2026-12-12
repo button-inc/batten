@@ -202,20 +202,45 @@ fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, byte
 }
 
 /// Run `target prune` in `dir` with the readings `free` declares.
-fn prune(dir: &Path, free: &str, args: &[&str]) -> std::process::Output {
-    batten()
-        .arg("target")
-        .arg("prune")
-        .args(args)
-        .env("TARGET_PRUNE_FREE_MB", free)
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run batten")
+///
+/// IN PROCESS (CLOUD-3129): the readings are scoped through
+/// `prune::with_free_mb` where the spawned run set `TARGET_PRUNE_FREE_MB`.
+fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
+    let argv: Vec<&str> = ["target", "prune"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let ran = batten::prune::with_free_mb(free, || common::run_in(dir, &argv));
+    Pruned {
+        status: Status(ran.code),
+        out: ran.out,
+        err: ran.err,
+    }
+}
+
+/// An in-process run, read as the call sites read a spawned `Output`.
+struct Pruned {
+    status: Status,
+    out: String,
+    err: String,
+}
+
+/// The exit code, under `ExitStatus`'s two readings.
+struct Status(i32);
+
+impl Status {
+    fn code(&self) -> Option<i32> {
+        Some(self.0)
+    }
+
+    fn success(&self) -> bool {
+        self.0 == 0
+    }
 }
 
 /// Everything the run said, on both channels.
-fn said(output: &std::process::Output) -> String {
-    format!("{}{}", stdout(output), stderr(output))
+fn said(output: &Pruned) -> String {
+    format!("{}{}", output.out, output.err)
 }
 
 /// The units a run's `disk-collected <freed_mb> <units> <free_after_mb>` line
@@ -337,8 +362,9 @@ fn the_followed_build_is_never_collected() {
 
     assert!(
         profile.join("deps/batten-efefefefefefefef").exists(),
-        "the build the follow execs is never collected: {}",
-        said(&output)
+        "the build the follow execs is never collected: {}{}",
+        stdout(&output),
+        stderr(&output)
     );
 }
 
