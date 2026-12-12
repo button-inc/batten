@@ -13622,6 +13622,47 @@ fn run_land(
     run_land_on(command, root, &branch, out, err)
 }
 
+/// `batten land verify` in the repository at `root`, in this process, with
+/// `env` in place of the lap's environment settings (CLOUD-2904): what the
+/// binary's `land verify` runs, without a process start. The caller installs
+/// the process hooks the binary installs ([`install_process_hooks`]).
+///
+/// # Errors
+///
+/// As the verb's: a configuration or I/O failure the lap cannot answer.
+pub fn land_verify_in(
+    root: &Path,
+    env: lap_env::LapEnv,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    lap_env::with_env(env, || {
+        let Some(branch) = land_branch(root, err) else {
+            writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
+            return Ok(ExitCode::Internal);
+        };
+        run_land_on(&cli::LandCommand::Verify, root, &branch, out, err)
+    })
+}
+
+/// The process-wide hooks the binary installs before it runs a verb: the
+/// output-wait sink, the shared receipt store, the journal's lap calls and the
+/// unit store's drainer. Idempotent, so a test process calls it per case.
+pub fn install_process_hooks() {
+    exec::install_output_wait(recorder::record_wait_entry);
+    step::install_shared_store(step::SharedStore {
+        refresh: land::receipts::refresh,
+        join: land::receipts::join,
+    });
+    mutate::resume::install_lap_calls(mutate::resume::LapCalls {
+        in_this_lap: land::in_this_lap,
+        export_soon: land::receipts::export_soon,
+        export_now: land::receipts::export_now,
+        join_if_written: land::receipts::join_if_written,
+    });
+    let _armed = record::ON_OPEN.set(land::receipts::arm);
+}
+
 /// The branch every land arm keys by, or `None` for a detached `HEAD` that is
 /// neither a lap worktree nor a cloud checkout one fast-forward from its tip.
 fn land_branch(root: &Path, err: &mut dyn Write) -> Option<String> {
@@ -17800,6 +17841,9 @@ fn run_land_verify_gate(
         .published()
         .map_or_default(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())]);
     published.extend(lap_markers());
+    // WHAT AN IN-PROCESS CALLER HANDS THE GATE (CLOUD-2904): a spawned lap's
+    // gate inherited these from its caller's environment.
+    published.extend(lap_env::published());
     // THE BRANCH, which the lap's detached worktree cannot name (CLOUD-2979):
     // every row a step writes is stamped with it, and retention groups by it.
     published.push((record::LAP_BRANCH.to_owned(), branch.to_owned()));

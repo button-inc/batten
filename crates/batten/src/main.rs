@@ -43,23 +43,10 @@ fn main() -> ExitCode {
     // only this binary has the helper entry above; a library or a test harness
     // installs none and is refused by name instead of spawning itself.
     let _installed = batten_facts::lock_wait::install(batten::exec::spawn_lock_helper);
-    // A STALLED OUTPUT PIPE'S WAIT reaches the lap record through this sink,
-    // so `exec` never names the recorder (CLOUD-1544 T9, CLOUD-2821).
-    batten::exec::install_output_wait(batten::recorder::record_wait_entry);
-    // A STEP REACHES THE SHARED RECEIPT STORE through these, so `step` never
-    // names `land` (CLOUD-2821).
-    batten::step::install_shared_store(batten::step::SharedStore {
-        refresh: batten::land::receipts::refresh,
-        join: batten::land::receipts::join,
-    });
-    // THE JOURNAL REACHES ITS LAP through these, so `mutate` never names
-    // `land` (#1276, 10 Dec; `module_closure`).
-    batten::mutate::resume::install_lap_calls(batten::mutate::resume::LapCalls {
-        in_this_lap: batten::land::in_this_lap,
-        export_soon: batten::land::receipts::export_soon,
-        export_now: batten::land::receipts::export_now,
-        join_if_written: batten::land::receipts::join_if_written,
-    });
+    // THE PROCESS HOOKS (CLOUD-2821, CLOUD-2904): the output-wait sink, the
+    // shared store, the journal's lap calls and the unit store's drainer, in
+    // the library so an in-process lap installs the same set.
+    batten::install_process_hooks();
     // A SCHEMA SWEEP OVER A LISTING FILE (CLOUD-2253), and AS NEXTEST'S
     // `run-wrapper` while the sweep records reach: everything after the marker
     // is the listing, or the case's argv.
@@ -112,7 +99,6 @@ fn main() -> ExitCode {
     // not (a compare-and-swap; a row is marked exported only after it lands),
     // the next start pushes what is left, and the land lap joins at its end
     // and refuses green while anything is unexported.
-    let _armed = batten::record::ON_OPEN.set(batten::land::receipts::arm);
     let outcome = real_main(mode, &args, &mut err);
     if let Some(line) = batten::land::receipts::pushed_line() {
         batten::step::counters(&mut err, &line);

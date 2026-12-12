@@ -1135,7 +1135,26 @@ fn an_unbuilt_case_is_broken_on_scenario() {
 // A0: no store, no receipt anywhere; one lap runs every unit.
 fn case_a0(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    measure(&lap(&dir, "A0"), &ledger, 0)
+    measure(&lap_in_process(&dir, "A0"), &ledger, 0)
+}
+
+/// [`lap`] in this process (CLOUD-2904): `land verify` through the library,
+/// its settings scoped to this thread, the case's marker handed to the gate.
+fn lap_in_process(dir: &Path, case: &str) -> Output {
+    use std::os::unix::process::ExitStatusExt as _;
+    batten::install_process_hooks();
+    let env = batten::lap_env::LapEnv {
+        verify: Some(format!("{} step graph run lap", common::batten_exe())),
+        published: vec![(MARK.to_owned(), case.to_owned())],
+        ..batten::lap_env::LapEnv::default()
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = batten::land_verify_in(dir, env, &mut out, &mut err).map_or(2, |code| code as i32);
+    Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: out,
+        stderr: err,
+    }
 }
 
 // A1: a green lap at H, then the same container laps again, wired
