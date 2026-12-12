@@ -3428,7 +3428,26 @@ const PARSE_CACHE_FORMAT: &str = "batten-config-msgpack-2";
 /// path, so two repositories each loading `./batten.toml` do not take turns
 /// evicting one entry.
 fn parse_cache_path(source: &str) -> Option<std::path::PathBuf> {
-    entry_for(&canonical_source(source), "cfg")
+    entry_for(&parse_cache_name(source), "cfg")
+}
+
+/// What a parse entry is filed and keyed under besides the text.
+///
+/// The source's canonical path, except under a test's shared directory with
+/// no schema beside the source (CLOUD-2904): a success is a function of the
+/// text and that sibling schema ([`binary_is_behind_the_config`]) and of
+/// nothing else of the path, so with no sibling every fixture of the same
+/// text is one entry. Keyed by the path there, every case's own fixture was
+/// its own entry and each case process paid the whole parse (37M of an
+/// `owner_ruling` case's 161M Ir). A source with a sibling keeps its path.
+fn parse_cache_name(source: &str) -> String {
+    let sibling = Path::new(source)
+        .parent()
+        .is_some_and(|root| root.join(crate::config_model::SCHEMA_PATH).exists());
+    if crate::testing::shared_policy_cache().is_some() && !sibling {
+        return String::from("no-schema");
+    }
+    canonical_source(source)
 }
 
 /// The entry for the authority canonically `named`, with `extension`.
@@ -3674,6 +3693,12 @@ fn canonical_source(source: &str) -> String {
 /// [`read_text`] took where `text` is provably that read ([`held_digest`]),
 /// else one taken here (CLOUD-2608).
 fn parse_cache_key(text: &str, source: &str) -> String {
+    if crate::testing::shared_policy_cache().is_some() {
+        return parse_cache_key_as(
+            &parse_cache_name(source),
+            blake3::hash(text.as_bytes()).as_bytes(),
+        );
+    }
     let (named, digest) = text_key(text, source);
     parse_cache_key_as(&named, &digest)
 }
@@ -6458,6 +6483,33 @@ mod tests {
     /// so a validated authority is one process's parse and every other's
     /// decode. Fails by: the entry keyed under the process's own state root,
     /// which each case process has to itself.
+    /// Two fixtures of one text with no schema beside them share a parse entry
+    /// under a test's shared directory, and one with a schema beside it keeps
+    /// its own (CLOUD-2904). Fails by: the entry keyed by the source's path,
+    /// so every case's fixture is a miss.
+    #[test]
+    fn fixtures_of_one_text_share_a_parse_entry() {
+        let shared = crate::scratch::scratch("config-parse-shared-fixtures");
+        crate::testing::share_policy_cache(&shared);
+        let one = crate::scratch::scratch("config-parse-fixture-one");
+        let two = crate::scratch::scratch("config-parse-fixture-two");
+        let a = one.join("batten.toml").to_string_lossy().into_owned();
+        let b = two.join("batten.toml").to_string_lossy().into_owned();
+        assert_eq!(parse_cache_path(&a), parse_cache_path(&b));
+        assert_eq!(
+            parse_cache_key("version = 1\n", &a),
+            parse_cache_key("version = 1\n", &b)
+        );
+        let schema = two.join(crate::config_model::SCHEMA_PATH);
+        fs::create_dir_all(schema.parent().unwrap()).unwrap();
+        fs::write(&schema, "{}").unwrap();
+        assert_ne!(
+            parse_cache_path(&a),
+            parse_cache_path(&b),
+            "a source with a schema beside it keeps its own entry"
+        );
+    }
+
     #[test]
     fn a_shared_cache_directory_holds_the_parse_entry() {
         let shared = crate::scratch::scratch("config-parse-cache-shared");
