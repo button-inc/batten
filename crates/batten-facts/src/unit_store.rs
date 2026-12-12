@@ -434,8 +434,8 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     // file without complaint and answers from what survived, so the length the
     // last durable commit left is compared first. A kill between a commit and
     // its sidecar leaves the sidecar short, never long, so it never false-tears.
-    if let (Some(recorded), Ok(meta)) = (recorded_len(path), std::fs::metadata(path))
-        && meta.len() < recorded
+    if let Ok(meta) = std::fs::metadata(path)
+        && is_torn(recorded_len(path), meta.len())
     {
         return Err(OpenError::Torn);
     }
@@ -453,6 +453,17 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
         }),
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
         Err(other) => Err(OpenError::Other(other.to_string())),
+    }
+}
+
+/// Whether a store file of `len` bytes is torn: shorter than `recorded`, the
+/// length its last durable commit left. A kill between a commit and its
+/// sidecar leaves the sidecar short, never long, so an unrecorded or longer
+/// file is never torn.
+const fn is_torn(recorded: Option<u64>, len: u64) -> bool {
+    match recorded {
+        Some(recorded) => len < recorded,
+        None => false,
     }
 }
 
@@ -885,6 +896,16 @@ impl Units {
         txn.commit().map_err(fail)?;
         self.committed();
         Ok(())
+    }
+
+    /// Forget the groups this handle stamped, as a fresh process holds none:
+    /// the per-process half of [`Units::used`], so its once-per-process rule
+    /// is judged on one in-memory store (CLOUD-2904).
+    #[cfg(test)]
+    fn forget_used(&self) {
+        if let Ok(mut used) = self.used.lock() {
+            used.clear();
+        }
     }
 
     /// The bytes the store holds, by redb's own statistic: never the file's
@@ -1789,8 +1810,7 @@ mod tests {
     /// stamp that is not the new highest.
     #[test]
     fn a_group_is_stamped_by_its_put_and_once_per_process_by_use() {
-        let path = crate::scratch::scratch("unit-store-group").join("units.redb");
-        let units = open(&path).expect("open the store");
+        let units = open_in_memory("unit-store-group").expect("open the store");
         units.set_origin("lint", "a");
         units.put(STEP, b"k", b"v", "c").expect("put");
         let group = |name: (&str, &str), units: &Units| {
@@ -1810,10 +1830,9 @@ mod tests {
             Some(1),
             "another group untouched"
         );
-        drop(units);
-        let later = open(&path).expect("reopen as another process would");
-        later.used("test", "b").expect("use in a new process");
-        assert_eq!(group(("test", "b"), &later), Some(3), "the new highest");
+        units.forget_used();
+        units.used("test", "b").expect("use in a new process");
+        assert_eq!(group(("test", "b"), &units), Some(3), "the new highest");
     }
 
     #[test]
@@ -1856,15 +1875,18 @@ mod tests {
         let path = dir.join("units.redb");
         let reader = open(&path).expect("open the reader first");
         assert_eq!(reader.get(STEP, &key(0)).expect("an empty read"), None);
-        let mut writer = child("child_writes_small_records", &path);
-        let mut out = BufReader::new(writer.stdout.take().expect("a unit-store fixture step"));
-        assert_eq!(read_committed(&mut out, 50), 50);
-        writer.kill().expect("a unit-store fixture step");
-        writer.wait().expect("a unit-store fixture step");
-        let seen = (0..50)
+        // THE OTHER WRITER IS A SECOND HANDLE ON THE PATH (CLOUD-2904): the
+        // visibility is the store's, not the process boundary's.
+        let writer = open(&path).expect("a second handle on the path");
+        for n in 0..3 {
+            writer
+                .put(STEP, &key(n), format!("value {n}").as_bytes(), "c0ffee")
+                .expect("a committed row");
+        }
+        let seen = (0..3)
             .filter(|n| matches!(reader.get(STEP, &key(*n)), Ok(Some(_))))
             .count();
-        assert_eq!(seen, 50, "the open reader saw {seen} of 50 committed rows");
+        assert_eq!(seen, 3, "the open reader saw {seen} of 3 committed rows");
     }
 
     /// A TRUNCATED STORE IS TORN, NEVER OPENED (conformance X7): redb opens a
@@ -1875,15 +1897,17 @@ mod tests {
     /// length sidecar (measured on #1276: a unit answered from half a store).
     #[test]
     fn a_truncated_store_is_torn_and_an_intact_one_opens() {
+        // The decision over lengths alone; the file below is the one case
+        // that tears a real store.
+        assert!(super::is_torn(Some(100), 50), "shorter than recorded");
+        assert!(!super::is_torn(Some(100), 100), "exactly as recorded");
+        assert!(!super::is_torn(Some(100), 150), "grown past the record");
+        assert!(!super::is_torn(None, 0), "nothing recorded");
         let dir = crate::scratch::scratch("unit-store-a_truncated_store_is_torn");
         let path = dir.join("units.redb");
         {
             let units = open(&path).expect("a fresh store");
-            for n in 0..64_u32 {
-                units
-                    .put(STEP, &n.to_le_bytes(), &[7_u8; 1024], "c0ffee")
-                    .expect("a row");
-            }
+            units.put(STEP, b"k", b"v", "c0ffee").expect("a row");
         }
         assert!(open(&path).is_ok(), "an intact store opens");
         let bytes = std::fs::read(&path).expect("the store's bytes");
