@@ -568,9 +568,8 @@ fn the_runner_spawns_the_declared_command() {
         return;
     }
     // THE SMALLEST CHILD (CLOUD-3129): the spawn is what this case is about,
-    // so it is one inline `sh -c`, no script file. Run from this checkout,
-    // whose toolchain pin is already recorded: a directory with none makes the
-    // spawn repair the pin first, which is not this case's subject.
+    // so it is one inline `sh -c` by absolute path, which asks no toolchain
+    // pin. Run from this checkout, whose capture store is already there.
     let root = common::at_root(".");
     // By absolute path, so no toolchain pin is consulted to resolve it: the
     // spawn is the subject, not the pin's PATH lookup.
