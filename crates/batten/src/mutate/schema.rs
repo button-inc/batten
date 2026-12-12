@@ -16324,6 +16324,23 @@ pub fn seal_tested(
     resources: &std::collections::BTreeMap<String, String>,
     format: &Format,
 ) -> anyhow::Result<(usize, usize)> {
+    seal_tested_with(base, root, resources, format, None)
+}
+
+/// [`seal_tested`] over `index`, the tree's [`dependency_index`] under
+/// `format` where the caller already built it, so one judgement renders each
+/// file once (CLOUD-2904); `None` builds it here.
+///
+/// # Errors
+///
+/// As [`seal_tested`].
+pub fn seal_tested_with(
+    base: &std::path::Path,
+    root: &std::path::Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    format: &Format,
+    index: Option<&DependencyIndex>,
+) -> anyhow::Result<(usize, usize)> {
     let Ok(over) = crate::fsio::read_to_string(base.join(TREE)) else {
         return Ok((0, 0));
     };
@@ -16360,7 +16377,14 @@ pub fn seal_tested(
         return Ok((0, 0));
     }
     let key = format.store(base)?;
-    let index = dependency_index(root, format)?;
+    let built;
+    let index = match index {
+        Some(index) => index,
+        None => {
+            built = dependency_index(root, format)?;
+            &built
+        }
+    };
     let cases: std::collections::BTreeMap<Case, Ran> = todo
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
