@@ -9099,8 +9099,8 @@ const RESOLVE_DEPTH: usize = 16;
 
 /// Whether `depth` is past [`RESOLVE_DEPTH`]: one predicate for every step of
 /// a resolution, so the bound is the same however a path nests.
-const fn past_resolve_depth(depth: usize) -> bool {
-    depth > RESOLVE_DEPTH
+const fn past_resolve_depth(depth: usize, bound: usize) -> bool {
+    depth > bound
 }
 
 /// What a mention resolves against ([`resolve`]).
@@ -9120,6 +9120,9 @@ struct Resolver<'r> {
     /// What each impl's own mentions of its name resolve to, by impl id
     /// ([`Resolver::impl_of`]).
     impls: std::cell::RefCell<std::collections::HashMap<usize, Vec<Found>>>,
+    /// The depth past which a walk is unknown: [`RESOLVE_DEPTH`], or a smaller
+    /// one a case shows the bound's shape with ([`Resolver::with_bound`]).
+    bound: usize,
 }
 
 impl<'r> Resolver<'r> {
@@ -9144,7 +9147,16 @@ impl<'r> Resolver<'r> {
             macros,
             active: std::cell::RefCell::default(),
             impls: std::cell::RefCell::default(),
+            bound: RESOLVE_DEPTH,
         }
+    }
+
+    /// This resolver, unknown past `bound` rather than [`RESOLVE_DEPTH`]: the
+    /// bound's shape at a depth whose walk fits a case (CLOUD-2904).
+    #[cfg(test)]
+    const fn with_bound(mut self, bound: usize) -> Self {
+        self.bound = bound;
+        self
     }
 
     /// The mention of `segment` the `use` binding `id` imports by: its own
@@ -9182,7 +9194,7 @@ impl<'r> Resolver<'r> {
         if !after.contains(USE_BOUND) {
             return found;
         }
-        if past_resolve_depth(depth) {
+        if past_resolve_depth(depth, self.bound) {
             return Found::Unknown;
         }
         match self.use_target(id, segment) {
@@ -9382,7 +9394,7 @@ impl<'r> Resolver<'r> {
         start: String,
         depth: usize,
     ) -> Found {
-        if past_resolve_depth(depth) {
+        if past_resolve_depth(depth, self.bound) {
             return Found::Unknown;
         }
         let Some(candidates) = self
@@ -9460,7 +9472,7 @@ impl<'r> Resolver<'r> {
     /// segment what it resolves to there ([`Resolver::lookup`]), the first
     /// a workspace crate's root where nothing in scope is named so.
     fn path(&self, package: &'r str, module: &str, segments: &[&str], depth: usize) -> Place<'r> {
-        if past_resolve_depth(depth) {
+        if past_resolve_depth(depth, self.bound) {
             return Place::Unknown;
         }
         let mut at_package = package;
@@ -25612,6 +25624,10 @@ mod tests {
     /// nested globs deep enough to reach the bound), so nine levels resolve.
     #[test]
     fn globs_found_through_globs_reach_the_depth_bound_two_a_level() {
+        // THE BOUND'S SHAPE AT 4, NOT 16 (CLOUD-2904): each level tries every
+        // glob, so the walk to the real bound took 190 ms; two a level holds at
+        // any bound.
+        const BOUND: usize = 4;
         let lookup = |globs: usize| {
             let last = format!("g{globs}");
             let definitions_owned = [
@@ -25641,18 +25657,19 @@ mod tests {
                 &items,
                 &mentions,
                 (&globs, &crates, &macros),
-            );
+            )
+            .with_bound(BOUND);
             let scope = format!("zed{MENTIONED_IN}fix{MENTIONED_IN}src");
             index.lookup(&scope, "zed", "fix", String::from("src"), 0)
         };
         assert_eq!(lookup(1), Found::One(1), "one glob is followed");
         assert_eq!(
-            lookup(RESOLVE_DEPTH / 2),
+            lookup(BOUND / 2),
             Found::One(1),
             "the deepest nesting the bound holds is followed"
         );
         assert_eq!(
-            lookup(RESOLVE_DEPTH / 2 + 1),
+            lookup(BOUND / 2 + 1),
             Found::Unknown,
             "one level deeper is unknown"
         );
@@ -32193,9 +32210,9 @@ pub fn repo() -> u8 {{ scratch() }}
     /// Fails by: the bound taken at its own depth, a step early.
     #[test]
     fn the_resolution_bound_is_passed_only_past_its_depth() {
-        assert!(!past_resolve_depth(0));
-        assert!(!past_resolve_depth(RESOLVE_DEPTH));
-        assert!(past_resolve_depth(RESOLVE_DEPTH + 1));
+        assert!(!past_resolve_depth(0, RESOLVE_DEPTH));
+        assert!(!past_resolve_depth(RESOLVE_DEPTH, RESOLVE_DEPTH));
+        assert!(past_resolve_depth(RESOLVE_DEPTH + 1, RESOLVE_DEPTH));
     }
 
     fn probe_of(source: &str, name: &str) -> usize {
