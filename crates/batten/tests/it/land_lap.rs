@@ -2383,3 +2383,64 @@ fn await_line(_: &std::path::Path, _: &str, _: &mut std::process::Child) {
 fn await_entry(_: &std::path::Path, _: &str, _: usize, _: &mut std::process::Child) {
     unreachable!("a Linux-only case calls this")
 }
+
+/// Fails by: the entry sync replaying a trunk replay of the remote branch back
+/// onto that branch once a sibling moved it — the trunk's own commits copied
+/// onto the stale branch, so the head no longer descends from the trunk — or
+/// a caught-up head the push's lease will not admit over the new tip.
+#[test]
+fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
+    let (dir, pushed) = lap_fixture("land-trunk-replay-catch-up");
+    common::git_in(&dir, &["checkout", "-q", "--", "tracked.txt"]);
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &pushed]);
+    let replayed =
+        land::replay_onto(&dir, "refs/remotes/origin/main", "work", &[]).expect("trunk replay");
+    assert!(
+        matches!(replayed, land::Replay::Replayed { .. }),
+        "{replayed:?}"
+    );
+    // A sibling pushes the branch past what the trunk replay started from.
+    let sibling = common::git_in(
+        &dir,
+        &[
+            "commit-tree",
+            &format!("{pushed}^{{tree}}"),
+            "-p",
+            &pushed,
+            "-m",
+            "sibling",
+        ],
+    )
+    .trim()
+    .to_owned();
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &sibling]);
+    let trunk = common::git_in(&dir, &["rev-parse", "refs/remotes/origin/main"])
+        .trim()
+        .to_owned();
+
+    let caught = land::catch_up(&dir, "refs/remotes/origin/work", "work").expect("catch up");
+    assert!(
+        matches!(caught, land::Replay::Replayed { .. }),
+        "{caught:?}"
+    );
+    let head = common::git_in(&dir, &["rev-parse", "refs/heads/work"])
+        .trim()
+        .to_owned();
+    let on =
+        |ancestor: &str| common::git_in(&dir, &["merge-base", &head, ancestor]).trim() == ancestor;
+    assert!(
+        on(&trunk),
+        "the caught-up head still descends from the trunk"
+    );
+    let log = common::git_in(&dir, &["log", "--format=%s", &head]);
+    assert!(log.lines().any(|subject| subject == "sibling"), "{log}");
+    assert_eq!(
+        log.lines().filter(|subject| *subject == "trunk").count(),
+        1,
+        "the trunk's commit is carried once, not copied: {log}"
+    );
+    assert!(
+        land::admitted(&dir, "work", &sibling, &head),
+        "the lease admits the caught-up head over the moved tip"
+    );
+}
