@@ -2297,3 +2297,113 @@ fn a_publish_or_draft_without_its_flag_is_refused() {
         )],
     ));
 }
+
+/// A workflow under `.github/workflows`, parsed.
+fn workflow_doc(name: &str) -> yaml_rust2::Yaml {
+    let text = fs::read_to_string(common::at_root(&format!(".github/workflows/{name}")))
+        .expect("the workflow reads");
+    yaml_rust2::YamlLoader::load_from_str(&text)
+        .expect("the workflow parses")
+        .remove(0)
+}
+
+/// What a job BUILDS, resolved through a local reusable workflow: the file
+/// whose legs run, and each leg's target, runner, job env and build-step env.
+/// A job that calls `./.github/workflows/X.yml` builds X's legs, so two callers
+/// of one file are one process by construction.
+fn build_legs(file: &str, job: &str) -> (String, Vec<String>) {
+    let doc = workflow_doc(file);
+    let node = &doc["jobs"][job];
+    if let Some(called) = node["uses"].as_str() {
+        let called = called
+            .strip_prefix("./.github/workflows/")
+            .expect("a local reusable workflow");
+        let callee = workflow_doc(called);
+        let (name, _) = callee["jobs"]
+            .as_hash()
+            .unwrap()
+            .iter()
+            .find(|(_, job)| !job["strategy"]["matrix"].is_badvalue())
+            .expect("the called workflow has a matrix job");
+        return build_legs(called, name.as_str().unwrap());
+    }
+    let matrix = &node["strategy"]["matrix"];
+    let mut legs: Vec<String> = match matrix["include"].as_vec() {
+        Some(include) => include
+            .iter()
+            .map(|leg| {
+                format!(
+                    "{} on {}",
+                    leg["target"].as_str().unwrap(),
+                    leg["runner"].as_str().unwrap_or("?")
+                )
+            })
+            .collect(),
+        None => matrix["target"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .map(|target| {
+                format!(
+                    "{} on {}",
+                    target.as_str().unwrap(),
+                    node["runs-on"].as_str().unwrap_or("?")
+                )
+            })
+            .collect(),
+    };
+    legs.sort();
+    let build = node["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"].as_str() == Some("dist"))
+        .expect("a leg builds");
+    let shape = format!(
+        "{file} env={:?} build={:?} {:?}",
+        node["env"], build["env"], build["run"]
+    );
+    (shape, legs)
+}
+
+/// THE DEV PRE-RELEASE IS THE RELEASE BUILD (CLOUD-2903, CLOUD-2989): the
+/// dispatched dev build and the release's `dist` job resolve to the same
+/// legs, runners, env, build step and flags, and those legs are exactly the
+/// targets `dist-workspace.toml` releases. A target added to one process and
+/// not the other, or to the plan and not the build, reddens here.
+#[test]
+fn the_dev_prerelease_builds_exactly_what_the_release_builds() {
+    let release = build_legs("release-artifacts.yml", "dist");
+    let dev = build_legs("dev-prerelease.yml", "build");
+    assert_eq!(dev, release, "the dev pre-release forks the release build");
+    let plan: toml::Table =
+        toml::from_str(&fs::read_to_string(common::at_root("dist-workspace.toml")).unwrap())
+            .unwrap();
+    let mut planned: Vec<&str> = plan["dist"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target.as_str().unwrap())
+        .collect();
+    planned.sort_unstable();
+    let mut built: Vec<&str> = release
+        .1
+        .iter()
+        .map(|leg| leg.split(' ').next().unwrap())
+        .collect();
+    built.sort_unstable();
+    assert_eq!(built, planned, "the build is not the cargo-dist plan");
+    // The callers differ only in the channel: the release's tag, the dev's pr.
+    let inputs = |file: &str, job: &str| -> Vec<String> {
+        workflow_doc(file)["jobs"][job]["with"]
+            .as_hash()
+            .map(|with| {
+                with.keys()
+                    .filter_map(|key| key.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(inputs("release-artifacts.yml", "dist"), ["sha", "tag"]);
+    assert_eq!(inputs("dev-prerelease.yml", "build"), ["sha", "pr"]);
+}

@@ -736,13 +736,16 @@ fn the_dev_publish_runs_only_when_dispatched() {
 #[test]
 fn a_dispatched_build_carries_the_pull_requests_number() {
     let doc = workflow("dev-prerelease.yml");
-    let numbered: Vec<&str> = doc["jobs"]["build"]["steps"]
-        .as_vec()
-        .unwrap()
-        .iter()
-        .filter_map(|step| step["env"][batten::build_identity::BUILD_PR].as_str())
-        .collect();
-    assert_eq!(numbered, ["${{ inputs.pr }}"]);
+    // The build is `dist.yml`'s (CLOUD-2989): the dispatch passes the number
+    // as `pr`, and the called job stamps it job-wide.
+    assert_eq!(
+        doc["jobs"]["build"]["with"]["pr"].as_str(),
+        Some("${{ inputs.pr }}")
+    );
+    assert_eq!(
+        workflow("dist.yml")["jobs"]["dist"]["env"][batten::build_identity::BUILD_PR].as_str(),
+        Some("${{ inputs.pr }}")
+    );
     let resolve = doc["jobs"]["resolve"]["steps"]
         .as_vec()
         .unwrap()

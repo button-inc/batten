@@ -31,6 +31,11 @@ on:
         required: false
         type: string
         default: ""
+      pr:
+        description: The pull request a dev pre-release is cut for (`dev-prerelease.yml`); empty on every other caller. It names the build's identity and nothing else
+        required: false
+        type: string
+        default: ""
 
 # A CALLER'S `env:` DOES NOT REACH A CALLED WORKFLOW, so the binding is
 # declared here (CLOUD-2553): each leg installs its list and nothing else.
@@ -65,8 +70,14 @@ jobs:
     # every `mise run batten` step here is a `cargo run`, so a step-level marker
     # would rebuild the library as it flipped. Empty on a pull request, whose
     # legs therefore build dev identities; the release passes the draft's tag.
+    #
+    # THE DEV PRE-RELEASE IS THIS BUILD (CLOUD-2903, CLOUD-2989):
+    # `dev-prerelease.yml` calls this file with `pr`, so a dev build is every
+    # leg the release builds, through the same steps, differing only in the
+    # identity `BATTEN_BUILD_PR` stamps and the channel it publishes to.
     env:
       BATTEN_RELEASE_TAG: ${{ inputs.tag }}
+      BATTEN_BUILD_PR: ${{ inputs.pr }}
     timeout-minutes: 45 # budget: grandfathered measured=2026-10-15
     # NO `permissions:` HERE: a called job runs under its caller's grant,
     # so the release grants its upload and attestation scopes and a pull
@@ -150,7 +161,7 @@ jobs:
       # binary ahead of the checkout's own for every later step in the job.
       - name: Landing lease precondition
         # A pull request's run only: a release is no branch's to lease.
-        if: ${{ inputs.tag == '' }}
+        if: ${{ inputs.tag == '' && inputs.pr == '' }}
         # EXPLICIT, as at `rust.yml`'s Windows leg: with no `shell:` the Windows
         # leg hands this bash body to PowerShell, which refuses the `\`
         # continuation and reds the leg's first step.
@@ -269,6 +280,37 @@ jobs:
           DIST_BUILD_TOOL: cargo-dist
           DIST_TARGET: ${{ matrix.target }}
         run: mise run batten -- ci step --outputs --arg-env DIST_TARGET -- mise run dist --
+      # THE DEV CHANNEL (CLOUD-2903): the leg's archive, renamed by the build's
+      # own identity, travels to `dev-prerelease.yml`'s publish. The identity is
+      # read off the binary where the runner can exec it; the legs it cannot
+      # (a cross-built target) built the same commit under the same env.
+      - name: Name the dev archive by the build's identity
+        if: inputs.pr != ''
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.dist.outputs.archive }}
+          BINARY: ${{ steps.dist.outputs.binary }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dev
+          ext=${ARCHIVE##*"$TARGET"}
+          if identity=$(BATTEN_ENGINE=local "$BINARY" --version 2>/dev/null); then
+            identity=${identity#batten }
+            printf '%s\n' "$identity" >"dev/identity-${TARGET}"
+          else
+            identity=$(BATTEN_ENGINE=local mise run batten -- --version)
+            identity=${identity#batten }
+          fi
+          cp "$ARCHIVE" "dev/batten-v${identity%%+*}-${TARGET}${ext}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.pr != ''
+        with:
+          name: dev-${{ matrix.target }}
+          path: dev/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       # UPLOAD FIRST, ATTEST SECOND (CLOUD-258). The reverse order shipped, and
       # every release from v0.0.31 to v0.0.36 attached zero binaries: all seven
       # legs built, then died on the attestation with
