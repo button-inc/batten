@@ -28,8 +28,20 @@ const ROW_LINE: &str = "id = \"tool select other\"";
 /// [`history_census_the_committed_config_gates_an_unread_row_edit`]'s, run by
 /// the `shape-census` step.
 fn fixture(name: &str) -> PathBuf {
-    common::adjudicable_with(name, common::SUBSTITUTION_ROW)
+    common::adjudicable_with(name, &format!("{}\n{OTHER_ROW}", common::SUBSTITUTION_ROW))
 }
+
+/// The second row the shared-commit cases sweep beside [`ROW`]. They test how
+/// `policy explain --history` prints a commit over two rows, which any second
+/// row exercises; a plain one keeps the committed module it would need out.
+const OTHER_ROW: &str = "[[rule]]\n\
+                         id = \"path write unsafe\"\n\
+                         kind = \"forbid\"\n\
+                         glob = \"src/**\"\n\
+                         pattern = \"never\"\n\
+                         scope = \"tree\"\n\
+                         severity = \"deny\"\n\
+                         no_fix_reason = \"a fixture row\"\n";
 
 /// A fixture whose `HEAD` carries the committed authority AND its policy
 /// modules: without the modules the config does not load, and the landed floor
