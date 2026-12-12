@@ -142,6 +142,14 @@ type CheckoutFacts = (
 /// A gix-written repository: `main` and `origin/main` at the trunk commit, the
 /// checkout on `feature/claim` one commit ahead, its message naming the key.
 fn checkout_facts() -> (PathBuf, String, CheckoutFacts) {
+    let (dir, trunk) = claim_checkout();
+    let facts = batten::claim_checkout_facts(&dir, "feature/claim");
+    (dir, trunk, facts)
+}
+
+/// The checkout every fact case reads: a trunk, and `feature/claim` one
+/// commit past it, checked out.
+fn claim_checkout() -> (PathBuf, String) {
     let dir = common::scratch("claim-checkout-facts");
     let config = "version = 1\nmust_land_on = \"origin/main\"\n";
     std::fs::write(dir.join("batten.toml"), config).expect("the authority");
@@ -156,8 +164,7 @@ fn checkout_facts() -> (PathBuf, String, CheckoutFacts) {
     );
     repo.point("refs/heads/feature/claim", work);
     repo.checkout("feature/claim", work);
-    let facts = batten::claim_checkout_facts(&dir, "feature/claim");
-    (dir, trunk.to_string(), facts)
+    (dir, trunk.to_string())
 }
 
 #[test]
@@ -173,10 +180,15 @@ fn a_branch_log_naming_the_key_is_the_claim() {
 
 #[test]
 fn an_absent_branch_is_no_claim() {
-    let (dir, _, (_, exists, ..)) = checkout_facts();
-    assert!(exists, "the checked-out branch exists");
-    let (_, absent, ..) = batten::claim_checkout_facts(&dir, "feature/absent");
-    assert!(!absent, "a branch with no ref is no claim");
+    let (dir, _) = claim_checkout();
+    assert!(
+        batten::claim_branch_exists(&dir, "feature/claim"),
+        "the checked-out branch exists"
+    );
+    assert!(
+        !batten::claim_branch_exists(&dir, "feature/absent"),
+        "a branch with no ref is no claim"
+    );
 }
 
 #[test]
