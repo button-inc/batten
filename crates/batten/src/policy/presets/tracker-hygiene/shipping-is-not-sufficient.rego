@@ -33,10 +33,10 @@ package batten.tracker_hygiene
 
 import rego.v1
 
-#MUTANT-SUITE crates/batten/tests/it/released.rs
-#MUTANT hold-ignored|s@^\tentry.hold == "held"$@\tfalse@|an_issue_holding_itself_open_is_held
-#MUTANT gate-verdict-dropped|s@^\tcount(released_refusals(entry.id)) > 0$@\tfalse@|an_in_review_issue_with_no_pr_is_refused_by_rule
-#MUTANT released-torn-record-passes|s@^\tcount(released_census) != 1$@\tfalse@|a_released_record_without_its_census_is_torn
+#MUTANT-SUITE policy:crates/batten/src/policy/presets/tracker-hygiene/shipping-is-not-sufficient.rego
+#MUTANT hold-ignored|s@^\tentry.hold == "held"$@\tfalse@|test_released_a_held_review_row_is_held
+#MUTANT gate-verdict-dropped|s@^\tcount(released_refusals(entry.id)) > 0$@\tfalse@|test_released_a_refused_review_row_names_its_rule
+#MUTANT released-torn-record-passes|s@^\tcount(released_census) != 1$@\tfalse@|test_released_a_missing_or_wrong_census_is_torn
 
 rules contains "issue ship other"
 
