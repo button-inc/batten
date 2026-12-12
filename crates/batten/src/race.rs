@@ -947,14 +947,14 @@ mod tests {
         let grammar = Grammar::committed();
         let key = format!("{}-7", "CL".to_owned() + "OUD");
         assert_eq!(
-            Keys::named(&grammar, &format!("see {key}")),
+            Keys::named(grammar, &format!("see {key}")),
             std::slice::from_ref(&key)
         );
         assert_eq!(
-            Keys::closed(&grammar, &format!("Closes {key}")),
+            Keys::closed(grammar, &format!("Closes {key}")),
             std::slice::from_ref(&key)
         );
-        assert!(Keys::closed(&grammar, &format!("see {key}")).is_empty());
+        assert!(Keys::closed(grammar, &format!("see {key}")).is_empty());
     }
 
     /// A [`Keys`] double, so this suite asserts THIS module's predicate rather

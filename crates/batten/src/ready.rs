@@ -718,15 +718,23 @@ impl Grammar {
     /// is the class this module's own resolution is loud about. Every caller of
     /// this therefore asserts, as a side effect, that the committed table still
     /// declares the whole of [`REQUIRED_PATTERNS`].
+    ///
+    /// ONE PER PROCESS (CLOUD-3122): resolved on the first call and shared,
+    /// so a case that judges several bodies, or several helpers that each ask,
+    /// never re-resolve the table.
     #[cfg(test)]
-    pub(crate) fn committed() -> Self {
+    pub(crate) fn committed() -> &'static Self {
         // Every id must still be DECLARED, checked here at once; each row
         // compiles on first use (CLOUD-2697), and `recorder`'s
         // `a_rows_pattern_ids_are_every_one_it_can_read` compiles them all.
-        match Self::resolve_lazily(&committed_patterns()) {
-            Ok(grammar) => grammar,
-            Err(err) => panic!("the committed [[pattern]] table must declare the grammar: {err}"),
-        }
+        static COMMITTED: std::sync::LazyLock<Grammar> =
+            std::sync::LazyLock::new(|| match Grammar::resolve_lazily(&committed_patterns()) {
+                Ok(grammar) => grammar,
+                Err(err) => {
+                    panic!("the committed [[pattern]] table must declare the grammar: {err}")
+                }
+            });
+        &COMMITTED
     }
 
     /// The tracker's mention markup stripped, so the stored and rendered forms
@@ -2537,7 +2545,8 @@ mod lint_tests {
         // The key expression is the CONSUMER'S row, so greed is not guaranteed:
         // one bounded at three digits matches a prefix of a four-digit number,
         // and only the trailing-digit boundary refuses that prefix.
-        let mut grammar = Grammar::committed();
+        let mut grammar = Grammar::resolve_lazily(&super::committed_patterns())
+            .expect("the committed table declares the grammar");
         grammar.key = super::Rule::lent(regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles"));
         assert!(grammar.keys_in("TEST-1234").is_empty());
         assert_eq!(grammar.keys_in("TEST-123 done").len(), 1);
@@ -2724,7 +2733,8 @@ mod lint_tests {
 
     #[test]
     fn a_prose_block_owes_the_object_past_the_cutover_and_reads_its_own_clauses() {
-        let mut grammar = Grammar::committed();
+        let mut grammar = Grammar::resolve_lazily(&super::committed_patterns())
+            .expect("the committed table declares the grammar");
         let root = versioned("ready-prose-dialect", "1.2.0");
         let edges = Some(json!({"blockedBy": [{"id": key(3)}]}));
         let report = linted(&grammar, &prose("`fix` → patch"), edges.clone(), &root);
@@ -2946,7 +2956,8 @@ mod lint_tests {
 
     #[test]
     fn a_feat_owes_its_prior_art_from_the_cutover_and_each_entry_its_shape() {
-        let mut grammar = Grammar::committed();
+        let mut grammar = Grammar::resolve_lazily(&super::committed_patterns())
+            .expect("the committed table declares the grammar");
         let root = versioned("ready-prior-art", "1.2.0");
         let feat = |o: &mut serde_json::Map<String, Value>| {
             o.insert("commit_type".into(), json!("feat"));
