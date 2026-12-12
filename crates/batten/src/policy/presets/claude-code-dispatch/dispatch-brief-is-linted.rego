@@ -43,11 +43,24 @@ violation contains {
 }
 
 findings(report) := array.concat(
-	[{"artifact": concat(":", ["missing", id])} | some id in report.missing],
-	[{"artifact": concat(":", ["unrunnable", id])} | some id in report.unrunnable],
+	array.concat(
+		[{"artifact": concat(":", ["missing", id])} | some id in report.missing],
+		[{"artifact": concat(":", ["unrunnable", id])} | some id in report.unrunnable],
+	),
+	# `ungated:<id>`: a Check whose commands omit the consumer's declared gate
+	# (`[receipt] dispatch_check`, CLOUD-3129). Absent from an older engine's fact.
+	[{"artifact": concat(":", ["ungated", id])} | some id in object.get(report, "ungated", [])],
 )
 
-brief(clean, missing, unrunnable) := {"clean": clean, "missing": missing, "unrunnable": unrunnable}
+brief(clean, missing, unrunnable) := {"clean": clean, "missing": missing, "unrunnable": unrunnable, "ungated": []}
+
+test_a_check_omitting_the_declared_gate_is_refused if {
+	some found in violation with input as {
+		"call": {"event": "pre-tool", "tool": "mcp__x__send_message"},
+		"facts": {"dispatch-brief": {"clean": false, "missing": [], "unrunnable": [], "ungated": ["check"]}},
+	}
+	found.subjects == [{"artifact": "ungated:check"}]
+}
 
 test_a_failing_brief_is_refused_with_its_ids if {
 	some found in violation with input as {

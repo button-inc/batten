@@ -172,13 +172,20 @@ pub struct Report {
     /// in [`SCHEMA`] order. A section that is missing outright is reported once,
     /// as `missing` — naming it twice would double-count one repair.
     pub unrunnable: Vec<&'static str>,
+    /// Runnable sections whose fenced commands omit the gate the consumer
+    /// declares (CLOUD-3129, `[receipt] dispatch_check`), in [`SCHEMA`] order. A
+    /// dispatched builder whose Check never ran the tree gate could not see what
+    /// its work broke. Reported only for a section that has a fenced line, so a
+    /// section is named once, under one repair.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ungated: Vec<&'static str>,
 }
 
 impl Report {
     /// Whether the brief satisfies the schema.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.missing.is_empty() && self.unrunnable.is_empty()
+        self.missing.is_empty() && self.unrunnable.is_empty() && self.ungated.is_empty()
     }
 
     /// The pointer lines this report renders as (§6), without trailing newlines.
@@ -189,11 +196,15 @@ impl Report {
     /// the house habit of stating a count even at zero is overridden by the issue.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        [("missing", &self.missing), ("unrunnable", &self.unrunnable)]
-            .into_iter()
-            .filter(|(_, ids)| !ids.is_empty())
-            .map(|(class, ids)| format!("{class}: {} ({})", ids.join(", "), ids.len()))
-            .collect()
+        [
+            ("missing", &self.missing),
+            ("unrunnable", &self.unrunnable),
+            ("ungated", &self.ungated),
+        ]
+        .into_iter()
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(class, ids)| format!("{class}: {} ({})", ids.join(", "), ids.len()))
+        .collect()
     }
 }
 
@@ -244,7 +255,17 @@ fn label_of(line: &str) -> Option<String> {
 /// brief always produces the same report (§6).
 #[must_use]
 pub fn problems(text: &str) -> Report {
-    problems_against(text, SCHEMA)
+    problems_against(text, SCHEMA, None)
+}
+
+/// [`problems`], and each runnable section whose fenced lines do not contain
+/// `gate` is `ungated` (CLOUD-3129). The gate is the consumer's declared command
+/// (`[receipt] dispatch_check`), matched as a substring of one fenced line, so
+/// `a && <gate> && b` satisfies it. Still only presence: what else the Check
+/// runs is not judged.
+#[must_use]
+pub fn problems_gated(text: &str, gate: Option<&str>) -> Report {
+    problems_against(text, SCHEMA, gate.filter(|gate| !gate.trim().is_empty()))
 }
 
 /// The report schema: what a session's reply to the session that dispatched it
@@ -283,11 +304,11 @@ pub const REPORT_SCHEMA: &[Section] = &[
 /// Every way a reply to the dispatching session fails [`REPORT_SCHEMA`].
 #[must_use]
 pub fn report_problems(text: &str) -> Report {
-    problems_against(text, REPORT_SCHEMA)
+    problems_against(text, REPORT_SCHEMA, None)
 }
 
 /// Every way `text` fails `schema`: [`problems`] over any section set.
-fn problems_against(text: &str, schema: &'static [Section]) -> Report {
+fn problems_against(text: &str, schema: &'static [Section], gate: Option<&str>) -> Report {
     let lines: Vec<&str> = text.lines().collect();
 
     // Fence state first, over the whole document, so a label quoted inside a code
@@ -340,6 +361,7 @@ fn problems_against(text: &str, schema: &'static [Section]) -> Report {
 
     let mut missing = Vec::new();
     let mut unrunnable = Vec::new();
+    let mut ungated = Vec::new();
     for (position, section) in schema.iter().enumerate() {
         let Some(start) = label_lines[position] else {
             missing.push(section.id);
@@ -356,18 +378,28 @@ fn problems_against(text: &str, schema: &'static [Section]) -> Report {
             .copied()
             .find(|&boundary| boundary > start)
             .unwrap_or(lines.len());
-        let runnable = (start..end).any(|index| {
-            fenced.get(index).copied().unwrap_or(false)
-                && lines.get(index).is_some_and(|line| !line.trim().is_empty())
-        });
-        if !runnable {
+        let command = |index: usize| {
+            fenced
+                .get(index)
+                .copied()
+                .unwrap_or(false)
+                .then(|| lines.get(index).copied())
+                .flatten()
+                .filter(|line| !line.trim().is_empty())
+        };
+        if !(start..end).any(|index| command(index).is_some()) {
             unrunnable.push(section.id);
+        } else if let Some(gate) = gate
+            && !(start..end).any(|index| command(index).is_some_and(|line| line.contains(gate)))
+        {
+            ungated.push(section.id);
         }
     }
 
     Report {
         missing,
         unrunnable,
+        ungated,
     }
 }
 
@@ -407,6 +439,31 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// The declared gate (CLOUD-3129): a Check whose fenced lines omit it is
+    /// `ungated`, one running it among other commands is clean, and no gate
+    /// asks only for a runnable line. Fails by: the gate never compared, or an
+    /// unrunnable Check also counted as ungated.
+    #[test]
+    fn a_check_omitting_the_declared_gate_is_ungated() {
+        let brief = |check: &str| {
+            format!(
+                "## identifiers\nx\n## period\nx\n## instructions\nx\n## read\nx\n## check\n{check}\n"
+            )
+        };
+        let gate = Some("tree-gate");
+        assert_eq!(
+            problems_gated(&brief("```\ncargo test\n```"), gate).ungated,
+            ["check"]
+        );
+        assert!(problems_gated(&brief("```\ntree-gate && cargo test\n```"), gate).is_clean());
+        assert!(problems_gated(&brief("```\ncargo test\n```"), None).is_clean());
+        let unrunnable = problems_gated(&brief("prose only"), gate);
+        assert_eq!(
+            (unrunnable.unrunnable, unrunnable.ungated),
+            (vec!["check"], vec![])
+        );
+    }
 
     #[test]
     fn a_row_line_names_one_key() {

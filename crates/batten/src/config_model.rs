@@ -1306,6 +1306,14 @@ pub struct Receipt {
     /// developer without access is never blocked: this is their route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub state_repo_optional: bool,
+    /// The command a dispatched session's Check must run for its work to be
+    /// called verified (CLOUD-3129). The dispatch brief lint refuses a
+    /// `create_session` or `send_message` whose Check section's fenced commands
+    /// do not contain it, so a builder cannot land work the consumer's tree gate
+    /// never judged. The consumer's own gate: the core names no step (rule 1).
+    /// Absent asks nothing of a brief's Check beyond a runnable line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_check: Option<String>,
     /// The task runner's root config files, repo-relative, which every stage's
     /// shim reads before the step's own program runs (CLOUD-2971). A traced
     /// step's READ of one is a runner read, as `.git/` is, and not undeclared;

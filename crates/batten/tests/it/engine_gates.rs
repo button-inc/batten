@@ -467,3 +467,33 @@ fn engine_pin_version_pins_the_package_release_not_the_build() {
         "the build identity is never pinned: {config}"
     );
 }
+
+/// THE GATE CALLS THE CONFIG-VERB CHECK, IN PROCESS (CLOUD-3129). The pinned
+/// release is a `runs` answer here: it loads the config and declares every verb
+/// but `land corpus`, which the config's own step calls. Fails by: the gate
+/// reading only its `--lane` workflows (no finding, exit 0), which is how a pin
+/// built before `batten land corpus` passed while `lap:corpus` called it; the
+/// unit case on `config_verbs_missing` alone stayed green under that plant.
+#[test]
+fn the_gate_holds_the_configs_own_steps_to_the_pin() {
+    let config = "version = 1\n\
+                  [[step]]\nid = \"corpus\"\nrun = [\"batten\", \"land\", \"corpus\"]\n\
+                  [[step]]\nid = \"lint\"\nrun = [\"batten\", \"config\", \"lint\"]\n";
+    let runs = |args: &[&str]| -> anyhow::Result<bool> { Ok(args != ["land", "corpus", "--help"]) };
+    let mut out = Vec::new();
+    let code = batten::engine_gate_judged(
+        Path::new("batten.toml"),
+        config,
+        "v0.0.1",
+        &[],
+        &runs,
+        &mut out,
+    )
+    .expect("the gate judges");
+    let out = String::from_utf8(out).expect("utf-8");
+    assert_eq!(
+        out,
+        "batten.toml batten land corpus not in engine pin v0.0.1\n"
+    );
+    assert_eq!(code, batten::ExitCode::Violation);
+}
