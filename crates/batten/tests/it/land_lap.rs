@@ -742,11 +742,7 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
 }
 
 /// A Claude Code `PreToolUse` of `tool` with `input`, made from `cwd`.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "every caller builds the input inline with `json!`"
-)]
-fn call(cwd: &str, tool: &str, input: serde_json::Value) -> batten::hook::Envelope {
+fn call(cwd: &str, tool: &str, input: &serde_json::Value) -> batten::hook::Envelope {
     batten::hook::decode_value(
         batten::config_model::Harness::ClaudeCode,
         &serde_json::json!({
@@ -761,23 +757,20 @@ fn call(cwd: &str, tool: &str, input: serde_json::Value) -> batten::hook::Envelo
 
 /// A Bash call of `command` from `cwd`.
 fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
-    call(cwd, "Bash", serde_json::json!({"command": command}))
+    call(cwd, "Bash", &serde_json::json!({"command": command}))
 }
 
 /// Whether the committed module holds `envelope`, given the live lap's root
 /// `live` and the call's writes that land in it `held`: the module's own
 /// decision, over facts handed in, with no repository.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "every caller builds the held list inline"
-)]
 fn module_holds(
     envelope: &batten::hook::Envelope,
     live: Option<&str>,
-    held: Option<Vec<serde_json::Value>>,
+    held: Option<&[serde_json::Value]>,
 ) -> bool {
     let live = live.map(str::to_owned);
     let stop = batten::stop::StopFacts::default();
+    let held = held.map(<[_]>::to_vec);
     let facts = batten::hook::Facts::none(&stop).with_land_live(&live, &held);
     let input = batten::hook::module_input(envelope, &facts).expect("the document");
     match batten::policy::deny(lap_hold_module(), &input) {
@@ -788,72 +781,65 @@ fn module_holds(
     }
 }
 
+/// The live lap's checkout every hold case below decides against.
+const LAP: Option<&str> = Some("/w/lap");
+
 /// **WHAT THE MODULE HOLDS, GIVEN A LIVE LAP** (CLOUD-2781, CLOUD-2832,
-/// 2026-12-05): exactly the writes the engine placed in the lap's checkout;
-/// where none could be placed, a relative write target or an index-moving `git`
-/// call; never a read, an fd duplication, a tracker or forge write, or anything
-/// at all with no lap live.
-///
-/// Measured on #1276 lap 6: `cat a 2>/dev/null` was refused, the raw token read
-/// as a relative target. Laps 6 and 10 were two tracker writes racing each
-/// other, not a write racing the lap.
+/// 2026-12-05), where the engine PLACED the call's writes: exactly the writes
+/// it placed in the lap's checkout, and nothing with no lap live.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table of call shapes against one decider"
-)]
-fn the_module_holds_only_writes_into_the_live_laps_checkout() {
-    let lap = Some("/w/lap");
-    let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
-        format!("batten mcp call {server} {method} '{arguments}'")
-    };
-    let file = serde_json::json!({"title": "t", "team": "CLOUD"});
-    let body =
-        serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
-    let read = serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
+fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
     let write = call(
         "/w/lap",
         "Write",
-        serde_json::json!({"file_path": "/w/lap/x", "content": "x"}),
+        &serde_json::json!({"file_path": "/w/lap/x", "content": "x"}),
     );
-    // PLACED: the engine's list is the answer, whatever the call spells.
     assert!(
         module_holds(
             &write,
-            lap,
-            Some(vec![serde_json::json!({"path": "/w/lap/x"})])
+            LAP,
+            Some(&[serde_json::json!({"path": "/w/lap/x"})])
         ),
         "a placed write into the lap's checkout is held"
     );
     assert!(
         module_holds(
             &shell("/w/lap", "git commit -m wip"),
-            lap,
-            Some(vec![serde_json::json!({"git": "commit"})])
+            LAP,
+            Some(&[serde_json::json!({"git": "commit"})])
         ),
         "a placed head-moving git program is held"
     );
     assert!(
         !module_holds(
             &shell("/w/lap", "git status"),
-            lap,
-            Some(vec![serde_json::json!({"git": "status"})])
+            LAP,
+            Some(&[serde_json::json!({"git": "status"})])
         ),
         "a placed git program that moves nothing is not"
     );
     assert!(
-        !module_holds(&write, lap, Some(Vec::new())),
+        !module_holds(&write, LAP, Some(&[])),
         "a write placed in no lap's checkout is admitted"
     );
     assert!(
         !module_holds(
             &write,
             None,
-            Some(vec![serde_json::json!({"path": "/w/lap/x"})])
+            Some(&[serde_json::json!({"path": "/w/lap/x"})])
         ),
         "with no lap live nothing is held"
     );
-    // UNPLACED: the call's own paths, read for the direction that holds.
+}
+
+/// Where no write could be PLACED, the call's own paths decide: a relative
+/// write target or an index-moving `git` call is held; a read or an fd
+/// duplication never is.
+///
+/// Measured on #1276 lap 6: `cat a 2>/dev/null` was refused, the raw token read
+/// as a relative target.
+#[test]
+fn an_unplaced_call_is_held_by_its_own_write_targets() {
     for (command, holds) in [
         ("echo x > out.txt", true),
         ("echo x > /w/lap/out.txt", true),
@@ -864,7 +850,7 @@ fn the_module_holds_only_writes_into_the_live_laps_checkout() {
         ("echo x 2>&1", false),
     ] {
         assert_eq!(
-            module_holds(&shell("/w/lap", command), lap, None),
+            module_holds(&shell("/w/lap", command), LAP, None),
             holds,
             "unplaced `{command}`"
         );
@@ -874,14 +860,28 @@ fn the_module_holds_only_writes_into_the_live_laps_checkout() {
             &call(
                 "/w/lap",
                 "Write",
-                serde_json::json!({"file_path": "src/a.rs", "content": "x"})
+                &serde_json::json!({"file_path": "src/a.rs", "content": "x"})
             ),
-            lap,
+            LAP,
             None
         ),
         "an unplaced relative write is held"
     );
-    // NO TRACKER OR FORGE WRITE, direct or mediated.
+}
+
+/// No tracker or forge write is held while a lap runs, direct or mediated.
+///
+/// Measured on #1276: laps 6 and 10 were two tracker writes racing each other,
+/// not a write racing the lap.
+#[test]
+fn no_tracker_or_forge_write_is_held_while_a_lap_runs() {
+    let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
+        format!("batten mcp call {server} {method} '{arguments}'")
+    };
+    let file = serde_json::json!({"title": "t", "team": "CLOUD"});
+    let body =
+        serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
+    let read = serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
     for (tool, arguments) in [
         ("mcp__Linear__save_issue", &file),
         ("mcp__github__update_pull_request", &body),
@@ -895,7 +895,7 @@ fn the_module_holds_only_writes_into_the_live_laps_checkout() {
         ),
     ] {
         assert!(
-            !module_holds(&call("/w/lap", tool, arguments.clone()), lap, None),
+            !module_holds(&call("/w/lap", tool, arguments), LAP, None),
             "`{tool}` is admitted while a lap runs"
         );
     }
@@ -905,7 +905,7 @@ fn the_module_holds_only_writes_into_the_live_laps_checkout() {
         mediated("github", "pull_request_read", &read),
     ] {
         assert!(
-            !module_holds(&shell("/w/lap", &command), lap, None),
+            !module_holds(&shell("/w/lap", &command), LAP, None),
             "`{command}` is admitted as the direct tool is"
         );
     }
@@ -1002,7 +1002,7 @@ fn every_call_is_placed_in_the_directory_it_acts_in() {
         &call(
             "/w/a",
             "Write",
-            serde_json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
+            &serde_json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
         ),
         a,
     )
@@ -1074,10 +1074,10 @@ fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>)
     let envelope = call(
         &cwd.to_string_lossy(),
         "Write",
-        serde_json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
+        &serde_json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
     );
     let (live, held) = batten::land_live_at(&envelope, cwd, ours);
-    module_holds(&envelope, live.as_deref(), held)
+    module_holds(&envelope, live.as_deref(), held.as_deref())
 }
 
 /// **A LIVE LAP HOLDS ITS OWN TREE AND NOTHING ELSE** (CLOUD-2971, CLOUD-2789,
@@ -1112,7 +1112,7 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
             let mut after = call(
                 &lap.to_string_lossy(),
                 "Write",
-                serde_json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
+                &serde_json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
             );
             after.event = batten::config_model::Event::PostTool;
             batten::land_live_at(&after, &lap, None).0.is_some()
