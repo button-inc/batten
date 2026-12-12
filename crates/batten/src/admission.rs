@@ -982,6 +982,14 @@ fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
             return false;
         }
         if let Some(previous) = load(repo_root, &link) {
+            // A SPENT LINK IS A TERMINUS (CLOUD-2904): its own spend already
+            // walked its chain to an end, so links older than it need not still
+            // exist here (an unspent head issued in a reclaimed container never
+            // reaches this store). A spent link that no longer recomputes was
+            // edited after its spend and refuses as any tamper does.
+            if previous.state == State::Spent {
+                return previous.recomputes();
+            }
             cursor.clone_from(&previous.binding.prev);
             continue;
         }
@@ -1536,6 +1544,57 @@ mod tests {
         assert!(
             !chain_terminates(&repo, &child(&tampered.admission)),
             "a block that does not recompute refuses"
+        );
+    }
+
+    /// A SPENT LINK IS A TERMINUS: its spend already walked the chain older
+    /// than it, so a head lost behind it does not break its children.
+    ///
+    /// Fails by: refusing every child of a spent link whose unspent head was
+    /// issued in a reclaimed container, accepting an issued link whose head is
+    /// gone (a deleted middle), or accepting a spent link edited after its spend.
+    #[test]
+    fn a_spent_link_ends_the_chain_even_when_its_head_is_gone() {
+        let dir = crate::scratch::scratch("admission-chain-spent-terminus");
+        crate::testing::contain_state(&dir.join("state"));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let behind = |subject: &str, state: State| {
+            let mut record = Record::issue(Binding {
+                subject: subject.to_owned(),
+                prev: Some("lost-head".to_owned()),
+                ..binding()
+            });
+            record.state = state;
+            record
+        };
+        let spent = behind("spent.rs", State::Spent);
+        let issued = behind("issued.rs", State::Issued);
+        let mut edited = behind("edited.rs", State::Spent);
+        store(&repo, &spent).unwrap();
+        store(&repo, &issued).unwrap();
+        edited
+            .binding
+            .answers
+            .insert("lost".to_owned(), "edited after".to_owned());
+        store(&repo, &edited).unwrap();
+        let child = |prev: &str| {
+            Record::issue(Binding {
+                prev: Some(prev.to_owned()),
+                ..binding()
+            })
+        };
+        assert!(
+            chain_terminates(&repo, &child(&spent.admission)),
+            "a spent link ends the chain"
+        );
+        assert!(
+            !chain_terminates(&repo, &child(&issued.admission)),
+            "an issued link whose head is gone still refuses"
+        );
+        assert!(
+            !chain_terminates(&repo, &child(&edited.admission)),
+            "a spent link edited after its spend refuses"
         );
     }
 
