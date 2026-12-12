@@ -8479,25 +8479,38 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         // bounds the content reads, and only the index listing itself is
         // whole-tree (CLOUD-2904: an unselected entry allocated nothing,
         // where every one of ~5k paths had been copied and collected).
-        if !declared.iter().any(|spec| pathspec_matches(spec, path)) {
-            continue;
-        }
-        let selecting: Vec<&String> = declared
+        // EACH SPEC ASKED ONCE PER ENTRY (CLOUD-2904): the selecting specs
+        // are kept by index, so an unselected entry allocates nothing and a
+        // selected one is matched once, not once to skip and again to collect.
+        let mut matching = declared
             .iter()
-            .filter(|spec| pathspec_matches(spec, path))
-            .collect();
-        let row = IndexEntry {
+            .enumerate()
+            .filter(|(_, spec)| pathspec_matches(spec, path))
+            .map(|(at, _)| at);
+        let Some(first) = matching.next() else {
+            continue;
+        };
+        // Empty for an entry one spec selects, which allocates nothing.
+        let rest: Vec<usize> = matching.collect();
+        let last = rest.last().copied().unwrap_or(first);
+        let selecting = std::iter::once(first).chain(rest);
+        let mut row = Some(IndexEntry {
             path: path.to_owned(),
             mode: format!("{:06o}", entry.mode.bits()),
             oid: entry.id.to_string(),
             stage: entry.stage_raw(),
-        };
+        });
         let diverged = entry_diverges(&root, path, entry, hash, filemode, (&index, &mut refreshed));
-        for spec in selecting {
-            let Some(fact) = facts.get_mut(spec) else {
+        for at in selecting {
+            let Some(fact) = facts.get_mut(&declared[at]) else {
                 continue;
             };
-            fact.entries.push(row.clone());
+            // The row moves into the last spec selecting it, and is cloned
+            // only for any before it: one spec selects almost every entry.
+            let held = if at == last { row.take() } else { row.clone() };
+            if let Some(held) = held {
+                fact.entries.push(held);
+            }
             // One path per conflict's three stages, not three.
             if diverged && fact.diverged.last().is_none_or(|last| last != path) {
                 fact.diverged.push(path.to_owned());
