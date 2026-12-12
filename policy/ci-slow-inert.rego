@@ -23,8 +23,8 @@
 # rather than passing, because a list nobody could read is not a list anybody
 # reviewed.
 
-#MUTANT-SUITE crates/batten/tests/it/ci_slow_needed.rs
-#MUTANT ci-slow-inert|s@^\t"batten.toml",$@@|a_list_admitting_a_path_that_moves_the_tier_is_refused
+#MUTANT-SUITE policy:policy/ci-slow-inert.rego
+#MUTANT ci-slow-inert|s@^\t"batten.toml",$@@|test_a_list_admitting_the_authority_itself_is_refused
 
 # METADATA
 # description: |

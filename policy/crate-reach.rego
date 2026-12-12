@@ -1,5 +1,5 @@
-#MUTANT-SUITE crates/batten/tests/it/crate_reach.rs
-#MUTANT unlisted-admitted|s@^\tnot regex.match(allow, other)$@\tfalse@|the_crate_reach_module_suite_passes
+#MUTANT-SUITE policy:policy/crate-reach.rego
+#MUTANT unlisted-admitted|s@^\tnot regex.match(allow, other)$@\tfalse@|test_a_package_reaching_an_unlisted_package_is_refused
 # `crate reach unsafe`: a workspace package reaches a workspace package its
 # `crate-allow-<package>` pattern does not admit (CLOUD-2798).
 #

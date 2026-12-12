@@ -26,8 +26,8 @@
 # turn: the warn manufactured the stall it exists to prevent. By the second
 # call the first message's text is written, so 2 is "acted twice, said
 # nothing".
-#MUTANT-SUITE crates/batten/tests/it/answer_operator.rs
-#MUTANT operator-may-be-ignored|s@^	input.facts.extracted\["unanswered-human-calls"\] >= 2$@	false@|a_mid_turn_message_answered_by_tools_alone_is_refused
+#MUTANT-SUITE policy:policy/answer-the-operator.rego
+#MUTANT operator-may-be-ignored|s@^	input.facts.extracted\["unanswered-human-calls"\] >= 2$@	false@|test_a_second_tool_call_after_an_unanswered_message_is_refused
 
 # METADATA
 # description: |

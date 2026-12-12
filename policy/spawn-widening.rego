@@ -339,8 +339,8 @@ test_an_escape_moved_between_engine_files_is_clean if {
 # a closure to the `clock` module and read as an added escape.
 test_an_escape_reindented_in_place_is_clean if {
 	count(violation) == 0 with input as tree(
-		{"crates/batten/src/pr_watch.rs": ["fn a() {}", "    clippy::disallowed_methods,"]},
-		{"crates/batten/src/pr_watch.rs": ["fn a() {}", "            clippy::disallowed_methods,"]},
+		{"crates/batten/src/pr_watch.rs": ["fn a() {}", "    clippy::disallowed_types,"]},
+		{"crates/batten/src/pr_watch.rs": ["fn a() {}", "            clippy::disallowed_types,"]},
 	)
 }
 
