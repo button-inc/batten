@@ -146,14 +146,28 @@ fn judge() -> &'static Judge {
             matches!(bodies, batten::facts::Look::Is(_)),
             "the committed manifests must yield task bodies"
         );
-        let module = MODULE.join("/");
-        let source = std::fs::read_to_string(common::at_root(&module)).expect("read the module");
-        let bundle = batten::policy::compile(
-            "land-stage-direct",
-            &[(module, source)],
-            &serde_json::json!({}),
+        // THROUGH THE SHARED CACHE (CLOUD-2904): the committed module, loaded as
+        // the hook path loads it, so its bytecode is read from the
+        // content-keyed entry the first process to decide it wrote. Compiled
+        // with `policy::compile`, every case's process paid the compile cold.
+        common::scratch_state_root();
+        let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
+            "id": "gate run twice",
+            "kind": "policy",
+            "scope": "mediated_call",
+            "module": MODULE.join("/"),
+            "severity": "deny",
+        }))
+        .expect("the row the committed config declares");
+        let bundle = batten::policy::load(
+            &common::at_root("."),
+            &[row],
+            batten::policy::Vocabulary::EMPTY,
+            batten::policy::ModuleChecks::SkipOnHotPath,
+            None,
         )
-        .expect("the module compiles");
+        .expect("the module loads")
+        .remove(0);
         Judge {
             root,
             bodies,
