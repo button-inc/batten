@@ -2771,9 +2771,14 @@ pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cl
     // THE ARGV GIVEN, NEVER THE PROCESS'S (5 Dec): a git hook runs its declared
     // `batten` argv in process, and reading `args_os` parsed git's arguments.
     let verb = args.get(1);
-    Ok(from_matches(
-        &surface::command_for(verb.and_then(|verb| verb.to_str())).try_get_matches_from(args)?,
-    ))
+    // THE TREE IS NEVER DROPPED (CLOUD-3129). It is dead once the matches are
+    // read, and dropping it was the largest single cost of a parse: 3.7M of a
+    // 9.9M-instruction parse set (callgrind, five in-process `record` parses),
+    // every node's args and strings freed one by one. A parse runs once per
+    // process, which returns the memory at exit; `ManuallyDrop` leaves it there.
+    let mut command =
+        std::mem::ManuallyDrop::new(surface::command_for(verb.and_then(|verb| verb.to_str())));
+    Ok(from_matches(&command.try_get_matches_from_mut(args)?))
 }
 
 /// Give the parsed matches their typed shape.
