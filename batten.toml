@@ -22215,6 +22215,22 @@ severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a design change): drive the IO as an async stream on the call's runtime (compio for files, tokio for the network, CLOUD-2692); a thread per pipe is the shape the principle forbids (rules/rust.md \"Governing principles\")"
 
+# A THREAD-SCOPED SEAM IS AMBIENT STATE (CLOUD-3135). A `thread_local!` a test
+# sets so library code reads a value without taking it as a parameter. An async
+# task may resume on another thread, so the value is wrong exactly where the
+# async principle moves the code; the in-process case passes the parameter
+# instead. Measured against `origin/main`: 33 on PR #1276's tip vs 10.
+[[rule]]
+id = "input bind ahead"
+kind = "ratchet"
+glob = "crates/*/src/**/*.rs"
+regex = '\bthread_local!'
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): pass the value into the library function as a parameter; a thread-scoped value breaks when an async task resumes on another thread (rules/rust.md \"Governing principles\", CLOUD-3135)"
+
 # CLOUD-2984. EVERY EXCEPTION SHAPE IN THE LAND LOOP IS COUNTED AND MAY ONLY FALL.
 # A switch, a cap, an undo step or a date answers an incident instead of fixing it;
 # each shape below is a count over one path that may not grow against the merge
