@@ -4631,7 +4631,13 @@ fn shipped_registry() -> &'static (
             .enumerate()
             .map(|(at, entry)| (entry.id.clone(), at))
             .collect();
-        let ids = last.keys().cloned().collect();
+        let ids: BTreeSet<String> = last.keys().cloned().collect();
+        // NO ID REPEATS, NO COPY (CLOUD-3129): every row survives the dedup, so
+        // the registry IS the vendored table and shares its `Arc`. Deep-cloning
+        // each row's doc was ~2.7M of the 5.1M-Ir build every process paid.
+        if ids.len() == shipped.len() {
+            return (ids, crate::config_check::verdict::vendored_shared().clone());
+        }
         let rows = shipped
             .iter()
             .enumerate()
