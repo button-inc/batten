@@ -138,6 +138,17 @@ pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
 /// Returns the I/O error when the file cannot be opened, read, truncated,
 /// written, or synced.
 pub fn append_whole_lines(path: &Path, text: &str) -> std::io::Result<()> {
+    append_whole_lines_as(path, text, Persist::Synced)
+}
+
+/// [`append_whole_lines`] at a chosen [`Persist`] tier: the torn tail is still
+/// truncated and the lines still land as one write; `Atomic` only skips the
+/// wait for the disk.
+///
+/// # Errors
+///
+/// As [`append_whole_lines`].
+pub fn append_whole_lines_as(path: &Path, text: &str, persist: Persist) -> std::io::Result<()> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let mut buffer = String::with_capacity(text.len() + 1);
     buffer.push_str(text);
@@ -174,7 +185,7 @@ pub fn append_whole_lines(path: &Path, text: &str) -> std::io::Result<()> {
         }
     }
     file.write_all(buffer.as_bytes())?;
-    file.sync_all()
+    persist.sync(&file)
 }
 
 /// [`append`], creating the file with `mode` on unix when it does not exist.

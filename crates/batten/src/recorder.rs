@@ -988,7 +988,11 @@ pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow:
     if text.is_empty() {
         return Ok(());
     }
-    crate::durable::append_whole_lines(&path, &text)
+    // CRASH-ONLY, SO UNSYNCED (CLOUD-3126): a killed lap's next lap reads
+    // this record from the page cache, which a kill leaves whole; only a power
+    // loss can lose a line, and a lost line costs one re-run lap. An fsync per
+    // line was about 11 of a lap's 70 (strace, 12 Dec).
+    crate::durable::append_whole_lines_as(&path, &text, crate::durable::Persist::Atomic)
         .with_context(|| format!("land: append to the lap record {}", path.display()))
 }
 
