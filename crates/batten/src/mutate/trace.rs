@@ -542,11 +542,15 @@ impl Cwds {
         if depth > 256 {
             return None;
         }
-        if let Some((at, target)) = self
-            .moves
-            .get(pid)
-            .and_then(|moves| moves.iter().rev().find(|(at, _)| *at < index))
-        {
+        // THE LAST MOVE BEFORE `index` BY BINARY SEARCH (CLOUD-2904): a pid's
+        // moves are pushed in line order, and a linear scan back made a chain
+        // of n relative moves quadratic, 144 ms for this module's bound case.
+        if let Some((at, target)) = self.moves.get(pid).and_then(|moves| {
+            moves
+                .partition_point(|(at, _)| *at < index)
+                .checked_sub(1)
+                .and_then(|last| moves.get(last))
+        }) {
             let target = Path::new(target);
             if target.is_absolute() {
                 return Some(lexical(target));

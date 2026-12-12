@@ -4562,6 +4562,18 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert_eq!(image, Path::new("/proc/self/exe"));
         }
+        // THE SAME FILE, BY DEVICE AND INODE (CLOUD-2904): reading the test
+        // binary's bytes twice to compare them was 624 ms of a release run.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let (image, exe) = (
+                std::fs::metadata(&image)?,
+                std::fs::metadata(std::env::current_exe()?)?,
+            );
+            assert_eq!((image.dev(), image.ino()), (exe.dev(), exe.ino()));
+        }
+        #[cfg(not(unix))]
         assert_eq!(
             std::fs::read(&image)?,
             std::fs::read(std::env::current_exe()?)?
@@ -4973,15 +4985,24 @@ mod tests {
             .map(|(path, id)| (path.to_owned(), id.to_owned()))
             .into()
         };
-        let held = build_digest(&root, &ids("1", "1", "1", "1")).expect("rustc answers");
-        assert_eq!(held, build_digest(&root, &ids("1", "1", "1", "2")).unwrap());
+        // THE COMPILER'S ANSWER AS DATA ([`build_digest_with`]): each key asked
+        // `rustc -vV` again, six spawns for one compiler. It is asked once,
+        // below, for the release line the key reads.
+        let key = |resources| build_digest_with(&root, &resources, b"rustc 1.0.0");
+        let held = key(ids("1", "1", "1", "1"));
+        assert_eq!(held, key(ids("1", "1", "1", "2")));
         for moved in [
             ids("2", "1", "1", "1"),
             ids("1", "2", "1", "1"),
             ids("1", "1", "2", "1"),
         ] {
-            assert_ne!(held, build_digest(&root, &moved).unwrap());
+            assert_ne!(held, key(moved));
         }
+        assert_ne!(
+            held,
+            build_digest_with(&root, &ids("1", "1", "1", "1"), b"rustc 2.0.0"),
+            "another compiler release moves the key"
+        );
         let release = compiler_version(&root).expect("rustc answers");
         assert!(
             String::from_utf8_lossy(&release).starts_with("rustc "),
