@@ -32,38 +32,46 @@ const MARKER: &str = "// PROCESS-BOUNDARY:";
 const SPAWNERS: &[&str] = &["batten(", "batten_as("];
 
 /// `(unannotated, annotated-without-reason)` call sites in `source`.
+///
+/// ONE PASS PER PATTERN OVER THE WHOLE TEXT (CLOUD-2904's trophy). The suite is
+/// 11.7 MB of source; walking it line by line put this case past 10 ms in the
+/// unoptimized test build. Only a hit pays for finding its own line and the
+/// line above it.
 fn census(source: &str) -> (usize, usize) {
-    let lines: Vec<&str> = source.lines().collect();
+    // The dependency's search runs at opt-level 2 (`[profile.dev.package."*"]`);
+    // this crate's own code does not, which is where the time went.
+    static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let alternatives: Vec<String> = SPAWNERS.iter().map(|s| regex::escape(s)).collect();
+        regex::Regex::new(&alternatives.join("|")).expect("the spawner pattern compiles")
+    });
     let (mut bare, mut reasonless) = (0, 0);
-    for (i, line) in lines.iter().enumerate() {
-        let code = line.trim_start();
-        if code.starts_with("//") {
-            continue;
-        }
-        let calls = SPAWNERS
-            .iter()
-            .map(|s| {
-                code.match_indices(s)
-                    .filter(|(at, _)| {
-                        // a call, not a definition and not a longer identifier
-                        let before = &code[..*at];
-                        !before.ends_with("fn ")
-                            && !before
-                                .chars()
-                                .last()
-                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                    })
-                    .count()
-            })
-            .sum::<usize>();
-        if calls == 0 {
-            continue;
-        }
-        let above = i.checked_sub(1).map_or("", |j| lines[j].trim());
-        match above.strip_prefix(MARKER) {
-            Some(reason) if reason.trim().is_empty() => reasonless += calls,
-            Some(_) => {}
-            None => bare += calls,
+    {
+        for hit in CALL.find_iter(source) {
+            let at = hit.start();
+            let line_start = source[..at].rfind('\n').map_or(0, |n| n + 1);
+            let before = &source[line_start..at];
+            let code = before.trim_start();
+            // a comment, a definition, or a longer identifier is not a call
+            if code.starts_with("//")
+                || before.ends_with("fn ")
+                || before
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let above = source[..line_start.saturating_sub(1)]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let above = if line_start == 0 { "" } else { above };
+            match above.strip_prefix(MARKER) {
+                Some(reason) if reason.trim().is_empty() => reasonless += 1,
+                Some(_) => {}
+                None => bare += 1,
+            }
         }
     }
     (bare, reasonless)
