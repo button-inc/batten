@@ -745,7 +745,10 @@ const STATED_RESIDUE: &[(&str, &str)] = &[
     // `wiring reclaim`'s in-process cases (c475b8e1b, a `#[cfg(test)]`
     // module): a checkout at `$HOME` collides with the host's settings file,
     // so the fixture writes the harness's own path, as `hook.rs` names it.
-    ("crates/batten/src/wiring_cases.rs", ".claude/settings.json"),
+    (
+        "crates/batten/tests/it/wiring_cases.rs",
+        ".claude/settings.json",
+    ),
     // Prose in module docs, recording where a mechanism used to live.
     ("crates/batten/src/hook.rs", "mise.toml"),
     ("crates/batten/src/commit.rs", "mise.toml"),

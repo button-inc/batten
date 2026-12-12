@@ -136,10 +136,22 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+/// Where a moved case keeps its files: `/dev/shm` when it is a directory,
+/// else the platform temp dir (as `claim::tests::scratch_base`).
+fn scratch_base() -> std::path::PathBuf {
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 mod claim {
-    use crate::{
-        ClaimMode, ClaimSite, ExitCode, Mode, Result, UsageError, claim_check_on, claim_issues,
-        cli, fast_forward,
+    use anyhow::Result;
+    use batten::{
+        ClaimMode, ClaimSite, ExitCode, Mode, UsageError, claim_check_on, claim_issues, cli,
+        fast_forward,
     };
     use std::path::{Path, PathBuf};
 
@@ -188,7 +200,7 @@ mod claim {
 
     impl Clone {
         fn new(name: &str) -> Self {
-            let dir = crate::claim::tests::scratch_base()
+            let dir = super::scratch_base()
                 .join(format!("batten-claim-cases-{}", std::process::id()))
                 .join(name);
             let _ = std::fs::remove_dir_all(&dir);
@@ -223,7 +235,7 @@ mod claim {
         /// of the description EXACTLY as the tracker returned it (CLOUD-1121).
         fn read_receipt(&self, id: &str, description: &str) {
             std::fs::create_dir_all(self.store()).unwrap();
-            let digest = crate::git::blob_id(description).unwrap();
+            let digest = batten::git::blob_id(description).unwrap();
             std::fs::write(
                 self.store().join(format!("issue-read.{id}")),
                 format!("issue-read {id} - {digest}\n"),
@@ -285,7 +297,7 @@ mod claim {
             else {
                 panic!("`claim check` parses as itself");
             };
-            let request = crate::claim::Request {
+            let request = batten::claim::Request {
                 takeover,
                 bypass_sequence,
                 own_pr: None,
@@ -338,12 +350,13 @@ mod claim {
 
     /// The committed grammar, once per process: each row builds on first use,
     /// and a case judging several payloads pays for it once.
-    static GRAMMAR: std::sync::LazyLock<crate::ready::Grammar> =
-        std::sync::LazyLock::new(crate::ready::Grammar::committed);
+    static GRAMMAR: std::sync::LazyLock<batten::ready::Grammar> = std::sync::LazyLock::new(|| {
+        batten::ready::Grammar::resolve(&crate::common::committed_patterns()).expect("the grammar")
+    });
 
     /// The committed board's columns.
-    fn columns() -> crate::board::Columns {
-        crate::board::Columns {
+    fn columns() -> batten::board::Columns {
+        batten::board::Columns {
             ready: Some("Todo".to_owned()),
             in_progress: Some("In Progress".to_owned()),
             review: Some("In Review".to_owned()),
@@ -918,9 +931,9 @@ mod claim {
 
     /// A repository built in process, on `feature/claim` one commit past an
     /// `origin/main`, with a session stamp and a read receipt for the refined
-    /// body: the real [`crate::Checkout`] reads it as the binary would.
+    /// body: the real [`batten::Checkout`] reads it as the binary would.
     fn checkout_repo(name: &str, branch_message: &str) -> PathBuf {
-        let dir = crate::claim::tests::scratch_base()
+        let dir = super::scratch_base()
             .join(format!("batten-claim-cases-{}", std::process::id()))
             .join(name);
         let _ = std::fs::remove_dir_all(&dir);
@@ -936,15 +949,15 @@ mod claim {
         )
         .unwrap();
         let tracked = ["batten.toml".to_owned(), "Cargo.toml".to_owned()];
-        crate::gitwrite::commit_paths(&dir, &tracked, "chore: the trunk").unwrap();
-        let base = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &base).unwrap();
-        crate::gitwrite::set_ref(&dir, "refs/heads/feature/claim", &base).unwrap();
+        batten::gitwrite::commit_paths(&dir, &tracked, "chore: the trunk").unwrap();
+        let base = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &base).unwrap();
+        batten::gitwrite::set_ref(&dir, "refs/heads/feature/claim", &base).unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/claim\n").unwrap();
-        crate::gitwrite::commit_paths(&dir, &tracked, branch_message).unwrap();
+        batten::gitwrite::commit_paths(&dir, &tracked, branch_message).unwrap();
         let store = dir.join(".git").join("batten-receipts");
-        crate::claim::stamp_session(&store).unwrap();
-        let digest = crate::git::blob_id(&refined_body()).unwrap();
+        batten::claim::stamp_session(&store).unwrap();
+        let digest = batten::git::blob_id(&refined_body()).unwrap();
         std::fs::write(
             store.join("issue-read.CLOUD-1"),
             format!("issue-read CLOUD-1 - {digest}\n"),
@@ -953,22 +966,22 @@ mod claim {
         dir
     }
 
-    /// `claim check` over the real [`crate::Checkout`] of `dir`, the forge
+    /// `claim check` over the real [`batten::Checkout`] of `dir`, the forge
     /// answering from an empty fixture (no open pull request, no network).
     fn check_checkout(dir: &Path, payload: &serde_json::Value, flags: &[&str]) -> Ran {
         let forge = dir.join(".git").join("forge-fixture");
         std::fs::create_dir_all(&forge).unwrap();
-        let overrides = crate::Overrides::default();
-        let site = crate::Checkout {
+        let overrides = batten::Overrides::default();
+        let site = batten::Checkout {
             repo: dir,
             authority: dir,
             overrides: &overrides,
         };
         let adopt = flags.contains(&"--adopt");
         let text = payload.to_string();
-        let request = crate::claim::Request::default();
+        let request = batten::claim::Request::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let answered = crate::rest::with_fixture(&forge, || {
+        let answered = batten::rest::with_fixture(&forge, || {
             claim_check_on(
                 &site,
                 &GRAMMAR,
@@ -1034,7 +1047,7 @@ mod claim {
         )
         .expect("the sibling mints a receipt in the checkout's store");
         assert!(!receipt.contains("takeover"), "{receipt}");
-        let base = crate::git::resolve_ref(&sibling, "refs/remotes/origin/main")
+        let base = batten::git::resolve_ref(&sibling, "refs/remotes/origin/main")
             .unwrap()
             .unwrap();
         assert!(receipt.contains(&format!("base {base}")), "{receipt}");
@@ -1049,8 +1062,8 @@ mod claim {
     #[test]
     fn the_checkout_adopts_no_receipt_whose_branch_still_exists() {
         let dir = checkout_repo("checkout-adopt-live", "feat: work (CLOUD-1)");
-        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        crate::gitwrite::set_ref(&dir, "refs/heads/feature/live", &head).unwrap();
+        let head = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        batten::gitwrite::set_ref(&dir, "refs/heads/feature/live", &head).unwrap();
         std::fs::write(
             dir.join(".git/batten-receipts/claim.feature-live"),
             "CLOUD-1\nready-lint pass\nclaimed-at 2026-08-01T00:00:00Z\nbase -\nbranch feature/live\n",
@@ -1069,7 +1082,7 @@ mod claim {
     /// recording another ref, or answering anything over an unresolved trunk.
     #[test]
     fn the_checkout_records_the_commit_origin_main_resolves_to() {
-        let dir = crate::claim::tests::scratch_base()
+        let dir = super::scratch_base()
             .join(format!("batten-claim-cases-{}", std::process::id()))
             .join("checkout-base");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1079,16 +1092,16 @@ mod claim {
             "version = 1\nmust_land_on = \"origin/main\"\n",
         )
         .unwrap();
-        let overrides = crate::Overrides::default();
+        let overrides = batten::Overrides::default();
         assert!(
-            crate::claim_base(&dir, &dir, "claim check", &overrides).is_err(),
+            batten::claim_base(&dir, &dir, "claim check", &overrides).is_err(),
             "no origin/main resolves, so there is no base to record"
         );
-        crate::gitwrite::commit_paths(&dir, &["batten.toml".to_owned()], "chore: the trunk")
+        batten::gitwrite::commit_paths(&dir, &["batten.toml".to_owned()], "chore: the trunk")
             .unwrap();
-        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
-        let base = crate::claim_base(&dir, &dir, "claim check", &overrides).unwrap();
+        let head = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
+        let base = batten::claim_base(&dir, &dir, "claim check", &overrides).unwrap();
         assert_eq!(base, head);
         std::fs::remove_dir_all(&dir).unwrap();
     }

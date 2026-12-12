@@ -59,9 +59,6 @@ pub use batten_base::ci;
 pub mod ci_signal;
 pub mod ci_step;
 pub mod claim;
-// `claim check`'s cases, in process through `ClaimSite` (CLOUD-2697).
-#[cfg(test)]
-mod claim_cases;
 pub mod cli;
 pub use batten_base::clock;
 pub use batten_base::codemod;
@@ -286,9 +283,6 @@ pub use batten_facts::uses;
 pub mod verdict;
 pub mod waiver;
 pub mod wiring;
-// `wiring reclaim`'s cases, in process over an injected home (CLOUD-2904).
-#[cfg(test)]
-mod wiring_cases;
 pub mod worktree;
 
 use std::io::{Read, Write};
@@ -8775,7 +8769,8 @@ fn refuse_claim_bot(err: &mut dyn Write, text: &str) -> Result<ExitCode> {
 /// judged the claim by another branch's `batten.toml` — refusing it outright
 /// when that file would not load, and ignoring `--config-in` because the read
 /// took no overrides.
-fn claim_base(repo: &Path, here: &Path, verb: &str, overrides: &Overrides) -> Result<String> {
+#[doc(hidden)]
+pub fn claim_base(repo: &Path, here: &Path, verb: &str, overrides: &Overrides) -> Result<String> {
     let authority = config::authority_root(here)?;
     let Some(trunk) = worktree::committed_trunk(&authority, overrides)? else {
         return Err(UsageError::raise(format!(
@@ -10196,17 +10191,19 @@ fn run_claim_check(
 }
 
 /// How a `claim check` invocation asked to be answered.
-#[derive(Clone, Copy)]
-struct ClaimMode<'a> {
-    adopt: bool,
-    adopt_from: Option<&'a str>,
-    json: bool,
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct ClaimMode<'a> {
+    pub adopt: bool,
+    pub adopt_from: Option<&'a str>,
+    pub json: bool,
 }
 
 /// `claim check` over a [`ClaimSite`]: adopt a stranded receipt, or judge the
 /// payloads `payloads` reads. The binary and the in-process cases both run this.
 #[allow(clippy::too_many_arguments)]
-fn claim_check_on(
+#[doc(hidden)]
+pub fn claim_check_on(
     site: &dyn ClaimSite,
     grammar: &ready::Grammar,
     columns: &board::Columns,
@@ -10234,7 +10231,8 @@ fn claim_check_on(
 /// The verb's decision is a function of these facts and the payload; the seam
 /// lets a case hand them in, in process, rather than build a repository and
 /// spawn the binary to state them.
-trait ClaimSite {
+#[doc(hidden)]
+pub trait ClaimSite {
     /// The branch's own commit messages since the trunk.
     fn branch_log(&self) -> Option<String>;
     /// The checked-out branch: `None` on a detached HEAD.
@@ -10256,10 +10254,12 @@ trait ClaimSite {
 }
 
 /// The checkout the verb runs in.
-struct Checkout<'a> {
-    repo: &'a Path,
-    authority: &'a Path,
-    overrides: &'a Overrides,
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct Checkout<'a> {
+    pub repo: &'a Path,
+    pub authority: &'a Path,
+    pub overrides: &'a Overrides,
 }
 
 impl ClaimSite for Checkout<'_> {
@@ -10572,7 +10572,8 @@ fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>>
 
 /// The `get_issue` payloads `claim check` judges, from their JSON text: one
 /// object or an array of them.
-fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
+#[doc(hidden)]
+pub fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
     let value = serde_json::from_str::<serde_json::Value>(text).map_err(|_| {
         UsageError::raise(
             "the input is not a set of get_issue payloads (need id and status per issue)"
@@ -10903,10 +10904,11 @@ fn run_wiring_reclaim(
 
 /// `wiring reclaim`'s three flags.
 #[derive(Debug, Clone, Copy)]
-struct Reclaim {
-    yes: bool,
-    dry_run: bool,
-    check: bool,
+#[doc(hidden)]
+pub struct Reclaim {
+    pub yes: bool,
+    pub dry_run: bool,
+    pub check: bool,
 }
 
 /// [`run_wiring_reclaim`] over an injected repository, home and environment:
@@ -10915,7 +10917,8 @@ struct Reclaim {
     clippy::too_many_lines,
     reason = "the verb's body moved here whole from `run_wiring_reclaim`, which now only resolves the three injected facts; splitting the two passes would separate the posture labels they share"
 )]
-fn wiring_reclaim_on(
+#[doc(hidden)]
+pub fn wiring_reclaim_on(
     repo: &Path,
     home: Option<&Path>,
     env: &hook::EnvRead,
@@ -27045,7 +27048,8 @@ fn expire_wiring_record(envelope: &hook::Envelope) {
 }
 
 /// [`expire_wiring_record`] over an injected session home (CLOUD-2904).
-fn expire_wiring_record_at(envelope: &hook::Envelope, home: &Path) {
+#[doc(hidden)]
+pub fn expire_wiring_record_at(envelope: &hook::Envelope, home: &Path) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
@@ -37836,7 +37840,8 @@ fn run_doctor_hooks(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
 
 /// [`run_doctor_hooks`] over a report already diagnosed: the seam its
 /// in-process cases drive with [`doctor::diagnose_hooks_in`] (CLOUD-2904).
-fn doctor_hooks_on(
+#[doc(hidden)]
+pub fn doctor_hooks_on(
     report: &doctor::WiringReport,
     json: bool,
     out: &mut dyn Write,

@@ -2844,7 +2844,7 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
 }
 
 /// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
-pub(crate) fn diagnose_hooks_in(
+pub fn diagnose_hooks_in(
     dir: &Path,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
     env: &hook::EnvRead,

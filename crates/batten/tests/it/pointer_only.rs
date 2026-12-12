@@ -2469,7 +2469,7 @@ const CENSUS: &[Verb] = &[
     // command line off somebody's home directory, so every byte it reports is a
     // count plus the harness and event to look under — not a path, and not even
     // the offending command's basename. The at-load record it writes obeys the
-    // same rule, which `crates/batten/src/wiring_cases.rs` asserts over the
+    // same rule, which `crates/batten/tests/it/wiring_cases.rs` asserts over the
     // file itself.
     //
     // Driven with `-n`, which is the only invocation that reads the surfaces and
