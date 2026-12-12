@@ -41,6 +41,12 @@ fn select_module_change_selects_its_dependents() {
 }
 
 #[test]
+fn select_src_change_selects_its_own_module() {
+    let s = chosen(&["crates/batten/src/replay.rs"]);
+    assert!(has(&s, "replay"), "{s:?}");
+}
+
+#[test]
 fn select_whole_tree_gates_ride_every_change() {
     let s = chosen(&["policy/module-map.rego"]);
     assert!(has(&s, "document_facts"), "{s:?}");

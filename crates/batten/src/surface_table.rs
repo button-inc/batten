@@ -4227,7 +4227,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
-        flags: &[SLOW_BASE],
+        flags: &[JSON, SLOW_BASE],
     },
     // The runner-file glue a workflow step used a shell for (CLOUD-843, Phase
     // 4): step outputs, the run summary, a verdict mapped to an output, a
@@ -8374,7 +8374,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: true,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
-        flags: &[SLOW_BASE],
+        flags: &[JSON, SLOW_BASE],
     },
     // CLOUD-2690. THE FORGE'S DOOR: one event payload on stdin, normalized by
     // `forge_event`, deduplicated by its seen ring, and dispatched through the

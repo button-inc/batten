@@ -613,6 +613,8 @@ pub enum TestCommand {
     Select {
         /// The revision the working tree is diffed against.
         base: String,
+        /// Emit the filter as one JSON document.
+        json: bool,
     },
 }
 
@@ -4397,6 +4399,7 @@ fn test_of(matches: &ArgMatches) -> Option<TestCommand> {
         }),
         ("select", matches) => Some(TestCommand::Select {
             base: matches.get_one::<String>("base")?.clone(),
+            json: matches.get_flag("json"),
         }),
         _ => None,
     }

@@ -4282,6 +4282,20 @@ pub mod select {
         reverse
     }
 
+    /// A path every case is built from: a manifest, a lockfile, a crate root,
+    /// a build script, the runner's config or the integration harness itself.
+    fn whole_build(path: &str) -> bool {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        matches!(
+            file,
+            "Cargo.toml" | "Cargo.lock" | "build.rs" | "rust-toolchain.toml"
+        ) || path == ".config/nextest.toml"
+            || path == "crates/batten/tests/it/main.rs"
+            || path.starts_with("crates/batten/tests/it/common/")
+            || (path.starts_with("crates/")
+                && (path.ends_with("/src/lib.rs") || path.ends_with("/src/main.rs")))
+    }
+
     /// The selection for `changed`, read against the tree at `root`.
     #[must_use]
     pub fn select(root: &Path, changed: &[String]) -> Selection {
@@ -4295,7 +4309,13 @@ pub mod select {
         let mut graph = None;
         let it_prefix = format!("{IT_DIR}/");
         for path in changed {
+            if whole_build(path) {
+                return Selection::All;
+            }
             let mut specific = BTreeSet::new();
+            if path == "batten.toml" {
+                specific.extend(it.keys().filter(|m| m.starts_with("config")).cloned());
+            }
             if let Some(rest) = path.strip_prefix(&it_prefix) {
                 if let Some(name) = rest.strip_suffix(".rs").filter(|n| !n.contains('/')) {
                     if name == "main" {
