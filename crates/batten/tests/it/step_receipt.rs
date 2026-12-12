@@ -799,6 +799,85 @@ fn a_hit_does_not_run_the_command() {
     );
 }
 
+/// The one row the in-process failure cases run: `mystep` over `input.txt`,
+/// keyed by a tool line on the inherited `PATH`, so nothing is resolved
+/// through the fixture's `bin/`, which this process cannot put on its `PATH`
+/// (CLOUD-2904).
+const FAIL_TABLE: &str = "version = 1\n\n[[step]]\nid = \"mystep\"\ninputs = [\"input.txt\"]\ntools = [[\"echo\", \"toolv 1\"]]\n";
+
+/// A gix-written fixture holding [`FAIL_TABLE`] and `input`, with the `fail`
+/// stub beside it (ignored, as [`Repo`]'s `bin/` is).
+fn failing_fixture(name: &str, input: &str) -> PathBuf {
+    let dir = common::rows_repo(
+        &format!("step-receipt-{name}"),
+        FAIL_TABLE,
+        "main",
+        &[("input.txt", input), (".gitignore", "bin/\n")],
+    );
+    common::write(&dir, "bin/fail", FAIL);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join("bin/fail"), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+    }
+    index_head(&dir);
+    dir
+}
+
+/// The index `git` would hold after checking `HEAD` out, written by gix: a
+/// step keys only a clean tree, and a gix-written commit leaves no index.
+fn index_head(dir: &Path) {
+    let repo = gix::open(dir).expect("open the fixture");
+    let tree = repo
+        .head_commit()
+        .expect("a head commit")
+        .tree_id()
+        .expect("its tree")
+        .detach();
+    let state = gix::index::State::from_tree(&tree, &repo.objects, Default::default())
+        .expect("an index from the tree");
+    let mut file = gix::index::File::from_state(state, repo.index_path());
+    file.write(Default::default(), Default::default())
+        .expect("write the index");
+}
+
+/// Move the fixture to a new input state: a commit holding `input`, `HEAD` on it.
+fn restage(dir: &Path, input: &str) {
+    common::write(dir, "input.txt", input);
+    let repo = common::GixRepo {
+        repo: gix::open(dir).expect("open the fixture"),
+    };
+    let parent = repo.repo.head_id().expect("a head").detach();
+    let root = repo.nested(&[
+        ("batten.toml".to_owned(), FAIL_TABLE.to_owned()),
+        ("input.txt".to_owned(), input.to_owned()),
+        (".gitignore".to_owned(), "bin/\n".to_owned()),
+    ]);
+    let next = repo.commit_tree(Some(parent), root, "restage\n");
+    repo.checkout("main", next);
+    index_head(dir);
+}
+
+/// `step run mystep -- env STUB_CODE=<code> bin/fail`, in process in `dir`:
+/// the exit the binary reports and what it said.
+fn run_failing(dir: &Path, code: &str) -> (i32, String) {
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let command = vec![
+        "env".to_owned(),
+        format!("STUB_CODE={code}"),
+        dir.join("bin/fail").display().to_string(),
+    ];
+    let mut err = Vec::new();
+    let exit = match batten::step::run_step("mystep", (&[], None), &command, None, &mut err) {
+        Ok(code) => code.code(),
+        Err(error) => error
+            .downcast_ref::<batten::Passthrough>()
+            .map_or(3, |carried| carried.0),
+    };
+    (exit, String::from_utf8_lossy(&err).into_owned())
+}
+
 #[test]
 fn a_failing_command_passes_its_code_through_and_records_no_pass() {
     // CLOUD-1090's property, narrowed by rule 5's one table (CLOUD-2904): a
@@ -807,25 +886,37 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
     // receipt, and a denied run leaves no PASS receipt the next run could
     // answer from. Each code is a different input state: over the same one the
     // second run would be answered from the first's failure receipt
-    // (CLOUD-2253).
-    let repo = Repo::new("run-fails");
+    // (CLOUD-2253). In process (CLOUD-2904): the verb's decision, not a spawn.
+    let dir = failing_fixture("run-fails", "one\n");
+    let mut runs = String::new();
     for (input, code) in [("one\n", "2"), ("two\n", "7")] {
-        repo.stage(input);
-        let out = repo.run_step(&["mystep"], &["fail"], &[("STUB_CODE", code)]);
-        assert_eq!(out.status.code(), Some(2), "{}", common::stderr(&out));
+        if input != "one\n" {
+            restage(&dir, input);
+        }
+        let (exit, said) = run_failing(&dir, code);
+        runs.push_str(&said);
+        assert_eq!(exit, 2, "{said}");
         if code == "7" {
             assert!(
-                common::stderr(&out).contains("the command exited 7"),
-                "the raw code is said: {}",
-                common::stderr(&out)
+                said.contains("the command exited 7"),
+                "the raw code is said: {said}"
             );
         }
     }
-    let receipts = repo.receipts();
+    // THROUGH THE PROCESS'S OWN HANDLE: the run holds the store open, and a
+    // second open of one redb file in one process is refused.
+    let receipts: Vec<String> = batten::record::open_units(&dir)
+        .expect("the run opened the unit store")
+        .scan(batten_facts::unit_store::STEP)
+        .expect("scan the step table")
+        .into_iter()
+        .filter(|row| crate::unit_store::is_receipt(&row.key))
+        .map(|row| String::from_utf8(row.value).expect("a receipt is UTF-8"))
+        .collect();
     assert_eq!(
         receipts.len(),
         2,
-        "one failure receipt per key: {receipts:?}"
+        "one failure receipt per key: {receipts:?}\nthe runs said:\n{runs}"
     );
     for receipt in &receipts {
         assert!(receipt.contains(" exit "), "{receipt}");
@@ -834,22 +925,22 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
         receipts.iter().any(|receipt| receipt.contains(" exit 7")),
         "the receipt keeps the raw code: {receipts:?}"
     );
-    assert_eq!(repo.check(&["mystep"]), "miss");
+    let mut out = Vec::new();
+    batten::step::run_check("mystep", &[], &mut out).expect("a check answers");
+    assert_eq!(
+        String::from_utf8_lossy(&out).split_whitespace().next(),
+        Some("miss")
+    );
 }
 
 /// Nextest's failure code is outside the table, so the step answers `2`
 /// (rule 5, CLOUD-2904) — the code the `shape-census` row met as `100`.
 #[test]
 fn a_nextest_failure_code_is_a_violation() {
-    let repo = Repo::new("run-fails-100");
-    repo.stage("one\n");
-    let out = repo.run_step(&["mystep"], &["fail"], &[("STUB_CODE", "100")]);
-    assert_eq!(out.status.code(), Some(2), "{}", common::stderr(&out));
-    assert!(
-        common::stderr(&out).contains("the command exited 100"),
-        "{}",
-        common::stderr(&out)
-    );
+    let dir = failing_fixture("run-fails-100", "one\n");
+    let (exit, said) = run_failing(&dir, "100");
+    assert_eq!(exit, 2, "{said}");
+    assert!(said.contains("the command exited 100"), "{said}");
 }
 
 /// CLOUD-2091: a step is a gate whose reader is a log, so the command's own

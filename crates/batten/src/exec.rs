@@ -1359,6 +1359,16 @@ fn group_holds(pgid: u32, pipes: &[Option<u64>]) -> bool {
     if held.is_empty() {
         return false;
     }
+    // A GROUP WITH NO LIVE MEMBER HOLDS NOTHING, and one signal-0 probe says
+    // so (CLOUD-2904): the scan below reads every process's `stat` on the
+    // machine, 167M of a 201M-instruction in-process `step run` (callgrind,
+    // 12 Dec), to answer a question that is already settled once the group
+    // is empty — the common case after a clean exit.
+    if let Some(group) = rustix::process::Pid::from_raw(i32::try_from(pgid).unwrap_or(0))
+        && group_is_empty(group)
+    {
+        return false;
+    }
     let Ok(table) = std::fs::read_dir("/proc") else {
         return false;
     };
