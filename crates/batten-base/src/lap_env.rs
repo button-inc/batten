@@ -108,7 +108,6 @@ pub fn var(name: &str) -> Option<String> {
 
 /// Run `body` with `env` answering every lap setting on this thread, the
 /// previous scope restored on the way out, unwinding included.
-#[cfg(any(test, feature = "seam"))]
 pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
     /// Puts the scope it replaced back when dropped.
     struct Restore(Option<LapEnv>);
