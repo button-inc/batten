@@ -16032,6 +16032,12 @@ fn index_sources(format: &Format, sources: Vec<(String, String)>) -> DependencyI
     index
 }
 
+/// What [`census_over`] answers: each case's census line, and its parts.
+pub type Census = (
+    std::collections::BTreeMap<Case, Option<String>>,
+    std::collections::BTreeMap<Case, Parts>,
+);
+
 /// Each case's selection digest over `root` and the parts it was taken with
 /// ([`test_digests`], [`collecting_parts`]), read from the machine-wide
 /// store where a census over the same cases, resources and format was kept
@@ -16049,10 +16055,7 @@ pub fn census_over(
     format: &Format,
     cases: &std::collections::BTreeMap<Case, Ran>,
     resources: &std::collections::BTreeMap<String, String>,
-) -> anyhow::Result<(
-    std::collections::BTreeMap<Case, Option<String>>,
-    std::collections::BTreeMap<Case, Parts>,
-)> {
+) -> anyhow::Result<Census> {
     type Kept = (Vec<(Case, Option<String>)>, Vec<(Case, Parts)>);
     let compute = || -> anyhow::Result<Kept> {
         let computed;

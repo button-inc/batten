@@ -164,6 +164,35 @@ pub fn validate(patterns: &[NamedPattern]) -> anyhow::Result<()> {
                 pattern.id, pattern.id
             )));
         }
+        // SYNTAX ONLY AT LOAD (CLOUD-2904): the AST parser refuses a malformed
+        // expression; translating it to HIR — Unicode classes and all — was
+        // 30.9M of a cold 71.9M-instruction case's 39.4M parse (callgrind, 12
+        // Dec), paid by every load. [`validate_full`] still runs it, in
+        // `batten config lint`, the step every edit of the authority passes.
+        regex_syntax::ast::parse::Parser::new()
+            .parse(&pattern.regex)
+            .map_err(|err| {
+                UsageError::raise(format!(
+                    "pattern `{}`: `{}` is not a valid expression: {err}",
+                    pattern.id, pattern.regex
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+/// [`validate`], then each expression TRANSLATED as `regex` would translate it
+/// (CLOUD-2904): an unknown Unicode class, or a class able to match invalid
+/// UTF-8, parses and is refused only here. Run by `batten config lint`, whose
+/// step keys on the authority's content, so every edit is held to it before it
+/// lands while the load path no longer pays for it.
+///
+/// # Errors
+///
+/// As [`validate`], naming the offending id.
+pub fn validate_full(patterns: &[NamedPattern]) -> anyhow::Result<()> {
+    validate(patterns)?;
+    for pattern in patterns {
         regex_syntax::ParserBuilder::new()
             .utf8(true)
             .build()
@@ -196,7 +225,7 @@ pub fn data_document(patterns: &[NamedPattern]) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{NamedPattern, validate};
+    use super::{NamedPattern, validate, validate_full};
 
     fn row(id: &str, regex: &str) -> NamedPattern {
         NamedPattern {
@@ -249,11 +278,44 @@ mod tests {
             regex::Regex::new(&raw).is_err(),
             "the premise: the compiler refuses this, so the parser must too"
         );
-        let text = refusal(
-            &[row("raw-byte", &raw)],
-            "a pattern able to match invalid UTF-8 is a config fault",
-        );
+        let text = match validate_full(&[row("raw-byte", &raw)]) {
+            Ok(()) => panic!("a pattern able to match invalid UTF-8 is a config fault"),
+            Err(err) => format!("{err}"),
+        };
         assert!(text.contains("raw-byte"), "{text}");
+    }
+
+    /// LOAD CHECKS SYNTAX, LINT TRANSLATES (CLOUD-2904): an unknown Unicode
+    /// class is well-formed syntax, so it loads; `validate_full` — what `batten
+    /// config lint` runs — refuses it, and so does the first compile.
+    ///
+    /// Fails by: the load path translating again, or `validate_full` checking
+    /// syntax alone.
+    #[test]
+    fn an_unknown_unicode_class_loads_and_is_refused_by_the_full_check() {
+        let raw = format!("{}{}", r"\p{", "NoSuchClass}");
+        let rows = [row("unknown-class", &raw)];
+        if let Err(err) = validate(&rows) {
+            panic!("syntax alone is checked at load: {err}");
+        }
+        let text = match validate_full(&rows) {
+            Ok(()) => panic!("an unknown class is refused by the full check"),
+            Err(err) => format!("{err}"),
+        };
+        assert!(text.contains("unknown-class"), "{text}");
+        assert!(
+            regex::Regex::new(&raw).is_err(),
+            "and the first compile refuses it"
+        );
+    }
+
+    /// A syntax error is still refused at load, by the AST parser alone.
+    ///
+    /// Fails by: the load path checking nothing.
+    #[test]
+    fn a_syntax_error_is_still_refused_at_load() {
+        let text = refusal(&[row("broken", "a{2,1}")], "a reversed repetition range");
+        assert!(text.contains("broken"), "{text}");
     }
 
     /// One concept, one spelling — the rule that is about the table rather than

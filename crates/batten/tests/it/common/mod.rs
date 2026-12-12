@@ -657,10 +657,11 @@ fn the_found_tables_are_the_walked_ones() {
 /// own process, so the in-memory memo above never hits: measured, the scan was
 /// 12.2M of a 49.9M-instruction `board_receipts` case (callgrind, 12 Dec),
 /// re-done by every case. A blake3 of the text, not its length and mtime: a
-/// same-length edit inside the mtime resolution would replay a stale scan.
+/// same-length edit inside the mtime resolution would replay a stale scan. The
+/// hash is `build.rs`'s ([`COMMITTED_CONFIG_DIGEST`]): over 1.1 MB in every
+/// case it was 3.7M Ir.
 fn scan_declared_patterns() -> String {
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
-    let stamp = format!("{}\n", blake3::hash(text.as_bytes()).to_hex());
+    let stamp = format!("{COMMITTED_CONFIG_DIGEST}\n");
     let home = scratch_parent();
     let home = home.parent().unwrap_or(&home).to_path_buf();
     let cache = home.join("declared-patterns.txt");
@@ -669,6 +670,7 @@ fn scan_declared_patterns() -> String {
     {
         return rows.to_owned();
     }
+    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
     let rows = scan_patterns_now(&text);
     // A RENAME, so a concurrent reader sees the old file or the new one.
     let partial = home.join(format!("declared-patterns.{}.tmp", std::process::id()));
@@ -676,6 +678,26 @@ fn scan_declared_patterns() -> String {
         let _ = fs::rename(&partial, &cache);
     }
     rows
+}
+
+/// The committed `batten.toml`'s blake3, taken by `build.rs` when this binary
+/// was built: as stale as the `[[pattern]]` table the build embeds, and held to
+/// the runtime hash by [`the_build_time_config_key_is_the_committed_texts`].
+pub(crate) const COMMITTED_CONFIG_DIGEST: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/committed_config_digest.txt"));
+
+/// The build-time key is the hash of the committed config as it reads now, so
+/// a drift between them fails here rather than replaying a stale scan.
+///
+/// Fails by: `build.rs` hashing another file, or a binary built before the
+/// committed config last changed.
+#[test]
+fn the_build_time_config_key_is_the_committed_texts() {
+    let text = std::fs::read(at_root("batten.toml")).expect("the committed config");
+    assert_eq!(
+        COMMITTED_CONFIG_DIGEST,
+        blake3::hash(&text).to_hex().as_str()
+    );
 }
 
 fn scan_patterns_now(text: &str) -> String {

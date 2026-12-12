@@ -467,8 +467,16 @@ fn committed_patterns(manifest: &Path, out: &Path) -> Built {
         .unwrap_or(manifest)
         .join("batten.toml");
     println!("cargo:rerun-if-changed={}", config.display());
-    let rows: Vec<(String, String)> = std::fs::read_to_string(&config)
-        .ok()
+    let text = std::fs::read_to_string(&config).ok();
+    // THE AUTHORITY'S BLAKE3, the key a test's on-disk `[[pattern]]` scan is kept
+    // under (CLOUD-2904): taken here, once per build, rather than over 1.1 MB in
+    // every case process (3.7M Ir a case). As stale as the table below, and no
+    // staler; a case holds the two equal to the runtime hash.
+    let digest = text.as_deref().map_or_else(String::new, |text| {
+        blake3::hash(text.as_bytes()).to_hex().to_string()
+    });
+    std::fs::write(out.join("committed_config_digest.txt"), digest)?;
+    let rows: Vec<(String, String)> = text
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|table| {
             table

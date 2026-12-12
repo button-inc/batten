@@ -490,6 +490,10 @@ pub fn smells(
     // Parse through the real loader first, so a malformed config produces the
     // same message it would anywhere else rather than this module's own.
     let config = config::parse(text, source)?;
+    // THE FULL PATTERN CHECK (CLOUD-2904): load checks a `[[pattern]]` row's
+    // syntax alone; its translation — an unknown Unicode class, a class able to
+    // match invalid UTF-8 — is refused here, by the step every edit passes.
+    crate::pattern::validate_full(config.patterns())?;
     let located: Located =
         toml::from_str(text).map_err(|err| config::config_error(source, text, &err))?;
 
