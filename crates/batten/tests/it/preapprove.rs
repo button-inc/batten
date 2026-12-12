@@ -210,7 +210,11 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
         let Some(scoped) = scoped else {
             panic!("the in-process scope settles {name}");
         };
-        assert_eq!(hook.env_of(name), Some(scoped), "{name}");
+        // What the child sees: its own setting, else this process's value.
+        let seen = hook
+            .env_of(name)
+            .unwrap_or_else(|| std::env::var(name).ok());
+        assert_eq!(seen, scoped, "{name}");
     }
 }
 
