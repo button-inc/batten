@@ -4589,7 +4589,7 @@ fn mise_vars(line: &str, env: &[(&str, &str)]) -> String {
             .unwrap_or_default()
     });
     let getenv =
-        regex::Regex::new(r#"^\{\{\s*get_env\(name='([A-Z_]+)',\s*default='([^']*)'\)\s*\}\}$"#)
+        regex::Regex::new(r"^\{\{\s*get_env\(name='([A-Z_]+)',\s*default='([^']*)'\)\s*\}\}$")
             .expect("the get_env shape compiles");
     let mut out = String::new();
     let mut rest = line;
@@ -4629,13 +4629,12 @@ fn shell_words(line: &str) -> Vec<String> {
     for ch in line.chars() {
         match (quote, ch) {
             (Some(open), close) if open == close => quote = None,
-            (Some(_), other) => word.get_or_insert_with(String::new).push(other),
             (None, '\'' | '"') => {
                 quote = Some(ch);
                 word.get_or_insert_with(String::new);
             }
             (None, space) if space.is_whitespace() => words.extend(word.take()),
-            (None, other) => word.get_or_insert_with(String::new).push(other),
+            (_, other) => word.get_or_insert_with(String::new).push(other),
         }
     }
     assert!(quote.is_none(), "an unclosed quote: {line}");
@@ -4654,6 +4653,7 @@ pub(crate) fn record_task(
     env: &[(&str, &str)],
     stdin: &str,
 ) -> (Option<i32>, String) {
+    use std::fmt::Write as _;
     let argv = task_argv(name, env);
     assert_eq!(
         argv.len(),
@@ -4685,7 +4685,7 @@ pub(crate) fn record_task(
     for violation in &found {
         let rule = violation.rule.as_deref().unwrap_or_default();
         let pointer = batten::verdict::render_subjects(&violation.subjects);
-        text.push_str(&format!("batten deny {rule} at {pointer}\n"));
+        let _ = writeln!(text, "batten deny {rule} at {pointer}");
     }
     (Some(if found.is_empty() { 0 } else { 2 }), text)
 }
@@ -5061,7 +5061,6 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
         },
     )
 }
-
 
 /// The committed `batten.toml`'s array-of-tables blocks selected by key, copied
 /// byte for byte (CLOUD-2904): each `(table, key, value)` takes every
