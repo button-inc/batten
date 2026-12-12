@@ -80,6 +80,7 @@ fn main() -> Built {
     refuse_hand_rolled_mutation(&manifest)?;
     let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
     committed_patterns(&manifest, &out)?;
+    compiler_digest(&manifest, &out)?;
     // THE TABLES ARE BUILT ONCE PER `OUT_DIR`, which cargo keys on this package
     // and its dependencies: the scan above reruns this script on every source
     // edit, and rebuilding a 200k-entry table each time would put seconds on
@@ -410,6 +411,26 @@ fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 /// root `batten.toml` for 179 rows before compiling ~5 ms of regexes. Parsed here,
 /// once per build, a case pays only the compile. A packaged crate carries no root
 /// config, so the table is empty there, as the runtime read's default was.
+/// `policy.rs`'s blake3 digest as a 32-byte array literal, for
+/// `policy::compiler_digest` (CLOUD-2904). The bytes are fixed when the crate
+/// builds, and hashing their 470 KB again in every process was 1.2M of a warm
+/// `ci_parity` case's instructions (callgrind, 12 Dec).
+fn compiler_digest(manifest: &Path, out: &Path) -> Built {
+    let source = manifest.join("src/policy.rs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let digest = blake3::hash(&std::fs::read(&source)?);
+    let bytes: Vec<String> = digest
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte}"))
+        .collect();
+    std::fs::write(
+        out.join("compiler_digest.rs"),
+        format!("[{}]", bytes.join(", ")),
+    )?;
+    Ok(())
+}
+
 fn committed_patterns(manifest: &Path, out: &Path) -> Built {
     // THE ONE READ OF THE CHECKOUT CONFIG a build script can make: it has no `common`.
     let config = manifest.join("../../batten.toml");
