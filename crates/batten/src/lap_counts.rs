@@ -363,11 +363,30 @@ fn entry(step: &str, shard: &str, field: Field) -> String {
     format!("{step} {shard} {}", field.as_str())
 }
 
+/// Where [`write`] records `n` for one (step, shard, field) under task `pid`,
+/// and the body it writes there (CLOUD-3129): the layout alone, so a case can
+/// lay a lap's probes down without `durable`'s fsync, whose own cases cover it.
+#[doc(hidden)]
+#[must_use]
+pub fn layout(
+    git_dir: &Path,
+    pid: &str,
+    step: &str,
+    shard: &str,
+    field: Field,
+    n: u64,
+) -> (std::path::PathBuf, String) {
+    let key = entry(step, shard, field);
+    (
+        crate::record::keyed_group_path(git_dir, FAMILY, pid.trim(), &key),
+        format!("{key} {n}"),
+    )
+}
+
 /// Record `n` for one (step, shard, field) under task `pid`, whole.
 pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n: u64) {
-    let key = entry(step, shard, field);
-    let _ =
-        crate::record::keyed_group_write(git_dir, FAMILY, pid.trim(), &key, &format!("{key} {n}"));
+    let (path, body) = layout(git_dir, pid, step, shard, field, n);
+    let _ = crate::record::store(&path, &body);
 }
 
 /// Record `n` for one field to the supervising lap, if a lap supervises this
