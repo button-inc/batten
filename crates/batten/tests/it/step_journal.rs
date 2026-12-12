@@ -1603,25 +1603,6 @@ sha256 = \"0ce4de19c451cc03093405441e2be51ae88c5f18e78e75661489747d892b147a\"\n\
 url = \"https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-aarch64-unknown-linux-gnu.tar.gz\"\n\
 sha256 = \"f1f2e2dd680ac281467b39d43a6cbc9d6a9d367362ca4450158120a811cb1994\"\n";
 
-/// [`unseeded_repo`] over `source`, with cargo-mutants provisioned and a
-/// `fixtures/` directory holding one file, committed.
-fn seedable_repo(name: &str, source: &str) -> std::path::PathBuf {
-    let repo = selected_repo_with(name, source);
-    let state = batten::state::repo_state_dir(&repo).expect("the state dir");
-    std::fs::remove_dir_all(state.join("mutate").join("schema").join("reach"))
-        .expect("clear the reach store");
-    let config = std::fs::read_to_string(repo.join("batten.toml")).expect("the config");
-    common::write(
-        &repo,
-        "batten.toml",
-        &format!("{config}{MUTANTS_PROVISION}"),
-    );
-    common::write(&repo, "fixtures/a.txt", "a fixture\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "provision and fixtures"]);
-    repo
-}
-
 /// A JOURNALED CASE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276, 10 Dec): 17
 /// laps' records read `ledger test:cargo receipts=105 reused=103 run=2` beside
 /// `mutants 2`. That is `schema::tests`' 105-mutant `judge_all` case, run in
