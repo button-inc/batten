@@ -1258,6 +1258,18 @@ pub struct Land {
     /// lap's verdict on the tree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify: Vec<String>,
+    /// The step table's groups the verify stage runs, in order, each `name`
+    /// or `name=jobs` (CLOUD-3129, CLOUD-2974 Part 5): the lap declared as
+    /// data. Declared, the stage runs `batten step graph run` over them, one
+    /// process the trunk race can still cancel whole, and records `receipt`
+    /// only when every group passed. Ordered, so an array, not a table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// The receipt the verify stage records once every group passed, and
+    /// answers a head from when it is already valid there (CLOUD-3129). Was
+    /// `$LAND_VERIFY_RECEIPT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 /// The `[receipt]` table: which receipts a head must carry to be called verified.
