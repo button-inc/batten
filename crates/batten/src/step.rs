@@ -1927,12 +1927,21 @@ use crate::exec::LAP_BASE;
 #[must_use]
 pub fn env_var(name: &str) -> Option<String> {
     let set = crate::exec::published_var(name).or_else(|| std::env::var(name).ok());
+    if name == HOST_VAR {
+        return set.or_else(|| Some(HOST.to_owned()));
+    }
     if name != LAP_BASE {
         return set;
     }
     set.filter(|value| !value.trim().is_empty())
         .or_else(|| computed_lap_base(Path::new(".")))
 }
+
+/// The variable naming the target triple of the host this engine runs on,
+/// which the engine supplies where the environment does not: a row builds for
+/// its host with no task runner computing the triple for it.
+/// Its value is [`HOST`], the triple this engine was built for.
+pub const HOST_VAR: &str = "BATTEN_HOST";
 
 /// The merge base of `HEAD` with `BATTEN_SPEC_BASE` when set and non-empty,
 /// else with the declared trunk's tracking ref; `None` when none resolves.
@@ -4077,6 +4086,53 @@ const NO_FILES: &str = "no-files";
 /// The `run[0]` that launches the release pin's cached binary (CLOUD-2983).
 pub const BATTEN_PIN: &str = "batten-pin";
 
+/// `text` with each `${NAME}` replaced from `var`, and each `${NAME:-default}`
+/// from `var` where set and non-empty, else from `default` — itself expanded,
+/// so `${A:-${B}}` falls back to another variable and a row needs no shell to
+/// supply one. Braces match by depth.
+fn expand_text(text: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<String> {
+    let mut expanded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("${") {
+        expanded.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        let mut depth = 1usize;
+        let close = after.char_indices().find_map(|(at, ch)| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(at)
+        });
+        let Some(close) = close else {
+            expanded.push_str(&rest[open..]);
+            return Ok(expanded);
+        };
+        let (name, default) = match after[..close].split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (&after[..close], None),
+        };
+        let value = match (
+            var(name).filter(|v| default.is_none() || !v.is_empty()),
+            default,
+        ) {
+            (Some(value), _) => value,
+            (None, Some(default)) => expand_text(default, var)?,
+            (None, None) => {
+                return Err(crate::error::UsageError::raise(format!(
+                    "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
+                     unset variable is never an empty string"
+                )));
+            }
+        };
+        expanded.push_str(&value);
+        rest = &after[close + 1..];
+    }
+    expanded.push_str(rest);
+    Ok(expanded)
+}
+
 /// The one `run` element that splices the file list in (CLOUD-2974).
 pub const FILES: &str = "${FILES}";
 
@@ -4104,35 +4160,7 @@ pub fn expand_run(
             argv.extend(files.iter().cloned());
             continue;
         }
-        let mut expanded = String::with_capacity(element.len());
-        let mut rest = element.as_str();
-        while let Some(open) = rest.find("${") {
-            expanded.push_str(&rest[..open]);
-            let after = &rest[open + 2..];
-            let Some(close) = after.find('}') else {
-                expanded.push_str(&rest[open..]);
-                rest = "";
-                break;
-            };
-            // `${NAME:-default}`: a declared default where the variable is
-            // unset or empty, so a row needs no shell to supply one.
-            let (name, default) = match after[..close].split_once(":-") {
-                Some((name, default)) => (name, Some(default)),
-                None => (&after[..close], None),
-            };
-            let value = var(name)
-                .filter(|value| default.is_none() || !value.is_empty())
-                .or_else(|| default.map(str::to_owned))
-                .ok_or_else(|| {
-                    crate::error::UsageError::raise(format!(
-                        "step run: `${{{name}}}` in the row's `run` is unset — set it, an \
-                     unset variable is never an empty string"
-                    ))
-                })?;
-            expanded.push_str(&value);
-            rest = &after[close + 1..];
-        }
-        expanded.push_str(rest);
+        let mut expanded = expand_text(element, var)?;
         if at == 0
             && expanded == "batten"
             && let Some(engine) = engine()
@@ -8390,6 +8418,24 @@ mod keyed_command_tests {
         assert_eq!(given, vec![String::from("/t/x")]);
         let bare = vec![String::from("${T}")];
         assert!(expand_run(&bare, &[], &none, &|| None, &pinned).is_err());
+    }
+
+    #[test]
+    fn the_engine_supplies_its_host_triple() {
+        assert_eq!(env_var(HOST_VAR).as_deref(), Some(HOST));
+    }
+
+    #[test]
+    fn a_default_may_name_another_variable() {
+        let run = vec![String::from("${A:-${B}}/x")];
+        let only_b = |name: &str| (name == "B").then(|| String::from("b"));
+        let fell = expand_run(&run, &[], &only_b, &|| None, &|| None).unwrap();
+        assert_eq!(fell, vec![String::from("b/x")]);
+        let both = |name: &str| Some(name.to_lowercase());
+        let kept = expand_run(&run, &[], &both, &|| None, &|| None).unwrap();
+        assert_eq!(kept, vec![String::from("a/x")]);
+        let none = |_: &str| None;
+        assert!(expand_run(&run, &[], &none, &|| None, &|| None).is_err());
     }
 
     #[test]
