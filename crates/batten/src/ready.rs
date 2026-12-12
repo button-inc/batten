@@ -419,6 +419,24 @@ impl Rule {
         }
     }
 
+    /// The text of the first capture group of the leftmost match.
+    #[must_use]
+    pub fn first_group<'h>(&self, haystack: &'h str) -> Option<&'h str> {
+        match &self.engine {
+            Engine::Lent(regex) => regex
+                .captures(haystack)
+                .and_then(|found| found.get(1))
+                .map(|group| group.as_str()),
+            Engine::Own(cell) => {
+                let own = self.own(cell);
+                let mut caps = own.create_captures();
+                own.captures(haystack, &mut caps);
+                caps.get_group(1)
+                    .map(|span| &haystack[span.start..span.end])
+            }
+        }
+    }
+
     /// `haystack` with every match replaced by the literal `with`.
     #[must_use]
     pub fn replace_all(&self, haystack: &str, with: &str) -> String {
@@ -808,8 +826,8 @@ static SCOPE_SUFFIX_RE: std::sync::LazyLock<Rule> =
     std::sync::LazyLock::new(|| fixed(SCOPE_SUFFIX));
 static BREAKING_FOOTER_RE: std::sync::LazyLock<Rule> =
     std::sync::LazyLock::new(|| fixed(BREAKING_FOOTER));
-static CLAIMS_FENCE_RE: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| compiled(CLAIMS_FENCE));
+static CLAIMS_FENCE_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(CLAIMS_FENCE));
 static POINTER_RE: std::sync::LazyLock<Rule> = std::sync::LazyLock::new(|| fixed(POINTER));
 
 /// A fixed expression on the grammar's engine (CLOUD-3122): `POINTER`'s Unicode
@@ -1523,16 +1541,13 @@ fn check_claims(
     block_line: usize,
     report: &mut Report,
 ) -> Result<bool> {
-    let Some(found) = CLAIMS_FENCE_RE.captures(block) else {
-        return Ok(false);
-    };
-    let Some(source) = found.get(1) else {
+    let Some(source) = CLAIMS_FENCE_RE.first_group(block) else {
         return Ok(false);
     };
     // A fence that is not an object is a violation rather than an absent one:
     // the author reached for the mechanism and mis-typed it, and reading that as
     // "no object here" would silently drop them back onto the prose path.
-    let Ok(claims) = serde_json::from_str::<serde_json::Value>(source.as_str()) else {
+    let Ok(claims) = serde_json::from_str::<serde_json::Value>(source) else {
         report.findings.push(Finding {
             line: block_line,
             rule: "claims-object-unparseable".to_owned(),
@@ -1774,9 +1789,8 @@ fn claimed_paths(
 /// code is not on the trunk yet. The note carries the body line, never the path.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
     let claims = CLAIMS_FENCE_RE
-        .captures(&payload.description)
-        .and_then(|found| found.get(1))
-        .and_then(|source| serde_json::from_str::<serde_json::Value>(source.as_str()).ok());
+        .first_group(&payload.description)
+        .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
 
@@ -2060,7 +2074,9 @@ fn emit_prose_blockers(grammar: &Grammar, payload: &Payload, report: &mut Report
 fn check_deferrals(grammar: &Grammar, payload: &Payload, report: &mut Report) {
     let plain = grammar.strip_mentions(&payload.description);
     let plain_lines: Vec<&str> = plain.lines().collect();
-    let hit = compiled(&format!(
+    // On the grammar's engine (CLOUD-3122): a full `Regex` build of this
+    // composed expression was ~0.9 ms of every lint.
+    let hit = fixed(&format!(
         r"({})[^.]{{0,40}}?{}",
         grammar.defer_verb.as_str(),
         grammar.key.as_str()
