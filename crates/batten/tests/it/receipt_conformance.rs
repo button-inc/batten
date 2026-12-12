@@ -908,6 +908,7 @@ fn marked_pids(case: &str) -> Vec<i32> {
 
 /// SIGKILL every process marked `case`, the whole stopped run: a pass per
 /// generation a process could spawn between scans, bounded by a count.
+#[cfg(unix)]
 fn kill_marked(case: &str) {
     for _ in 0..8 {
         let pids = marked_pids(case);
@@ -920,6 +921,13 @@ fn kill_marked(case: &str) {
             }
         }
     }
+}
+
+/// [`kill_marked`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn kill_marked(_: &str) {
+    unreachable!("kill_marked holds a unix process boundary")
 }
 
 /// A watch on a held unit's pid that a reused pid cannot fool: a pidfd on
@@ -1160,7 +1168,10 @@ fn case_a0(case: &Case) -> Outcome {
 /// [`lap`] in this process (CLOUD-2904): `land verify` through the library,
 /// its settings scoped to this thread, the case's marker handed to the gate.
 fn lap_in_process(dir: &Path, case: &str) -> Output {
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
     batten::install_process_hooks();
     let env = batten::lap_env::LapEnv {
         verify: Some(format!("{} step graph run lap", common::batten_exe())),
@@ -1173,7 +1184,12 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = batten::land_verify_in(dir, env, &mut out, &mut err).map_or(2, |code| code as i32);
     Output {
+        // A unix wait status carries the code in its second byte; a Windows
+        // one is the code itself (`common::adjudicate_output`'s shape).
+        #[cfg(unix)]
         status: std::process::ExitStatus::from_raw(code << 8),
+        #[cfg(windows)]
+        status: std::process::ExitStatus::from_raw(u32::try_from(code).unwrap_or(3)),
         stdout: out,
         stderr: err,
     }
@@ -1414,6 +1430,7 @@ fn case_p1b(_case: &Case) -> Outcome {
 // P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
 // its start and never returns. A later lap in a fresh container runs
 // exactly that share's unfinished unit, and keys only it.
+#[cfg(unix)]
 fn case_p2(_case: &Case) -> Outcome {
     let pool = Pool::new("p2");
     let _ = pool.share((1, 2), true);
@@ -1428,6 +1445,13 @@ fn case_p2(_case: &Case) -> Outcome {
         outcome.broken.insert(String::from("keys"));
     }
     outcome
+}
+
+/// [`case_p2`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn case_p2(_: &Case) -> Outcome {
+    unreachable!("case_p2 holds a unix process boundary")
 }
 
 // P3: two shards overlap: share 0 of 2, then the whole pool (share 0
@@ -2366,6 +2390,7 @@ fn case_t1(case: &Case) -> Outcome {
 // SIGKILL; the lap itself lives). No receipt for it, the step fails,
 // and the next lap runs that unit only. R4 is the same: a unit the
 // kernel kills mints no receipt, and the next lap runs it alone.
+#[cfg(unix)]
 fn case_x11(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
@@ -2388,9 +2413,17 @@ fn case_x11(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`case_x11`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn case_x11(_: &Case) -> Outcome {
+    unreachable!("case_x11 holds a unix process boundary")
+}
+
 // X5 at K12: the lap is killed between two steps (`f-a` recorded,
 // `f-b` held before it ran). The next run is the run an uninterrupted
 // lap would have left: `f-b` alone, then a lap that runs nothing.
+#[cfg(unix)]
 fn case_x5(case: &Case) -> Outcome {
     let k11 = own(case, "-k11");
     let (dir, ledger) = fixture(&own(case, ""));
@@ -2431,6 +2464,13 @@ fn case_x5(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`case_x5`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn case_x5(_: &Case) -> Outcome {
+    unreachable!("case_x5 holds a unix process boundary")
 }
 
 /// X5 at K11: the lap's push lands at the store and its reply never comes,
@@ -2952,6 +2992,13 @@ fn record_left_open(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`record_left_open`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn record_left_open(_: &Case) -> Outcome {
+    unreachable!("record_left_open holds a unix process boundary")
+}
+
 // D14: an old container's local target ref is stale. Its lap reads
 // the same counters as a fresh container's on the same branch head.
 fn case_d14(case: &Case) -> Outcome {
@@ -3341,6 +3388,13 @@ fn laps_at_once(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`laps_at_once`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn laps_at_once(_: &Case) -> Outcome {
+    unreachable!("laps_at_once holds a unix process boundary")
+}
+
 /// G8: a green lap at H, then a commit of a file no unit reads: the lap after
 /// runs nothing, and `compiles`, counted through the shim as A1 counts it, is 0.
 fn unread_compiles_nothing(case: &Case) -> Outcome {
@@ -3467,6 +3521,13 @@ fn reads_turn(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`reads_turn`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn reads_turn(_: &Case) -> Outcome {
+    unreachable!("reads_turn holds a unix process boundary")
 }
 
 fn laps_again(case: &Case) -> Outcome {
@@ -3637,6 +3698,13 @@ fn engines_in_turn(case: &Case) -> Outcome {
         );
     }
     outcome
+}
+
+/// [`engines_in_turn`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn engines_in_turn(_: &Case) -> Outcome {
+    unreachable!("engines_in_turn holds a unix process boundary")
 }
 
 /// The steps and the history an F case runs at: the document's 79 and 2,000.
@@ -4359,14 +4427,23 @@ fn case_passes(state_git: &Path) -> usize {
 
 /// SIGKILL to the process group `pid` leads, as a reclaimed container's lap
 /// dies: no handler runs and nothing is flushed.
+#[cfg(unix)]
 fn kill_group(pid: u32) {
     let group = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
 }
 
+/// [`kill_group`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn kill_group(_: u32) {
+    unreachable!("kill_group holds a unix process boundary")
+}
+
 /// A [`Watch`] on every live process whose environment names `owner` as its
 /// suite's owner (`BATTEN_SUITE_OWNER`): what a sweep or seed with pid `owner`
 /// started. One gone before its pidfd opened is not listed.
+#[cfg(unix)]
 fn suite_of(owner: u32) -> Vec<Watch> {
     let named = format!("BATTEN_SUITE_OWNER={owner}");
     std::fs::read_dir("/proc")
@@ -4386,6 +4463,13 @@ fn suite_of(owner: u32) -> Vec<Watch> {
             rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
         })
         .collect()
+}
+
+/// [`suite_of`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn suite_of(_: u32) -> Vec<Watch> {
+    unreachable!("suite_of holds a unix process boundary")
 }
 
 /// The held lap's pid once its held unit has reported on `report`, whichever
@@ -4448,6 +4532,18 @@ fn seeded_base(
     );
 }
 
+/// [`seeded_base`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn seeded_base(
+    _: &std::path::Path,
+    _: &str,
+    _: (&crate::common::state_host::Host, &std::path::Path),
+) {
+    unreachable!("seeded_base holds a unix process boundary")
+}
+
+#[cfg(unix)]
 fn case_f6(case: &Case) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
@@ -4552,6 +4648,13 @@ fn case_f6(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`case_f6`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn case_f6(_: &Case) -> Outcome {
+    unreachable!("case_f6 holds a unix process boundary")
 }
 
 /// F7: the reach seed a green lap leaves is killed with every case recorded
@@ -4668,6 +4771,13 @@ fn case_f7(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`case_f7`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn case_f7(_: &Case) -> Outcome {
+    unreachable!("case_f7 holds a unix process boundary")
 }
 
 /// The published entries F4's store host holds that no pull has imported.
@@ -4829,6 +4939,13 @@ fn held_store_call(id: &str) -> Outcome {
     outcome
 }
 
+/// [`held_store_call`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn held_store_call(_: &str) -> Outcome {
+    unreachable!("held_store_call holds a unix process boundary")
+}
+
 /// The last line of the lap record under `dir`'s `.git`: the file holding a
 /// line starting `wait `, which only the lap record carries.
 #[cfg(target_os = "linux")]
@@ -4900,6 +5017,13 @@ fn await_record_last(dir: &Path, line: &str, child: &mut std::process::Child) ->
     }
 }
 
+/// [`await_record_last`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn await_record_last(_: &Path, _: &str, _: &mut std::process::Child) -> bool {
+    unreachable!("await_record_last holds a unix process boundary")
+}
+
 /// Conformance T6: see its arm in [`scenario_t`].
 #[cfg(target_os = "linux")]
 fn disk_fills(case: &Case) -> Outcome {
@@ -4941,6 +5065,13 @@ fn disk_fills(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`disk_fills`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn disk_fills(_: &Case) -> Outcome {
+    unreachable!("disk_fills holds a unix process boundary")
+}
+
 /// Conformance T8: see its arm in [`scenario_t`].
 #[cfg(target_os = "linux")]
 fn pin_moves(case: &Case) -> Outcome {
@@ -4977,6 +5108,13 @@ fn pin_moves(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`pin_moves`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn pin_moves(_: &Case) -> Outcome {
+    unreachable!("pin_moves holds a unix process boundary")
 }
 
 /// Conformance T9: see its arm in [`scenario_t`].
@@ -5023,6 +5161,13 @@ fn lock_held(case: &Case) -> Outcome {
     // PASS, A STALLED OUTPUT PIPE, A WORKTREE COMMAND AND A FOLD ARE THIS
     // ONE'S, each held at its own stop and named by the record's last line.
     outcome
+}
+
+/// [`lock_held`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn lock_held(_: &Case) -> Outcome {
+    unreachable!("lock_held holds a unix process boundary")
 }
 
 /// T9, a fold: a one-unit journaled nextest step (the smallest suite that
@@ -5464,6 +5609,13 @@ fn killed_after_one_push(name: &str) -> Outcome {
     outcome
 }
 
+/// [`killed_after_one_push`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn killed_after_one_push(_: &str) -> Outcome {
+    unreachable!("killed_after_one_push holds a unix process boundary")
+}
+
 /// A wired `receipt publish` started and left running, its output discarded.
 #[cfg(target_os = "linux")]
 fn publish_spawned(
@@ -5488,6 +5640,17 @@ fn publish_spawned(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     command.state_dir(state).spawn().expect("start the publish")
+}
+
+/// [`publish_spawned`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn publish_spawned(
+    _: &Path,
+    _: &str,
+    _: (&crate::common::state_host::Host, &Path),
+) -> std::process::Child {
+    unreachable!("publish_spawned holds a unix process boundary")
 }
 
 /// A shard pool over the fixture (CLOUD-1544): one origin clone, a loopback
@@ -5771,6 +5934,13 @@ fn scenario_p4(existing: bool) -> Outcome {
     outcome
 }
 
+/// [`scenario_p4`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn scenario_p4(_: bool) -> Outcome {
+    unreachable!("scenario_p4 holds a unix process boundary")
+}
+
 /// P9: a shard pool and an unsharded lap at once. The lap, in a fresh
 /// container, is held at `f-a`'s start; meanwhile share 1 of the pool laps
 /// `f-b` and publishes. Released, the lap drops `f-b`, which the pool has
@@ -5813,6 +5983,13 @@ fn scenario_p9(this: &Case) -> Outcome {
         );
     }
     outcome
+}
+
+/// [`scenario_p9`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn scenario_p9(_: &Case) -> Outcome {
+    unreachable!("scenario_p9 holds a unix process boundary")
 }
 
 /// P7: retention runs during a lap. Branches `old` and `new` lap; a lap on
@@ -5900,6 +6077,13 @@ fn scenario_p7(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`scenario_p7`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn scenario_p7(_: &Case) -> Outcome {
+    unreachable!("scenario_p7 holds a unix process boundary")
 }
 
 /// A lap's engine counters and nothing else: what a case that asserts only
@@ -6019,6 +6203,13 @@ fn rebuilt_verify(root: &Path) -> String {
     format!("{} step graph run lap", rebuilt_engine(root).display())
 }
 
+/// [`rebuilt_verify`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn rebuilt_verify(_: &Path) -> String {
+    unreachable!("rebuilt_verify holds a unix process boundary")
+}
+
 /// C9, G9: a green lap, then the same container laps on a rebuilt engine of
 /// the same scheme: no key names the engine, so nothing runs.
 #[cfg(target_os = "linux")]
@@ -6031,6 +6222,13 @@ fn engine_rebuilt(case: &Case) -> Outcome {
     let from = ran(&ledger, 0).len();
     let out = lap_env(&dir, &case.id, engine.parent(), &[("LAND_VERIFY", &verify)]);
     measure(&out, &ledger, from)
+}
+
+/// [`engine_rebuilt`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn engine_rebuilt(_: &Case) -> Outcome {
+    unreachable!("engine_rebuilt holds a unix process boundary")
 }
 
 fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
@@ -6076,6 +6274,13 @@ fn killed_after_one(case: &Case) -> Outcome {
     let again = lap(&dir, &mark);
     common::await_gone_fd(&pidfd);
     measure(&again, &ledger, from)
+}
+
+/// [`killed_after_one`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn killed_after_one(_: &Case) -> Outcome {
+    unreachable!("killed_after_one holds a unix process boundary")
 }
 
 /// V2: revoke the engine build that minted the lap's receipts; exactly its
@@ -6216,6 +6421,13 @@ fn killed_then_fresh(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`killed_then_fresh`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn killed_then_fresh(_: &Case) -> Outcome {
+    unreachable!("killed_then_fresh holds a unix process boundary")
 }
 
 /// V1: every receipt a lap minted names the engine build and the judging tool
@@ -6764,6 +6976,13 @@ fn scenario_t1(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`scenario_t1`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn scenario_t1(_: &Case) -> Outcome {
+    unreachable!("scenario_t1 holds a unix process boundary")
 }
 
 /// E6 and E7: a branch commit is lapped, main fast-forwards onto it, and a new
@@ -8512,9 +8731,17 @@ fn record_after_a_stop(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`record_after_a_stop`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn record_after_a_stop(_: &Case) -> Outcome {
+    unreachable!("record_after_a_stop holds a unix process boundary")
+}
+
 /// One X6b stop point among K2, K3 and K6 (K6 a held unit, the others an
 /// engine stop): the lap killed there, then the next run and the one after it,
 /// and how many start records the killed lap left open.
+#[cfg(unix)]
 fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
     use batten_facts::stop::{GO, REPORT, STOP};
     {
@@ -8563,6 +8790,13 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
     }
+}
+
+/// [`stopped_at`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn stopped_at(_: &Case, _: &str) -> (Outcome, Outcome, usize) {
+    unreachable!("stopped_at holds a unix process boundary")
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
@@ -8721,6 +8955,13 @@ fn record_before_first_unit(case: &Case) -> Outcome {
     outcome
 }
 
+/// [`record_before_first_unit`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(target_os = "linux"))]
+fn record_before_first_unit(_: &Case) -> Outcome {
+    unreachable!("record_before_first_unit holds a unix process boundary")
+}
+
 /// X12: a wired container laps (`land verify`) with `fault` on the lap's first
 /// receive-pack, then the same command again; the store's entries after,
 /// counted per table, across every ref under the state repository. Counts,
@@ -8871,6 +9112,7 @@ fn torn_store_refetched(case: &Case) -> Outcome {
 /// Kill a held lap and the process holding at the stop it reported. A lap
 /// that exits before it reaches the stop wakes the reader itself, and its
 /// stderr comes back as the error instead of a hang.
+#[cfg(unix)]
 fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String> {
     let lap =
         rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
@@ -8905,11 +9147,19 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
     Ok(())
 }
 
+/// [`kill_at_stop`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
+    unreachable!("kill_at_stop holds a unix process boundary")
+}
+
 /// The pid a held stop writes to `report`, or `None` when the lap `lap_pid`
 /// exits before any stop reports. A bare read of the fifo blocks until a
 /// writer opens it, so a lap that exits first left X9 hanging until nextest's
 /// 1200 s timeout; a watcher on the lap's pidfd opens the fifo once the lap is
 /// gone, which ends the read empty instead.
+#[cfg(unix)]
 fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
     let watched = watch(&lap_pid.to_string());
     let wake = report.to_path_buf();
@@ -8924,6 +9174,13 @@ fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
     });
     let pid = std::fs::read_to_string(report).expect("the stop reports");
     (!pid.trim().is_empty()).then_some(pid)
+}
+
+/// [`report_or_exit`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn report_or_exit(_: u32, _: &Path) -> Option<String> {
+    unreachable!("report_or_exit holds a unix process boundary")
 }
 
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
@@ -9254,6 +9511,7 @@ fn leftover_kinds(dir: &Path) -> String {
 
 /// X9: each stop killed, then one run; `manual` counts the kinds whose next
 /// run did not exit green or left something behind.
+#[cfg(unix)]
 fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
     let mut outcome = measured(&[]);
     let mut manual = 0;
@@ -9338,6 +9596,13 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
         outcome.broken.insert(String::from("manual"));
     }
     outcome
+}
+
+/// [`leftovers_cleared`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn leftovers_cleared(_: &Case, _: &[&str]) -> Outcome {
+    unreachable!("leftovers_cleared holds a unix process boundary")
 }
 
 /// X10: the first lap held at its first unit; the second started beside it
@@ -9544,6 +9809,13 @@ fn store_refuses_a_row(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// [`store_refuses_a_row`] off its platform: its subject, a held or killed process, is
+/// unix's, so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+fn store_refuses_a_row(_: &Case) -> Outcome {
+    unreachable!("store_refuses_a_row holds a unix process boundary")
 }
 
 /// X15's network kinds: for each, a lap whose first store read and first push
