@@ -1954,15 +1954,21 @@ const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
 /// key; an unchanged check asks no process. `None`, and the line spawns as
 /// before, where the pin names no channel or no installed toolchain matches it.
 fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
+    let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
+        || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")),
+        |home| Some(PathBuf::from(home)),
+    )?;
+    toolchain_line_in(root, tool, &rustup)
+}
+
+/// [`toolchain_line`] with the rustup home `rustup` named, not read from the
+/// environment.
+fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<ToolchainLine> {
     let program = tool
         .first()
         .filter(|program| TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
     let pin = root.join("rust-toolchain.toml");
     let channel = toolchain_channel(&pin)?;
-    let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
-        || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")),
-        |home| Some(PathBuf::from(home)),
-    )?;
     let toolchain = std::fs::read_dir(rustup.join("toolchains"))
         .ok()?
         .flatten()
@@ -6670,6 +6676,41 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a toolchain line kept under a key that does not move when
+    /// its binary is replaced or its pin is edited, so a new toolchain answers
+    /// the old version (CLOUD-2904, promise 3); or one that moves with nothing
+    /// changed, so every check spawns again.
+    #[test]
+    fn a_toolchain_line_rekeys_on_a_replaced_binary_or_an_edited_pin() {
+        let root = crate::scratch::scratch("step-toolchain-line");
+        let rustup = root.join("rustup");
+        let bin = rustup.join("toolchains/9.9.9-host/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("rustc"), "old").unwrap();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"9.9.9\"\n",
+        )
+        .unwrap();
+        let tool = [String::from("rustc"), String::from("-vV")];
+        let key = || toolchain_line_in(&root, &tool, &rustup).map(|line| line.key);
+        let first = key().expect("a pinned, installed toolchain keys its line");
+        let again = key().unwrap();
+        std::fs::write(bin.join("rustc"), "a newer build").unwrap();
+        let replaced = key().unwrap();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"9.9.9\"\ncomponents = [\"clippy\"]\n",
+        )
+        .unwrap();
+        let edited = key().unwrap();
+        assert_eq!(
+            (first == again, first == replaced, replaced == edited),
+            (true, false, false),
+            "unchanged holds, a replaced binary and an edited pin each move the key"
+        );
+    }
+
     use super::*;
 
     /// Fails by: a journaled whole-tree row traced again (the 20.5 GB trace),
