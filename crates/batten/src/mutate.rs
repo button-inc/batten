@@ -2345,6 +2345,10 @@ fn inherited() -> Vec<String> {
 
 /// The command [`spawn_suite`] runs, over the `inherited` names: `env` and the
 /// suite's owner set, and every name [`suite_scrubbed`] takes removed.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
+)]
 fn suite_command(
     dir: &Path,
     program: Program<'_>,
@@ -2384,6 +2388,10 @@ fn spawn_scrubbed(
 
 /// `program` with `args` in `dir`: every name `scrub` takes of `inherited`
 /// removed, then `env` set.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
+)]
 fn scrubbed_command(
     dir: &Path,
     program: Program<'_>,
@@ -2408,6 +2416,10 @@ fn scrubbed_command(
 }
 
 /// Run `command` under `bound`, its output as `said` asks.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
+)]
 fn spawn_command(
     mut command: std::process::Command,
     bound: std::time::Duration,

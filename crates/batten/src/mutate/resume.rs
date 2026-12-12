@@ -3083,7 +3083,11 @@ fn case(args: &[String]) -> Result<u8> {
 
 /// [`case`], running a case through `run` (its program and the rest of its
 /// argv, answering its exit and whether the case itself said it).
-fn case_with(args: &[String], run: &dyn Fn(&str, &[String]) -> Result<(u8, bool)>) -> Result<u8> {
+/// How a case is run: its program and the rest of its argv in, its exit and
+/// whether the case itself said it out.
+type RunCase<'a> = dyn Fn(&str, &[String]) -> Result<(u8, bool)> + 'a;
+
+fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     // A CASE OUTLIVES NO RUNNER (CLOUD-2970): nextest runs each case in its own
     // group, so a killed run's nextest left this wrapper and its case under
     // init. At 60 s libtest's "running for over 60 seconds" line hit the dead
@@ -3818,6 +3822,10 @@ fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
 
 /// The command [`spawn_case`] runs in `dir`, over the `inherited` names:
 /// every name [`super::case_scrubbed`] takes removed, as no case is a stage.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: builds the case's command for the one spawn site, `super::scrubbed_command` (CLOUD-1267)"
+)]
 fn case_command(
     dir: &Path,
     program: &str,
@@ -5730,7 +5738,7 @@ mod tests {
     ///
     /// IN PROCESS (CLOUD-2904): the case ran a journaled step over a toy crate
     /// with the dump asked for, 1.2 s; which part moved is the census's own
-    /// ([`super::judge_sealed`], the step_journal `key_*` cases).
+    /// ([`super::judge_sealed`], the `step_journal` `key_*` cases).
     ///
     /// Fails by: a dump that replaces the last run's lines, or that drops or
     /// glues a line.
@@ -5757,7 +5765,7 @@ mod tests {
     ///
     /// IN PROCESS (CLOUD-2904): the case ran a failing journaled step over a
     /// toy crate, edited a function and ran it again, 1.9 s; which cases are
-    /// held is [`held_cases`]' (the step_journal `key_*` cases), and the label
+    /// held is [`held_cases`]' (the `step_journal` `key_*` cases), and the label
     /// is this.
     ///
     /// Fails by: a held failure unlabelled, a moved one labelled (a real
