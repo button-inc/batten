@@ -19463,6 +19463,10 @@ inputs = [
   # shared properties: lap 25's trace refused both as undeclared reads.
   ".cargo",
   "fuzz/properties.rs",
+  # Rustup probes both spellings of the toolchain pin on every cargo call
+  # (CLOUD-2904): the trace refused them as undeclared reads.
+  "rust-toolchain",
+  "rust-toolchain.toml",
 ]
 tools = [["batten", "step", "at-commit"], ["cargo", "clippy", "--version"], ["rustc", "-vV"]]
 
