@@ -118,7 +118,7 @@ fn validated(text: &str) -> Result<&str> {
 /// the directory is the producer's to make — which is also why an unwritable store
 /// is an internal error here rather than a usage one: the caller named a row
 /// correctly and the filesystem refused.
-pub(crate) fn store(path: &Path, body: &str) -> Result<()> {
+fn store(path: &Path, body: &str) -> Result<()> {
     let directory = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(directory)
         .with_context(|| format!("create the record store {}", directory.display()))?;

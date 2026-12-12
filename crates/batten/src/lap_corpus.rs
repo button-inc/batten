@@ -699,6 +699,7 @@ pub fn run_lap(
 
 /// The consumer's runner started over `ids`, its `case …` lines read back
 /// from [`OUT_ENV`]'s file. `None` where it did not exit 0.
+#[must_use]
 pub fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<String> {
     let file = crate::scratch::scratch("lap-corpus").join("cases");
     let mut command = runner.to_vec();
