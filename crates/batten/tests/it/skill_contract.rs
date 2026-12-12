@@ -40,7 +40,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{at_root, batten, scratch};
+use common::{at_root, scratch};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
@@ -94,17 +94,12 @@ const VENDORED: &str = ".claude/skills";
 /// an argument, `receipt invent` is a noun plus a subcommand that does not exist,
 /// and the two are the same shape until you know which parent is which.
 fn declared_commands() -> (BTreeSet<String>, BTreeSet<String>) {
-    let output = batten()
-        .args(["spec", "--format", "json"])
-        .streamed_output()
-        .expect("run batten spec --format json");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten spec` — cannot judge the verbs"
-    );
-    let spec: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("`batten spec` is JSON");
+    // IN-PROCESS (CLOUD-2904): the same `spec::document` over the same
+    // `surface::command()` that `batten spec --format json` renders, without
+    // spawning the binary to read it back.
+    let described = batten::spec::document(&batten::surface::command());
+    let json = batten::spec::to_json(&described).expect("the spec renders as JSON");
+    let spec: serde_json::Value = serde_json::from_str(&json).expect("`batten spec` is JSON");
     let mut paths = BTreeSet::new();
     let mut parents = BTreeSet::new();
     collect_commands(&spec, &mut paths, &mut parents);
@@ -133,16 +128,9 @@ fn collect_commands(
 
 /// The exit table as the binary renders it: `  <code>  <meaning>`.
 fn exit_table() -> Vec<(String, String)> {
-    let output = batten()
-        .arg("--help")
-        .streamed_output()
-        .expect("run batten --help");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten --help` — cannot judge the exit table"
-    );
-    let help = String::from_utf8(output.stdout).expect("`--help` is UTF-8");
+    // IN-PROCESS (CLOUD-2904): `--help` is clap's long help over
+    // `surface::command()`, whose `after_help` carries this table.
+    let help = batten::surface::command().render_long_help().to_string();
     help.lines()
         .filter_map(|line| line.strip_prefix("  "))
         .filter_map(|rest| {
