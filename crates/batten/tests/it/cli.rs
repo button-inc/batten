@@ -4023,40 +4023,65 @@ const ALLOW_CENSUS: &[&str] = &[
 #[test]
 #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
 fn the_committed_config_decides_no_allowed_call() {
+    // EVERY ROW IN ITS OWN CASE (CLOUD-2904): `allow_census_row::sNN`, one
+    // whole-config load per call in its own process, which the step runs
+    // alongside this case. This case holds every row to a slot.
+    assert!(!ALLOW_CENSUS.is_empty(), "the allow census names calls");
+    assert!(
+        ALLOW_CENSUS.len() <= CENSUS_SLOTS,
+        "the allow census outgrew its {CENSUS_SLOTS} slots; add slots"
+    );
+}
+
+/// The [`ALLOW_CENSUS`] call at `slot`, judged against the whole committed
+/// config: no committed row may decide it. A slot past the last judges nothing.
+fn allow_census_row(slot: usize) {
+    let Some(tool) = ALLOW_CENSUS.get(slot) else {
+        return;
+    };
     let root = common::committed_repo().to_path_buf();
-    // EVERY ROW AT ONCE (CLOUD-2904): each call is a whole-config load of its
-    // own, ~1.2 s cold, and the rows share nothing, so run serially the census
-    // outran the step's 10 s kill. Every row is still asserted.
-    census_in_parallel(ALLOW_CENSUS, |tool| {
-        let output = run_hook_in_promoted(&root, "exit-code", &claude_verb_payload(tool), false);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "no committed row may decide {tool}, got: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    });
+    let output = run_hook_in_promoted(&root, "exit-code", &claude_verb_payload(tool), false);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "no committed row may decide {tool}, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
-/// Run `check` over every census row on its own thread, a few at a time, and
-/// fail with the first row that panicked — every row is still judged.
-fn census_in_parallel<T: Sync>(rows: &[T], check: impl Fn(&T) + Sync) {
-    let width = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    for chunk in rows.chunks(width.max(1)) {
-        std::thread::scope(|scope| {
-            let running: Vec<_> = chunk.iter().map(|row| scope.spawn(|| check(row))).collect();
-            for handle in running {
-                if let Err(panic) = handle.join() {
-                    std::panic::resume_unwind(panic);
-                }
+/// How many slots [`census_slots!`] expands to, for each whole-config census.
+const CENSUS_SLOTS: usize = 24;
+
+/// One `#[ignore]`d case per slot, each calling `$body(index)`: the
+/// `shape-census` step runs them, one whole-config load per process.
+macro_rules! census_slots {
+    ($module:ident, $body:path) => {
+        mod $module {
+            census_slots!(@ $body; s00 0, s01 1, s02 2, s03 3, s04 4, s05 5, s06 6, s07 7,
+                s08 8, s09 9, s10 10, s11 11, s12 12, s13 13, s14 14, s15 15, s16 16,
+                s17 17, s18 18, s19 19, s20 20, s21 21, s22 22, s23 23);
+        }
+    };
+    (@ $body:path; $($name:ident $index:literal),*) => {
+        $(
+            #[test]
+            #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+            fn $name() {
+                $body($index);
             }
-        });
-    }
+        )*
+    };
 }
 
-#[test]
-#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
-fn the_committed_shape_rules_fire_on_every_banned_shape() {
+census_slots!(shape_census_group, super::shape_census_group);
+census_slots!(allow_census_row, super::allow_census_row);
+
+/// One group of [`SHAPE_CENSUS`] rows: the rows sharing a site and a rule,
+/// judged in order against the whole committed config (CLOUD-2904). Slot `n` is
+/// the `n`th group; a slot past the last judges nothing, and
+/// [`the_committed_shape_rules_fire_on_every_banned_shape`] holds the group
+/// count within [`CENSUS_SLOTS`].
+fn shape_census_group(slot: usize) {
     let root = common::committed_repo().to_path_buf();
     // THE ARM IS READ OFF THE ROW, never written into the case — the same
     // discipline `census_gaps` already applies to the SITE, and for the same
@@ -4139,7 +4164,32 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
             .push(case);
     }
     let groups: Vec<Vec<&ShapeCase>> = groups.into_values().collect();
-    census_in_parallel(&groups, |group| group.iter().for_each(|case| judge(case)));
+    if let Some(group) = groups.get(slot) {
+        group.iter().for_each(|case| judge(case));
+    }
+}
+
+/// The number of [`SHAPE_CENSUS`] groups.
+fn shape_census_group_count() -> usize {
+    SHAPE_CENSUS
+        .iter()
+        .map(|case| (format!("{:?}", case.site), case.rule))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn the_committed_shape_rules_fire_on_every_banned_shape() {
+    // EVERY GROUP IN ITS OWN CASE (CLOUD-2904): `shape_census_group::sNN`, one
+    // whole-config load per group in its own process, which the step runs
+    // alongside this case. This case holds every group to a slot and judges
+    // the reads that must stay allowed.
+    assert!(
+        shape_census_group_count() <= CENSUS_SLOTS,
+        "the shape census outgrew its {CENSUS_SLOTS} slots; add slots"
+    );
+    let root = common::committed_repo().to_path_buf();
     // And the reads it must not refuse, from the same committed rows.
     //
     // `gh pr ready` is absent from this list and did not simply become a deny:
