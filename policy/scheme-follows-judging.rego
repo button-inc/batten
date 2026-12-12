@@ -105,6 +105,16 @@ scheme_now := scheme_of(input.tree.lines[scheme_file])
 # The base side: an unedited file is the same on both sides.
 scheme_base := scheme_of(delta["base-lines"][scheme_file]) if scheme_edited
 
+# A BASE WITH NO LITERAL IS SCHEME 0 (owner admission 7405cb53, 12 Dec). The
+# branch that introduces `SCHEME` keys every receipt under a scheme the base never
+# had, so introducing it is the raise. Left undefined, `scheme_now > scheme_base`
+# could never hold and every admitted judging line refused whatever the branch
+# set the literal to.
+scheme_base := 0 if {
+	scheme_edited
+	not scheme_of(delta["base-lines"][scheme_file])
+}
+
 scheme_base := scheme_now if not scheme_edited
 
 scheme_edited if {
@@ -168,6 +178,34 @@ test_an_admitted_judging_change_without_a_rise_is_refused if {
 test_the_same_admission_with_the_scheme_raised_passes if {
 	count(violation) == 0 with input as tree([admitted], [], 2, 1)
 		with data.batten.patterns as patterns
+}
+
+base_without_literal(now) := {"tree": {
+	"base-delta": {
+		"added": [],
+		"edited": [".batten/asked.jsonl", "crates/batten/src/step.rs"],
+		"deleted": [],
+		"base-lines": {
+			".batten/asked.jsonl": [],
+			"crates/batten/src/step.rs": ["pub fn run() {}"],
+		},
+	},
+	"lines": {
+		".batten/asked.jsonl": [admitted],
+		"crates/batten/src/step.rs": scheme_at(now),
+	},
+	"missing": {},
+}}
+
+test_introducing_the_literal_over_a_base_without_one_is_the_raise if {
+	count(violation) == 0 with input as base_without_literal(5)
+		with data.batten.patterns as patterns
+}
+
+test_introducing_the_literal_at_zero_is_no_raise if {
+	some v in violation with input as base_without_literal(0)
+		with data.batten.patterns as patterns
+	v.verdict == "version key stale"
 }
 
 test_a_line_already_on_the_base_is_not_read_again if {
