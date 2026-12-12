@@ -759,6 +759,9 @@ mod tests {
         // The turn wake (plan G4): it waits five seconds and exits; the Stop
         // gate's record is the hook's write, not this verb's.
         "task wake",
+        // CLOUD-2904: it diffs and parses the tree and prints one filterset;
+        // it writes nothing and spawns nothing.
+        "test select",
         // CLOUD-1718's fold, and `read` in §5's strong sense rather than
         // its polite one: its whole input is two integers on argv, it
         // opens nothing and spawns nothing, and its output is one of §7's
@@ -1472,6 +1475,7 @@ mod tests {
             // and build cache under state; the noun is `Unclassified`.
             "test".to_owned(),
             "test replay".to_owned(),
+            "test select".to_owned(),
             // CLOUD-1718's fold, and a LEAF verb rather than a subtree because
             // it decides one thing: given a count of findings and a count of
             // blind spots, which of §7's four codes is the honest answer. It is
