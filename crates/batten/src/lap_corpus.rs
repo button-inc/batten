@@ -543,8 +543,46 @@ fn held_ratchets(root: &Path) -> BTreeMap<String, Ratchet> {
         .collect()
 }
 
-/// `2` where the tree loosens or drops a ratchet `against` holds and the same
-/// range does not change the cases file; `None` where it does not.
+/// The loosenings the tree makes against the reference's ratchets, by file
+/// and metric: a metric looser than the reference's, or one the tree drops.
+/// Pure: the caller reads both sides.
+#[must_use]
+pub fn loosenings(
+    reference: &BTreeMap<String, Ratchet>,
+    tree: &BTreeMap<String, Ratchet>,
+) -> Vec<(String, Metric)> {
+    reference
+        .iter()
+        .flat_map(|(file, held)| {
+            loosened(held, tree.get(file))
+                .into_iter()
+                .map(move |metric| (file.clone(), metric))
+        })
+        .collect()
+}
+
+/// What a refused loosening answers: one pointer line per loosening and `2`,
+/// unless the same range changes the cases file. `None` where nothing is
+/// refused.
+///
+/// # Errors
+///
+/// Output cannot be written.
+pub fn refuse_loosenings(
+    loosenings: &[(String, Metric)],
+    cases_changed: bool,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<Option<crate::ExitCode>> {
+    if loosenings.is_empty() || cases_changed {
+        return Ok(None);
+    }
+    for (file, metric) in loosenings {
+        writeln!(out, "lap corpus loosened {file} {}", metric.as_str())?;
+    }
+    Ok(Some(crate::ExitCode::Violation))
+}
+
+/// [`refuse_loosenings`] over the reference `against` and this tree.
 ///
 /// # Errors
 ///
@@ -555,31 +593,64 @@ fn refused_loosening(
     cases: Option<&str>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Option<crate::ExitCode>> {
-    let names = crate::git::list_tree(root, against, DIR).unwrap_or_default();
-    let tree = held_ratchets(root);
-    let mut refused = Vec::new();
-    for name in names {
-        let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
-        let Ok(text) = crate::git::show(root, against, &format!("{DIR}/{file}")) else {
-            continue;
-        };
-        for metric in loosened(&parse_ratchet(&text), tree.get(&file)) {
-            refused.push((file.clone(), metric));
-        }
-    }
-    if refused.is_empty() {
+    let reference: BTreeMap<String, Ratchet> = crate::git::list_tree(root, against, DIR)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| {
+            let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
+            let text = crate::git::show(root, against, &format!("{DIR}/{file}")).ok()?;
+            Some((file, parse_ratchet(&text)))
+        })
+        .collect();
+    let found = loosenings(&reference, &held_ratchets(root));
+    if found.is_empty() {
         return Ok(None);
     }
     let head = crate::git::head_commit(root)?;
     let changed = crate::git::paths_changed_between(root, against, &head)?;
-    if cases.is_some_and(|cases| changed.contains(cases)) {
-        return Ok(None);
-    }
-    for (file, metric) in refused {
-        writeln!(out, "lap corpus loosened {file} {}", metric.as_str())?;
-    }
-    Ok(Some(crate::ExitCode::Violation))
+    refuse_loosenings(
+        &found,
+        cases.is_some_and(|cases| changed.contains(cases)),
+        out,
+    )
 }
+
+/// What a lap handed its `land corpus` step: its stages' probes, and what it
+/// published at its start.
+#[derive(Debug, Clone, Default)]
+pub struct Lap {
+    /// Each stage's probes.
+    pub probes: BTreeMap<String, Probes>,
+    /// The rates the lap computed once at its start.
+    pub rates: Rates,
+    /// Its change share, `changed/tracked`.
+    pub change: Option<(u64, u64)>,
+    /// The scenario it classified; empty where it published none.
+    pub scenario: String,
+}
+
+impl Lap {
+    /// The supervising lap's, from this process's environment and the lap's
+    /// count store. Reads no lap history.
+    #[must_use]
+    pub fn from_env(root: &Path) -> Self {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self {
+            probes: var(crate::step::TASK_PID)
+                .zip(crate::git::found_store_git_dir(root))
+                .map_or_else(Default::default, |(pid, git_dir)| {
+                    crate::lap_counts::read_probes(&git_dir, &pid)
+                }),
+            rates: var(RATES_ENV).map_or_else(Rates::default, |line| Rates::parse(&line)),
+            change: var(CHANGE_ENV).and_then(|text| parse_change(&text)),
+            scenario: var(SCENARIO_ENV).unwrap_or_default(),
+        }
+    }
+}
+
+/// The fixture runner: handed the matched ids, it answers its `case …` lines,
+/// or `None` where it could not run.
+pub type Fixtures<'a> = &'a dyn Fn(&[String]) -> Option<String>;
 
 /// `batten land corpus` (CLOUD-3123): hold this lap's metrics to their
 /// ratchets; a lap worse than one is checked against the real fixtures.
@@ -601,17 +672,28 @@ pub fn run(
     {
         return Ok(code);
     }
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let probes = var(crate::step::TASK_PID)
-        .zip(crate::git::found_store_git_dir(root))
-        .map_or_else(Default::default, |(pid, git_dir)| {
-            crate::lap_counts::read_probes(&git_dir, &pid)
-        });
-    let rates = var(RATES_ENV).map_or_else(Rates::default, |line| Rates::parse(&line));
-    let change = var(CHANGE_ENV).and_then(|text| parse_change(&text));
-    let observed: BTreeMap<&String, BTreeMap<Metric, u64>> = probes
+    let spawned = |ids: &[String]| spawn_runner(root, ask.runner, ids);
+    let fixtures: Option<Fixtures<'_>> = (!ask.runner.is_empty()).then_some(&spawned);
+    run_lap(root, ask, &Lap::from_env(root), fixtures, out)
+}
+
+/// [`run`] over a lap's handed-in inputs and fixture runner: no environment,
+/// no store, no spawn of its own.
+///
+/// # Errors
+///
+/// Output cannot be written, or a ratchet cannot be.
+pub fn run_lap(
+    root: &Path,
+    ask: &Ask<'_>,
+    lap: &Lap,
+    fixtures: Option<Fixtures<'_>>,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<crate::ExitCode> {
+    let observed: BTreeMap<&String, BTreeMap<Metric, u64>> = lap
+        .probes
         .iter()
-        .map(|(stage, probes)| (stage, metrics(stage, probes, &rates, change)))
+        .map(|(stage, probes)| (stage, metrics(stage, probes, &lap.rates, lap.change)))
         .collect();
     if ask.write {
         for (stage, seen) in &observed {
@@ -646,52 +728,20 @@ pub fn run(
     for line in &regressions {
         writeln!(out, "{line}")?;
     }
-    let scenario = var(SCENARIO_ENV).unwrap_or_default();
-    let killed = probes
+    let killed = lap
+        .probes
         .values()
         .any(|stage| stage.get("killed").copied().unwrap_or(0) > 0);
-    let verdict = triggered(root, ask, &probes, &scenario, killed);
-    writeln!(out, "{}", verdict.line(&scenario, killed))?;
+    let verdict = triggered(root, ask, lap, killed, fixtures);
+    writeln!(out, "{}", verdict.line(&lap.scenario, killed))?;
     Ok(verdict.exit())
 }
 
-/// A triggered lap's verdict: unread inputs first, then the fixtures.
-fn triggered(
-    root: &Path,
-    ask: &Ask<'_>,
-    probes: &BTreeMap<String, Probes>,
-    scenario: &str,
-    killed: bool,
-) -> Verdict {
-    // COULD NOT LOOK: a failed selection's counts are no evidence.
-    if let Some(stage) = probes
-        .iter()
-        .find(|(_, stage)| stage.get("unread").copied().unwrap_or(0) > 0)
-        .map(|(stage, _)| stage)
-    {
-        return Verdict::Unread(stage.clone());
-    }
-    if scenario.is_empty() {
-        return Verdict::Unread(String::from("scenario"));
-    }
-    let Some(text) = ask
-        .cases
-        .and_then(|cases| crate::fsio::read_to_string(root.join(cases)).ok())
-    else {
-        return Verdict::Unread(String::from("cases"));
-    };
-    let Ok(ids) = matching_cases(&text, scenario, killed) else {
-        return Verdict::Unread(String::from("cases"));
-    };
-    if ids.is_empty() {
-        return Verdict::Uncovered;
-    }
-    if ask.runner.is_empty() {
-        return Verdict::Unread(String::from("runner"));
-    }
-    let dir = crate::scratch::scratch("lap-corpus");
-    let file = dir.join("cases");
-    let mut command = ask.runner.to_vec();
+/// The consumer's runner started over `ids`, its `case …` lines read back
+/// from [`OUT_ENV`]'s file. `None` where it did not exit 0.
+fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<String> {
+    let file = crate::scratch::scratch("lap-corpus").join("cases");
+    let mut command = runner.to_vec();
     command.extend(ids.iter().cloned());
     let ran = crate::exec::run_in_env(
         root,
@@ -701,14 +751,49 @@ fn triggered(
             (CASES_ENV.to_owned(), ids.join(" ")),
         ],
     );
-    if !matches!(ran, Ok(crate::ExitCode::Success)) {
-        return Verdict::Unread(String::from("runner"));
+    matches!(ran, Ok(crate::ExitCode::Success))
+        .then(|| crate::fsio::read_to_string(&file).unwrap_or_default())
+}
+
+/// A triggered lap's verdict: unread inputs first, then the fixtures.
+fn triggered(
+    root: &Path,
+    ask: &Ask<'_>,
+    lap: &Lap,
+    killed: bool,
+    fixtures: Option<Fixtures<'_>>,
+) -> Verdict {
+    // COULD NOT LOOK: a failed selection's counts are no evidence.
+    if let Some(stage) = lap
+        .probes
+        .iter()
+        .find(|(_, stage)| stage.get("unread").copied().unwrap_or(0) > 0)
+        .map(|(stage, _)| stage)
+    {
+        return Verdict::Unread(stage.clone());
     }
-    let said = crate::fsio::read_to_string(&file).unwrap_or_default();
-    let fixtures: Vec<(String, Side)> = said
+    if lap.scenario.is_empty() {
+        return Verdict::Unread(String::from("scenario"));
+    }
+    let Some(text) = ask
+        .cases
+        .and_then(|cases| crate::fsio::read_to_string(root.join(cases)).ok())
+    else {
+        return Verdict::Unread(String::from("cases"));
+    };
+    let Ok(ids) = matching_cases(&text, &lap.scenario, killed) else {
+        return Verdict::Unread(String::from("cases"));
+    };
+    if ids.is_empty() {
+        return Verdict::Uncovered;
+    }
+    let Some(said) = fixtures.and_then(|fixtures| fixtures(&ids)) else {
+        return Verdict::Unread(String::from("runner"));
+    };
+    let matched: Vec<(String, Side)> = said
         .lines()
         .filter_map(Side::parse_case)
         .filter(|(id, _)| ids.contains(id))
         .collect();
-    verdict(&Side::of_lap(probes), &fixtures)
+    verdict(&Side::of_lap(&lap.probes), &matched)
 }
