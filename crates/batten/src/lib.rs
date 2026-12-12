@@ -12870,7 +12870,14 @@ pub(crate) fn policy_rule_verdict(
     // read in the staged file's place, and receipted only once it read, so
     // the sweep sees the mutation judged and never a copy that would not read.
     let read = |path: &Path, relative: &str| -> Result<String> {
-        let copy = mutated.and_then(|(source, copy)| (source == relative).then_some(copy));
+        // ONLY A COPY THAT EXISTS: the sweep's clean run knows the overlay path
+        // before any mutant is written there, and reading the absent copy made
+        // every embedded row `case-errored`. A mutated run whose copy is
+        // missing reads the staged file and leaves no receipt, which the sweep
+        // reads as `overlay-unread`: still fail-closed.
+        let copy = mutated
+            .and_then(|(source, copy)| (source == relative).then_some(copy))
+            .filter(|copy| copy.is_file());
         let text = crate::fsio::read_to_string(copy.unwrap_or(path))?;
         if let Some(copy) = copy {
             let mut receipt = copy.as_os_str().to_owned();
