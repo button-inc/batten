@@ -4268,7 +4268,11 @@ pub struct Policy {
     /// because the merge is fixed for the life of the load. A linear scan over a
     /// table this size is free against CLOUD-689's budget; what would not be is
     /// resolving the table again per mediated call.
-    verdicts: Vec<crate::config_model::DeclaredVerdict>,
+    ///
+    /// SHARED, NOT OWNED (CLOUD-2904): a config declaring no `[[verdict]]` row
+    /// gets the process's one shipped table, so a policy built per event clones
+    /// none of it — that clone was 16M of a 56M-instruction case (callgrind).
+    verdicts: std::sync::Arc<[crate::config_model::DeclaredVerdict]>,
     /// The repository this policy speaks for, so an operand can be resolved the
     /// way the repository names it (CLOUD-1236).
     ///
@@ -4337,7 +4341,7 @@ impl Policy {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             // No authority means no repository to be relative to, and nothing is
             // protected here anyway — the set above is empty, so there is no
             // membership question for a root to change the answer to.
@@ -4376,7 +4380,7 @@ impl Policy {
             &sources,
             &crate::pattern::data_document(&[]),
         )?];
-        policy.verdicts = crate::policy::registry_for(&[])?;
+        policy.verdicts = crate::policy::registry_shared(&[])?;
         Ok(policy)
     }
 
@@ -4550,7 +4554,7 @@ impl Policy {
                 crate::policy::ModuleChecks::SkipOnHotPath,
                 reference,
             )?,
-            verdicts: crate::policy::registry_for(&resolved.verdicts)?,
+            verdicts: crate::policy::registry_shared(&resolved.verdicts)?,
             // The root the caller already resolved to find this config, kept
             // rather than discarded (CLOUD-1236). It is the same authority
             // `relativise_writes` is given one layer up, which is the whole point:
@@ -15591,7 +15595,7 @@ mod tests {
             // the class as bare, and suppresses a refusal production never
             // suppresses. Found by `the_bypass_hatch_does_not_reach_the_protected_gate`
             // going red — the fixture was the thing that was wrong.
-            verdicts: crate::config_check::verdict::vendored(),
+            verdicts: crate::config_check::verdict::vendored().into(),
             root: None,
             shapes: Vec::new(),
             fail_on_warning: false,
@@ -15645,7 +15649,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             verbs: Vec::new(),
             protected: PathSet::empty(),
@@ -15720,7 +15724,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             verbs: Vec::new(),
             protected: PathSet::empty(),
@@ -16291,7 +16295,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![shape("no-bare-cargo", "cargo", None)],
             fail_on_warning: false,
@@ -16462,7 +16466,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -16999,7 +17003,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -17040,7 +17044,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule.clone()],
             fail_on_warning: false,
@@ -17075,7 +17079,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: true,
@@ -17118,7 +17122,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![
                 shape("first", "gh pr merge", None),
@@ -17173,7 +17177,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -17242,7 +17246,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -17345,7 +17349,8 @@ mod tests {
             // half is unioned in by `registry_for`, which is what the rendering
             // path reads.
             verdicts: crate::policy::registry_for(&fixture_verdicts)
-                .expect("no vendored collision"),
+                .expect("no vendored collision")
+                .into(),
             shapes: Vec::new(),
             fail_on_warning: false,
             verbs: Vec::new(),
@@ -18390,7 +18395,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -18689,7 +18694,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
             fail_on_warning: false,
@@ -19229,7 +19234,7 @@ deny contains "refused by themodule" if {
             ..shape(SCRIPT_ROW, "unused", None)
         };
         let mut policy = ceiling_policy(vec![row]);
-        policy.verdicts = crate::config_check::verdict::vendored();
+        policy.verdicts = crate::config_check::verdict::vendored().into();
         policy.root = Some(root.clone());
         let mut envelope = envelope(command);
         envelope.cwd = Some(root);
@@ -20268,7 +20273,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
             fail_on_warning: false,
@@ -20345,7 +20350,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
             fail_on_warning: false,
@@ -20369,7 +20374,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
-            verdicts: Vec::new(),
+            verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
             fail_on_warning: false,
@@ -23224,7 +23229,7 @@ deny contains "refused by themodule" if {
                 ..shape("plain", "git fetch", None)
             },
         ]);
-        policy.verdicts = vec![verdict];
+        policy.verdicts = vec![verdict].into();
         let call = envelope("git push");
         assert_eq!(
             policy.repair_for("keyed", "push refused", &call),
@@ -24554,7 +24559,9 @@ deny contains "refused by themodule" if {
         .expect("load");
         Policy {
             bundles,
-            verdicts: crate::policy::registry_for(&verdicts).expect("registry"),
+            verdicts: crate::policy::registry_for(&verdicts)
+                .expect("registry")
+                .into(),
             ..ceiling_policy(Vec::new())
         }
     }

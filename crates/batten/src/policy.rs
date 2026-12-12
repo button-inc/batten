@@ -4590,6 +4590,31 @@ explain` and its routes have never been walked by anybody. Delete the row, or gi
 pub fn registry_for(
     verdicts: &[crate::config_model::DeclaredVerdict],
 ) -> Result<Vec<crate::config_model::DeclaredVerdict>> {
+    Ok(registry_shared(verdicts)?.to_vec())
+}
+
+/// [`registry_for`], shared: a config declaring no `[[verdict]]` row borrows
+/// the process's one shipped table, and only a config that does pays for a
+/// merged copy (CLOUD-2904).
+///
+/// # Errors
+///
+/// None today; the `Result` stays so every caller keeps one fault channel.
+pub fn registry_shared(
+    verdicts: &[crate::config_model::DeclaredVerdict],
+) -> Result<std::sync::Arc<[crate::config_model::DeclaredVerdict]>> {
+    static EMPTY: std::sync::LazyLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>> =
+        std::sync::LazyLock::new(|| merged(&[]).into());
+    if verdicts.is_empty() {
+        return Ok(EMPTY.clone());
+    }
+    Ok(merged(verdicts).into())
+}
+
+/// The consumer's rows a shipped one does not shadow, then the shipped rows.
+fn merged(
+    verdicts: &[crate::config_model::DeclaredVerdict],
+) -> Vec<crate::config_model::DeclaredVerdict> {
     // THE SHIPPED HALF IS BUILT ONCE PER PROCESS (CLOUD-2904): it is a pure
     // projection of compiled-in tables, and rebuilding it — every doc joined,
     // every preset manifest read — was a quarter of an in-process adjudication
@@ -4598,7 +4623,7 @@ pub fn registry_for(
         BTreeSet<String>,
         Vec<crate::config_model::DeclaredVerdict>,
     )> = std::sync::LazyLock::new(|| {
-        let shipped = crate::config_check::verdict::vendored();
+        let shipped = crate::config_check::verdict::vendored_rows();
         // A later shipped row of one id replaces an earlier one.
         let last: BTreeMap<String, usize> = shipped
             .iter()
@@ -4607,10 +4632,10 @@ pub fn registry_for(
             .collect();
         let ids = last.keys().cloned().collect();
         let rows = shipped
-            .into_iter()
+            .iter()
             .enumerate()
             .filter(|(at, entry)| last.get(entry.id.as_str()) == Some(at))
-            .map(|(_, entry)| entry)
+            .map(|(_, entry)| entry.clone())
             .collect();
         (ids, rows)
     });
@@ -4624,7 +4649,7 @@ pub fn registry_for(
         .cloned()
         .collect();
     registry.extend(shipped.iter().cloned());
-    Ok(registry)
+    registry
 }
 
 /// Refuse a consumer `[[verdict]]` row whose token this binary ships, on a load
