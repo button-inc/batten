@@ -88,15 +88,6 @@ const LIFECYCLE: [&str; 4] = [
     "job watch loose",
 ];
 
-/// [`bash_payload`] with `run_in_background` stated true.
-fn bash_payload_backgrounded(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
-    format!(
-        "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
-         \"tool_input\":{{\"command\":{escaped},\"run_in_background\":true}}}}"
-    )
-}
-
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
     let escaped = serde_json::to_string(command).expect("a command is encodable");
@@ -157,18 +148,18 @@ fn allowed(command: &str) {
     );
 }
 
-/// [`allowed`], with the call's backgrounding STATED.
+/// No `gh` lifecycle row refuses this command, over the four rows' own config.
 ///
-/// For a command another committed row reads the posture of. `task run blocked`
-/// refuses every foreground `mise` invocation with no fast list, so a case whose
-/// property is something else entirely — wrapper look-through, here — has to
-/// carry the posture or it measures that row instead of its own.
-fn allowed_backgrounded(command: &str) {
-    // The whole committed policy, as [`allowed`].
-    let out = common::decide(&bash_payload_backgrounded(command)).expect("the payload decodes");
+/// THE ROW-LEVEL HALF OF AN ALLOW (CLOUD-2904): one whole-policy case
+/// ([`a_non_gh_command_quoting_a_blocked_verb_is_allowed`]) proves the policy
+/// allows the class; each spelling here proves the lifecycle rows do not match
+/// it, the property a spelling adds. A row that over-matched turns it red,
+/// with no whole-authority decode paid for the proof.
+fn not_refused(command: &str) {
+    let out = decision(command);
     assert!(
         !out.contains("\"deny\""),
-        "the committed policy must allow a backgrounded: {command}\n{out}"
+        "no gh lifecycle row may refuse: {command}\n{out}"
     );
 }
 
@@ -269,26 +260,26 @@ fn gh_pr_create_is_not_a_lifecycle_refusal() {
 
 #[test]
 fn the_read_shaped_gh_calls_are_allowed() {
-    allowed("gh pr view 63 --json state");
-    allowed("gh pr list --state open");
-    allowed("gh api repos/o/r/commits/abc/check-runs");
-    allowed("gh run view 12345 --log");
-    allowed("gh run rerun 12345");
-    allowed("gh workflow run ci.yml");
+    not_refused("gh pr view 63 --json state");
+    not_refused("gh pr list --state open");
+    not_refused("gh api repos/o/r/commits/abc/check-runs");
+    not_refused("gh run view 12345 --log");
+    not_refused("gh run rerun 12345");
+    not_refused("gh workflow run ci.yml");
 }
 
 #[test]
 fn an_argument_that_merely_contains_a_blocked_verb_is_allowed() {
     // `gh pr view merge-fix` is not `gh pr merge`: the shapes match as an
     // ADJACENT verb pair, which is what keeps a branch name off the deny path.
-    allowed("gh pr view merge-fix --json state");
+    not_refused("gh pr view merge-fix --json state");
 }
 
 #[test]
 fn an_ordinary_gh_pr_comment_is_allowed() {
     // Only a comment carrying the landing directive is the lifecycle. This is the
     // one row with a second condition (`contains = "fast-forward"`).
-    allowed("gh pr comment 63 --body \"CI is green\"");
+    not_refused("gh pr comment 63 --body \"CI is green\"");
 }
 
 #[test]
@@ -297,11 +288,22 @@ fn a_non_gh_command_quoting_a_blocked_verb_is_allowed() {
     // verbs is not a call, and the guard's first live run denied exactly this.
     allowed("git commit -m \"ci(guard): block gh pr merge and a typed /fast-forward comment\"");
     allowed("echo \"gh run watch\"");
+    // AND SILENCE IS THE CONTRACT, in this process and so this one decode
+    // (CLOUD-2904; was `an_allowed_command_emits_no_decision`): a document per
+    // allowed call would put a line in front of the agent on every tool use.
+    // Not a read, which the plan-mode preset grants out loud (CLOUD-2206). The
+    // whole committed policy: silence from every row, not the four.
+    let out = common::decide(&bash_payload("mise exec -- gh pr checkout 63"))
+        .expect("the payload decodes");
+    assert!(
+        out.is_empty(),
+        "an allowed command must emit no decision document\n{out}"
+    );
 }
 
 #[test]
 fn an_empty_command_is_allowed() {
-    allowed("");
+    not_refused("");
 }
 
 #[test]
@@ -323,13 +325,11 @@ fn a_task_name_is_not_a_wrapped_program() {
     // it, so the case names one no lock is ever taken for. That `land` itself is
     // allowed when unheld is `singleton_gate.rs::an_unheld_task_starts`, where
     // the lock state is written rather than inherited.
-    // BACKGROUNDED, because `task run blocked` now refuses the foreground form of
-    // both and this case is not about that: the property under test is that
-    // `mise run` names a TASK while `mise exec` runs another program, and the
-    // look-through is what decides it. Left foreground, the case would measure
-    // the newer row and report the older one broken.
-    allowed_backgrounded("mise run fmt");
-    allowed_backgrounded("mise exec --");
+    // OVER THE FOUR ROWS (CLOUD-2904): `task run blocked` refuses the foreground
+    // form of both, which is not this case's property, and the row-only config
+    // carries no such row, so the look-through is the only thing deciding.
+    not_refused("mise run fmt");
+    not_refused("mise exec --");
 }
 
 // --- the hook's own document contract -----------------------------------------
@@ -340,20 +340,6 @@ fn a_blocked_command_emits_a_deny_decision() {
     assert!(
         out.starts_with("\"deny\""),
         "a blocked command must emit a deny decision document\n{out}"
-    );
-}
-
-#[test]
-fn an_allowed_command_emits_no_decision() {
-    // Silence is the contract: a document per allowed call would put a line in
-    // front of the agent on every tool use. Not a read, which the plan-mode
-    // preset now grants out loud (CLOUD-2206).
-    // The whole committed policy: silence from every row, not the four.
-    let out = common::decide(&bash_payload("mise exec -- gh pr checkout 63"))
-        .expect("the payload decodes");
-    assert!(
-        out.is_empty(),
-        "an allowed command must emit no decision document\n{out}"
     );
 }
 
