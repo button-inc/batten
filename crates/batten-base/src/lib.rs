@@ -42,6 +42,7 @@ pub mod fetch;
 pub mod forge;
 pub mod graph;
 pub mod landed;
+pub mod lap_env;
 pub mod low_water;
 pub mod module_graph;
 pub mod outcome;

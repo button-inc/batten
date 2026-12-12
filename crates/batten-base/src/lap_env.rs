@@ -1,0 +1,112 @@
+//! The four environment settings a land lap reads, through one seam
+//! (CLOUD-3126): `LAND_VERIFY`, `LAND_WORKFLOW`, `GH_REPO` and
+//! `LAND_ENTRY_GATES`.
+//!
+//! **THE SAME SEAM [`crate::rest::with_fixture`] IS, FOR THE SAME REASON.** A
+//! library caller cannot set the environment (the workspace forbids the
+//! `unsafe` `set_var` needs), so a lap was configurable only from a spawned
+//! binary, and a lap run in process inherited whatever the host's environment
+//! declared — a container's `LAND_ENTRY_GATES` stopped it at the entry gates.
+//! [`with_env`] scopes a [`LapEnv`] to the calling thread and replaces all four
+//! settings at once, so nothing the host set leaks into the run. Outside a
+//! scope, [`var`] reads the environment, as the binary always has.
+
+/// `$LAND_VERIFY`: the verify gate's argv, word-split.
+pub const VERIFY: &str = "LAND_VERIFY";
+/// `$LAND_WORKFLOW`: the workflow carrying the fast-forward verdict.
+pub const WORKFLOW: &str = "LAND_WORKFLOW";
+/// `$GH_REPO`: the forge repository, where the remote cannot name it.
+pub const REPO: &str = "GH_REPO";
+/// `$LAND_ENTRY_GATES`: the entry gates asked of the pull request body.
+pub const ENTRY_GATES: &str = "LAND_ENTRY_GATES";
+
+/// The four settings, each `None` where unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LapEnv {
+    /// [`VERIFY`].
+    pub verify: Option<String>,
+    /// [`WORKFLOW`].
+    pub workflow: Option<String>,
+    /// [`REPO`].
+    pub repo: Option<String>,
+    /// [`ENTRY_GATES`].
+    pub entry_gates: Option<String>,
+}
+
+impl LapEnv {
+    /// The setting `name` holds, or `None` for a name that is not one of the
+    /// four.
+    fn get(&self, name: &str) -> Option<Option<&str>> {
+        let held = match name {
+            VERIFY => &self.verify,
+            WORKFLOW => &self.workflow,
+            REPO => &self.repo,
+            ENTRY_GATES => &self.entry_gates,
+            _ => return None,
+        };
+        Some(held.as_deref())
+    }
+}
+
+thread_local! {
+    /// The settings [`with_env`] scoped to this thread, if any.
+    static SCOPED: std::cell::RefCell<Option<LapEnv>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
+/// thread and `name` is one of the four, else the environment's.
+#[must_use]
+pub fn var(name: &str) -> Option<String> {
+    let scoped = SCOPED.with(|scoped| {
+        scoped
+            .borrow()
+            .as_ref()
+            .and_then(|env| env.get(name).map(|held| held.map(str::to_owned)))
+    });
+    match scoped {
+        Some(held) => held,
+        None => std::env::var(name).ok(),
+    }
+}
+
+/// Run `body` with `env` answering all four settings on this thread, the
+/// previous scope restored on the way out, unwinding included.
+#[cfg(any(test, feature = "seam"))]
+pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
+    /// Puts the scope it replaced back when dropped.
+    struct Restore(Option<LapEnv>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|scoped| scoped.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(env))));
+    body()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails by: a scoped setting losing to the host's environment, or an
+    /// unset one in the scope falling through to it, or the scope outliving
+    /// its body (CLOUD-3126).
+    #[test]
+    fn a_scoped_lap_env_replaces_all_four_and_ends_with_its_body() {
+        let path = std::env::var("PATH").ok();
+        let env = LapEnv {
+            verify: Some(String::from("true")),
+            ..LapEnv::default()
+        };
+        with_env(env, || {
+            assert_eq!(var(VERIFY).as_deref(), Some("true"));
+            assert_eq!(var(ENTRY_GATES), None, "unset in the scope is unset");
+            assert_eq!(
+                var("PATH"),
+                path,
+                "a name outside the four reads the environment"
+            );
+        });
+        assert_eq!(var(VERIFY), std::env::var(VERIFY).ok(), "the scope ended");
+    }
+}
