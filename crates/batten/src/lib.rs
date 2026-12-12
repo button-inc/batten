@@ -31884,6 +31884,56 @@ fn closed_by_branch(
         .unwrap_or_default()
 }
 
+/// The filed-here scan's narrowing: the scope to read, the earlier findings
+/// kept for every path not re-read, and how to save the next cursor.
+struct FiledScan {
+    scope: rules::Scope,
+    kept: Vec<String>,
+    save: Box<dyn FnOnce(&[String])>,
+}
+
+/// Only the paths changed since the last scan's cursor (CLOUD-3141), the
+/// earlier findings kept for every path not re-read. A cursor the head does
+/// not descend from, or a different record, scans the whole tree once.
+fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Work) -> FiledScan {
+    let cache = crate::state::state_root()
+        .ok()
+        .and_then(|state| crate::cache::root_under(&state));
+    let label = root.to_string_lossy().into_owned();
+    let records = filed_records_digest(root, config);
+    let inputs =
+        |label: &str| -> [Vec<u8>; 2] { [label.as_bytes().to_vec(), records.as_bytes().to_vec()] };
+    let keyed = inputs(&label);
+    let keyed: [&[u8]; 2] = [&keyed[0], &keyed[1]];
+    let saved: Option<(hook_work::Cursor, Vec<String>)> =
+        hook_work::load(cache.as_deref(), "filed-scan", &keyed);
+    let delta = hook_work::changed_since(
+        &hook_work::Checkout(root),
+        saved.as_ref().map(|s| &s.0),
+        work,
+    );
+    let (scope, kept) = match (&delta, &saved) {
+        (Some((Some(changed), _)), Some((_, flagged))) => (
+            rules::Scope::Changed(changed.clone()),
+            flagged
+                .iter()
+                .filter(|path| !changed.contains(*path))
+                .cloned()
+                .collect::<Vec<String>>(),
+        ),
+        _ => (rules::Scope::Tree, Vec::new()),
+    };
+    let cursor = delta.map(|(_, cursor)| cursor);
+    let owned = inputs(&label);
+    let save = Box::new(move |flagged: &[String]| {
+        if let Some(cursor) = cursor {
+            let keyed: [&[u8]; 2] = [&owned[0], &owned[1]];
+            hook_work::store(cache.as_deref(), "filed-scan", &keyed, &(cursor, flagged));
+        }
+    });
+    FiledScan { scope, kept, save }
+}
+
 /// What the `filed-here` row says about this branch: the flagged paths, then
 /// every filed id.
 ///
@@ -31957,35 +32007,8 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     // wrapper's `None` is the honest answer for a caller that has no clock; this
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
-    // READ AS A DELTA (CLOUD-3141): only the paths changed since the last
-    // scan's cursor, the earlier findings kept for every path not re-read. A
-    // cursor the head does not descend from, or a different record, scans the
-    // whole tree once.
-    let cache = crate::state::state_root()
-        .ok()
-        .and_then(|state| crate::cache::root_under(&state));
-    let label = root.to_string_lossy();
-    let records = filed_records_digest(root, &config);
-    let scan_inputs: [&[u8]; 2] = [label.as_bytes(), records.as_bytes()];
-    let saved: Option<(hook_work::Cursor, Vec<String>)> =
-        hook_work::load(cache.as_deref(), "filed-scan", &scan_inputs);
     let mut work = hook_work::Work::default();
-    let delta = hook_work::changed_since(
-        &hook_work::Checkout(root),
-        saved.as_ref().map(|s| &s.0),
-        &mut work,
-    );
-    let (scope, kept) = match (&delta, &saved) {
-        (Some((Some(changed), _)), Some((_, flagged))) => (
-            rules::Scope::Changed(changed.clone()),
-            flagged
-                .iter()
-                .filter(|path| !changed.contains(*path))
-                .cloned()
-                .collect::<Vec<String>>(),
-        ),
-        _ => (rules::Scope::Tree, Vec::new()),
-    };
+    let FiledScan { scope, kept, save } = filed_scan(root, &config, &mut work);
     let scan = rules::run_static_over(
         &selected,
         &config.provisions,
@@ -32017,14 +32040,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
-    if let Some((_, cursor)) = delta {
-        hook_work::store(
-            cache.as_deref(),
-            "filed-scan",
-            &scan_inputs,
-            &(cursor, &flagged),
-        );
-    }
+    save(&flagged);
     let git_dir = crate::git::found_store_git_dir(root)?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
