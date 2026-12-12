@@ -1944,28 +1944,18 @@ fn a_laps_inline_seed_counts_under_its_own_row() {
 /// seed starts ([`batten::after_the_sweep`]): each held case whose last run
 /// passed over this tree takes a pass, the store being the sweep's own.
 ///
-/// IN PROCESS (CLOUD-2904): the sweep's tail over the sealed fixture and a
-/// suite run's notes as data, against a suite, a sweep and a suite again over
-/// a toy crate.
+/// IN PROCESS (CLOUD-2904): the sweep's tail over the plain sealed fixture,
+/// its store and a suite run's notes as data ([`batten::after_the_sweep_in`]),
+/// against a suite, a sweep and a suite again over a toy crate.
 ///
 /// Fails by: the sweep keying none of the passes the suite left, so the next
 /// head reruns each held case to earn it; or a reach seed started to key them.
 #[test]
 fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
-    let repo = selected_repo_sealed(
-        "step-after-sweep",
-        SELECTED,
-        (
-            batten::mutate::schema::DIGEST_VERSION,
-            batten::mutate::schema::build_flags(),
-        ),
-        &[],
-    );
-    let tree = batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree");
-    let over = batten::mutate::schema::tree_ids_digest(
-        &batten::mutate::schema::resource_ids(&tree).expect("the content ids"),
-    );
-    let state = batten::mutate::resume::run_state(&repo, "suite").expect("the run state");
+    let repo = selected_tree("step-after-sweep");
+    let resources = tree_ids(&repo);
+    let over = batten::mutate::schema::tree_ids_digest(&resources);
+    let state = common::scratch("step-after-sweep-state");
     common::write(&state, "env", "the run's environment");
     for case in ["uses_alpha", "uses_beta", "uses_gamma"] {
         let name = format!("tests::{case}");
@@ -1976,10 +1966,21 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
         );
     }
     let mut out = Vec::new();
-    let keyed = batten::after_the_sweep(&repo, &mut out).expect("the sweep's tail");
+    let keyed = batten::after_the_sweep_in(
+        (&repo, &reach_beside(&repo)),
+        &[state],
+        &resources,
+        &|| {
+            Ok(batten::mutate::resume::case_build_digest_with(
+                &resources, COMPILER,
+            ))
+        },
+        &mut out,
+    )
+    .expect("the sweep's tail");
     assert_eq!(keyed, 3, "{}", String::from_utf8_lossy(&out));
     assert!(
-        !singleton(&repo, "reach-seed").exists(),
+        !reach_beside(&repo).join("seed").exists() && !repo.join(".git").exists(),
         "no seed ran: the lap's sweep is the producer"
     );
 }

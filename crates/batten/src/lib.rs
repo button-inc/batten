@@ -21856,6 +21856,32 @@ pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
     else {
         return Ok(0);
     };
+    said_after_the_sweep(keyed, out)
+}
+
+/// [`after_the_sweep`] over the checkout as data: the run states `states`,
+/// the tree's content ids `resources`, and the reach store at `base` under
+/// `root`, each sealed record's build half taken from `build`.
+///
+/// # Errors
+///
+/// The store cannot be read, a pass cannot be written, or `out` cannot be.
+pub fn after_the_sweep_in(
+    (root, base): (&Path, &Path),
+    states: &[std::path::PathBuf],
+    resources: &std::collections::BTreeMap<String, String>,
+    build: &dyn Fn() -> Result<String>,
+    out: &mut dyn Write,
+) -> Result<usize> {
+    let keyed = mutate::resume::seed_passes_in(states, resources, &|env: &str| {
+        let judged = mutate::resume::held_census_in(root, base, resources, env, build)?;
+        Ok((judged.held, judged.census))
+    })?;
+    said_after_the_sweep(keyed, out)
+}
+
+/// Say how many passes the sweep keyed for the next head, and answer it.
+fn said_after_the_sweep(keyed: usize, out: &mut dyn Write) -> Result<usize> {
     writeln!(
         out,
         "mutate cargo: keyed {keyed} journaled pass(es) for the next head"
