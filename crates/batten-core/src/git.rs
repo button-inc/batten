@@ -1176,9 +1176,11 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // NO SCOPE, NO MEMO WORK: outside a hook call this is the plain open, without
     // a second walk or the config reads a remembered entry would need.
     if !remember || !scope_open() {
-        let repo =
-            gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()?;
+        let repo = walked_open(start, &ceilings).or_else(|| {
+            gix::discover_opts(start, discovery(&ceilings), gix::open::Options::isolated()).ok()
+        })?;
         crate::testing::refuse_fall_through(start, repo.git_dir());
+        remember_walk(start, &ceilings, &repo);
         return Some(repo);
     }
     // THE WALK IS REMEMBERED TOO (CLOUD-2840's perf-gate). One hook call walked
@@ -1216,6 +1218,63 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
         let _ = with_opens(|opens| opens.remember(key, &repo, read));
     }
     Some(repo)
+}
+
+/// The upward walks this process has made, by their whole input: the
+/// canonical start and ceilings, to the git directory and work tree found
+/// (CLOUD-2904). A step graph opened the repository once per node, each on a
+/// thread of its own, so the thread-scoped memo above shared nothing between
+/// them, and the walk was 22% of a 79-step lap. Only the WALK is shared: every
+/// open is still its own isolated handle on the caller's thread, so no index,
+/// ref or config snapshot crosses threads ([`Opens`] is untouched).
+type Walked = (PathBuf, Option<PathBuf>);
+
+/// The process-wide memo of [`Walked`] answers.
+fn walks() -> &'static std::sync::Mutex<BTreeMap<WalkKey, Walked>> {
+    static WALKS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<WalkKey, Walked>>> =
+        std::sync::OnceLock::new();
+    WALKS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+/// The repository a remembered walk from `start` found, opened afresh, while
+/// the walk still holds: its git directory is there, and no `.git` stands
+/// between `start` and the work tree it found, so the same walk would end at
+/// the same place. `None` where no walk is remembered or it no longer holds,
+/// and the caller walks.
+fn walked_open(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
+    let key: WalkKey = (start.to_path_buf(), ceilings.to_vec());
+    let (git_dir, worktree) = walks().lock().ok()?.get(&key).cloned()?;
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let top = worktree.as_deref().unwrap_or(&git_dir);
+    if !start.starts_with(top) {
+        return None;
+    }
+    // A REPOSITORY MADE SINCE, NEARER THE START, would be the walk's answer
+    // now: every level below the found work tree must still hold no `.git`.
+    let mut at = start;
+    while at != top {
+        if at.join(".git").exists() {
+            return None;
+        }
+        at = at.parent()?;
+    }
+    let repo = gix::open_opts(&git_dir, gix::open::Options::isolated()).ok()?;
+    (repo.git_dir() == git_dir).then_some(repo)
+}
+
+/// Remember where the walk from `start` ended, for [`walked_open`].
+fn remember_walk(start: &Path, ceilings: &[PathBuf], repo: &gix::Repository) {
+    if let Ok(mut walks) = walks().lock() {
+        walks.insert(
+            (start.to_path_buf(), ceilings.to_vec()),
+            (
+                repo.git_dir().to_path_buf(),
+                repo.workdir().map(Path::to_path_buf),
+            ),
+        );
+    }
 }
 
 /// The discovery options [`open_upwards`] walks with: the ceilings, ignored
