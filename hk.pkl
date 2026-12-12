@@ -549,6 +549,7 @@ local gate = new Mapping<String, Step> {
   // by-product rather than the point.
   ["prettier"] = (Builtins.prettier) {
     glob = List("**/*.md", "action.yml")
+    exclude = vendored
     check = "batten step run prettier -- {{files}}"
     check_diff = null
     check_list_files = null
