@@ -7126,6 +7126,11 @@ mod tests {
         );
         let nowhere = policy_verdict(&report("test_kept", "test_held"), "test_absent", &suite);
         assert_eq!(nowhere.selected, 0, "a rule nobody defines names no case");
+        assert_eq!(
+            policy_verdict(&report("test_kept", "test_held"), "test_held", &[]).selected,
+            1,
+            "a rule the engine reported failed is selected though the file is unread"
+        );
         let longer = vec!["test_held_more if {".to_owned(), "test_bare".to_owned()];
         assert_eq!(
             policy_verdict("[]", "test_held", &longer).selected,
