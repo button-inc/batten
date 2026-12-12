@@ -1339,8 +1339,14 @@ pub fn held_census_over(
             .map(|record| (record.case.clone(), record.ran.clone()))
             .collect();
         let keyed = keyed_resources(resources, &format);
-        let (now, parts) = schema::collecting_parts(|| {
-            schema::test_digests(root, index, &format.dirs, &cases, &keyed)
+        // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904): a
+        // function of its cases, the keyed tree (the index is the tree's and
+        // the format's) and the format alone, kept whole with its parts.
+        let inputs = serde_json::to_vec(&(&cases, &keyed, &format)).unwrap_or_default();
+        let (now, parts) = schema::census_kept(&inputs, || {
+            schema::collecting_parts(|| {
+                schema::test_digests(root, index, &format.dirs, &cases, &keyed)
+            })
         });
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
