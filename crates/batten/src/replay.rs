@@ -226,7 +226,15 @@ pub fn compare_moved(
     elsewhere: &dyn Fn(&str) -> bool,
 ) -> Changed {
     let same = |body: &str| body.to_owned();
-    compare_canonical(base, head, translate, elsewhere, &same, &same)
+    compare_canonical(
+        base,
+        head,
+        translate,
+        elsewhere,
+        &|_, _| false,
+        &same,
+        &same,
+    )
 }
 
 /// [`compare_moved`], with each body also read by the ITEMS it names rather
@@ -242,6 +250,7 @@ pub fn compare_canonical(
     head: &str,
     translate: &dyn Fn(&str) -> String,
     elsewhere: &dyn Fn(&str) -> bool,
+    renamed_home: &dyn Fn(&str, &str) -> bool,
     canon_base: &dyn Fn(&str) -> String,
     canon_head: &dyn Fn(&str) -> String,
 ) -> Changed {
@@ -272,6 +281,7 @@ pub fn compare_canonical(
             }
             Some(_) => {}
             None if elsewhere(&shape(&canon_base(&base_body))) => {}
+            None if renamed_home(inner, &base_body) => {}
             None => changed.removed.push((inner.clone(), old.line)),
         }
     }
@@ -524,6 +534,43 @@ fn write_rows(
 
 /// Every test body in `files`, by canonical shape under `index` with no
 /// moves applied: what tells a test that moved files from one that is gone.
+/// Every test name in `files`, by its last path segment, with the most
+/// assertions any test of that name makes.
+fn test_names(files: &BTreeMap<String, String>) -> BTreeMap<String, usize> {
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    for text in files.values() {
+        for test in tests_in(text).unwrap_or_default() {
+            let count = assertions(&text[test.body.0..test.body.1]);
+            let name = last_segment(&test.inner).to_owned();
+            let most = names.entry(name).or_default();
+            *most = (*most).max(count);
+        }
+    }
+    names
+}
+
+/// The name a test is known by wherever it lives: its last path segment.
+fn last_segment(inner: &str) -> &str {
+    inner.rsplit("::").next().unwrap_or(inner)
+}
+
+/// How many assertion macros a body invokes.
+fn assertions(body: &str) -> usize {
+    ["assert!(", "assert_eq!(", "assert_ne!(", "assert_matches!("]
+        .iter()
+        .map(|mac| body.matches(mac).count())
+        .sum()
+}
+
+/// A MOVE WHOSE BODY WAS REWRITTEN IS NOT A REMOVAL (CLOUD-2904): a base test
+/// gone from its file whose name is a test at HEAD, asserting at least as often
+/// as it did, moved. Asserting less is still `test-removed`.
+fn moved_by_name(names: &BTreeMap<String, usize>, inner: &str, base_body: &str) -> bool {
+    names
+        .get(last_segment(inner))
+        .is_some_and(|&count| count >= assertions(base_body))
+}
+
 fn test_shapes(
     files: &BTreeMap<String, String>,
     index: &crate::item_index::Index,
@@ -721,6 +768,10 @@ fn run_over(
     // left its file: what tells a test that moved from one that is gone.
     let head_shapes: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
     let shapes_at_head = || head_shapes.get_or_init(|| test_shapes(&after, &head_index));
+    // Every test name at HEAD with the most assertions any test of that name
+    // makes, read only if some base test left its file (CLOUD-2904).
+    let head_names: std::cell::OnceCell<BTreeMap<String, usize>> = std::cell::OnceCell::new();
+    let names_at_head = || head_names.get_or_init(|| test_names(&after));
     for (path, base_text) in &before {
         // A file gone at HEAD is compared against nothing, so each of its base
         // tests is removed; a moved one is compared at the path it moved to.
@@ -739,6 +790,7 @@ fn run_over(
             head_text,
             &|body| translate(body, test_path, &moves),
             &|body| shapes_at_head().contains(body),
+            &|inner, body| moved_by_name(names_at_head(), inner, body),
             &|body| crate::item_index::canonical(body, &base_crate, &base_index, &item_moves),
             &|body| crate::item_index::canonical(body, &head_crate, &head_index, &no_moves),
         );
@@ -2430,6 +2482,39 @@ mod tests {
         let changed = compare(BASE, &head);
         assert_eq!(changed.removed, vec![(String::from("tests::dropped"), 16)]);
         assert!(changed.modified.is_empty());
+    }
+
+    /// Fails by: a test rewritten as it moved to another file (an `it` case
+    /// moved in process) read as removed, or a move that asserts less read
+    /// as a move (CLOUD-2904).
+    #[test]
+    fn a_test_rewritten_as_it_moved_is_moved_unless_it_asserts_less() {
+        let base = "#[test]\nfn gone() {\n    let x = run();\n    assert_eq!(x, 1);\n    assert!(ok());\n}\n";
+        let rewritten = "mod cases {\n    #[test]\n    fn gone() {\n        let x = in_process();\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n}\n";
+        let thinner =
+            "mod cases {\n    #[test]\n    fn gone() {\n        assert!(ok());\n    }\n}\n";
+        let judged = |home: &str| {
+            let names = test_names(&BTreeMap::from([(
+                String::from("src/cases.rs"),
+                home.to_owned(),
+            )]));
+            let same = |body: &str| body.to_owned();
+            compare_canonical(
+                base,
+                "",
+                &same,
+                &|_| false,
+                &|inner, body| moved_by_name(&names, inner, body),
+                &same,
+                &same,
+            )
+            .removed
+        };
+        assert!(
+            judged(rewritten).is_empty(),
+            "a rewritten move is not a removal"
+        );
+        assert_eq!(judged(thinner), vec![(String::from("gone"), 2)]);
     }
 
     fn files(paths: &[&str]) -> BTreeMap<String, String> {
