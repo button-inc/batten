@@ -2277,6 +2277,45 @@ fn holds_items(node: &SyntaxNode) -> bool {
 /// of the outermost item holding it, and its rank among that item's blocks
 /// holding items, which an edit elsewhere in the file does not move.
 fn block_label(block: &SyntaxNode) -> String {
+    // ONE SCAN PER OUTER ITEM PER TREE (CLOUD-2904): the rank is a position in
+    // the outer item's walk, and walking it once per block was quadratic in
+    // the item: `schema.rs`'s `mod tests` was 70% of a render sweep. A scan
+    // labels every block it passes. A key holds its tree alive, so no node of
+    // another tree can share its identity; the memo empties when the tree
+    // changes.
+    thread_local! {
+        static LABELS: std::cell::RefCell<(Option<SyntaxNode>, std::collections::HashMap<SyntaxNode, String>)> =
+            std::cell::RefCell::default();
+    }
+    let root = block.ancestors().last();
+    LABELS.with_borrow_mut(|(held, labels)| {
+        if *held != root {
+            labels.clear();
+            held.clone_from(&root);
+        }
+        if let Some(label) = labels.get(block) {
+            return label.clone();
+        }
+        let (name, outer) = block_outer(block);
+        let blocks: Vec<SyntaxNode> = outer.map_or_else(
+            || vec![block.clone()],
+            |item| item.syntax().descendants().filter(holds_items).collect(),
+        );
+        let mut found = format!("#{name}0");
+        for (rank, other) in blocks.into_iter().enumerate() {
+            let label = format!("#{name}{rank}");
+            if &other == block {
+                found.clone_from(&label);
+            }
+            labels.entry(other).or_insert(label);
+        }
+        found
+    })
+}
+
+/// The name and node of the outermost item holding `block` outside any
+/// block: what [`block_label`] ranks the block within.
+fn block_outer(block: &SyntaxNode) -> (String, Option<ast::Item>) {
     let outer = block
         .ancestors()
         .filter_map(ast::Item::cast)
@@ -2292,16 +2331,7 @@ fn block_label(block: &SyntaxNode) -> String {
         .as_ref()
         .and_then(|item| own_names(item).into_iter().next())
         .unwrap_or_default();
-    let rank = outer
-        .as_ref()
-        .and_then(|item| {
-            item.syntax()
-                .descendants()
-                .filter(holds_items)
-                .position(|other| &other == block)
-        })
-        .unwrap_or_default();
-    format!("#{name}{rank}")
+    (name, outer)
 }
 
 /// `module` with the block scopes it ends in dropped: the module a `self`,
