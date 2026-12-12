@@ -3054,11 +3054,18 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
 pub fn flaky_suspects(tree: &crate::git::WorktreeRoot) -> Option<(Vec<(String, String)>, usize)> {
     let root = tree.path();
     let report = crate::fsio::read_to_string(report_path(root)?).ok()?;
-    let failed = failed_cases(&report)?;
     let held = schema::resource_ids(tree)
         .ok()
         .and_then(|resources| held_cases(root, &resources, "").ok())
         .unwrap_or_default();
+    flaky_suspects_in(&report, &held)
+}
+
+/// [`flaky_suspects`] over a run's `report` and the cases `held` on this tree:
+/// each failed case `held` still holds, and how many failed. `None` where the
+/// report is not one.
+fn flaky_suspects_in(report: &str, held: &HeldCases) -> Option<(Vec<(String, String)>, usize)> {
+    let failed = failed_cases(report)?;
     let suspects = failed
         .iter()
         .filter(|case| held.contains_key(*case))
@@ -5736,6 +5743,68 @@ mod tests {
             std::fs::read_to_string(&dump).unwrap(),
             "moved\tread\ttests::b\tfix\nheld\t-\ttests::a\tfix\nheld\t-\ttests::c\tfix\n"
         );
+    }
+
+    /// A FAILURE OFF THE CHANGE IS A FLAKY SUSPECT (CLOUD-2253): a failed case
+    /// whose reach still holds on this tree ran nothing that moved; one whose
+    /// reach moved is the change's to answer for.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a failing journaled step over a
+    /// toy crate, edited a function and ran it again, 1.9 s; which cases are
+    /// held is [`held_cases`]' (the step_journal `key_*` cases), and the label
+    /// is this.
+    ///
+    /// Fails by: a held failure unlabelled, a moved one labelled (a real
+    /// regression dismissed as flaky), or the count of failures wrong.
+    #[test]
+    fn a_failure_off_the_change_is_a_flaky_suspect() {
+        let report = concat!(
+            "<testsuites><testsuite name=\"fix\">",
+            "<testcase name=\"tests::uses_alpha\" classname=\"fix\"><failure/></testcase>",
+            "<testcase name=\"tests::uses_beta\" classname=\"fix\"/>",
+            "</testsuite></testsuites>",
+        );
+        let alpha = (String::from("tests::uses_alpha"), String::from("fix"));
+        let held: HeldCases = [(alpha.clone(), String::from("alpha-dep"))].into();
+        assert_eq!(
+            flaky_suspects_in(report, &held),
+            Some((vec![alpha], 1)),
+            "held: nothing it ran moved"
+        );
+        assert_eq!(
+            flaky_suspects_in(report, &HeldCases::default()),
+            Some((Vec::new(), 1)),
+            "moved: the change's to answer for"
+        );
+    }
+
+    /// A RED REPLAYS AS RED AT THE SAME BINARY (operator ruling, 8 Dec): a
+    /// case whose binary and argv failed before answers that code without
+    /// running.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a failing journaled step twice
+    /// over a toy crate, 1.9 s. The binary here is not executable, so a
+    /// wrapper that ran it would fail otherwise.
+    ///
+    /// Fails by: the case run again where the same binary failed it, or the
+    /// replay answered green.
+    #[test]
+    fn a_red_replays_red_at_the_same_binary() {
+        let base = crate::fixture_root::fixture_root("test-run-red-replay");
+        let journal = base.join(BIN).join("journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        let bin = base.join("fix-0123456789abcdef");
+        std::fs::write(&bin, "one build").unwrap();
+        let program = bin.to_string_lossy().into_owned();
+        let test = [program.as_str(), "--exact", "tests::a"].map(String::from);
+        let digest = crate::artifact::artifact_digest(&bin).unwrap();
+        let target =
+            case_target(&program, &std::env::current_dir().unwrap(), Some(&digest)).unwrap();
+        let marker = journal.join(case_key(Key::Target(&target), &test));
+        std::fs::write(red_marker(&marker), "101\n1000").unwrap();
+        let mut args = vec![journal.to_string_lossy().into_owned()];
+        args.extend(test.iter().cloned());
+        assert_eq!(case(&args).unwrap(), 101, "replayed red, not run");
     }
 
     #[test]
