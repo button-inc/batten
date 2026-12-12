@@ -19850,9 +19850,13 @@ journal = "nextest"
 [[step]]
 id = "test:select"
 group = "suite"
+depends_on = ["tree-clean"]
 run = ["batten", "test", "select", "--base", "origin/main"]
-inputs = ["."]
-tools = [["batten", "step", "config", "--raw"]]
+# KEYED ON WHAT IT READS (CLOUD-2784): the integration modules and the crate
+# sources the `use` graph is built from, the policy names a `.rego` change maps
+# through, and the base the diff is taken against.
+inputs = ["crates", "policy"]
+tools = [["batten", "step", "base", "--log"]]
 
 [[step]]
 id = "test:cargo-flagged"
