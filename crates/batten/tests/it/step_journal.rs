@@ -343,6 +343,18 @@ fn seed_selected(
     (source, stamp, extra): (&str, Stamp<'_>, &[(&str, &str)]),
     ids: &dyn Fn(&std::path::Path) -> std::collections::BTreeMap<String, String>,
 ) {
+    seed_selected_reading(repo, base, (source, stamp, extra), ids, "data.txt\n");
+}
+
+/// [`seed_selected`] with `uses_beta` recorded reading `beta_read`: the
+/// paths it read, one a line, a directory's listing among them.
+fn seed_selected_reading(
+    repo: &std::path::Path,
+    base: &std::path::Path,
+    (source, stamp, extra): (&str, Stamp<'_>, &[(&str, &str)]),
+    ids: &dyn Fn(&std::path::Path) -> std::collections::BTreeMap<String, String>,
+    beta_read: &str,
+) {
     use batten::mutate::schema;
     let (digest, flags) = stamp;
     for (path, text) in extra {
@@ -391,7 +403,7 @@ fn seed_selected(
     common::write(base, "tree", "seed");
     for (case, function, read) in [
         ("uses_alpha", "alpha", ""),
-        ("uses_beta", "beta", "data.txt\n"),
+        ("uses_beta", "beta", beta_read),
         ("uses_gamma", "gamma", ""),
     ] {
         let mut depends = String::from("D-\n");
@@ -900,6 +912,50 @@ fn key_an_included_file_moves_the_case_including_it() {
     assert_eq!(
         census(&repo),
         dumped("moved\tcompiled", "held\t-", "held\t-")
+    );
+}
+
+/// A recorded case that listed a directory is keyed on that listing (CLOUD-2842):
+/// a file of it edited in place leaves the case held, and a file added to it
+/// moves the case at its read, and no other.
+///
+/// IN PROCESS (CLOUD-2904): the case seeded a toy crate, ran it traced twice
+/// and counted its runs, 3.4 s solo; here the record reads the directory and
+/// the census is taken over the tree as data.
+///
+/// Fails by: the listing unkeyed, so a file added to the directory leaves the
+/// reader held; or the directory keyed on its files' bytes, so an edit inside
+/// one moves it.
+#[test]
+fn key_a_listed_directory_moves_its_reader_on_a_file_added() {
+    batten::durable::unsynced_in_this_process();
+    let repo = common::scratch("step-key-listing");
+    seed_selected_reading(
+        &repo,
+        &reach_beside(&repo),
+        (
+            SELECTED,
+            (
+                batten::mutate::schema::DIGEST_VERSION,
+                batten::mutate::schema::build_flags(),
+            ),
+            &[("fixtures/a.txt", "a fixture\n")],
+        ),
+        &|root: &std::path::Path| tree_ids(root),
+        "fixtures\n",
+    );
+    assert_eq!(census(&repo), dumped("held\t-", "held\t-", "held\t-"));
+    common::write(&repo, "fixtures/a.txt", "the fixture's bytes moved\n");
+    assert_eq!(
+        census(&repo),
+        dumped("held\t-", "held\t-", "held\t-"),
+        "a listing names its files, not their bytes"
+    );
+    common::write(&repo, "fixtures/new.txt", "an added fixture\n");
+    assert_eq!(
+        census(&repo),
+        dumped("held\t-", "moved\tread", "held\t-"),
+        "a file added to the directory moves its reader alone"
     );
 }
 
@@ -2013,67 +2069,6 @@ fn a_laps_own_sweep_keys_the_next_heads_selection() {
             "untraced, every case keys on the whole tree, so any edit reruns it\n{err}"
         );
     }
-}
-
-/// [`SELECTED`] with a case that lists the package's `fixtures/` directory.
-fn globbing_source() -> String {
-    let globbing = SELECTED.replace(
-        "fn unrecorded()",
-        "fn lists_fixtures() {\n        log(\"lists_fixtures\");\n        \
-         let dir = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"fixtures\");\n        \
-         assert!(std::fs::read_dir(dir).unwrap().count() > 0);\n    }\n    \
-         #[test]\n    fn unrecorded()",
-    );
-    assert_ne!(globbing, SELECTED, "the listing case is added");
-    globbing
-}
-
-/// A seeded case that lists a directory keys on that listing: an edit it
-/// never reached leaves it held, and a file added to the directory reruns it
-/// (CLOUD-2842).
-///
-/// Fails by: the listing case rerun over an unrelated edit (nothing recorded
-/// for it), or skipped when its directory gained a file (the listing unkeyed).
-///
-/// TRACED OR NOT, BY THE HOST ([`common::traced`]): untraced, the case keys on
-/// the whole tree, so the unrelated edit reruns it too — and the added file
-/// still does (CLOUD-2789).
-#[test]
-fn a_globbing_case_reruns_only_when_its_directory_listing_moves() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let source = globbing_source();
-    let repo = seedable_repo("step-seed-glob", &source);
-    let log = common::scratch("step-seed-glob-log");
-    hold(&repo, "land", std::process::id());
-    let (passed, err) = seeding_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    assert_eq!(runs(&log, "lists_fixtures"), 1, "{err}");
-    seed_between_laps(&repo, &common::scratch("step-seed-glob-seed"));
-    common::write(
-        &repo,
-        "src/lib.rs",
-        &source.replace(
-            "pub fn beta() -> u8 { 2 }",
-            "pub fn beta() -> u8 { std::hint::black_box(2) }",
-        ),
-    );
-    let traced = common::traced();
-    let (passed, err) = seeding_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    let (unrelated, added) = if traced { (1, 2) } else { (2, 3) };
-    assert_eq!(
-        runs(&log, "lists_fixtures"),
-        unrelated,
-        "traced, an edit it never reached leaves it held; untraced, it reruns (traced: {traced})\n{err}"
-    );
-    common::write(&repo, "fixtures/new.txt", "an added fixture\n");
-    let (passed, err) = seeding_step(&repo, &log, false);
-    assert!(passed, "{err}");
-    assert_eq!(
-        runs(&log, "lists_fixtures"),
-        added,
-        "a file added to its directory reruns it (traced: {traced})\n{err}"
-    );
 }
 
 /// The check's answer word in a step's stderr: the first line that opens with
