@@ -20867,31 +20867,32 @@ mod tests {
                 "unsafe_code".to_owned()
             ])
         );
+        // A FIXTURE CRATE CARGO BUILDS, never bare rustc: cargo is what passes
+        // `[lints]` as `-F clippy::zombie_processes`, and bare rustc given the
+        // same flag accepted `allow(clippy::all)`, so a rustc-only case passed
+        // against the very prelude that broke every mutant build.
         let dir = crate::fixture_root::fixture_root("forbid-schema");
-        let lib = dir.join("lib.rs");
-        std::fs::write(&lib, prelude_allowing(2, &forbidden)).unwrap();
-        // PROCESS-BOUNDARY: the subject is rustc's own lint-level check.
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"forbid_schema\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lints.clippy]\nzombie_processes = \"forbid\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), prelude_allowing(2, &forbidden)).unwrap();
+        // PROCESS-BOUNDARY: the subject is the lint level cargo hands rustc.
         #[expect(
             clippy::disallowed_types,
             clippy::disallowed_methods,
-            reason = "the verdict is rustc's E0453 on the rendered prelude, which only rustc can give"
+            reason = "the verdict is E0453 from cargo's build of the rendered prelude, which only cargo can give"
         )]
         let built = std::process::Command::new(
-            std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned()),
+            std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
         )
-        .args([
-            "--crate-type",
-            "lib",
-            "--edition",
-            "2024",
-            "-F",
-            "clippy::zombie_processes",
-            "-F",
-            "unsafe_code",
-            "--out-dir",
-        ])
-        .arg(&dir)
-        .arg(&lib)
+        .args(["build", "--quiet", "--offline", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(dir.join("target"))
+        .env_remove("RUSTC_WRAPPER")
         .output()
         .unwrap();
         assert!(
