@@ -268,6 +268,23 @@ reached(verb) if {
 	invokes(text, verb)
 }
 
+# A `[[step]]` row that runs the verb reaches it (CLOUD-2974). The step table is
+# the land loop's authority, so a verb a step runs is wired. This reads the PARSED
+# table's `run` argv, never `batten.toml`'s text: a remedy sentence naming a verb is
+# still not a caller, which is why `batten.toml` stays out of `line_sources`.
+reached(verb) if {
+	some step in object.get(object.get(input.tree, "documents", {}), ["batten.toml", "step"], [])
+	argv := step.run
+	is_array(argv)
+	argv[0] == "batten"
+	invoked := concat(" ", array.slice(argv, 1, count(argv)))
+	step_runs(invoked, verb)
+}
+
+step_runs(invoked, verb) if invoked == verb
+
+step_runs(invoked, verb) if startswith(invoked, concat("", [verb, " "]))
+
 # The author declared that nothing reaches it, and why.
 #
 # THE TOKEN IS DELIBERATELY NOT A NEW SPELLING of a concept this repository
@@ -421,6 +438,26 @@ test_a_branch_that_adds_a_wired_verb_is_clean if {
 		[],
 		{"mise.toml": ["run = 'batten lease acquire --ttl 60'"]},
 	)
+}
+
+# A VERB ONLY A STEP RUNS IS REACHED (CLOUD-2974): the step table is a caller.
+test_a_verb_only_a_step_runs_is_clean if {
+	input_tree := tree_with(surface_with("land corpus"), [], {})
+	count(violation) == 0 with input as {"tree": object.union(input_tree.tree, {"documents": {"batten.toml": {"step": [{
+		"id": "lap:corpus",
+		"run": ["batten", "land", "corpus", "--check"],
+	}]}}})}
+}
+
+# AND A VERB A STEP ONLY NAMES IN PROSE IS NOT: a remedy is not a run.
+test_a_verb_a_step_only_names_in_prose_is_refused if {
+	input_tree := tree_with(surface_with("land corpus"), [], {})
+	some v in violation with input as {"tree": object.union(input_tree.tree, {"documents": {"batten.toml": {"step": [{
+		"id": "lap:other",
+		"run": ["batten", "check"],
+		"remedy": "run batten land corpus",
+	}]}}})}
+	v.verdict == "verb reach missing"
 }
 
 # A CALL THAT ENDS ITS ENCLOSING STRING IS STILL A CALL (review of #928). This is

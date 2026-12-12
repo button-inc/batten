@@ -7628,6 +7628,10 @@ line_sources = [
   "mise.toml",
 ]
 module = "policy/dead-capability.rego"
+# The PARSED step table, not its text (CLOUD-2974): a `[[step]]` row whose `run`
+# argv starts `batten <verb>` is a caller. Remedy strings stay unread, so the
+# under-deny above does not return.
+documents = ["batten.toml"]
 severity = "deny"
 
 # CLOUD-1210's ratchet on the cargo test-target count.
