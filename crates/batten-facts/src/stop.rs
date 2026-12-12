@@ -99,7 +99,6 @@ pub const NTH: &str = "BATTEN_CONFORMANCE_N";
 pub fn nth(point: &str) {
     #[cfg(debug_assertions)]
     {
-        use std::io::Write as _;
         if std::env::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
@@ -109,17 +108,13 @@ pub fn nth(point: &str) {
         let Ok(target) = target.parse::<u64>() else {
             return;
         };
-        let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&count)
-        else {
-            return;
-        };
-        if file.write_all(b".").is_err() {
+        // One byte a visit, through `durable` so a held run's count is never torn:
+        // `append` writes the empty line as its newline alone.
+        let count = std::path::Path::new(&count);
+        if crate::durable::append(count, "").is_err() {
             return;
         }
-        if file.metadata().is_ok_and(|meta| meta.len() == target) {
+        if std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {
             at(point);
         }
     }

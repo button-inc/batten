@@ -2373,10 +2373,11 @@ pub(crate) fn end_own_lap_cgroup() {
         let Some(parent) = leaf.parent() else {
             return;
         };
-        // stream: cgroupfs control writes, committed by the kernel on the write.
-        if std::fs::write(parent.join("cgroup.procs"), std::process::id().to_string()).is_err()
-        // stream: kernel control
-        {
+        // cgroupfs control writes, committed by the kernel on the write: no rename
+        // or fsync applies, so each carries the `stream:` mark on its own line.
+        let procs = parent.join("cgroup.procs");
+        let moved = std::fs::write(&procs, std::process::id().to_string()); // stream: kernel control
+        if moved.is_err() {
             return;
         }
         let _ = std::fs::write(leaf.join("cgroup.kill"), "1"); // stream: kernel control

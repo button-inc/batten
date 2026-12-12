@@ -61,6 +61,9 @@ allowlist := {
 		"pub(crate) fn task_command(",
 	],
 	"crates/batten/tests/it/primitives.rs": ["fn raw("],
+	# `hk`'s plan query, lifted out of `plan()` so a case reads in process that the
+	# caller's `HK_SKIP_STEPS` is removed (owner admission, 12 Dec, CLOUD-2904).
+	"crates/batten/src/hk.rs": ["pub fn plan_command("],
 }
 
 imports_std_command(lines) if {
@@ -132,6 +135,18 @@ test_the_named_factories_pass if {
 	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten/tests/it/common/mod.rs": [
 		"use std::process::{Command, Output};",
 		"pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {",
+	]}}}
+}
+
+test_the_hk_plan_factory_passes if {
+	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": [
+		"pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {",
+	]}}}
+}
+
+test_an_unnamed_hk_factory_is_refused if {
+	count(violation) == 1 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": [
+		"pub fn other_command(root: &Path) -> std::process::Command {",
 	]}}}
 }
 

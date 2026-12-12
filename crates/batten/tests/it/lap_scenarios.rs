@@ -701,14 +701,16 @@ fn land_said(leak: &Path) -> std::path::PathBuf {
     leak.with_file_name("land.stderr")
 }
 
-/// `sh -c 'batten land lap …; :'` over `dir`, the fixture's stage keyed to
-/// `leak`: the shell is the parent a [`Stop::Parent`] kills.
+/// Spawn `sh -c 'batten land lap …; :'` over `dir`, the fixture's stage keyed
+/// to `leak`: the shell is the parent a [`Stop::Parent`] kills. It returns the
+/// running child, never a `Command`, so the spawn's `#[expect]` is on the one
+/// function that spawns (`policy/spawn-factory.rego`).
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,
     reason = "stays: the parent shell IS the case: a stop is sent to its real pid"
 )]
-fn land_lap_shell(dir: &Path, leak: &Path) -> std::process::Command {
+fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
     let url = dir.display().to_string();
     common::git_in(dir, &["remote", "add", "origin", &url]);
     let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
@@ -741,7 +743,7 @@ fn land_lap_shell(dir: &Path, leak: &Path) -> std::process::Command {
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
             .expect("join PATH"),
     );
-    shell
+    shell.spawn().expect("spawn the shell over land")
 }
 
 /// One stop of the matrix: stand [`TREE`] up under a running `land verify`,
@@ -771,9 +773,7 @@ fn stop_a_land(stop: Stop) {
     // on that red, so a verify case passed with land's own parent watch
     // deleted. A lap treats the red as the environment's and laps again,
     // which is the survivor a stopped `mise run land` left.
-    let mut parent = land_lap_shell(&dir, &leak)
-        .spawn()
-        .expect("spawn the shell over land");
+    let mut parent = spawn_land_lap_shell(&dir, &leak);
     // THE TREE STANDS: this read blocks until the stage says `ready`.
     // A LAND THAT ENDS FIRST FAILS THE CASE, never a hang (`read_hold`).
     let ready = read_hold(&leak, &parent);
