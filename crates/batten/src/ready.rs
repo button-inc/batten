@@ -335,7 +335,6 @@ impl Rule {
 
     /// Built on first use: a test's committed grammar, where a case pays only
     /// for the rows its body reaches (CLOUD-2697).
-    #[cfg(test)]
     fn deferred(source: &str) -> Self {
         Self {
             source: source.to_owned(),
@@ -559,6 +558,27 @@ impl Grammar {
         })
     }
 
+    /// [`Self::resolve`] with each row compiled on first use (CLOUD-2697).
+    ///
+    /// Every id must still be DECLARED, checked here at once, so a missing row
+    /// is the same could-not-look; a row that will not compile is found only
+    /// when a body reaches it, and then matches nothing. For a caller judging a
+    /// few bodies in a short-lived process — a suite's case — which pays only
+    /// for the rows those bodies reach. The binary resolves eagerly.
+    ///
+    /// # Errors
+    ///
+    /// [`UsageError`] naming the first id the table does not declare.
+    pub fn resolve_lazily(patterns: &[crate::pattern::NamedPattern]) -> Result<Self> {
+        Self::assemble(&|id| {
+            patterns
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| Rule::deferred(&row.regex))
+                .ok_or_else(|| Self::undeclared(id))
+        })
+    }
+
     /// The same grammar, from a table the caller has already compiled.
     ///
     /// The mediated path's entry point: `batten hook` compiles the `[[pattern]]`
@@ -685,14 +705,7 @@ impl Grammar {
         // Every id must still be DECLARED, checked here at once; each row
         // compiles on first use (CLOUD-2697), and `recorder`'s
         // `a_rows_pattern_ids_are_every_one_it_can_read` compiles them all.
-        let rows = committed_patterns();
-        let found = Self::assemble(&|id| {
-            rows.iter()
-                .find(|row| row.id == id)
-                .map(|row| Rule::deferred(&row.regex))
-                .ok_or_else(|| Self::undeclared(id))
-        });
-        match found {
+        match Self::resolve_lazily(&committed_patterns()) {
             Ok(grammar) => grammar,
             Err(err) => panic!("the committed [[pattern]] table must declare the grammar: {err}"),
         }
