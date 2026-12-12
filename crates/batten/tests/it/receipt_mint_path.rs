@@ -93,7 +93,7 @@ pub(crate) fn off_path_mints() -> Vec<String> {
 
 /// Every write to the `step` table in `sources` (`(shown, text)`) standing in a
 /// library source outside [`MINT_PATH`], as `file: function`.
-fn off_path(sources: &[(String, String)]) -> Vec<String> {
+pub(crate) fn off_path(sources: &[(String, String)]) -> Vec<String> {
     let mut off = Vec::new();
     for (shown, source) in sources {
         if !shown.contains("/src/") {
