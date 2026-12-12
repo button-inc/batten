@@ -1345,7 +1345,11 @@ impl GroupRecord {
         // "which supervisor died", and a second `exec` in the same checkout must
         // not overwrite the first one's note.
         let path = dir.join(format!("group.{}", std::process::id()));
-        crate::durable::replace(&path, format!("{pgid}\n"))
+        // ATOMIC, NOT SYNCED (CLOUD-2904): the note lets a sweep reclaim a group
+        // whose supervisor died, and a power loss leaves no group to reclaim —
+        // every process in it died too. Synced, it was a file and a directory
+        // fsync before every owned child could start.
+        crate::durable::replace_as(&path, format!("{pgid}\n"), crate::durable::Persist::Atomic)
             .context("record the owned process group")?;
         Ok(Self { path: Some(path) })
     }
