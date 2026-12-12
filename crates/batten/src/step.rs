@@ -9028,9 +9028,18 @@ mod bases_tests {
         let read = |base: &StepRecord| {
             (base.tree != "pruned").then(|| BTreeSet::from([String::from("a.txt")]))
         };
-        let (base, kind, diffs) = bases.compared(read).expect("the target answers");
-        assert_eq!((base.tree.as_str(), kind), ("tm", DiffBase::Target), "D10");
-        assert_eq!(diffs, BTreeSet::from([String::from("a.txt")]), "D10");
+        let compared = bases
+            .compared(read)
+            .map(|(base, kind, diffs)| (base.tree.as_str(), kind, diffs));
+        assert_eq!(
+            compared,
+            Some((
+                "tm",
+                DiffBase::Target,
+                BTreeSet::from([String::from("a.txt")])
+            )),
+            "D10"
+        );
         assert!(bases.compared(|_| None).is_none(), "D10: none readable");
     }
 
