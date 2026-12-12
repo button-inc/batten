@@ -1812,7 +1812,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     for path in user.into_iter().filter(|path| path.is_file()) {
         let file = gix::config::File::from_path_no_includes(path, gix::config::Source::User)
             .map_err(|_| refused())?;
-        snapshot.append(file);
+        snapshot.append(file).map_err(|_| refused())?;
     }
     snapshot.commit().map_err(|_| refused())?;
     Ok(repo)
