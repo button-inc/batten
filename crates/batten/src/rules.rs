@@ -5323,11 +5323,22 @@ pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
         crate::facts::Look::CouldNotLook => crate::pinned::repaired(root),
         other => other,
     };
-    if matches!(pinned, crate::facts::Look::Is(_)) {
-        let (mediator, prefix) = crate::pinned::mediated(crate::symbols::ANALYSER);
-        return crate::symbols::Launcher::new(mediator, &prefix);
+    let installed = matches!(pinned, crate::facts::Look::Is(_))
+        .then(|| crate::pinned::installed_program(crate::symbols::ANALYSER))
+        .flatten();
+    launcher_for(installed.as_deref())
+}
+
+/// The analyser's launcher, given where the pin's install store holds it
+/// (CLOUD-2904): that path where it does, the bare name otherwise, which is
+/// what a project with no pin runs. NEVER THROUGH THE PIN'S RUNNER: batten
+/// work is never routed through it, and asking it stat'ed its whole install
+/// store per spawn.
+fn launcher_for(installed: Option<&Path>) -> crate::symbols::Launcher {
+    match installed.and_then(Path::to_str) {
+        Some(path) => crate::symbols::Launcher::new(path, &[]),
+        None => crate::symbols::Launcher::new(crate::symbols::ANALYSER, &[]),
     }
-    crate::symbols::Launcher::new(crate::symbols::ANALYSER, &[])
 }
 
 /// The [`crate::facts::Fact::Symbols`] projection, split out of
@@ -14889,6 +14900,32 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         assert_eq!(attempts, [PIN_ONLY], "the bare name only: {attempts:?}");
         let refused = refused.expect("a refusal");
         assert!(refused.contains("pinned"), "{refused}");
+    }
+
+    /// The analyser launches from the pin's install store, never through the
+    /// pin's runner (CLOUD-2904); with nothing installed it is spawned bare,
+    /// as for a project with no pin.
+    ///
+    /// Fails by: the runner named as the program, or an installed analyser
+    /// passed over for the bare name.
+    #[test]
+    fn the_analyser_launches_from_the_install_store_never_the_runner() {
+        let installed = Path::new("/store/rust/1.0/bin/rust-analyzer");
+        let from_store = launcher_for(Some(installed));
+        let bare = launcher_for(None);
+        assert_eq!(
+            (
+                from_store.program.as_str(),
+                from_store.prefix.is_empty(),
+                bare.program.as_str(),
+            ),
+            (
+                "/store/rust/1.0/bin/rust-analyzer",
+                true,
+                crate::symbols::ANALYSER,
+            )
+        );
+        assert_ne!(from_store.program, crate::pinned::MEDIATOR);
     }
 
     /// An unread pin with no re-ask that finds the program leaves the ladder's
