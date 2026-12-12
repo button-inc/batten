@@ -4063,7 +4063,9 @@ mod tests {
     /// lockfile bump re-keys every case of the workspace.
     #[test]
     fn a_case_build_key_moves_with_the_workspace_and_not_with_one_package() {
-        let root = crate::scratch::scratch("test-run-case-build-key");
+        // IN PROCESS (CLOUD-2904): the compiler's `-vV` is a fixed answer, so
+        // the decision under test never spawns `rustc`.
+        let rustc = b"rustc 0.0.0 (fixture)\nhost: fixture\n".as_slice();
         let ids = |manifest: &str, lock: &str, member: &str, cargo: &str| {
             [
                 ("Cargo.toml", manifest),
@@ -4074,22 +4076,22 @@ mod tests {
             .map(|(path, id)| (path.to_owned(), id.to_owned()))
             .into()
         };
-        let held = case_build_digest(&root, &ids("1", "1", "1", "1")).expect("rustc answers");
+        let held = case_build_digest_with(&ids("1", "1", "1", "1"), rustc);
         assert_eq!(
             held,
-            case_build_digest(&root, &ids("1", "2", "1", "1")).unwrap()
+            case_build_digest_with(&ids("1", "2", "1", "1"), rustc)
         );
         assert_eq!(
             held,
-            case_build_digest(&root, &ids("1", "1", "2", "1")).unwrap()
+            case_build_digest_with(&ids("1", "1", "2", "1"), rustc)
         );
         assert_ne!(
             held,
-            case_build_digest(&root, &ids("2", "1", "1", "1")).unwrap()
+            case_build_digest_with(&ids("2", "1", "1", "1"), rustc)
         );
         assert_ne!(
             held,
-            case_build_digest(&root, &ids("1", "1", "1", "2")).unwrap()
+            case_build_digest_with(&ids("1", "1", "1", "2"), rustc)
         );
     }
 
