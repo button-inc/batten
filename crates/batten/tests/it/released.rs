@@ -685,7 +685,13 @@ struct Declared {
 }
 
 fn declared() -> Declared {
-    let dir = common::scratch("released-declared");
+    // ONE DIRECTORY PER CASE: every case reaches this through `decided`, and
+    // a shared name let two cases write one authority at once.
+    let case = std::thread::current()
+        .name()
+        .unwrap_or("main")
+        .replace("::", "-");
+    let dir = common::scratch(&format!("released-declared-{case}"));
     common::write(&dir, "batten.toml", &authority(&common::declared_board()));
     let config = batten::loader::config::load(&dir.join("batten.toml")).expect("the authority");
     Declared { config }
