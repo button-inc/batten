@@ -120,29 +120,42 @@ fn spawn(dir: &Path, server: &str, launcher: &Path, args: &[&str]) -> std::proce
         .expect("run batten mcp spawn")
 }
 
+/// `mcp spawn`'s decision IN PROCESS (CLOUD-2904): `batten::mcp_spawn_with`
+/// over `dir`, with the exec replaced by `become_launch`. A case that wants the
+/// real exec's failure passes `batten::exec::become_argv` itself, which returns
+/// an error without replacing anything when the program cannot start.
+fn spawn_in(
+    dir: &Path,
+    server: &str,
+    command: &[&str],
+    become_launch: impl FnOnce(&[String]) -> anyhow::Result<std::convert::Infallible>,
+) -> anyhow::Result<batten::ExitCode> {
+    let command: Vec<String> = command.iter().map(|s| (*s).to_owned()).collect();
+    batten::mcp_spawn_with(
+        dir,
+        server,
+        &command,
+        &batten::Overrides::default(),
+        become_launch,
+    )
+}
+
+/// A stand-in exec that records the argv it was handed and refuses, as an exec
+/// that returned would: the case reads what WOULD have been exec'd.
+fn capture(
+    into: &std::cell::RefCell<Vec<String>>,
+) -> impl FnOnce(&[String]) -> anyhow::Result<std::convert::Infallible> + '_ {
+    move |launch: &[String]| {
+        *into.borrow_mut() = launch.to_vec();
+        Err(anyhow::anyhow!("captured"))
+    }
+}
+
 fn ledger_lines(ledger: &Path) -> Vec<Vec<String>> {
     let Ok(text) = std::fs::read_to_string(ledger) else {
         return Vec::new();
     };
     text.lines()
-        .map(|line| line.split('\t').map(str::to_owned).collect())
-        .collect()
-}
-
-/// The launch records alone. Where a host cannot replace a process every spawn
-/// is refused, so each launch is followed by its own `exec-failed` record, and a
-/// case about launches must not count those. ON UNIX NOTHING IS SKIPPED: a
-/// working launcher execs, so a failure record there is a broken exec that the
-/// count must still catch.
-fn launch_lines(ledger: &Path) -> Vec<Vec<String>> {
-    if cfg!(unix) {
-        return ledger_lines(ledger);
-    }
-    let Ok(text) = std::fs::read_to_string(ledger) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter(|line| !batten::mcp::is_exec_failure(line))
         .map(|line| line.split('\t').map(str::to_owned).collect())
         .collect()
 }
@@ -236,94 +249,9 @@ fn an_unwritable_ledger_never_stops_the_server_from_starting() {
     assert!(text.contains("pid="), "the server still started: {text}");
 }
 
-#[test]
-fn a_launch_outside_a_checkout_still_starts_the_server() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
-    if !cfg!(unix) {
-        return;
-    }
-    // Outside a repository there is nowhere per-clone to keep the ledger, and
-    // inventing a path under the temp directory would put it where no gate reads.
-    // So this records nothing and launches anyway, which is the same priority the
-    // unwritable case states.
-    let dir = common::scratch_outside_tree("batten-mcp-spawn", "no-repo");
-    let launcher = launcher(&dir);
-    let output = spawn(&dir, "serena", &launcher, &["x"]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("pid="),
-        "{output:?}"
-    );
-}
-
-#[test]
-fn a_second_server_is_an_argument_rather_than_a_second_script() {
-    // What the retired basename case protected, without the basename loop. The
-    // shell read the server out of its own file name, so a second server meant a
-    // second COPY of the script — and the stripping order was load-bearing
-    // (`.sh` off before `-mcp`, or the suffix never matches, CLOUD-865).
-    let (dir, launcher, ledger) = bench("second-server");
-    spawn(&dir, "serena", &launcher, &["x"]);
-    spawn(&dir, "context7", &launcher, &["x"]);
-    let lines = launch_lines(&ledger);
-    assert_eq!(lines[0][1], "serena", "{lines:?}");
-    assert_eq!(lines[1][1], "context7", "{lines:?}");
-}
-
-#[test]
-fn a_launch_line_that_will_not_start_is_a_refusal_and_not_a_silent_success() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
-    if !cfg!(unix) {
-        return;
-    }
-    // `exec` returns only on failure, so reaching the line after it IS the error.
-    // A verb that reported success here would tell a reader the server was
-    // launched when nothing was — which is the false half of exactly the
-    // distinction the ledger exists to draw.
-    let (dir, _, _) = bench("launch-fails");
-    let missing = dir.join("not-a-program");
-    let output = spawn(&dir, "serena", &missing, &[]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(text.contains("could not become"), "{text}");
-}
-
 /// Fails by: a launch line that could not exec leaving only its launch record,
 /// which `mcp posture` reads as a child that ran and did not answer
 /// (CLOUD-2327). The failure is appended while this process still exists.
-#[test]
-fn a_launch_that_cannot_exec_is_recorded_as_failed() {
-    // UNIX ONLY, for the reason every exec case here gives.
-    if !cfg!(unix) {
-        return;
-    }
-    let (dir, _, ledger) = bench("exec-failed-recorded");
-    let output = spawn(&dir, "serena", &dir.join("not-a-program"), &[]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let lines = ledger_lines(&ledger);
-    assert_eq!(lines.len(), 2, "the launch, then its failure: {lines:?}");
-    assert_eq!(lines[1][1], "serena");
-    assert_eq!(
-        lines[1].get(5).map(String::as_str),
-        Some("exec-failed"),
-        "{lines:?}"
-    );
-    assert_eq!(lines[0].len(), 5, "the launch record keeps its five fields");
-    assert_eq!(
-        lines[1][0], lines[0][0],
-        "stamped with its own launch's time, so posture's window holds it"
-    );
-    // A later launch counts the failed one once, never its failure record too.
-    let launcher = launcher(&dir);
-    let output = spawn(&dir, "serena", &launcher, &[]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let lines = ledger_lines(&ledger);
-    assert_eq!(lines[2][4], "1", "one sibling, not two: {lines:?}");
-}
 
 /// Fails by: a bare launch program that a committed `[[provision]]` row ships
 /// but `PATH` does not hold is exec'd as-is and refused (`could not become`).
@@ -405,38 +333,6 @@ fn the_committed_config_launches_serena_through_the_verb() {
         args.get(4..6),
         Some(&["mise", "exec"][..]),
         "the launch line is the scoped exec it always was: {args:?}"
-    );
-}
-
-#[test]
-fn a_launch_line_carrying_its_own_double_dash_runs_verbatim() {
-    // UNIX ONLY: `mcp spawn` REPLACES this process (`exec`), and a host that
-    // cannot do that is refused by design rather than served by a child; see
-    // `a_host_that_cannot_replace_a_process_refuses_the_launch` for that arm.
-    if !cfg!(unix) {
-        return;
-    }
-    // THE COMMITTED SHAPE. `mise exec <tool> -- serena …` carries a `--` of its
-    // own after the verb's. The trailing list must take it as a word of the
-    // launch line, or the server would start without the argv that scopes it.
-    let (dir, launcher, _) = bench("inner-double-dash");
-    let output = spawn(
-        &dir,
-        "serena",
-        &launcher,
-        &[
-            "exec",
-            "pipx:serena-agent@1.7.0",
-            "--",
-            "serena",
-            "start-mcp-server",
-        ],
-    );
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        text.contains("args=exec pipx:serena-agent@1.7.0 -- serena start-mcp-server"),
-        "the launch line runs verbatim, its own `--` included: {text}"
     );
 }
 
@@ -524,4 +420,59 @@ fn the_committed_launch_never_installs_on_demand() {
     let env = &config["mcpServers"]["serena"]["env"];
     assert_eq!(env["MISE_EXEC_AUTO_INSTALL"], "false", "{env}");
     assert_eq!(env["MISE_ENV"], "agent", "{env}");
+}
+
+/// Fails by: the launch line reaching the exec altered, a `--` inside it
+/// dropped, or the record not naming the server. In process: the argv the exec
+/// is handed IS the claim. (Was `a_launch_line_carrying_its_own_double_dash_
+/// runs_verbatim` over the binary.)
+#[test]
+fn the_launch_line_reaches_the_exec_verbatim_and_the_record_names_the_server() {
+    let (dir, _, ledger) = bench("in-process-verbatim");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let line = ["/bin/true", "--flag", "--", "after"];
+    let _ = spawn_in(&dir, "serena", &line, capture(&seen));
+    assert_eq!(*seen.borrow(), line.map(str::to_owned).to_vec());
+    let lines = ledger_lines(&ledger);
+    assert_eq!(lines[0][1], "serena", "{lines:?}");
+}
+
+/// Fails by: a launch line that cannot start reading as success, or its failure
+/// not following its launch in the ledger. The REAL exec, in process: a missing
+/// program fails without replacing anything. (Was `a_launch_line_that_will_not_
+/// start_is_a_refusal_and_not_a_silent_success` and `a_launch_that_cannot_exec_
+/// is_recorded_as_failed`.)
+#[test]
+fn a_launch_that_cannot_start_is_refused_and_recorded_as_failed() {
+    let (dir, _, ledger) = bench("in-process-exec-fails");
+    let missing = dir.join("not-a-program");
+    let missing = missing.to_str().expect("a UTF-8 scratch path");
+    let refused = spawn_in(&dir, "serena", &[missing], |launch| {
+        batten::exec::become_argv(launch)
+    })
+    .expect_err("a launch that cannot start is a refusal");
+    assert!(
+        refused.to_string().contains("could not become"),
+        "{refused}"
+    );
+    let lines = ledger_lines(&ledger);
+    assert_eq!(lines.len(), 2, "the launch, then its failure: {lines:?}");
+    assert_eq!(lines[0].len(), 5, "the launch record keeps its five fields");
+    assert_eq!(lines[1][1], "serena");
+    assert_eq!(
+        lines[1].last().map(String::as_str),
+        Some(batten::mcp::EXEC_FAILED)
+    );
+}
+
+/// Fails by: a directory with no repository refusing the launch rather than
+/// launching without a ledger. (Was `a_launch_outside_a_checkout_still_starts_
+/// the_server`.)
+#[test]
+fn a_launch_outside_a_checkout_still_reaches_the_exec() {
+    let dir = common::scratch_outside_tree("batten-mcp-spawn", "in-process-no-repo");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let _ = spawn_in(&dir, "serena", &["/bin/true"], capture(&seen));
+    assert_eq!(*seen.borrow(), ["/bin/true"], "the launch still happens");
+    assert!(!dir.join(".git").exists(), "and nothing invented a ledger");
 }

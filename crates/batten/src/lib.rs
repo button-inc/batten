@@ -5427,6 +5427,30 @@ fn run_capture(
 /// transport.
 // The rows below this one are judged under the suite they were before
 // (CLOUD-2193: a row runs under the declaration above it).
+/// `mcp spawn`'s whole decision: record the launch, choose the argv, become it.
+///
+/// `become_launch` is the exec, passed in rather than called (CLOUD-2904), so a
+/// case drives the decision in process: which argv is launched, and that a
+/// failed launch is recorded as failed. In production it is
+/// [`exec::become_argv`], which returns only on failure, since success
+/// replaces this process. A failure is recorded before it returns, for
+/// `mcp posture` (CLOUD-2327).
+pub fn mcp_spawn_with(
+    root: &Path,
+    server: &str,
+    command: &[String],
+    overrides: &Overrides,
+    become_launch: impl FnOnce(&[String]) -> Result<std::convert::Infallible>,
+) -> Result<ExitCode> {
+    let record = mcp::record_spawn(root, server);
+    let launch = provisioned_launch(command, overrides).unwrap_or_else(|| command.to_vec());
+    let failed = become_launch(&launch).map(|never| match never {});
+    if let Some(record) = record {
+        record.exec_failed();
+    }
+    failed
+}
+
 fn provisioned_launch(command: &[String], overrides: &Overrides) -> Option<Vec<String>> {
     let (program, rest) = command.split_first()?;
     if program.contains(['/', '\\']) || rules::on_path_verbatim(program).is_some() {
@@ -5483,15 +5507,9 @@ fn run_mcp(
     // because stdout is the MCP transport, and one stray byte on it corrupts the
     // JSON-RPC stream and takes the server down looking exactly like the bug.
     if let cli::McpCommand::Spawn { server, command } = command {
-        let record = mcp::record_spawn(Path::new("."), server);
-        let launch = provisioned_launch(command, overrides).unwrap_or_else(|| command.clone());
-        // Returns only on failure; success replaces this process. A failure is
-        // recorded before it returns, for `mcp posture` (CLOUD-2327).
-        let failed = exec::become_argv(&launch).map(|never| match never {});
-        if let Some(record) = record {
-            record.exec_failed();
-        }
-        return failed;
+        return mcp_spawn_with(Path::new("."), server, command, overrides, |launch| {
+            exec::become_argv(launch)
+        });
     }
     // CLOUD-843: the connector and attach programs, retired onto the engine.
     if let cli::McpCommand::Grant {
