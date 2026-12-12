@@ -415,7 +415,7 @@ fn seed_selected(
         common::write(&dir, "depends", &depends);
     }
     assert_eq!(
-        schema::seal_tested(base, repo, &resources, &format).expect("seal"),
+        schema::seal_tested_with(base, repo, &resources, &format, Some(&index)).expect("seal"),
         (3, 3),
         "every recorded case takes a selection digest"
     );

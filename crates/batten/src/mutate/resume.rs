@@ -1131,6 +1131,25 @@ pub fn held_census_in(
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
+    held_census_over(root, base, resources, env, build, None)
+}
+
+/// [`held_census_in`] over `index`, the tree's [`schema::dependency_index`]
+/// where the caller already built it for the store's one format, so a seal
+/// and the judgement after it render each file once (CLOUD-2904); `None`
+/// builds each format's here.
+///
+/// # Errors
+///
+/// As [`held_census_in`].
+pub fn held_census_over(
+    root: &Path,
+    base: &Path,
+    resources: &std::collections::BTreeMap<String, String>,
+    env: &str,
+    build: impl FnOnce() -> Result<String>,
+    index: Option<&schema::DependencyIndex>,
+) -> Result<Judged> {
     let mut lines = Vec::new();
     let mut keyed_moved = 0;
     let mut held = std::collections::BTreeMap::new();
@@ -1177,7 +1196,14 @@ pub fn held_census_in(
         // 12:51 would read as another version though the formula took them.
         // A record that moved under another label is counted as that version.
         let relabelled = !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION;
-        let index = schema::dependency_index(root, &format)?;
+        let built;
+        let index = match index {
+            Some(index) => index,
+            None => {
+                built = schema::dependency_index(root, &format)?;
+                &built
+            }
+        };
         let folds = unprobed_folds(root, resources, &format);
         let cases: std::collections::BTreeMap<(String, String), schema::Ran> = records
             .iter()
