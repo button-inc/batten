@@ -2140,6 +2140,14 @@ pub fn blob_id_of(bytes: &[u8]) -> Option<String> {
 ///
 /// Failing to run `git` at all is an internal error (exit `3`).
 pub fn resolve_ref(dir: &Path, name: &str) -> Result<Option<String>> {
+    // A FULL REF NAME OFF THE FILES (CLOUD-3126); any other revision spec — a
+    // short name, `HEAD~1`, an id prefix — and a ref the files do not settle
+    // go through the open's `rev_parse`, as before.
+    if name == "HEAD" || name.starts_with("refs/") {
+        if let Some(id) = git_dir_off_files(dir).and_then(|own| ref_off_files(&own, name)) {
+            return Ok(Some(id));
+        }
+    }
     // `--end-of-options`, because `name` is caller-influenced: `baseline`'s
     // caller passes `must_land_on` straight from config, which a branch can edit
     // when no `--config-from` is in play. `head_commit` three functions above
@@ -2469,6 +2477,20 @@ pub fn tracked_paths(dir: &Path) -> Result<BTreeSet<String>> {
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
 pub fn current_branch(dir: &Path) -> Result<Option<String>> {
+    // `HEAD` OFF ITS FILE (CLOUD-3126): a `refs/heads/` link is the branch, an
+    // unborn one included, as `head()` names it; a bare object id is detached.
+    // Anything else opens, as before.
+    if let Some(head) =
+        git_dir_off_files(dir).and_then(|own| crate::fsio::read_to_string(own.join("HEAD")).ok())
+    {
+        let head = head.trim();
+        if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+            return Ok(Some(branch.to_owned()));
+        }
+        if is_object_id(head) {
+            return Ok(None);
+        }
+    }
     let repo = open(dir)?;
     let head = repo.head().map_err(|_| {
         UsageError::raise(
@@ -3664,6 +3686,66 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
     named.join("HEAD").is_file().then(|| canonical(&named))
 }
 
+/// The common git directory of the own git directory `own`, off the files: the
+/// directory its `commondir` names, else `own` itself (CLOUD-3126).
+fn common_dir_off_files(own: &Path) -> PathBuf {
+    crate::fsio::read_to_string(own.join("commondir"))
+        .ok()
+        .map(|text| {
+            let named = PathBuf::from(text.trim());
+            canonical(&if named.is_absolute() {
+                named
+            } else {
+                own.join(named)
+            })
+        })
+        .unwrap_or_else(|| own.to_path_buf())
+}
+
+/// Whether `text` is a full object id, as a loose ref or a detached `HEAD`
+/// holds one.
+fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The object the ref `name` (`HEAD` or a full `refs/` name) names, read off
+/// the files of the repository whose own git directory is `own` (CLOUD-3126):
+/// its loose file, following `ref:` links, else its `packed-refs` line. `None`
+/// wherever the files do not settle it — a ref in neither, a reftable store,
+/// a link chain past five — and the caller opens as before.
+fn ref_off_files(own: &Path, name: &str) -> Option<String> {
+    let common = common_dir_off_files(own);
+    let mut name = name.to_owned();
+    for _ in 0..5 {
+        // PER-WORKTREE REFS live in the worktree's own git directory, as git
+        // reads them; every other ref is the common directory's.
+        let per_worktree = name == "HEAD"
+            || ["refs/worktree/", "refs/bisect/", "refs/rewritten/"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+        let base = if per_worktree { own } else { common.as_path() };
+        match crate::fsio::read_to_string(base.join(&name)) {
+            Ok(text) => {
+                let text = text.trim();
+                if let Some(next) = text.strip_prefix("ref:") {
+                    name = next.trim().to_owned();
+                    continue;
+                }
+                return is_object_id(text).then(|| text.to_owned());
+            }
+            Err(_) if per_worktree => return None,
+            Err(_) => {
+                let packed = crate::fsio::read_to_string(common.join("packed-refs")).ok()?;
+                return packed.lines().find_map(|line| {
+                    let (id, named) = line.split_once(' ')?;
+                    (named == name && is_object_id(id)).then(|| id.to_owned())
+                });
+            }
+        }
+    }
+    None
+}
+
 /// The absolute git directory for `dir` — **per-worktree**, not the common one.
 ///
 /// The distinction is the whole reason both this and [`common_dir`] exist: a
@@ -4004,6 +4086,10 @@ pub fn append_note(dir: &Path, name: &str, commit: &str, body: &str) -> Result<(
 /// A usage error when `dir` is not inside a git repository, or when the
 /// repository carries no commit for `HEAD` to name.
 pub fn head_commit(dir: &Path) -> Result<String> {
+    // OFF THE FILES WHERE THEY SETTLE IT (CLOUD-3126): 19 of a lap's opens.
+    if let Some(id) = git_dir_off_files(dir).and_then(|own| ref_off_files(&own, "HEAD")) {
+        return Ok(id);
+    }
     let repo = open(dir)?;
     let refusal = || {
         UsageError::raise(
