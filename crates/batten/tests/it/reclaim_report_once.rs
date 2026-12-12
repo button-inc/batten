@@ -52,11 +52,11 @@ const BEFORE: &str = "500";
 /// (CLOUD-3129): the boot is scoped through `reclaim::with_boot_time` where the
 /// spawned run set `BATTEN_BOOT_TIME`.
 fn census(repo: &Path, boot: &str, args: &[&str]) -> (Option<i32>, String, String) {
-    let argv: Vec<&str> = ["record", "census"]
+    let command_line: Vec<&str> = ["record", "census"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let ran = batten::reclaim::with_boot_time(boot, || common::run_in(repo, &argv));
+    let ran = batten::reclaim::with_boot_time(boot, || common::run_in(repo, &command_line));
     (Some(ran.code), ran.out, ran.err)
 }
 
