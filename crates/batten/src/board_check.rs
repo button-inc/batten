@@ -495,12 +495,18 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
     // whole preset over one graph reading was 2.7B instructions of a 2.9B case
     // (callgrind, 12 Dec). A module naming no family reads through another's
     // package, so it is kept.
-    let sources: Vec<(String, String)> = manifest
-        .modules_at(crate::preset_catalog::RuleScope::Tree)
-        .into_iter()
+    // A module naming no family may lean on a rule another module defines
+    // (they share one package), so a narrowed set that does not compile falls
+    // back to the whole preset — the behaviour before this narrowing.
+    let all = manifest.modules_at(crate::preset_catalog::RuleScope::Tree);
+    let narrowed: Vec<(String, String)> = all
+        .iter()
         .filter(|(_, source)| speaks_over(source, family))
+        .cloned()
         .collect();
-    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))
+    let empty = Value::Object(serde_json::Map::new());
+    let bundle = crate::policy::compile(PRESET, &narrowed, &empty)
+        .or_else(|_| crate::policy::compile(PRESET, &all, &empty))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
     let mut records = serde_json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
