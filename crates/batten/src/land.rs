@@ -2779,7 +2779,8 @@ pub fn verify(
 /// the assertion below pins it at compile time, so a default flipped for
 /// another caller cannot stream a gate log into the lap.
 /// [`verify`] under `lap`, the scope the race's caller held, where it held one
-/// (CLOUD-2904): the gate thread sees no scope it was not handed.
+/// (CLOUD-2904): the gate thread sees no scope it was not handed, so the race
+/// reads its caller's scope before it starts the thread, as it does the forge's.
 fn verify_in_scope(
     lap: Option<crate::lap_env::LapEnv>,
     (root, branch): (&Path, &str),
@@ -3093,11 +3094,6 @@ pub fn verify_raced(
     boundary: &crate::exec::Boundary,
     ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
-    let Gate {
-        command,
-        published,
-        environment,
-    } = gate;
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
     let watched = trunk.map(|(trunk, reference)| {
         let replayed_onto = crate::git::resolve_ref(root, &crate::lease::tracking_ref(reference))
@@ -3143,32 +3139,20 @@ pub fn verify_raced(
     // process under a fixture sent its trunk reads to the network. `None` in
     // production, where `in_scope` runs the arm unchanged.
     let forge = crate::rest::scope();
-    // THE LAP'S SCOPED SETTINGS REACH THE GATE'S THREAD THE SAME WAY
-    // (CLOUD-2904): an in-process lap's gate reads them there.
     let lap = crate::lap_env::current();
     let raced = std::thread::scope(|scope| {
-        let gate = tx.clone();
+        let to_race = tx.clone();
         let gate_forge = forge.clone();
         drop(scope.spawn(move || {
             crate::rest::in_scope(gate_forge, || {
-                let answer = verify_in_scope(
-                    lap,
-                    (root, branch),
-                    Gate {
-                        command,
-                        published,
-                        environment,
-                    },
-                    boundary,
-                    ceiling,
-                );
+                let answer = verify_in_scope(lap, (root, branch), gate, boundary, ceiling);
                 // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
                 // as an arm fired answers only if it got there first. Set before the
                 // send, so the arms' next flag read ends them.
                 let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
                 bell.ring();
                 if !already {
-                    drop(gate.send(Raced::Gate(answer)));
+                    drop(to_race.send(Raced::Gate(answer)));
                 }
             });
         }));
