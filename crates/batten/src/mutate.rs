@@ -6802,7 +6802,39 @@ pub fn list_mutants(
             ran.output
         );
     }
-    schema::listing(&ran.stdout)
+    schema::listing(&ran.stdout).map(within_selection)
+}
+
+/// cargo-mutants' genre for a deleted struct-literal field.
+const STRUCT_FIELD: &str = "StructField";
+
+/// `listed`, less every field deletion outside the selection (CLOUD-2904).
+///
+/// cargo-mutants 27.1.0 applies none of its filters (`--in-diff`, `--re`,
+/// `--exclude-re`, config `exclude_re`) to the `StructField` genre, so a
+/// selection of one function also listed every field deletion in its file:
+/// 13 of 19 over `--re rewrite_through_pin` in `lib.rs`, each judged against a
+/// suite that never meant to cover it. The selection is the set of functions
+/// the other genres were chosen from, per file; a field deletion counts only
+/// inside one of them.
+fn within_selection(listed: Vec<schema::Listed>) -> Vec<schema::Listed> {
+    let selected: std::collections::BTreeSet<(String, String)> = listed
+        .iter()
+        .filter(|mutant| mutant.genre != STRUCT_FIELD)
+        .filter_map(|mutant| {
+            let function = mutant.function.as_ref()?;
+            Some((mutant.file.clone(), function.function_name.clone()))
+        })
+        .collect();
+    listed
+        .into_iter()
+        .filter(|mutant| {
+            mutant.genre != STRUCT_FIELD
+                || mutant.function.as_ref().is_some_and(|function| {
+                    selected.contains(&(mutant.file.clone(), function.function_name.clone()))
+                })
+        })
+        .collect()
 }
 
 /// cargo-mutants' argv for a listing over the change in `listed`, or over
@@ -7093,6 +7125,43 @@ mod tests {
                 .all(|finding| finding.verdict == Verdict::RunnerAbsent)
         );
         assert_eq!(found[2].owner.as_deref(), Some("CLOUD-1"));
+    }
+
+    /// A SELECTION OVER ONE FUNCTION LISTS NO FIELD DELETION FROM ANOTHER
+    /// (CLOUD-2904): cargo-mutants lists every `StructField` mutant of a file
+    /// whatever was selected, so the listing keeps one only inside a function
+    /// the other genres were selected from, in the same file.
+    ///
+    /// Fails by: the escaped field deletion kept, the selected function's own
+    /// dropped, or one in another file of the same name kept.
+    #[test]
+    fn a_selection_over_one_function_lists_no_field_deletion_from_another() {
+        let mutant = |genre: &str, file: &str, function: &str| {
+            serde_json::from_value::<schema::Listed>(serde_json::json!({
+                "name": format!("{file}: {genre} in {function}"),
+                "file": file,
+                "package": "p",
+                "genre": genre,
+                "replacement": "",
+                "span": {"start": {"line": 1, "column": 1}, "end": {"line": 1, "column": 2}},
+                "function": {"function_name": function, "return_type": ""},
+            }))
+            .expect("a listed mutant")
+        };
+        let kept = within_selection(vec![
+            mutant("BinaryOperator", "a.rs", "chosen"),
+            mutant(STRUCT_FIELD, "a.rs", "chosen"),
+            mutant(STRUCT_FIELD, "a.rs", "elsewhere"),
+            mutant(STRUCT_FIELD, "b.rs", "chosen"),
+        ]);
+        let names: Vec<&str> = kept.iter().map(|mutant| mutant.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "a.rs: BinaryOperator in chosen",
+                "a.rs: StructField in chosen"
+            ]
+        );
     }
 
     /// A `policy:` SUITE IS THE MODULE'S OWN `test_` RULES (CLOUD-2904): the
