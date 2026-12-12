@@ -119,7 +119,7 @@
 //! crosses that hop is a file list, never a verdict: no `Finding` is minted on
 //! this path and no rule is evaluated.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -1294,6 +1294,19 @@ impl<'r> Bases<'r> {
         .flatten()
     }
 
+    /// The first base, in order, whose comparison `diff` can read: the base,
+    /// its kind, and the read paths that changed since it. FAILURE WIDENS
+    /// (CLOUD-3044 item 7): a base whose tree cannot be read (its commit
+    /// pruned, or never fetched) moves the lookup to the next, never out of
+    /// the lookup altogether.
+    fn compared(
+        self,
+        mut diff: impl FnMut(&StepRecord) -> Option<BTreeSet<String>>,
+    ) -> Option<(&'r StepRecord, DiffBase, BTreeSet<String>)> {
+        self.in_order()
+            .find_map(|(record, kind)| diff(record).map(|diffs| (record, kind, diffs)))
+    }
+
     /// Which base `record`, the one the comparison used, is.
     fn answered(self, record: &StepRecord) -> crate::lap_counts::Base {
         let same =
@@ -1319,6 +1332,26 @@ impl<'r> Bases<'r> {
         .filter_map(|(held, base)| held.then_some(base))
         .collect()
     }
+}
+
+/// Whether a lap keys against `base` (CLOUD-3044): a read path changed since
+/// it, or the key's non-file parts moved from what it recorded. Otherwise the
+/// base's receipt answers and nothing runs.
+fn keyed_against(diffs: &BTreeSet<String>, nonfile: &str, base: &StepRecord) -> bool {
+    !diffs.is_empty() || nonfile != base.nonfile
+}
+
+/// The counters line a base comparison prints: one diff, against which kind
+/// of base, and whether it keyed.
+fn diff_counters(kind: DiffBase, keyed: bool) -> String {
+    let label = match kind {
+        DiffBase::Record => "record",
+        DiffBase::Target => "target",
+    };
+    format!(
+        "step counters diffs=1 diff_base={label} keys={}",
+        usize::from(keyed)
+    )
 }
 
 /// [`base_answer`] where the closed record is at this very commit.
@@ -1412,24 +1445,15 @@ fn base_answer(
     // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
     // (its commit pruned, or never fetched) moves the lookup to the next base,
     // never out of the lookup altogether.
-    let (record, kind, diffs) = bases.in_order().find_map(|(record, kind)| {
+    let (record, kind, diffs) = bases.compared(|record| {
         crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
             .ok()
-            .map(|diffs| (record, kind, diffs))
     })?;
     let nonfile = current_nonfile(root, &row, args, command)?;
-    let label = match kind {
-        DiffBase::Record => "record",
-        DiffBase::Target => "target",
-    };
-    let candidates = usize::from(!diffs.is_empty() || nonfile != record.nonfile);
-    BASE_KEYED.store(candidates > 0, std::sync::atomic::Ordering::SeqCst);
-    base_counters(
-        err,
-        step,
-        &format!("step counters diffs=1 diff_base={label} keys={candidates}"),
-    );
-    let answer = if candidates > 0 {
+    let keyed = keyed_against(&diffs, &nonfile, record);
+    BASE_KEYED.store(keyed, std::sync::atomic::Ordering::SeqCst);
+    base_counters(err, step, &diff_counters(kind, keyed));
+    let answer = if keyed {
         None
     } else {
         answer_for(step, record.key.as_deref()?)
@@ -8834,9 +8858,9 @@ mod decide_tests {
 /// unviable, 0 missed.
 #[cfg(test)]
 mod bases_tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{Bases, DiffBase, StepRecord};
+    use super::{Bases, DiffBase, StepRecord, diff_counters, keyed_against};
     use crate::lap_counts::Base;
 
     fn record(tree: &str, branch: &str, seq: u64) -> StepRecord {
@@ -8908,6 +8932,49 @@ mod bases_tests {
         assert_eq!(trees(bases), [("t2", DiffBase::Target)], "E1");
         assert_eq!(bases.answered(&records["m2"]), Base::MergeBase, "E1");
         assert_eq!(bases.held(), [Base::MergeBase], "E1");
+    }
+
+    /// D10: a base whose tree cannot be read widens the lookup to the next
+    /// base, never out of it; with none readable, there is no comparison.
+    #[test]
+    fn an_unreadable_base_widens_to_the_next() {
+        let records = BTreeMap::from([
+            (String::from("b1"), record("pruned", "work", 3)),
+            (String::from("m1"), record("tm", "main", 1)),
+        ]);
+        let bases = Bases::of(&records, Some(commits(&["b1"])), "else", commits(&["m1"]));
+        let read = |base: &StepRecord| {
+            (base.tree != "pruned").then(|| BTreeSet::from([String::from("a.txt")]))
+        };
+        let (base, kind, diffs) = bases.compared(read).expect("the target answers");
+        assert_eq!((base.tree.as_str(), kind), ("tm", DiffBase::Target), "D10");
+        assert_eq!(diffs, BTreeSet::from([String::from("a.txt")]), "D10");
+        assert!(bases.compared(|_| None).is_none(), "D10: none readable");
+    }
+
+    /// B1, B2, C5: a lap keys only where a read path changed or the key's
+    /// non-file parts moved; otherwise the base answers.
+    #[test]
+    fn a_lap_keys_only_on_a_changed_read_or_non_file_part() {
+        let base = record("t", "work", 1);
+        let none = BTreeSet::new();
+        let one = BTreeSet::from([String::from("a.txt")]);
+        assert!(!keyed_against(&none, "n", &base), "B1: nothing moved");
+        assert!(keyed_against(&one, "n", &base), "B2: a read path changed");
+        assert!(
+            keyed_against(&none, "moved", &base),
+            "C5: a non-file part moved"
+        );
+        assert_eq!(
+            diff_counters(DiffBase::Record, false),
+            "step counters diffs=1 diff_base=record keys=0",
+            "B1"
+        );
+        assert_eq!(
+            diff_counters(DiffBase::Target, true),
+            "step counters diffs=1 diff_base=target keys=1",
+            "E2"
+        );
     }
 
     /// D2: every held base is asked in order: branch, last named, then target.
