@@ -4227,7 +4227,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
-        flags: &[JSON, SLOW_BASE],
+        flags: &[SLOW_BASE],
     },
     // The runner-file glue a workflow step used a shell for (CLOUD-843, Phase
     // 4): step outputs, the run summary, a verdict mapped to an output, a
