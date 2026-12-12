@@ -801,21 +801,25 @@ fn a_hit_does_not_run_the_command() {
 
 #[test]
 fn a_failing_command_passes_its_code_through_and_records_no_pass() {
-    // CLOUD-1090's property, now the verb's: the child's `2` stays `2` rather
-    // than folding onto a runner's `1`, and a denied run leaves no PASS receipt
-    // the next run could answer from. Each code is a different input state:
-    // over the same one the second run would be answered from the first's
-    // failure receipt (CLOUD-2253).
+    // CLOUD-1090's property, narrowed by rule 5's one table (CLOUD-2904): a
+    // child's `2` stays `2` rather than folding onto a runner's `1`, a code
+    // outside 0/1/2/3 is `2` with its raw value said and kept in the failure
+    // receipt, and a denied run leaves no PASS receipt the next run could
+    // answer from. Each code is a different input state: over the same one the
+    // second run would be answered from the first's failure receipt
+    // (CLOUD-2253).
     let repo = Repo::new("run-fails");
     for (input, code) in [("one\n", "2"), ("two\n", "7")] {
         repo.stage(input);
         let out = repo.run_step(&["mystep"], &["fail"], &[("STUB_CODE", code)]);
-        assert_eq!(
-            out.status.code().map(|code| code.to_string()).as_deref(),
-            Some(code),
-            "{}",
-            common::stderr(&out)
-        );
+        assert_eq!(out.status.code(), Some(2), "{}", common::stderr(&out));
+        if code == "7" {
+            assert!(
+                common::stderr(&out).contains("the command exited 7"),
+                "the raw code is said: {}",
+                common::stderr(&out)
+            );
+        }
     }
     let receipts = repo.receipts();
     assert_eq!(
@@ -826,7 +830,26 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
     for receipt in &receipts {
         assert!(receipt.contains(" exit "), "{receipt}");
     }
+    assert!(
+        receipts.iter().any(|receipt| receipt.contains(" exit 7")),
+        "the receipt keeps the raw code: {receipts:?}"
+    );
     assert_eq!(repo.check(&["mystep"]), "miss");
+}
+
+/// Nextest's failure code is outside the table, so the step answers `2`
+/// (rule 5, CLOUD-2904) — the code the `shape-census` row met as `100`.
+#[test]
+fn a_nextest_failure_code_is_a_violation() {
+    let repo = Repo::new("run-fails-100");
+    repo.stage("one\n");
+    let out = repo.run_step(&["mystep"], &["fail"], &[("STUB_CODE", "100")]);
+    assert_eq!(out.status.code(), Some(2), "{}", common::stderr(&out));
+    assert!(
+        common::stderr(&out).contains("the command exited 100"),
+        "{}",
+        common::stderr(&out)
+    );
 }
 
 /// CLOUD-2091: a step is a gate whose reader is a log, so the command's own
