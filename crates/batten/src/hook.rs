@@ -10449,7 +10449,7 @@ fn call_document_wanting(
             // asks whether the program is one the pin provides; it does not
             // re-parse the command to find out what the program was.
             "programs": if wants.reads("programs") {
-                serde_json::json!(program_reach(&envelope.command))
+                serde_json::json!(program_reach(&envelope.command).as_slice())
             } else {
                 Value::Null
             },
@@ -10703,7 +10703,7 @@ pub(crate) fn task_programs(command: &str, bodies: &crate::taskset::TaskBodies) 
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut found: Vec<Value> = Vec::new();
-    let mut pending = program_reach(command);
+    let mut pending = program_reach(command).to_vec();
     while let Some(entry) = pending.pop() {
         // THE CALL'S OWN ARGUMENTS ARE PART OF WHAT THE TASK RUNS: mise appends
         // them to the task's last `run` line. Dropped, `mise run test:filter -E
@@ -10942,8 +10942,35 @@ pub(crate) fn background_max(max: Option<&str>, default: Option<&str>) -> u64 {
 /// The day a second mediator exists this becomes a set and the key becomes a
 /// name rather than a boolean; spelling it now would be a vocabulary with one
 /// member and no consumer.
-fn program_reach(command: &str) -> Vec<serde_json::Value> {
-    reach_into(command, false, None, REACH_DEPTH, Stage::call())
+fn program_reach(command: &str) -> std::rc::Rc<Vec<serde_json::Value>> {
+    // ONCE PER CALL, NOT ONCE PER ASKER (CLOUD-2904): the document, the
+    // permission subject, the singleton check, the push test and the reset
+    // test each asked for the same command's reach — up to five walks of one
+    // call. The last answer is kept for the life of ONE hook call's scope
+    // (`git::open_scope`, keyed by its epoch) and handed out shared: kept per
+    // thread instead, an answer from one in-process decision was served to the
+    // next, which `preapprove::a_destructive_shell_write_is_left_to_the_host_in_auto`
+    // caught. Outside a scope every ask walks.
+    type Held = Option<(u64, String, std::rc::Rc<Vec<serde_json::Value>>)>;
+    thread_local! {
+        static LAST: std::cell::RefCell<Held> = const { std::cell::RefCell::new(None) };
+    }
+    let walk = || std::rc::Rc::new(reach_into(command, false, None, REACH_DEPTH, Stage::call()));
+    let Some(epoch) = crate::git::scope_epoch() else {
+        return walk();
+    };
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some((at, held, reach)) = last.as_ref()
+            && *at == epoch
+            && held == command
+        {
+            return std::rc::Rc::clone(reach);
+        }
+        let reach = walk();
+        *last = Some((epoch, command.to_owned(), std::rc::Rc::clone(&reach)));
+        reach
+    })
 }
 
 /// The command words of `command`'s programs, as `input.call.programs[]`
@@ -14644,7 +14671,7 @@ pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
 /// compensating control people assume git provides.
 pub(crate) fn destructive_reset_target(envelope: &Envelope) -> Option<String> {
     let reach = program_reach(&envelope.command);
-    for entry in &reach {
+    for entry in reach.iter() {
         let name = entry.get("name").and_then(serde_json::Value::as_str);
         if name != Some("git") {
             continue;
@@ -17886,7 +17913,7 @@ mod tests {
             reach[0]["arguments"],
             serde_json::json!(["config", "--get", "core.hooksPath"])
         );
-        assert_eq!(program_reach("> /tmp/f"), Vec::<serde_json::Value>::new());
+        assert_eq!(*program_reach("> /tmp/f"), Vec::<serde_json::Value>::new());
     }
 
     /// Fails by: a joined line's redirections lost, so the line after reads
@@ -24257,7 +24284,7 @@ deny contains "refused by themodule" if {
     /// table.
     #[test]
     fn each_git_entry_carries_its_subcommand_past_global_options() {
-        let entry = |command: &str| program_reach(command).remove(0);
+        let entry = |command: &str| program_reach(command)[0].clone();
         let pushed = entry("git -C /repo push origin");
         assert_eq!(pushed["subcommand"], "push");
         assert_eq!(pushed["global-options"], serde_json::json!(["-C", "/repo"]));
@@ -24356,7 +24383,7 @@ deny contains "refused by themodule" if {
     fn a_piped_or_backgrounded_cd_does_not_move_a_later_script() {
         let source = |command: &str| {
             program_reach(command)
-                .into_iter()
+                .iter()
                 .find(|entry| entry["opaque"] == true)
                 .map(|entry| entry["source"].clone())
         };
@@ -24588,7 +24615,7 @@ deny contains "refused by themodule" if {
     /// nested reading dropped, or any `mise_tasks` spelling missed.
     #[test]
     fn batten_verbs_and_mise_tasks_are_projected_once() {
-        let land = program_reach("batten land lap main").remove(0);
+        let land = program_reach("batten land lap main")[0].clone();
         assert_eq!(land["subcommand"], "land");
         assert_eq!(land["nested"], "lap");
         for (command, tasks) in [
@@ -24609,17 +24636,17 @@ deny contains "refused by themodule" if {
             ("mise watch build -t verify", vec!["build", "verify"]),
         ] {
             assert_eq!(
-                program_reach(command).remove(0)["tasks"],
+                program_reach(command)[0].clone()["tasks"],
                 serde_json::json!(tasks),
                 "{command}"
             );
         }
         assert_eq!(
-            program_reach("mise exec -- ls").remove(0)["tasks"],
+            program_reach("mise exec -- ls")[0].clone()["tasks"],
             serde_json::Value::Null
         );
         assert_eq!(
-            program_reach("mise ls").remove(0)["tasks"],
+            program_reach("mise ls")[0].clone()["tasks"],
             serde_json::Value::Null
         );
     }
