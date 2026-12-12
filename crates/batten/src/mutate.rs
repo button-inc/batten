@@ -2329,9 +2329,32 @@ fn spawn_suite(
 ) -> Result<Ran> {
     // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
     // too ([`watch_owner_as`]).
+    spawn_command(
+        suite_command(dir, program, args, env, inherited()),
+        bound,
+        said,
+    )
+}
+
+/// The names this process inherited: what a spawn scrubs from ([`Scrub`]).
+fn inherited() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .collect()
+}
+
+/// The command [`spawn_suite`] runs, over the `inherited` names: `env` and the
+/// suite's owner set, and every name [`suite_scrubbed`] takes removed.
+fn suite_command(
+    dir: &Path,
+    program: Program<'_>,
+    args: &[String],
+    env: &[(String, String)],
+    inherited: Vec<String>,
+) -> std::process::Command {
     let mut env = env.to_vec();
     env.push((SUITE_OWNER.to_owned(), std::process::id().to_string()));
-    spawn_scrubbed(dir, program, args, &env, bound, said, suite_scrubbed)
+    scrubbed_command(dir, program, args, &env, (suite_scrubbed, inherited))
 }
 
 /// Which inherited variables a spawn removes, given the names it inherited
@@ -2352,7 +2375,22 @@ fn spawn_scrubbed(
     said: Said,
     scrub: Scrub,
 ) -> Result<Ran> {
-    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    spawn_command(
+        scrubbed_command(dir, program, args, env, (scrub, inherited())),
+        bound,
+        said,
+    )
+}
+
+/// `program` with `args` in `dir`: every name `scrub` takes of `inherited`
+/// removed, then `env` set.
+fn scrubbed_command(
+    dir: &Path,
+    program: Program<'_>,
+    args: &[String],
+    env: &[(String, String)],
+    (scrub, inherited): (Scrub, Vec<String>),
+) -> std::process::Command {
     let program = program.name();
     #[expect(
         clippy::disallowed_types,
@@ -2360,15 +2398,23 @@ fn spawn_scrubbed(
     )]
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(dir);
-    let inherited: Vec<String> = std::env::vars_os()
-        .filter_map(|(key, _)| key.into_string().ok())
-        .collect();
     for key in scrub(inherited.into_iter(), env) {
         command.env_remove(key);
     }
     for (key, value) in env {
         command.env(key, value);
     }
+    command
+}
+
+/// Run `command` under `bound`, its output as `said` asks.
+fn spawn_command(
+    mut command: std::process::Command,
+    bound: std::time::Duration,
+    said: Said,
+) -> Result<Ran> {
+    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let program = command.get_program().to_string_lossy().into_owned();
     // A suite reads stdin, and the sweep's own declarations used to be on it —
     // measured on `claimed-keys`, where each invocation SWALLOWED the rows after
     // the one it was running, three declared rows reached two, and the sweep
@@ -8151,6 +8197,46 @@ mod tests {
                 crate::lap_counts::STEP,
             ]
         );
+    }
+
+    /// A SEED'S OR SWEEP'S SUITE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276,
+    /// 11 Dec): the command a suite runs removes `BATTEN_TASK_PID` and
+    /// `BATTEN_STEP` it inherited, sets its owner, and leaves the rest.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a seed over a toy crate whose
+    /// case recorded what it saw, 2.7 s; the built command is the decision.
+    ///
+    /// Fails by: a suite spawned with the counter variables, so whatever it
+    /// runs writes the lap's row, or a variable it did not inherit touched.
+    #[test]
+    fn a_suites_command_drops_its_supervisors_counters() {
+        let inherited = [crate::step::TASK_PID, crate::lap_counts::STEP, "PATH"]
+            .map(String::from)
+            .to_vec();
+        let command = suite_command(
+            Path::new("."),
+            Program::Cargo,
+            &[],
+            &[(String::from("A"), String::from("1"))],
+            inherited,
+        );
+        let envs: std::collections::BTreeMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get(crate::step::TASK_PID), Some(&None));
+        assert_eq!(envs.get(crate::lap_counts::STEP), Some(&None));
+        assert_eq!(envs.get("A"), Some(&Some(String::from("1"))));
+        assert_eq!(
+            envs.get(SUITE_OWNER),
+            Some(&Some(std::process::id().to_string()))
+        );
+        assert!(!envs.contains_key("PATH"), "{envs:?}");
     }
 
     /// Fails by: cargo-mutants, which runs as itself, reported absent, or a

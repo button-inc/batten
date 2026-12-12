@@ -1664,48 +1664,6 @@ fn a_journaled_case_never_sees_its_supervisors_counters() {
     );
 }
 
-/// NOR DOES A SWEEP'S OR A SEED'S SUITE (#1276, 11 Dec): after the journal's
-/// cases were scrubbed, the 105-mutant unit case still reached the lap as
-/// `ledger -:seed receipts=105 reused=103 run=2`, run by the inline reach
-/// seed's suite, which inherited `BATTEN_TASK_PID`. Here a seed's suite runs a
-/// case that records which of the counter variables it can see.
-///
-/// Fails by: a suite run by a sweep or a seed started with either variable.
-#[test]
-fn a_seeds_suite_never_sees_its_supervisors_counters() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let peeking = SELECTED.replace(
-        "#[test]\n    fn unrecorded() {",
-        "#[test]\n    fn peeks() {\n        \
-         let dir = std::path::PathBuf::from(std::env::var(\"FIXTURE_LOG\").unwrap());\n        \
-         let seen: Vec<String> = [\"BATTEN_TASK_PID\", \"BATTEN_STEP\"].iter()\
-         .filter(|name| std::env::var_os(name).is_some()).map(|name| name.to_string()).collect();\n        \
-         std::fs::write(dir.join(\"peeks\"), seen.join(\",\")).unwrap();\n    }\n    \
-         #[test]\n    fn unrecorded() {",
-    );
-    let repo = seedable_repo("step-seed-counters", &peeking);
-    let log = common::scratch("step-seed-counters-log");
-    let output = common::batten()
-        .args(["mutate", "cargo"])
-        .current_dir(&repo)
-        .env(batten::mutate::resume::SEED_ENV, "1")
-        .env("MUTANT_PHASE", "reach")
-        .env("FIXTURE_LOG", &log)
-        .env("BATTEN_TASK_PID", "4242")
-        .env(batten::lap_counts::STEP, "suite")
-        .env_remove("CI")
-        .env_remove("BATTEN_LAP_BASE")
-        .streamed_output()
-        .expect("run batten");
-    let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
-    said.push_str(&common::stderr(&output));
-    assert_eq!(
-        std::fs::read_to_string(log.join("peeks")).expect("the seed's suite ran the case"),
-        "",
-        "{said}"
-    );
-}
-
 /// After a sweep, the lap's passes are keyed for the next head and no reach
 /// seed starts ([`batten::after_the_sweep`]): each held case whose last run
 /// passed over this tree takes a pass, the store being the sweep's own.
