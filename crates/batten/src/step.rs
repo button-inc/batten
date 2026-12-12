@@ -6056,7 +6056,25 @@ fn graph_phase(
         // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
         // which may sit outside the §7 table; anything else is a spawn that
         // never decided, which is internal.
-        let code = match spawn_node(&argv, &settings, &mut report) {
+        // A GRAPH RUN IN PROCESS RUNS A KEYED NODE IN PROCESS (CLOUD-2904):
+        // the same `step run <id>` its spawn would be, through the runner the
+        // library installs; a node handed paths, and every spawned graph,
+        // spawns as before.
+        let in_process = crate::exec::published_var("BATTEN_BIN")
+            .is_some()
+            .then(|| NODE_RUNNER.get().copied())
+            .flatten()
+            .filter(|_| row.is_keyed() && narrowed.is_none());
+        let ran = match in_process {
+            Some(runner) => {
+                let mut lines = Vec::new();
+                let ran = runner(&row.id, &mut lines);
+                let _ = std::io::stderr().write_all(&lines);
+                ran
+            }
+            None => spawn_node(&argv, &settings, &mut report),
+        };
+        let code = match ran {
             Ok(code) => code.code(),
             Err(error) => error
                 .downcast_ref::<crate::error::Passthrough>()
@@ -6083,6 +6101,19 @@ fn graph_phase(
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// The library's `step run <id>`, for a node a graph run in process runs in
+/// process (CLOUD-2904): installed by the library, so this module never names
+/// the verb's caller.
+pub type NodeRunner = fn(&str, &mut dyn Write) -> Result<ExitCode>;
+
+/// The installed [`NodeRunner`], if any.
+static NODE_RUNNER: std::sync::OnceLock<NodeRunner> = std::sync::OnceLock::new();
+
+/// Install the [`NodeRunner`]; a second install keeps the first.
+pub fn install_node_runner(runner: NodeRunner) {
+    let _ = NODE_RUNNER.set(runner);
 }
 
 /// The line a spawned node that failed with no capture handle owes its red

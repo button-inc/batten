@@ -13677,10 +13677,26 @@ pub fn land_verify_in(
     })
 }
 
+/// `step run <step>` with no arguments, in this process: the node an
+/// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
+fn run_node_in_process(step: &str, err: &mut dyn Write) -> Result<ExitCode> {
+    let command = match crate::step::resolve_command(step, &[])? {
+        crate::step::Resolved::Run(command) => command,
+        crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
+    };
+    if let Some(answered) = crate::step::answer_before_running(step, &[], &command, None, err) {
+        return answered;
+    }
+    let ran = run_step_watched(step, (&[], None), &command, err);
+    land::receipts::join_if_written();
+    ran
+}
+
 /// The process-wide hooks the binary installs before it runs a verb: the
 /// output-wait sink, the shared receipt store, the journal's lap calls and the
 /// unit store's drainer. Idempotent, so a test process calls it per case.
 pub fn install_process_hooks() {
+    step::install_node_runner(run_node_in_process);
     exec::install_output_wait(recorder::record_wait_entry);
     step::install_shared_store(step::SharedStore {
         refresh: land::receipts::refresh,
