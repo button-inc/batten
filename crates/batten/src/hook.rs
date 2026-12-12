@@ -11636,16 +11636,33 @@ enum Call {
 
 /// The spawn calls `language`'s text spells, in order.
 fn spawn_calls(language: Language, text: &str) -> Vec<(usize, Call)> {
-    let named: &str = match language {
-        Language::Python => {
-            r"\b(?:subprocess\.|os\.)?(run|call|check_call|check_output|Popen|getoutput|getstatusoutput|system|popen)\s*\("
-        }
-        Language::Node => {
-            r"(?:\bchild_process\.|\bcp\.|^|[^.\w])(execSync|exec|spawnSync|spawn|execFileSync|execFile)\s*\("
-        }
-        Language::Perl | Language::Ruby => r"(?:^|[^.\w])(system|exec|spawn)\b\s*\(?",
+    // COMPILED ONCE PER PROCESS (CLOUD-3129): a reach scans many programs, and
+    // compiling these per call was most of a unit case's 12 ms.
+    static PYTHON: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\b(?:subprocess\.|os\.)?(run|call|check_call|check_output|Popen|getoutput|getstatusoutput|system|popen)\s*\(",
+        )
+        .ok()
+    });
+    static NODE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:\bchild_process\.|\bcp\.|^|[^.\w])(execSync|exec|spawnSync|spawn|execFileSync|execFile)\s*\(",
+        )
+        .ok()
+    });
+    // PERL AND RUBY ARE LEXED, NOT MATCHED (CLOUD-3129): one pass finds their
+    // calls, backticks and `qx(`/`%x(` bodies and skips the text a program
+    // only holds, so no pattern is compiled for them at all.
+    if matches!(language, Language::Perl | Language::Ruby) {
+        let mut calls = script_lexed(text, language == Language::Perl);
+        calls.sort_by_key(|(at, _)| *at);
+        return calls;
+    }
+    let named = match language {
+        Language::Python => &*PYTHON,
+        _ => &*NODE,
     };
-    let Ok(named) = regex::Regex::new(named) else {
+    let Some(named) = named.as_ref() else {
         return Vec::new();
     };
     // A bare name is a spawn only where its module is in scope.
@@ -11684,52 +11701,23 @@ fn spawn_calls(language: Language, text: &str) -> Vec<(usize, Call)> {
             },
         ));
     }
-    // Backticks run a shell in Perl and Ruby; in JavaScript they are a template
-    // string, which only a named call above can hand to a shell.
-    //
-    // DATA IS NOT A CALL (CLOUD-3129): a backtick, `system` or `qx(` written
-    // inside a string literal, a comment, or a Perl quote-like operator
-    // (`s///`, `m//`, `qr`, `tr`, `y`, `q`, `qq`, `qw`) is text the program
-    // holds, never a command it runs. Read as calls, a substitution script
-    // whose replacement text named `mise run land` was refused as running it.
-    let inert = if matches!(language, Language::Perl | Language::Ruby) {
-        let (inert, backticks) = perl_lexed(text, language == Language::Perl);
-        calls.extend(
-            backticks
-                .into_iter()
-                .map(|(at, body)| (at, Call::Backtick(body))),
-        );
-        inert
-    } else {
-        Vec::new()
-    };
-    if matches!(language, Language::Perl | Language::Ruby) {
-        let quoted = if language == Language::Perl {
-            r"\bqx\(([^)]*)\)"
-        } else {
-            r"%x\(([^)]*)\)"
-        };
-        if let Ok(quoted) = regex::Regex::new(quoted) {
-            for found in quoted.captures_iter(text) {
-                if let (Some(whole), Some(body)) = (found.get(0), found.get(1)) {
-                    calls.push((whole.start(), Call::Backtick(body.as_str().to_owned())));
-                }
-            }
-        }
-    }
-    calls.retain(|(at, _)| !inert.iter().any(|span| span.contains(at)));
     calls.sort_by_key(|(at, _)| *at);
     calls
 }
 
-/// A Perl or Ruby program's inert spans — string literals, comments, and (in
-/// Perl) the quote-like operators — and its backtick commands outside them, in
-/// one left-to-right pass so a quote inside a backtick body, or a backtick
-/// inside a string, cannot desynchronise the other.
-fn perl_lexed(text: &str, perl: bool) -> (Vec<std::ops::Range<usize>>, Vec<(usize, String)>) {
+/// A Perl or Ruby program's spawn calls, in one left-to-right pass.
+///
+/// `system`, `exec` and `spawn`, backticks, Perl's `qx(…)` and Ruby's `%x(…)`
+/// run a command. DATA IS NOT A CALL (CLOUD-3129): the same spellings inside a
+/// string literal, a comment, or a Perl quote-like operator (`s///`, `m//`,
+/// `qr`, `tr`, `y`, `q`, `qq`, `qw`) are text the program holds, never a
+/// command it runs — read as calls, a substitution script whose replacement
+/// text named `mise run land` was refused as running it. One pass, so a quote
+/// inside a backtick body, or a backtick inside a string, cannot desynchronise
+/// the other.
+fn script_lexed(text: &str, perl: bool) -> Vec<(usize, Call)> {
     let bytes = text.as_bytes();
-    let mut inert = Vec::new();
-    let mut backticks = Vec::new();
+    let mut calls = Vec::new();
     let mut at = 0;
     // The end of a literal opened at `from` by `open`, honouring backslashes
     // and a bracket delimiter's nesting.
@@ -11762,33 +11750,64 @@ fn perl_lexed(text: &str, perl: bool) -> (Vec<std::ops::Range<usize>>, Vec<(usiz
     let word_before = |i: usize| {
         i > 0
             && (bytes[i - 1].is_ascii_alphanumeric()
-                || matches!(bytes[i - 1], b'_' | b'$' | b'@' | b'%'))
+                || matches!(bytes[i - 1], b'_' | b'$' | b'@' | b'%' | b'.'))
+    };
+    // `qx(…)` / `%x(…)`: the body up to the first `)`, as a backtick's.
+    let quoted_command = |open: usize| -> (String, usize) {
+        let end = text[open..].find(')').map_or(bytes.len(), |n| open + n);
+        (text[open..end].to_owned(), (end + 1).min(bytes.len()))
     };
     while at < bytes.len() {
         match bytes[at] {
             b'#' if !word_before(at) || at == 0 => {
-                let end = text[at..].find('\n').map_or(bytes.len(), |n| at + n);
-                inert.push(at..end);
-                at = end;
+                at = text[at..].find('\n').map_or(bytes.len(), |n| at + n);
             }
-            quote @ (b'\'' | b'"') => {
-                let end = close_of(at + 1, quote);
-                inert.push(at..end);
-                at = end;
-            }
+            quote @ (b'\'' | b'"') => at = close_of(at + 1, quote),
             b'`' => {
                 let end = text[at + 1..].find('`').map_or(bytes.len(), |n| at + 1 + n);
-                backticks.push((at, text[at + 1..end].to_owned()));
+                calls.push((at, Call::Backtick(text[at + 1..end].to_owned())));
                 at = (end + 1).min(bytes.len());
             }
-            c if perl && c.is_ascii_alphabetic() && !word_before(at) => {
+            b'%' if !perl && text[at..].starts_with("%x(") => {
+                let (body, end) = quoted_command(at + 3);
+                calls.push((at, Call::Backtick(body)));
+                at = end;
+            }
+            c if c.is_ascii_alphabetic() && !word_before(at) => {
                 let word_end = text[at..]
                     .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .map_or(bytes.len(), |n| at + n);
                 let word = &text[at..word_end];
+                if matches!(word, "system" | "exec" | "spawn") {
+                    // `system (…)`, `system(…)` and `system '…'` alike: the
+                    // arguments open past any blanks and one `(`.
+                    let blanks = text[word_end..]
+                        .find(|c: char| c != ' ' && c != '\t')
+                        .map_or(bytes.len(), |n| word_end + n);
+                    let open = if bytes.get(blanks) == Some(&b'(') {
+                        blanks + 1
+                    } else {
+                        blanks
+                    };
+                    calls.push((
+                        at,
+                        Call::Named {
+                            name: word.to_owned(),
+                            open,
+                        },
+                    ));
+                    at = word_end;
+                    continue;
+                }
+                if perl && word == "qx" && bytes.get(word_end) == Some(&b'(') {
+                    let (body, end) = quoted_command(word_end + 1);
+                    calls.push((at, Call::Backtick(body)));
+                    at = end;
+                    continue;
+                }
                 let parts = match word {
-                    "s" | "tr" | "y" => 2,
-                    "m" | "qr" | "q" | "qq" | "qw" => 1,
+                    "s" | "tr" | "y" if perl => 2,
+                    "m" | "qr" | "q" | "qq" | "qw" if perl => 1,
                     _ => 0,
                 };
                 let delimiter = bytes.get(word_end).copied().filter(|d| {
@@ -11813,7 +11832,6 @@ fn perl_lexed(text: &str, perl: bool) -> (Vec<std::ops::Range<usize>>, Vec<(usiz
                                 end = close_of(end, open);
                             }
                         }
-                        inert.push(at..end);
                         at = end;
                     }
                 }
@@ -11821,7 +11839,7 @@ fn perl_lexed(text: &str, perl: bool) -> (Vec<std::ops::Range<usize>>, Vec<(usiz
             _ => at += 1,
         }
     }
-    (inert, backticks)
+    calls
 }
 
 /// The arguments of the call whose argument list opens at `open`: up to the
