@@ -1588,6 +1588,24 @@ fn collect_text_leaves(
 /// the 100-line lint when this branch and `main` each landed a table into it,
 /// and this is the block with a rationale of its own rather than one more
 /// `under(...)` call in the list.
+/// THE LAP IS ITS DECLARED GROUPS (CLOUD-3129, CLOUD-2974 Part 5). `[land]
+/// verify` named a command the engine cannot see into — a task runner's,
+/// typically — so a lap's checks lived outside the one table. A config that
+/// still sets it is refused at load, pointing at `groups`.
+fn validate_land(config: &Config) -> Result<()> {
+    if config
+        .land()
+        .as_ref()
+        .is_some_and(|land| !land.verify.is_empty())
+    {
+        return Err(crate::error::UsageError::raise(
+            "`[land] verify` is retired: declare the lap as `[land] groups`, the step \
+             table's groups the verify stage runs in order, and `[land] receipt`",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_remedy_tables(config: &Config) -> Result<()> {
     // THE STEP TABLE'S NAMES TOO (CLOUD-3129): a remedy naming
     // `batten step run <id>` or `batten step graph run <group>` names a declared
@@ -1796,6 +1814,7 @@ fn validate_tables(config: &Config, text: &str, source: &str, grammar: Grammar) 
         crate::config_check::redirect::validate(config.redirects_raw()),
     )?;
     validate_remedy_tables(config)?;
+    validate_land(config)?;
     // And the MCP table, at load for the identical reason (CLOUD-1260). Every
     // clause is a property of the TABLE — a duplicated id, a path that would
     // leave its root, a reduction over no fields at all — so it is knowable

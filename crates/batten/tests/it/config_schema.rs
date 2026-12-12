@@ -1165,3 +1165,25 @@ fn an_over_cap_column_is_refused_by_both_the_schema_and_the_binary() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `[land] verify` IS RETIRED (CLOUD-3129, CLOUD-2974 Part 5): the lap is its
+/// declared `[land] groups`, so a config that still names a verify command is
+/// refused at load, and the refusal points at `groups`. Fails by: the field
+/// loading again, or a refusal that names no replacement.
+#[test]
+fn land_verify_is_refused_with_a_pointer_to_groups() {
+    let refused = batten::loader::config::parse(
+        "version = 1\n\n[land]\nverify = [\"mise\", \"run\", \"verify\"]\n",
+        "batten.toml",
+    )
+    .expect_err("a config setting `[land] verify` is refused");
+    assert!(
+        format!("{refused:#}").contains("[land] groups"),
+        "the refusal points at groups: {refused:#}"
+    );
+    batten::loader::config::parse(
+        "version = 1\n\n[land]\ngroups = [\"g\"]\nreceipt = \"verify\"\n",
+        "batten.toml",
+    )
+    .expect("a config declaring only groups loads");
+}
