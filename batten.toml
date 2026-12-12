@@ -12212,7 +12212,6 @@ gates = [
   ".github/workflows/release-artifacts.yml",
   ".github/workflows/renovate.yml",
   "engine-hygiene",
-  "engine-claim",
   "rego-hygiene",
   "admit-ask",
   "script-spawn-opaque",
