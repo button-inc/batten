@@ -238,6 +238,11 @@ fn findings(root: &Path) -> Vec<String> {
     .collect()
 }
 
+// THE MODULE'S DECISIONS ARE ITS OWN `test_` RULES (CLOUD-3136), judged in
+// process by the `policy:` mutation suite. This case stays because it is the
+// engine parsing the real `batten.toml` document the row declares; the cases
+// that only restated a rule moved to `test_an_empty_list_is_refused_for_what_it_no_longer_covers`,
+// `test_an_authority_with_no_list_is_could_not_look` and `test_the_landed_list_is_clean`.
 #[test]
 fn a_list_admitting_a_path_that_moves_the_tier_is_refused() {
     // The direction that LOSES A VERDICT: `batten.toml` declared inert would let
@@ -250,37 +255,4 @@ fn a_list_admitting_a_path_that_moves_the_tier_is_refused() {
         findings(&root).contains(&"batten.toml".to_owned()),
         "the admitted live path is reported"
     );
-}
-
-#[test]
-fn a_list_that_stopped_covering_an_inert_path_is_reported_too() {
-    // The direction that costs a BILL, whose only symptom is minutes.
-    let root = tree(
-        "dropped",
-        "version = 1\n\n[ci]\nslow_inert = [\".serena/memories/\"]\n",
-    );
-    assert!(
-        !findings(&root).is_empty(),
-        "dropping `.coderabbit.yaml` is a finding, not a quiet narrowing"
-    );
-}
-
-#[test]
-fn an_undeclared_list_is_could_not_look_rather_than_clean() {
-    let root = tree("undeclared", "version = 1\n");
-    assert!(
-        !findings(&root).is_empty(),
-        "a list nobody could read is not a list anybody reviewed"
-    );
-}
-
-#[test]
-fn a_sound_list_is_clean() {
-    // The shape that has to keep PASSING — without it every case above is green
-    // over a module that reports on everything.
-    let root = tree(
-        "sound",
-        "version = 1\n\n[ci]\nslow_inert = [\".serena/memories/\", \".coderabbit.yaml\"]\n",
-    );
-    assert_eq!(findings(&root), Vec::<String>::new(), "no findings");
 }
