@@ -2586,11 +2586,13 @@ pub(crate) fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &
     keyed_group_dir(git_dir, family, group).join(crate::tools::digest(key.as_bytes()))
 }
 
-/// Write one grouped record's value whole.
+/// Write one grouped record's value whole. Only its own cases write one
+/// directly; the engine's writers go through the keyed record they own.
 ///
 /// # Errors
 ///
 /// An internal error when the store cannot be written.
+#[cfg(test)]
 pub(crate) fn keyed_group_write(
     git_dir: &Path,
     family: &str,

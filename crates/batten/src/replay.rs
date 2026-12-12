@@ -822,6 +822,16 @@ pub fn run_with(
     run_over(root, base, (json, structural), Some(runners), out)
 }
 
+/// Every file the branch moved, old path to new (CLOUD-2789): what a base
+/// body is translated through before it is judged.
+fn file_moves(successor_of: &BTreeMap<String, Option<String>>) -> BTreeMap<String, String> {
+    successor_of
+        .iter()
+        .filter_map(|(old, new)| Some((old.clone(), new.clone()?)))
+        .filter(|(old, new)| old != new)
+        .collect()
+}
+
 /// [`run`], its union runs `runners`' where given.
 fn run_over(
     root: &Path,
@@ -838,13 +848,7 @@ fn run_over(
     // The head text each modified file is spliced from, by path.
     let mut splices: BTreeMap<String, (String, Vec<Modified>)> = BTreeMap::new();
     let successor_of = successors(&before, &after);
-    // Every file the branch moved, old path to new (CLOUD-2789): what a base
-    // body is translated through before it is judged.
-    let moves: BTreeMap<String, String> = successor_of
-        .iter()
-        .filter_map(|(old, new)| Some((old.clone(), new.clone()?)))
-        .filter(|(old, new)| old != new)
-        .collect();
+    let moves = file_moves(&successor_of);
     // Which item each path names, at base and at HEAD, and the items the
     // branch moved between files (CLOUD-2789): a body is judged by what it
     // names, so a path respelled at an item's new home is no change.

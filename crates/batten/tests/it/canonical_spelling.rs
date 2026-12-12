@@ -175,7 +175,7 @@ fn the_census_sees_the_calls_it_ratchets() {
 #[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
 fn canonical_over_the_tree() {
     let found = bare_calls(&common::at_root("."));
-    let problems = off_ceiling(&found, &CEILINGS);
+    let problems = off_ceiling(&found, CEILINGS);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     // THE ANTI-VACUITY ARM over the tree: the one file known to carry calls
     // must be seen carrying them.

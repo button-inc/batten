@@ -2968,6 +2968,41 @@ fn record_watch(owner: &Path, branch: &str, started_tip: Option<&str>, tracking:
     ));
 }
 
+/// The pushed tip of `branch`, where it has moved past `started_tip` since the
+/// lap began; recorded before the caller cancels (8 Dec).
+fn branch_moved_since(
+    owner: &Path,
+    branch: &str,
+    tracking: &str,
+    started_tip: Option<&String>,
+) -> Option<String> {
+    let tip = crate::git::resolve_ref(owner, tracking).ok().flatten()?;
+    // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a lap
+    // verifying an unpushed head sees the tracking ref behind it, and read as
+    // "moved" it restarted 1,068 times without reaching `phase lease`
+    // (`land_lap` kill case).
+    let moved = started_tip
+        .is_some_and(|was| {
+            moved_past(
+                was,
+                &tip,
+                crate::git::is_ancestor(owner, &tip, was).ok().flatten() == Some(true),
+            )
+        })
+        .then_some(tip);
+    // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that armed and
+    // still ran on past a push said nothing about whether it saw the move or
+    // failed to stop the gate.
+    if let Some(tip) = &moved {
+        drop(record_line(
+            owner,
+            branch,
+            &format!("{LAP_RECORD} moved {tip}"),
+        ));
+    }
+    moved
+}
+
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
 ///
 /// # What this reclaims, and why it is not [`stale`]
@@ -3113,7 +3148,7 @@ pub fn verify_raced(
                 if !already {
                     drop(gate.send(Raced::Gate(answer)));
                 }
-            })
+            });
         }));
 
         let arms = Arms {
@@ -3142,35 +3177,8 @@ pub fn verify_raced(
                 // restarted on a push, and nothing said whether the arm had a tip
                 // to compare or returned at once.
                 record_watch(owner, branch, started_tip.as_deref(), &tracking);
-                let branch_moved = || {
-                    let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
-                    // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a
-                    // lap verifying an unpushed head sees the tracking ref behind
-                    // it, and read as "moved" it restarted 1,068 times without
-                    // reaching `phase lease` (`land_lap` kill case).
-                    let moved = started_tip
-                        .as_ref()
-                        .is_some_and(|was| {
-                            moved_past(
-                                was,
-                                &tip,
-                                crate::git::is_ancestor(owner, &tip, was).ok().flatten()
-                                    == Some(true),
-                            )
-                        })
-                        .then_some(tip);
-                    // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that
-                    // armed and still ran on past a push said nothing about
-                    // whether it saw the move or failed to stop the gate.
-                    if let Some(tip) = &moved {
-                        drop(record_line(
-                            owner,
-                            branch,
-                            &format!("{LAP_RECORD} moved {tip}"),
-                        ));
-                    }
-                    moved
-                };
+                let branch_moved =
+                    || branch_moved_since(owner, branch, &tracking, started_tip.as_ref());
                 let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
                     read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
                 };
@@ -3188,7 +3196,7 @@ pub fn verify_raced(
                     watch_branch: started_tip.is_some(),
                 };
                 watch_arm(owner, watched.as_ref(), &seam, &arms);
-            })
+            });
         }));
 
         drop(tx);
