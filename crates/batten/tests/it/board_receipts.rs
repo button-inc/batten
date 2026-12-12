@@ -233,6 +233,36 @@ use common::{Fixture, run_with_stdin, stderr};
 /// the authority: a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
 fn repo(name: &str) -> PathBuf {
+    // ROWS-ONLY (CLOUD-2904): every committed row a tracker call reaches, copied
+    // out of `batten.toml` by id, and the `[[pattern]]` table the `issue-read`
+    // mint grades with. That the WHOLE config still decides these calls the same
+    // way is the census's: `cli::receipt_census_*` (one case per receipt row)
+    // and the shape census, both run by the `shape-census` step.
+    let config = format!(
+        "{}{}",
+        common::committed_rows(&[
+            ("mint", "name", "issue-read"),
+            ("mint", "name", "issue-search"),
+            ("mint", "name", "groom"),
+            ("rule", "id", "issue list unread"),
+            ("rule", "id", "review judge unread"),
+            ("rule", "id", "plan grade unread"),
+            ("rule", "id", "plan file loose"),
+            ("rule", "id", "issue read stale"),
+            ("rule", "id", "issue read loose"),
+        ]),
+        common::declared_patterns()
+    );
+    common::rows_repo(name, &config, "main", &[])
+}
+
+/// The whole committed authority and its modules, for the one case that is
+/// about a module the rows above do not carry.
+#[expect(
+    dead_code,
+    reason = "kept until a case shows it needs the whole authority"
+)]
+fn committed_repo(name: &str) -> PathBuf {
     let staged = Fixture::new(name).config(&common::committed_config());
     // The modules the committed config names, copied by ENUMERATION rather than by
     // name, and staged BEFORE the commit so they are tracked like the config is.
