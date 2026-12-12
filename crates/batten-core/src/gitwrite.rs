@@ -1841,12 +1841,17 @@ pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Resul
     if dir.exists() || admin.exists() {
         return Err(anyhow::anyhow!("worktree {id} exists"));
     }
-    let repo = gix::open(common)
-        .map_err(|err| anyhow::anyhow!("worktree: {} will not open: {err}", common.display()))?;
-    let head = repo
-        .rev_parse_single(commit)
-        .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
-        .detach();
+    // A FULL OBJECT ID NEEDS NO OPEN (CLOUD-2904): a lap names its commit by
+    // id, and `write_link` opens the linked tree anyway, so resolving it here
+    // opened the store a second time. A symbolic name still resolves.
+    let head = match gix::ObjectId::from_hex(commit.as_bytes()) {
+        Ok(id) => id,
+        Err(_) => gix::open(common)
+            .map_err(|err| anyhow::anyhow!("worktree: {} will not open: {err}", common.display()))?
+            .rev_parse_single(commit)
+            .map_err(|err| anyhow::anyhow!("worktree: {commit} will not resolve: {err}"))?
+            .detach(),
+    };
     // CRASH-ONLY, SO UNSYNCED (CLOUD-3126): a lap or staged tree a power loss
     // leaves half-written is removed and relinked by its next provision, so an
     // `fsync` per admin file buys nothing and cost each provision ~6 ms.
