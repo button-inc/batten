@@ -2866,7 +2866,7 @@ fn guarded_sources(engine: &regorus::Engine) -> Option<Vec<(String, String)>> {
 /// program and five per suite program, measured at 26% of `policy test`'s
 /// samples against main's one. Built once per engine and handed to each, the
 /// answers are the same and the render is paid once.
-struct Ast(Vec<serde_json::Value>);
+struct Ast(Vec<crate::ast_node::Node>);
 
 impl Ast {
     /// `engine`'s modules, or `None` where the AST will not serialise.
@@ -2892,8 +2892,8 @@ impl Ast {
                 ast: module,
             })
             .collect();
-        match serde_json::to_value(&policies).ok()? {
-            serde_json::Value::Array(modules) => Some(Self(modules)),
+        match crate::ast_node::Node::of(&policies).ok()? {
+            crate::ast_node::Node::Array(modules) => Some(Self(modules)),
             _ => None,
         }
     }
@@ -2970,8 +2970,7 @@ fn guarded_sources_of(ast: &Ast) -> Option<Vec<(String, String)>> {
 #[must_use]
 pub fn case_inputs(bundle: &Bundle) -> Option<Vec<String>> {
     let engine = bundle.evaluator.engine()?;
-    let json = engine.get_ast_as_json().ok()?;
-    let policies: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    let policies = Ast::of(engine)?.0;
     let mut inputs = BTreeSet::new();
     for policy in &policies {
         let text = policy.get("source")?.get("contents")?.as_str()?;
@@ -3009,10 +3008,13 @@ pub fn case_inputs(bundle: &Bundle) -> Option<Vec<String>> {
 }
 
 /// The source text of every `with input as <term>` term under `node`.
-fn input_terms(node: &serde_json::Value, text: &str, found: &mut Vec<String>) {
+fn input_terms(node: &crate::ast_node::Node, text: &str, found: &mut Vec<String>) {
     match node {
-        serde_json::Value::Object(map) => {
-            if let Some(mods) = map.get("with_mods").and_then(serde_json::Value::as_array) {
+        crate::ast_node::Node::Object(map) => {
+            if let Some(mods) = map
+                .get("with_mods")
+                .and_then(crate::ast_node::Node::as_array)
+            {
                 for modifier in mods {
                     let names_input = modifier
                         .get("refr")
@@ -3031,7 +3033,7 @@ fn input_terms(node: &serde_json::Value, text: &str, found: &mut Vec<String>) {
                 input_terms(value, text, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 input_terms(item, text, found);
             }
@@ -3041,7 +3043,7 @@ fn input_terms(node: &serde_json::Value, text: &str, found: &mut Vec<String>) {
 }
 
 /// An expression's own source text, by the span of its single variant.
-fn expr_text<'t>(expr: &serde_json::Value, text: &'t str) -> Option<&'t str> {
+fn expr_text<'t>(expr: &crate::ast_node::Node, text: &'t str) -> Option<&'t str> {
     let span = expr.as_object()?.values().next()?.get("span")?;
     let start = usize::try_from(span.get("start")?.as_u64()?).ok()?;
     let end = usize::try_from(span.get("end")?.as_u64()?).ok()?;
@@ -3050,17 +3052,17 @@ fn expr_text<'t>(expr: &serde_json::Value, text: &'t str) -> Option<&'t str> {
 
 /// Every `:=` statement under `node`: the byte offset its statement ends at,
 /// with the guard that goes there.
-fn colon_assignments(node: &serde_json::Value, found: &mut Vec<Guard>) {
+fn colon_assignments(node: &crate::ast_node::Node, found: &mut Vec<Guard>) {
     match node {
-        serde_json::Value::Object(map) => {
-            if let Some(stmts) = map.get("stmts").and_then(serde_json::Value::as_array) {
+        crate::ast_node::Node::Object(map) => {
+            if let Some(stmts) = map.get("stmts").and_then(crate::ast_node::Node::as_array) {
                 found.extend(stmts.iter().filter_map(statement_guard));
             }
             for value in map.values() {
                 colon_assignments(value, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 colon_assignments(item, found);
             }
@@ -3073,7 +3075,7 @@ fn colon_assignments(node: &serde_json::Value, found: &mut Vec<Guard>) {
 /// or a bare `_` (renamed so the guard can name it):
 /// `; v == v` per variable, at the statement's end — after any `with` modifier,
 /// which the statement's span covers.
-fn statement_guard(stmt: &serde_json::Value) -> Option<Guard> {
+fn statement_guard(stmt: &crate::ast_node::Node) -> Option<Guard> {
     let assign = stmt
         .get("literal")?
         .get("Expr")?
@@ -3083,7 +3085,7 @@ fn statement_guard(stmt: &serde_json::Value) -> Option<Guard> {
         return None;
     }
     let lhs = assign.get("lhs")?;
-    let span = |node: &serde_json::Value, edge: &str| -> Option<usize> {
+    let span = |node: &crate::ast_node::Node, edge: &str| -> Option<usize> {
         usize::try_from(node.get("span")?.get(edge)?.as_u64()?).ok()
     };
     let mut vars = BTreeSet::new();
@@ -3133,22 +3135,22 @@ struct Guard {
 
 /// The variables a binding pattern names: a bare variable, or each one inside
 /// an array or object pattern.
-fn bound_vars(node: &serde_json::Value, vars: &mut BTreeSet<String>) {
+fn bound_vars(node: &crate::ast_node::Node, vars: &mut BTreeSet<String>) {
     if let Some(name) = node
         .get("Var")
         .and_then(|var| var.get("value"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(crate::ast_node::Node::as_str)
     {
         vars.insert(name.to_owned());
         return;
     }
     match node {
-        serde_json::Value::Object(map) => {
+        crate::ast_node::Node::Object(map) => {
             for value in map.values() {
                 bound_vars(value, vars);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 bound_vars(item, vars);
             }
@@ -3405,7 +3407,7 @@ pub fn rule_splits(bundle: &Bundle, data: &serde_json::Value, input: &str) -> Ve
 /// miscompile it does not refuse, so batten refuses it: the bundle stays on
 /// the interpreter with [`Fallback::KeyedPartialSet`]. Also `None` where the AST
 /// will not serialise, which [`guarded_sources`] then reports.
-fn keyed_partial_set_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
+fn keyed_partial_set_at(map: &crate::ast_node::Map) -> Option<u64> {
     let head = map.get("Set")?;
     head.get("refr")?.get("RefBrack")?;
     head.get("span")?.get("line")?.as_u64()
@@ -3422,10 +3424,10 @@ fn keyed_partial_set_at(map: &serde_json::Map<String, serde_json::Value>) -> Opt
 /// So an `else` is refused when a body before it holds a `some`, an `every`,
 /// or a bracket index by a variable — every spelling of iteration, and some
 /// that only look up, which costs the interpreter's speed and never a verdict.
-fn rule_else_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
-    fn iterates(node: &serde_json::Value) -> bool {
+fn rule_else_at(map: &crate::ast_node::Map) -> Option<u64> {
+    fn iterates(node: &crate::ast_node::Node) -> bool {
         match node {
-            serde_json::Value::Object(map) => {
+            crate::ast_node::Node::Object(map) => {
                 ["SomeIn", "SomeVars", "Every"]
                     .iter()
                     .any(|key| map.contains_key(*key))
@@ -3435,13 +3437,13 @@ fn rule_else_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64>
                         .is_some_and(|index| index.get("Var").is_some())
                     || map.values().any(iterates)
             }
-            serde_json::Value::Array(items) => items.iter().any(iterates),
+            crate::ast_node::Node::Array(items) => items.iter().any(iterates),
             _ => false,
         }
     }
     let bodies = map.get("bodies")?.as_array()?;
     let is_else =
-        |body: &serde_json::Value| body.get("is_else").and_then(serde_json::Value::as_bool);
+        |body: &crate::ast_node::Node| body.get("is_else").and_then(crate::ast_node::Node::as_bool);
     let at = bodies.iter().position(|body| is_else(body) == Some(true))?;
     bodies[..at]
         .iter()
@@ -3462,7 +3464,7 @@ fn unguardable_assignment(ast: &Ast) -> Option<String> {
     first_construct(ast, &unguardable_assignment_at)
 }
 
-fn unguardable_assignment_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
+fn unguardable_assignment_at(map: &crate::ast_node::Map) -> Option<u64> {
     {
         let assign = map
             .get("literal")?
@@ -3476,7 +3478,7 @@ fn unguardable_assignment_at(map: &serde_json::Map<String, serde_json::Value>) -
         if lhs
             .get("Var")
             .and_then(|var| var.get("value"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(crate::ast_node::Node::as_str)
             .is_some()
         {
             return None;
@@ -3497,18 +3499,18 @@ fn unguardable_assignment_at(map: &serde_json::Map<String, serde_json::Value>) -
 /// matcher keeps its own first match in the same pre-order, so the answer is
 /// the one the three walks in turn gave.
 fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
-    type Matcher = fn(&serde_json::Map<String, serde_json::Value>) -> Option<u64>;
+    type Matcher = fn(&crate::ast_node::Map) -> Option<u64>;
     const MATCHERS: [(Fallback, Matcher); 3] = [
         (Fallback::GuardUnavailable, unguardable_assignment_at),
         (Fallback::KeyedPartialSet, keyed_partial_set_at),
         (Fallback::RuleElse, rule_else_at),
     ];
-    fn walk(node: &serde_json::Value, hits: &mut [Option<u64>; 3]) {
+    fn walk(node: &crate::ast_node::Node, hits: &mut [Option<u64>; 3]) {
         if hits.iter().all(Option::is_some) {
             return;
         }
         match node {
-            serde_json::Value::Object(map) => {
+            crate::ast_node::Node::Object(map) => {
                 for (hit, (_, matcher)) in hits.iter_mut().zip(MATCHERS) {
                     if hit.is_none() {
                         *hit = matcher(map);
@@ -3518,7 +3520,7 @@ fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
                     walk(value, hits);
                 }
             }
-            serde_json::Value::Array(items) => {
+            crate::ast_node::Node::Array(items) => {
                 for item in items {
                     walk(item, hits);
                 }
@@ -3534,7 +3536,7 @@ fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
         let Some(path) = policy
             .get("source")
             .and_then(|source| source.get("file"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(crate::ast_node::Node::as_str)
         else {
             continue;
         };
@@ -3558,17 +3560,19 @@ fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
 /// The first AST object `matches` answers a line for, as `path:line`.
 fn first_construct(
     ast: &Ast,
-    matches: &dyn Fn(&serde_json::Map<String, serde_json::Value>) -> Option<u64>,
+    matches: &dyn Fn(&crate::ast_node::Map) -> Option<u64>,
 ) -> Option<String> {
     fn found(
-        node: &serde_json::Value,
-        matches: &dyn Fn(&serde_json::Map<String, serde_json::Value>) -> Option<u64>,
+        node: &crate::ast_node::Node,
+        matches: &dyn Fn(&crate::ast_node::Map) -> Option<u64>,
     ) -> Option<u64> {
         match node {
-            serde_json::Value::Object(map) => {
+            crate::ast_node::Node::Object(map) => {
                 matches(map).or_else(|| map.values().find_map(|value| found(value, matches)))
             }
-            serde_json::Value::Array(items) => items.iter().find_map(|item| found(item, matches)),
+            crate::ast_node::Node::Array(items) => {
+                items.iter().find_map(|item| found(item, matches))
+            }
             _ => None,
         }
     }
@@ -5915,7 +5919,7 @@ fn describe_of(ast: &Ast) -> Option<Vec<Described>> {
 /// Only [`regorus::ast::Expr::Set`]'s `key` — an `if`-shaped or function head
 /// contributes no set member, so there is nothing to read there and answering
 /// `None` is the honest result rather than a fallback.
-fn head_literal_of(head: &serde_json::Value) -> Option<String> {
+fn head_literal_of(head: &crate::ast_node::Node) -> Option<String> {
     Some(
         head.get("Set")?
             .get("key")?
@@ -5932,7 +5936,7 @@ fn head_literal_of(head: &serde_json::Value) -> Option<String> {
 /// (`f(x) := …`) all carry a `refr` and a `span`, and reading them in one place
 /// is what keeps a `contains` rule and an `if` rule from needing two spellings
 /// here.
-fn head_of(head: &serde_json::Value) -> Option<(String, u32)> {
+fn head_of(head: &crate::ast_node::Node) -> Option<(String, u32)> {
     for shape in ["Compr", "Set", "Func"] {
         if let Some(inner) = head.get(shape) {
             let refr = inner.get("refr")?;
@@ -6367,7 +6371,7 @@ fn extend_call_schema(document: &mut serde_json::Value) {
 }
 
 /// A reference expression as a dotted path: `batten.trunk_based`, `violation`.
-fn reference_path(expr: &serde_json::Value) -> Option<String> {
+fn reference_path(expr: &crate::ast_node::Node) -> Option<String> {
     if let Some(var) = expr.get("Var") {
         return Some(var.get("value")?.as_str()?.to_owned());
     }
@@ -6408,15 +6412,15 @@ fn reference_path(expr: &serde_json::Value) -> Option<String> {
 /// `tree`. A bare `input` that is not the head of a chain (`x := input`) is
 /// recorded as the empty path, so a reader asking "which keys" can tell an
 /// unknowable read from none.
-fn collect_input_paths(value: &serde_json::Value, found: &mut Vec<String>) {
+fn collect_input_paths(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     collect_input_paths_at(value, found, false);
 }
 
 /// [`collect_input_paths`], told whether `value` is the `refr` of a chain whose
 /// outer link already resolved — in which case `value` is a head, not a read.
-fn collect_input_paths_at(value: &serde_json::Value, found: &mut Vec<String>, head: bool) {
+fn collect_input_paths_at(value: &crate::ast_node::Node, found: &mut Vec<String>, head: bool) {
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             let resolved = reference_path(value);
             if !head && let Some(path) = resolved.as_deref() {
                 if path == "input" {
@@ -6429,7 +6433,7 @@ fn collect_input_paths_at(value: &serde_json::Value, found: &mut Vec<String>, he
             // (a variable index) leaves the `refr` as the longest read.
             let chained = resolved.is_some() || head;
             for (name, child) in object {
-                match name.as_str() {
+                match name {
                     "RefDot" | "RefBrack" => {
                         for (field, inner) in child.as_object().into_iter().flatten() {
                             collect_input_paths_at(inner, found, field == "refr" && chained);
@@ -6439,7 +6443,7 @@ fn collect_input_paths_at(value: &serde_json::Value, found: &mut Vec<String>, he
                 }
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_input_paths_at(item, found, false);
             }
@@ -6464,13 +6468,13 @@ fn collect_input_paths_at(value: &serde_json::Value, found: &mut Vec<String>, he
 ///
 /// A reference to `data.batten.patterns["x"]` carries no literal, so the
 /// sanctioned form passes by construction rather than by exemption.
-fn collect_inline_regex(value: &serde_json::Value, found: &mut Vec<String>) {
+fn collect_inline_regex(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             if let Some(call) = object.get("Call")
                 && let Some(name) = call.get("fcn").and_then(reference_path)
                 && name.starts_with("regex.")
-                && let Some(params) = call.get("params").and_then(serde_json::Value::as_array)
+                && let Some(params) = call.get("params").and_then(crate::ast_node::Node::as_array)
             {
                 for param in params {
                     // A REFERENCE IS NOT A LITERAL, even though it contains one.
@@ -6500,7 +6504,7 @@ fn collect_inline_regex(value: &serde_json::Value, found: &mut Vec<String>) {
                 collect_inline_regex(child, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_inline_regex(item, found);
             }
@@ -6518,10 +6522,10 @@ fn collect_inline_regex(value: &serde_json::Value, found: &mut Vec<String>) {
 /// deliberately not resolved — that path is not statically knowable, and
 /// answering `None` for it is could-not-look rather than a guess, which is the
 /// same posture `reference_path` already takes.
-fn collect_pattern_refs(value: &serde_json::Value, found: &mut Vec<String>) {
+fn collect_pattern_refs(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     const PREFIX: &str = "data.batten.patterns.";
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             if let Some(path) = reference_path(value)
                 && let Some(rest) = path.strip_prefix(PREFIX)
                 && !rest.is_empty()
@@ -6532,7 +6536,7 @@ fn collect_pattern_refs(value: &serde_json::Value, found: &mut Vec<String>) {
                 collect_pattern_refs(child, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_pattern_refs(item, found);
             }
@@ -6547,11 +6551,11 @@ fn collect_pattern_refs(value: &serde_json::Value, found: &mut Vec<String>) {
 /// `"x"` is a `String` and `` `x` `` is a `RawString`. A reader that knows only
 /// one of them is blind to the other, and for a regex the backtick form is the
 /// usual one, since it carries backslashes unescaped.
-fn collect_string_values(value: &serde_json::Value, kind: &str, found: &mut Vec<String>) {
+fn collect_string_values(value: &crate::ast_node::Node, kind: &str, found: &mut Vec<String>) {
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             if let Some(node) = object.get(kind)
-                && let Some(text) = node.get("value").and_then(serde_json::Value::as_str)
+                && let Some(text) = node.get("value").and_then(crate::ast_node::Node::as_str)
             {
                 found.push(text.to_owned());
             }
@@ -6559,7 +6563,7 @@ fn collect_string_values(value: &serde_json::Value, kind: &str, found: &mut Vec<
                 collect_string_values(child, kind, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_string_values(item, kind, found);
             }
@@ -6583,17 +6587,17 @@ fn collect_string_values(value: &serde_json::Value, kind: &str, found: &mut Vec<
 /// check that silently skipped composed tokens would pass over exactly the
 /// modules that reintroduced free prose.
 fn collect_bound_values(
-    value: &serde_json::Value,
+    value: &crate::ast_node::Node,
     key: &str,
     found: &mut Vec<String>,
     composed: &mut bool,
 ) {
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             if let Some(fields) = object
                 .get("Object")
                 .and_then(|node| node.get("fields"))
-                .and_then(serde_json::Value::as_array)
+                .and_then(crate::ast_node::Node::as_array)
             {
                 for field in fields {
                     let Some(pair) = field.as_array() else {
@@ -6605,14 +6609,14 @@ fn collect_bound_values(
                     let named = name
                         .get("String")
                         .and_then(|node| node.get("value"))
-                        .and_then(serde_json::Value::as_str);
+                        .and_then(crate::ast_node::Node::as_str);
                     if named != Some(key) {
                         continue;
                     }
                     match bound
                         .get("String")
                         .and_then(|node| node.get("value"))
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(crate::ast_node::Node::as_str)
                     {
                         Some(literal) => found.push(literal.to_owned()),
                         None => *composed = true,
@@ -6623,7 +6627,7 @@ fn collect_bound_values(
                 collect_bound_values(child, key, found, composed);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_bound_values(item, key, found, composed);
             }
@@ -6633,19 +6637,19 @@ fn collect_bound_values(
 }
 
 /// Every string literal in a rule's AST subtree.
-fn collect_literals(value: &serde_json::Value, found: &mut Vec<String>) {
+fn collect_literals(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     match value {
-        serde_json::Value::Object(object) => {
+        crate::ast_node::Node::Object(object) => {
             for (key, child) in object {
                 if key == "String"
-                    && let Some(text) = child.get("value").and_then(serde_json::Value::as_str)
+                    && let Some(text) = child.get("value").and_then(crate::ast_node::Node::as_str)
                 {
                     found.push(text.to_owned());
                 }
                 collect_literals(child, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 collect_literals(item, found);
             }
@@ -6844,8 +6848,12 @@ fn spanned(text: &str, start: usize, end: usize) -> Option<&str> {
 }
 
 /// A node's own `span`, as byte offsets.
-fn span_of(node: &serde_json::Value) -> Option<(usize, usize)> {
-    let span = node.get("span")?;
+fn span_of(node: &crate::ast_node::Node) -> Option<(usize, usize)> {
+    span_bounds(node.get("span")?)
+}
+
+/// A span node's `start` and `end`.
+fn span_bounds(span: &crate::ast_node::Node) -> Option<(usize, usize)> {
     Some((
         usize::try_from(span.get("start")?.as_u64()?).ok()?,
         usize::try_from(span.get("end")?.as_u64()?).ok()?,
@@ -6853,12 +6861,12 @@ fn span_of(node: &serde_json::Value) -> Option<(usize, usize)> {
 }
 
 /// Whether `key` appears anywhere under `node`.
-fn holds_key(node: &serde_json::Value, key: &str) -> bool {
+fn holds_key(node: &crate::ast_node::Node, key: &str) -> bool {
     match node {
-        serde_json::Value::Object(map) => {
+        crate::ast_node::Node::Object(map) => {
             map.contains_key(key) || map.values().any(|value| holds_key(value, key))
         }
-        serde_json::Value::Array(items) => items.iter().any(|item| holds_key(item, key)),
+        crate::ast_node::Node::Array(items) => items.iter().any(|item| holds_key(item, key)),
         _ => false,
     }
 }
@@ -6866,12 +6874,12 @@ fn holds_key(node: &serde_json::Value, key: &str) -> bool {
 /// Every variable `node` references: its name, its span, and whether it is a
 /// called function's name. A dotted callee (`regex.match`) names no rule and
 /// is skipped.
-fn referenced_vars(node: &serde_json::Value, found: &mut Vec<(String, usize, usize, bool)>) {
+fn referenced_vars(node: &crate::ast_node::Node, found: &mut Vec<(String, usize, usize, bool)>) {
     match node {
-        serde_json::Value::Object(map) => {
+        crate::ast_node::Node::Object(map) => {
             if let Some(var) = map.get("Var") {
                 if let (Some(name), Some((start, end))) = (
-                    var.get("value").and_then(serde_json::Value::as_str),
+                    var.get("value").and_then(crate::ast_node::Node::as_str),
                     span_of(var),
                 ) {
                     found.push((name.to_owned(), start, end, false));
@@ -6881,7 +6889,7 @@ fn referenced_vars(node: &serde_json::Value, found: &mut Vec<(String, usize, usi
             if let Some(call) = map.get("Call") {
                 if let Some(var) = call.get("fcn").and_then(|fcn| fcn.get("Var"))
                     && let (Some(name), Some((start, end))) = (
-                        var.get("value").and_then(serde_json::Value::as_str),
+                        var.get("value").and_then(crate::ast_node::Node::as_str),
                         span_of(var),
                     )
                 {
@@ -6896,7 +6904,7 @@ fn referenced_vars(node: &serde_json::Value, found: &mut Vec<(String, usize, usi
                 referenced_vars(value, found);
             }
         }
-        serde_json::Value::Array(items) => {
+        crate::ast_node::Node::Array(items) => {
             for item in items {
                 referenced_vars(item, found);
             }
@@ -6909,7 +6917,7 @@ fn referenced_vars(node: &serde_json::Value, found: &mut Vec<(String, usize, usi
 /// `some … in`'s key and value, and the left side of `:=` or either side of
 /// `=` — never a rule's name, which `=` only reads.
 fn case_locals(
-    stmts: &[serde_json::Value],
+    stmts: &[crate::ast_node::Node],
     text: &str,
     facts: &BTreeMap<String, RuleFacts>,
 ) -> BTreeSet<String> {
@@ -6921,13 +6929,11 @@ fn case_locals(
         if let Some(some) = literal.get("SomeVars") {
             for var in some
                 .get("vars")
-                .and_then(serde_json::Value::as_array)
+                .and_then(crate::ast_node::Node::as_array)
                 .into_iter()
                 .flatten()
             {
-                if let Some(name) = span_of(&serde_json::json!({ "span": var }))
-                    .and_then(|(start, end)| text.get(start..end))
-                {
+                if let Some(name) = span_bounds(var).and_then(|(start, end)| text.get(start..end)) {
                     locals.insert(name.to_owned());
                 }
             }
@@ -6948,7 +6954,7 @@ fn case_locals(
             if let Some(lhs) = assign.get("lhs") {
                 bound_vars(lhs, &mut bound);
             }
-            if assign.get("op").and_then(serde_json::Value::as_str) == Some("Eq")
+            if assign.get("op").and_then(crate::ast_node::Node::as_str) == Some("Eq")
                 && let Some(rhs) = assign.get("rhs")
             {
                 bound_vars(rhs, &mut bound);
@@ -6961,7 +6967,7 @@ fn case_locals(
 }
 
 /// The variable a reference chain starts from: `a` for `a`, `a.b` and `a[k]`.
-fn base_var(expr: &serde_json::Value) -> Option<String> {
+fn base_var(expr: &crate::ast_node::Node) -> Option<String> {
     if let Some(var) = expr.get("Var") {
         return Some(var.get("value")?.as_str()?.to_owned());
     }
@@ -6972,7 +6978,9 @@ fn base_var(expr: &serde_json::Value) -> Option<String> {
 
 /// Every package's rules, by name, with what [`RuleFacts`] records, closed
 /// over references.
-fn package_facts(policies: &[serde_json::Value]) -> BTreeMap<String, BTreeMap<String, RuleFacts>> {
+fn package_facts(
+    policies: &[crate::ast_node::Node],
+) -> BTreeMap<String, BTreeMap<String, RuleFacts>> {
     let mut packages: BTreeMap<String, BTreeMap<String, RuleFacts>> = BTreeMap::new();
     for policy in policies {
         let Some(ast) = policy.get("ast") else {
@@ -6988,7 +6996,7 @@ fn package_facts(policies: &[serde_json::Value]) -> BTreeMap<String, BTreeMap<St
         let facts = packages.entry(package).or_default();
         for rule in ast
             .get("rules")
-            .and_then(serde_json::Value::as_array)
+            .and_then(crate::ast_node::Node::as_array)
             .into_iter()
             .flatten()
         {
@@ -7078,7 +7086,7 @@ type ReferencedVar = (String, usize, usize, bool);
 /// cannot be ([`SuiteProgram`]).
 fn plan_case(
     at: usize,
-    spec: &serde_json::Value,
+    spec: &crate::ast_node::Node,
     text: &str,
     (package, facts): (&str, &BTreeMap<String, RuleFacts>),
 ) -> std::result::Result<(String, Vec<PlannedContext>), String> {
@@ -7110,7 +7118,7 @@ fn plan_case(
         let (start, end) = span_of(stmt).ok_or("no span")?;
         let mods = stmt
             .get("with_mods")
-            .and_then(serde_json::Value::as_array)
+            .and_then(crate::ast_node::Node::as_array)
             .filter(|mods| !mods.is_empty());
         let Some(mods) = mods else {
             lines.push(
@@ -7151,8 +7159,8 @@ fn plan_case(
 /// desugared: a case taking arguments or assigning a value, or one with an
 /// `else` or a second body.
 fn case_statements(
-    spec: &serde_json::Value,
-) -> std::result::Result<(String, &Vec<serde_json::Value>), String> {
+    spec: &crate::ast_node::Node,
+) -> std::result::Result<(String, &Vec<crate::ast_node::Node>), String> {
     let head = spec.get("head").ok_or("no head")?;
     let (name, _) = head_of(head).ok_or("no head")?;
     if head.get("Func").is_some() {
@@ -7167,7 +7175,7 @@ fn case_statements(
     }
     let bodies = spec
         .get("bodies")
-        .and_then(serde_json::Value::as_array)
+        .and_then(crate::ast_node::Node::as_array)
         .ok_or("no body")?;
     let [body] = bodies.as_slice() else {
         return Err(String::from("an `else` or a second body"));
@@ -7175,7 +7183,7 @@ fn case_statements(
     let stmts = body
         .get("query")
         .and_then(|query| query.get("stmts"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(crate::ast_node::Node::as_array)
         .ok_or("no statements")?;
     Ok((name, stmts))
 }
@@ -7187,7 +7195,7 @@ fn case_statements(
 fn redirected_statement(
     case: &CaseText<'_>,
     start: usize,
-    mods: &[serde_json::Value],
+    mods: &[crate::ast_node::Node],
     vars: &[ReferencedVar],
     key: &str,
 ) -> std::result::Result<(String, BTreeSet<String>), String> {
@@ -7248,7 +7256,7 @@ fn redirected_statement(
 /// under; `None` refuses such a term.
 fn with_terms(
     case: &CaseText<'_>,
-    mods: &[serde_json::Value],
+    mods: &[crate::ast_node::Node],
     (at, index): (usize, usize),
     hoist: Option<&[String]>,
     context: &mut PlannedContext,
@@ -8600,7 +8608,9 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
                 .expect("the rendered AST parses");
         let ast = Ast::of(engine).expect("the AST serialises");
         assert_eq!(ast.0.len(), 2);
-        assert_eq!(ast.0, rendered);
+        let ours: Vec<serde_json::Value> =
+            ast.0.iter().map(crate::ast_node::Node::to_json).collect();
+        assert_eq!(ours, rendered);
     }
 
     /// Fails by: a rule's function head folded into its facts with `&=`, so
@@ -9790,9 +9800,18 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     /// object does not also hold it, or one held at the top missed.
     #[test]
     fn a_key_is_held_at_any_depth() {
-        assert!(holds_key(&serde_json::json!({"a": {"b": 1}}), "a"));
-        assert!(holds_key(&serde_json::json!({"x": [{"b": 1}]}), "b"));
-        assert!(!holds_key(&serde_json::json!({"x": 1}), "b"));
+        assert!(holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!({"a": {"b": 1}})),
+            "a"
+        ));
+        assert!(holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!({"x": [{"b": 1}]})),
+            "b"
+        ));
+        assert!(!holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!({"x": 1})),
+            "b"
+        ));
     }
 
     /// Fails by: a `with` statement cut from the byte before its start when
@@ -9816,7 +9835,11 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             facts: &facts,
             locals: &locals,
         };
-        let cut_at = |at: usize| [serde_json::json!({"span": {"start": at, "end": at + 4}})];
+        let cut_at = |at: usize| {
+            [crate::ast_node::Node::from(
+                &serde_json::json!({"span": {"start": at, "end": at + 4}}),
+            )]
+        };
         let bare = case("ab cd WITH");
         assert_eq!(
             redirected_statement(&bare, 3, &cut_at(6), &[], "k"),
@@ -9848,10 +9871,10 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             locals: &locals,
         };
         let modifier = |path: &str| {
-            serde_json::json!({
+            crate::ast_node::Node::from(&serde_json::json!({
                 "refr": {"Var": {"value": path}},
                 "as": {"Number": {"span": {"start": 33, "end": 34}}},
-            })
+            }))
         };
         let mut context = PlannedContext {
             key: String::from("k"),
@@ -10509,7 +10532,9 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
     fn a_reading_function_or_a_called_reader_under_with_is_refused() {
         let refused = Err(String::from("a function reading the input under `with`"));
         let locals = BTreeSet::new();
-        let mods = [serde_json::json!({"span": {"start": 6, "end": 10}})];
+        let mods = [crate::ast_node::Node::from(
+            &serde_json::json!({"span": {"start": 6, "end": 10}}),
+        )];
         for (function, called) in [(false, true), (true, false)] {
             let facts: BTreeMap<String, RuleFacts> = [(
                 String::from("r"),
@@ -10553,7 +10578,9 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             facts: &facts,
             locals: &locals,
         };
-        let mods = [serde_json::json!({"span": {"start": 6, "end": 6}})];
+        let mods = [crate::ast_node::Node::from(
+            &serde_json::json!({"span": {"start": 6, "end": 6}}),
+        )];
         let at = |start: usize, end: usize| {
             redirected_statement(&case, 0, &mods, &[("r".to_owned(), start, end, false)], "k")
         };
@@ -10572,9 +10599,18 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
     /// holds the key too.
     #[test]
     fn a_key_the_node_itself_holds_is_held() {
-        assert!(holds_key(&serde_json::json!({"Var": 1}), "Var"));
-        assert!(holds_key(&serde_json::json!([{"x": {"Var": 1}}]), "Var"));
-        assert!(!holds_key(&serde_json::json!({"x": 1}), "Var"));
+        assert!(holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!({"Var": 1})),
+            "Var"
+        ));
+        assert!(holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!([{"x": {"Var": 1}}])),
+            "Var"
+        ));
+        assert!(!holds_key(
+            &crate::ast_node::Node::from(&serde_json::json!({"x": 1})),
+            "Var"
+        ));
     }
 
     /// Fails by: the parity gate nulling a path no rule reads, and none it does.
