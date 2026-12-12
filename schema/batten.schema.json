@@ -4571,6 +4571,14 @@
       "description": "The `[receipt]` table: which receipts a head must carry to be called verified.",
       "type": "object",
       "properties": {
+        "dispatch_check": {
+          "description": "The command a dispatched session's Check must run for its work to be\ncalled verified (CLOUD-3129). The dispatch brief lint refuses a\n`create_session` or `send_message` whose Check section's fenced commands\ndo not contain it, so a builder cannot land work the consumer's tree gate\nnever judged. The consumer's own gate: the core names no step (rule 1).\nAbsent asks nothing of a brief's Check beyond a runnable line.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
         "runner_config": {
           "description": "The task runner's root config files, repo-relative, which every stage's\nshim reads before the step's own program runs (CLOUD-2971). A traced\nstep's READ of one is a runner read, as `.git/` is, and not undeclared;\na row that lists one in `inputs` still keys on its bytes. Was a `const`\nof four mise file names in `step.rs`, this consumer's runner compiled\ninto the core (rule 1). Undeclared is empty, which lifts nothing: the\nlint only grows stricter, never blind (CLOUD-2789).",
           "type": "array",
