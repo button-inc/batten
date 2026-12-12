@@ -810,12 +810,8 @@ pub struct Unit {
     pub artifacts: Vec<PathBuf>,
     /// When it was last used.
     pub last_use: SystemTime,
-    /// A scratch entry or the staged copy, taken whole: a live run reads it
-    /// with no build lock held.
-    pub whole: bool,
-    /// A test suite's scratch fixture, whose writer is a test binary rather
-    /// than a build: judged live by [`Request::fixtures_since`].
-    pub fixture: bool,
+    /// What the unit is: a cargo unit, or scratch taken whole.
+    pub scope: Scope,
     /// A unit its profile's current build graph still references
     /// ([`crate::prune::live_units`]): never collected, however old (CLOUD-2789).
     pub in_graph: bool,
@@ -825,6 +821,21 @@ pub struct Unit {
     /// Whether an artifact is one the caller keeps ([`is_kept`]): set by the
     /// scan, so the plan reads it as data.
     pub kept: bool,
+}
+
+/// What a [`Unit`] is, which decides its ranking and its live window.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// A cargo unit: ranked with its profile, judged live by
+    /// [`Request::live_since`].
+    Cargo,
+    /// A scratch entry or the staged copy, taken whole: a live run reads it
+    /// with no build lock held.
+    Whole,
+    /// A test suite's scratch fixture, taken whole, whose writer is a test
+    /// binary rather than a build: judged live by [`Request::fixtures_since`].
+    Fixture,
 }
 
 /// What [`plan_collect`] decides for one unit it lists.
@@ -886,7 +897,7 @@ pub fn plan_collect(
     foreign: &[PathBuf],
 ) -> Plan {
     let warm = |unit: &Unit| {
-        if unit.fixture {
+        if unit.scope == Scope::Fixture {
             fixtures_since
         } else {
             live_since
@@ -998,8 +1009,7 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
                 last_use: used,
                 profile: profile.clone(),
                 fingerprint,
-                whole: false,
-                fixture: false,
+                scope: Scope::Cargo,
                 read: false,
                 kept: false,
             });
@@ -1031,8 +1041,7 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
             last_use: newest_write(&entry.path()),
             fingerprint: entry.path(),
             artifacts: Vec::new(),
-            whole: false,
-            fixture: false,
+            scope: Scope::Cargo,
             read: false,
             kept: false,
             in_graph: false,
@@ -1044,7 +1053,7 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
 /// writes, or an executable it may launch (a file with no extension, or `.exe`)?
 /// Libraries, metadata and caches are read only by a compile, under the lock.
 fn read_by_a_run(unit: &Unit) -> bool {
-    unit.whole
+    unit.scope != Scope::Cargo
         || unit.artifacts.iter().any(|artifact| {
             artifact.is_file() && artifact.extension().is_none_or(|ext| ext == "exe")
         })
@@ -1113,8 +1122,7 @@ fn whole_units(tree: &Path, wholes: &[PathBuf]) -> Vec<Unit> {
                 last_use: newest_write_within(whole, None),
                 fingerprint: whole.clone(),
                 artifacts: Vec::new(),
-                whole: true,
-                fixture: false,
+                scope: Scope::Whole,
                 read: false,
                 kept: false,
                 in_graph: false,
@@ -1136,8 +1144,7 @@ fn whole_units(tree: &Path, wholes: &[PathBuf]) -> Vec<Unit> {
                     last_use: newest_write(&entry.path()),
                     fingerprint: entry.path(),
                     artifacts: Vec::new(),
-                    whole: true,
-                    fixture: true,
+                    scope: Scope::Fixture,
                     read: false,
                     kept: false,
                     in_graph: false,
@@ -1205,8 +1212,7 @@ fn mutant_copies(dir: &Path, halt: Halt<'_>) -> Vec<Unit> {
             last_use: newest_write_within(&entry.path(), halt),
             fingerprint: entry.path(),
             artifacts: Vec::new(),
-            whole: true,
-            fixture: false,
+            scope: Scope::Whole,
             read: false,
             kept: false,
             in_graph: false,
@@ -1619,7 +1625,7 @@ pub struct Request<'a> {
 /// non-scratch unit's.
 fn ranked(units: &[Unit]) -> Vec<usize> {
     let mut built: std::collections::HashMap<&Path, SystemTime> = std::collections::HashMap::new();
-    for unit in units.iter().filter(|unit| !unit.whole) {
+    for unit in units.iter().filter(|unit| unit.scope == Scope::Cargo) {
         let newest = built.entry(&unit.profile).or_insert(unit.last_use);
         *newest = (*newest).max(unit.last_use);
     }
