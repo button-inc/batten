@@ -2698,8 +2698,10 @@ pub fn run_record(
 /// `batten step run <step> [--arg V]... -- <command...>`: the pair composed.
 ///
 /// A hit exits 0 without running anything. A miss runs the command through
-/// [`crate::exec::run`], whose code is the verb's — a child's `2` stays `2` —
-/// and records only after a zero exit. The check's words and the record's note
+/// [`crate::exec::run`] and records only after a zero exit. A child's code in
+/// the 0/1/2/3 table is the verb's — a `2` stays `2` — and one outside it is
+/// `Violation`, its raw value said on `err` and kept in the failure receipt
+/// (rule 5's one table; this overturned CLOUD-1090's passthrough). The check's words and the record's note
 /// go to `err`, because stdout belongs to the child.
 ///
 /// THE STEP'S VERDICT IS THE COMMAND'S, AND NOTHING ELSE'S. The cache's own
@@ -2709,7 +2711,7 @@ pub fn run_record(
 ///
 /// # Errors
 ///
-/// A [`crate::Passthrough`] carrying the command's non-zero code, and a
+/// A [`crate::Passthrough`] carrying the command's non-zero in-table code, and a
 /// [`crate::error::UsageError`] when the command cannot be started — each
 /// [`crate::exec::run`]'s own, passed through unchanged.
 ///
@@ -2736,7 +2738,24 @@ pub fn run_step(
         crate::lap_counts::Field::Millis,
         u64::try_from(wall.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
-    let code = code?;
+    let code = match code {
+        // ONE TABLE, NO PER-VERB EXCEPTION (AGENTS.md rule 5, CLOUD-2904): a
+        // child's code outside 0/1/2/3 — nextest's 100, a panic's 101 — is a
+        // failed step, so it is `Violation`. The raw code is said here and kept
+        // in the failure receipt, which `run_step_once` wrote before this fold.
+        Err(error)
+            if error
+                .downcast_ref::<crate::error::Passthrough>()
+                .is_some_and(|carried| ExitCode::from_code(carried.0).is_none()) =>
+        {
+            let raw = error
+                .downcast_ref::<crate::error::Passthrough>()
+                .map_or(0, |carried| carried.0);
+            let _ = writeln!(err, "step run {step}: the command exited {raw}");
+            return Ok(ExitCode::Violation);
+        }
+        code => code?,
+    };
     // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
     // it ran, it is said flaky, and the step is not green whatever it returned.
     if CONFLICTED.load(std::sync::atomic::Ordering::Relaxed) && code == ExitCode::Success {
