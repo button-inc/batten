@@ -1421,6 +1421,63 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     let _ = common::scratch_state_root();
     let dir = common::scratch(name);
+    if let Some(template) = lap_fixture_template() {
+        common::copy_tree(template, &dir);
+    } else {
+        write_lap_fixture(&dir);
+    }
+    // THE FIXTURE'S REFS ARE LOOSE FILES IT WROTE ITSELF: read as text, not
+    // through an open, which cost more than the copy.
+    let read = |reference: &str| {
+        std::fs::read_to_string(dir.join(".git").join(reference))
+            .expect("the ref exists")
+            .trim()
+            .to_owned()
+    };
+    let (tip, trunk) = (read("refs/heads/work"), read("refs/remotes/origin/main"));
+    (dir, tip, trunk)
+}
+
+/// The lap fixture's shape, versioned: a change to [`write_lap_fixture`] bumps
+/// it, so no case copies a template an older shape published.
+const LAP_FIXTURE: &str = "lap-fixture-v1";
+
+/// The lap fixture, built once per target directory and copied into each case
+/// (CLOUD-2904's trophy): building it is three commits and four objects through
+/// gix, 73% of a one-provision case's instructions; copying it is a dozen small
+/// files. Published by rename from a per-process staging directory, as
+/// `common::git_init_template` is; `None` where this process could not
+/// establish it, so the case builds its own.
+fn lap_fixture_template() -> Option<&'static std::path::Path> {
+    static TEMPLATE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| {
+            let published = common::target_tmp().join(LAP_FIXTURE);
+            if !common::is_template(&published.join(".git")) {
+                let staging = common::target_tmp()
+                    .join(format!("{LAP_FIXTURE}.staging-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&staging);
+                write_lap_fixture(&staging);
+                // A LOST RACE LEAVES THE WINNER'S COPY; any other failure leaves
+                // none, and the check below answers which.
+                let _ = std::fs::rename(&staging, &published);
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+            // A READ IS A USE THE DISK COLLECTOR CANNOT SEE: date it as used now
+            // (`common`'s `mark_in_use`, #1276).
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(published.join(".git/HEAD"))
+                .and_then(|head| head.set_modified(std::time::SystemTime::now()));
+            common::is_template(&published.join(".git")).then_some(published)
+        })
+        .as_deref()
+}
+
+/// Write the lap fixture into `dir`: `work` checked out at a work commit on
+/// `base`, `origin/main` at a trunk commit on the same base, a tracked file
+/// edited and an untracked one.
+fn write_lap_fixture(dir: &std::path::Path) {
     // A HAND-WRITTEN `.git` AND ONE HANDLE: `gix::init` and a reopen per commit
     // were 6 of a case's 8 ms (CLOUD-2904's trophy).
     let git = dir.join(".git");
@@ -1472,7 +1529,7 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     std::fs::write(dir.join("work.txt"), "work\n").expect("the work file");
     std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
     std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
-    (dir, tip.to_string(), trunk.to_string())
+    let _ = (tip, trunk);
 }
 
 /// The lap fixture's base commit: the work tip's parent.
