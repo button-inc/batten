@@ -5968,10 +5968,16 @@ fn graph_phase(
         {
             return answered;
         }
+        // A GRAPH RUN IN PROCESS NAMES ITS ENGINE (CLOUD-2904): run inside a
+        // library caller, this process's executable is the caller's, so a
+        // published `BATTEN_BIN` names the engine a node runs with. Only an
+        // in-process publish carries one; a spawned graph is its own engine.
         let engine = || {
-            std::env::current_exe()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
+            crate::exec::published_var("BATTEN_BIN").or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|path| path.to_string_lossy().into_owned())
+            })
         };
         let argv = if row.is_keyed() {
             let Some(engine) = engine() else {

@@ -1145,7 +1145,10 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     batten::install_process_hooks();
     let env = batten::lap_env::LapEnv {
         verify: Some(format!("{} step graph run lap", common::batten_exe())),
-        published: vec![(MARK.to_owned(), case.to_owned())],
+        published: vec![
+            (MARK.to_owned(), case.to_owned()),
+            (String::from("BATTEN_BIN"), common::batten_exe().to_owned()),
+        ],
         ..batten::lap_env::LapEnv::default()
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());

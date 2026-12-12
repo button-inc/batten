@@ -85,6 +85,13 @@ impl LapEnv {
     }
 }
 
+/// The [`LapEnv`] scoped to this thread, if any: what a caller hands a thread
+/// it starts, so the scope reaches work the lap runs off its own thread.
+#[must_use]
+pub fn current() -> Option<LapEnv> {
+    SCOPED.with(|scoped| scoped.borrow().clone())
+}
+
 /// The scoped [`LapEnv`]'s [`LapEnv::published`] pairs; none outside a scope,
 /// where the gate inherits this process's environment as it always has.
 #[must_use]
