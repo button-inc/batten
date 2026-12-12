@@ -2818,10 +2818,24 @@ fn position_of(node: &SyntaxNode) -> String {
 
 /// Where byte `at` of `text` sits, as `line:column`.
 fn position_in(text: &str, at: usize) -> String {
-    let before = text.get(..at.min(text.len())).unwrap_or_default();
-    let line = before.matches('\n').count();
-    let column = before.len() - before.rfind('\n').map_or(0, |newline| newline + 1);
-    format!("{line}:{column}")
+    // ONE LINE INDEX PER TEXT (CLOUD-2904): counting newlines from the top on
+    // every call was quadratic in the file, a call per probed function; 30%
+    // of a render sweep. The index is rebuilt only when the text differs,
+    // which a byte comparison decides.
+    thread_local! {
+        static LINES: std::cell::RefCell<(String, Vec<usize>)> = std::cell::RefCell::default();
+    }
+    let at = at.min(text.len());
+    LINES.with_borrow_mut(|(held, starts)| {
+        if held != text {
+            text.clone_into(held);
+            starts.clear();
+            starts.extend(text.match_indices('\n').map(|(newline, _)| newline + 1));
+        }
+        let line = starts.partition_point(|start| *start <= at);
+        let column = at - line.checked_sub(1).map_or(0, |previous| starts[previous]);
+        format!("{line}:{column}")
+    })
 }
 
 /// The modules of the file at `root` holding an `include!` or a `#[path]`
