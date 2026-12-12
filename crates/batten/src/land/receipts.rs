@@ -377,6 +377,13 @@ fn spent(bytes: &[u8]) -> bool {
         .is_ok_and(|record| record.state == crate::admission::State::Spent)
 }
 
+/// The admission an override record names as its `prev`, if it parses and has one.
+fn prev_of(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<crate::admission::Record>(bytes)
+        .ok()
+        .and_then(|record| record.binding.prev)
+}
+
 /// The top-level files of `dir`, by name; an absent directory is an empty set.
 fn files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -441,15 +448,36 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
             set.insert(format!("{STATEMENT}/{key}"), bytes);
         }
     }
+    // EVERY LINK A CARRIED OVERRIDE NAMES TRAVELS WITH IT. A spent record's
+    // `prev` can be an admission issued and never spent; carrying the spent
+    // record alone left its chain pointing at nothing wherever it landed, and
+    // `admission::consume` refuses a chain with a missing link, so every later
+    // admission on that subject read chain-broken there. One read per record:
+    // the spent ones seed the walk and the rest are looked up from it.
+    let mut held = BTreeMap::new();
     for (name, path) in files(&receipts_dir.join("overrides")) {
         if !plain(&name) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&path)
-            && spent(&bytes)
-        {
-            set.insert(format!("{OVERRIDE}/{name}"), bytes);
+        if let Ok(bytes) = std::fs::read(&path) {
+            held.insert(name, bytes);
         }
+    }
+    let mut pending: Vec<String> = held
+        .iter()
+        .filter(|(_, bytes)| spent(bytes))
+        .map(|(name, _)| name.clone())
+        .collect();
+    while let Some(name) = pending.pop() {
+        let key = format!("{OVERRIDE}/{name}");
+        if set.contains_key(&key) {
+            continue;
+        }
+        let Some(bytes) = held.get(&name) else {
+            continue;
+        };
+        pending.extend(prev_of(bytes).map(|link| format!("{link}.json")));
+        set.insert(key, bytes.clone());
     }
     for (name, path) in files(compat_dir) {
         if carried_compat(&name, &claim)
@@ -3460,6 +3488,62 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A SPENT OVERRIDE CARRIES ITS WHOLE CHAIN, an unspent link included, and
+    /// an issued record nothing spent names stays home.
+    ///
+    /// Fails by: carrying only spent records, so a chain whose oldest link was
+    /// issued and never spent lands pointing at nothing, and every later
+    /// admission on that subject reads chain-broken on the pulling checkout.
+    #[test]
+    fn a_spent_override_carries_its_unspent_ancestor() {
+        use crate::admission::{Anchor, Binding, Record, State};
+        let dir = crate::scratch::scratch("receipts-override-chain");
+        let receipts = dir.join("receipts");
+        let overrides = receipts.join("overrides");
+        std::fs::create_dir_all(&overrides).unwrap();
+        let binding = |prev: Option<&Record>| Binding {
+            rule: "protected-mutation".to_owned(),
+            verdict: "path write refused".to_owned(),
+            subject: "policy/a.rego Edit".to_owned(),
+            anchor: Anchor::Call {
+                head: "0123456789abcdef".to_owned(),
+            },
+            epoch: "epoch-1".to_owned(),
+            answers: std::collections::BTreeMap::new(),
+            prev: prev.map(|record| record.admission.clone()),
+            author: "a".to_owned(),
+        };
+        let root = Record::issue(binding(None));
+        let mut child = Record::issue(binding(Some(&root)));
+        child.state = State::Spent;
+        let mut loose = Record::issue(binding(None));
+        loose.binding.subject = "policy/b.rego Edit".to_owned();
+        loose = Record::issue(loose.binding);
+        for record in [&root, &child, &loose] {
+            std::fs::write(
+                overrides.join(format!("{}.json", record.admission)),
+                serde_json::to_vec(record).unwrap(),
+            )
+            .unwrap();
+        }
+        let stores = super::Stores {
+            receipts,
+            compat: dir.join("compat"),
+            steps: dir.join("units.redb"),
+            mutate: dir.join("mutate"),
+        };
+        let set = super::local_set(&stores, "main");
+        let carried = |record: &Record| {
+            set.contains_key(&format!("{}/{}.json", super::OVERRIDE, record.admission))
+        };
+        assert!(carried(&child), "the spent record travels");
+        assert!(carried(&root), "and the unspent link it names");
+        assert!(
+            !carried(&loose),
+            "an issued record nothing spent names stays"
+        );
+    }
+
     /// Fails by: a row whose leaf name a remote's fsck refuses
     /// (`largePathname`, CLOUD-3099) offered for export, so the whole batch is
     /// refused; or a key at the limit kept back.
