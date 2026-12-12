@@ -175,7 +175,6 @@ row here, so a new module lands with its line.
 - `preset.rs` — one manifest per vendored preset (CLOUD-1181): identity, the `scope` its modules decide, the modules themselves, and the refusal classes they raise.
 - `policy.rs` — the policy evaluator (CLOUD-647, CLOUD-689): a `[[rule]]` of kind `policy` names a registered Rego module, and the module decides over the resolved fact set; rule members are read only at the packages the modules declared (CLOUD-1969).
 - `perf.rs` — the paired latency measurement (CLOUD-875), retired out of `mise-tasks/perf-pair.sh` under CLOUD-1059.
-- `token_estimate.rs` — the one bytes-per-token divisor and the `estimate_tokens` / `estimate_tokens_over` estimates every budget and capture reads, out of `budget` so the value can sink below it (CLOUD-2904).
 - `tokens.rs` — the token-economics benchmark (CLOUD-119), retired out of `mise-tasks/token-bench.sh` and `token-bench-check.sh` under CLOUD-1753.
 - `pattern.rs` (crate `batten-base`) — the `[[pattern]]` table (CLOUD-885): named regular expressions a policy module references by id, never writes inline.
 - `pinned.rs` — the programs the project's pin puts on `PATH` (CLOUD-1028), and the record that lets a mediated call read them.
