@@ -1880,27 +1880,24 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
         _ => {}
     }
     let root = git::worktree_root(Path::new("."))?;
-    // THE GUARD READS THE PIN AND NOTHING ELSE (CLOUD-3120): a release-pinned
-    // tree, or one tracking no engine input, still gets the guard's answer, so
-    // it is asked before the digest a tree naming no source refuses.
-    if let cli::EngineCommand::Pin {
-        require_source: true,
-        ..
-    } = command
-    {
-        return engine_pin_source_only(&root, out);
-    }
-    let digest = engine::digest(&root)?;
+    // THE DIGEST IS ASKED ONLY BY THE ARMS THAT USE IT: a tree tracking no
+    // engine input refuses it, and the source-only guard (CLOUD-3120) reads the
+    // pin and nothing else.
     match command {
-        cli::EngineCommand::Digest => writeln!(out, "{digest}")?,
+        cli::EngineCommand::Digest => writeln!(out, "{}", engine::digest(&root)?)?,
         cli::EngineCommand::Stamp => {
+            let digest = engine::digest(&root)?;
             let binary = std::env::current_exe()?;
             engine::stamp(&binary, &digest)?;
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => return engine_update(out),
+        cli::EngineCommand::Pin {
+            require_source: true,
+            ..
+        } => return engine_pin_source_only(&root, out),
         cli::EngineCommand::Pin { value, check, .. } => {
-            return engine_pin(&root, &digest, value.as_deref(), check, out);
+            return engine_pin(&root, &engine::digest(&root)?, value.as_deref(), check, out);
         }
         cli::EngineCommand::Gate { lanes } => return engine_gate(&root, &lanes, out),
         cli::EngineCommand::Install => return engine_install(out),
@@ -29517,18 +29514,6 @@ fn run_doctor_config(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     })
 }
 
-/// Was the engine the registrations reach built from this tree (CLOUD-1349)?
-///
-/// `doctor hooks` answers whether the registrations reach an engine; this answers
-/// WHICH one, and the gap between those two questions is where a session spends
-/// six hours believing it is mediated. Rationale, and why it is a sub-verb rather
-/// than a fourth check in the bare report, on [`doctor::Mediator`].
-///
-/// One pointer line, never a digest: a hash is stable per content but varies per
-/// machine, so emitting one would defeat the byte-stability §6 requires of this
-/// verb's output while telling the reader nothing they can act on. The remedy is
-/// `batten engine install` — the pin's engine, built only under a source pin
-/// (CLOUD-2840) — and the verdict is what says whether to run it.
 /// Would the agent proxy carry this container's requests (CLOUD-1399)?
 ///
 /// Reads THIS process's environment, which is the whole point: a consumer's own
@@ -29554,6 +29539,18 @@ fn run_doctor_egress(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     Ok(report.code())
 }
 
+/// Was the engine the registrations reach built from this tree (CLOUD-1349)?
+///
+/// `doctor hooks` answers whether the registrations reach an engine; this answers
+/// WHICH one, and the gap between those two questions is where a session spends
+/// six hours believing it is mediated. Rationale, and why it is a sub-verb rather
+/// than a fourth check in the bare report, on [`doctor::Mediator`].
+///
+/// One pointer line, never a digest: a hash is stable per content but varies per
+/// machine, so emitting one would defeat the byte-stability §6 requires of this
+/// verb's output while telling the reader nothing they can act on. The remedy is
+/// `batten engine install` — the pin's engine, built only under a source pin
+/// (CLOUD-2840) — and the verdict is what says whether to run it.
 fn run_doctor_mediator(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     let report = doctor::diagnose_mediator(Path::new("."));
     if json {

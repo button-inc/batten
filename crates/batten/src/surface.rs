@@ -949,7 +949,7 @@ const ENGINE_PIN_CHECK: FlagDecl = FlagDecl {
 /// `engine pin --require-source` (CLOUD-2840): the guard a tree build runs
 /// before it compiles anything. A release pin names a published engine, and the
 /// one way to that engine is `batten engine install`, never this tree's build.
-pub(crate) const ENGINE_PIN_REQUIRE_SOURCE: FlagDecl = FlagDecl {
+const ENGINE_PIN_REQUIRE_SOURCE: FlagDecl = FlagDecl {
     id: "require_source",
     long: Some("require-source"),
     short: None,

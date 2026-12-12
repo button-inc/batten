@@ -100,26 +100,13 @@ fn a_row_that_builds_locally_is_refused() {
     assert_ne!(repair_of(&row), RELEASE_INSTALL);
 }
 
-/// The committed local-build task's `depends` and `run` steps.
+/// The committed local-build task's `depends` and `run` steps. An absent task
+/// reads as no steps, which the guard assertion refuses.
 fn local_build_task() -> (Vec<String>, Vec<String>) {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the task manifest");
-    let table: toml::Table = text.parse().expect("the task manifest parses");
-    let task = table["tasks"]
-        .get(local_build().as_str())
-        .unwrap_or_else(|| panic!("`{}` is a declared task", local_build()))
-        .clone();
-    let strings = |key: &str| -> Vec<String> {
-        match task.get(key) {
-            Some(toml::Value::String(one)) => vec![one.clone()],
-            Some(toml::Value::Array(many)) => many
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-    (strings("depends"), strings("run"))
+    (
+        common::task_depends(&local_build()),
+        common::task_commands(&local_build()),
+    )
 }
 
 /// The guard the local build runs before it compiles anything.
