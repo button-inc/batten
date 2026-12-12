@@ -2816,25 +2816,25 @@ fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
             })
             .filter_map(|case| {
                 let seconds: f64 = case.attribute("time")?.parse().ok()?;
-                // A `time` is a few decimals of seconds; the cast keeps whole
-                // microseconds, and a negative or absurd one is no pass time.
+                // A `time` is a few decimals of seconds; whole microseconds
+                // are kept, and a negative or absurd one is no pass time.
                 let took = (seconds * 1_000_000.0).round();
-                (0.0..1e15).contains(&took).then(|| {
+                if !(0.0..1e15).contains(&took) {
+                    return None;
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "bounded to 0..1e15 above"
+                )]
+                let took = took as u64;
+                Some((
                     (
-                        (
-                            case.attribute("name")?.to_owned(),
-                            case.attribute("classname")?.to_owned(),
-                        ),
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_sign_loss,
-                            reason = "bounded to 0..1e15 above"
-                        )]
-                        {
-                            took as u64
-                        },
-                    )
-                })?
+                        case.attribute("name")?.to_owned(),
+                        case.attribute("classname")?.to_owned(),
+                    ),
+                    took,
+                ))
             })
             .collect(),
     )
