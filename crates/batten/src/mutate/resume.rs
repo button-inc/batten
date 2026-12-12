@@ -819,7 +819,7 @@ pub fn judge_sealed(
             .get(package)
             .or_else(|| folds.get(EVERY_UNPROBED))
             .map_or("", String::as_str);
-        let build = format_build(&build, fold);
+        let build = format_build(build, fold);
         held.insert(
             record.case.clone(),
             expected(name, binary, tested, &build, env),
@@ -3557,7 +3557,12 @@ mod tests {
         let moved = super::judge_sealed(
             &records,
             &now,
-            (relabelled, "build", &Default::default(), "env"),
+            (
+                relabelled,
+                "build",
+                &std::collections::BTreeMap::default(),
+                "env",
+            ),
             &mut census,
             &mut held,
         );
@@ -3605,7 +3610,12 @@ mod tests {
         super::judge_sealed(
             &records,
             &now,
-            (false, "build", &Default::default(), "env"),
+            (
+                false,
+                "build",
+                &std::collections::BTreeMap::default(),
+                "env",
+            ),
             &mut super::Census::default(),
             &mut held,
         );
@@ -3628,7 +3638,7 @@ mod tests {
         let census = super::select(
             &dir,
             &dir.join("state"),
-            &Default::default(),
+            &std::collections::BTreeMap::default(),
             &["cargo", "nextest", "run", "--release"].map(String::from),
             &[],
         )

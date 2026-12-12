@@ -206,11 +206,11 @@ fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, byte
 /// IN PROCESS (CLOUD-3129): the readings are scoped through
 /// `prune::with_free_mb` where the spawned run set `TARGET_PRUNE_FREE_MB`.
 fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
-    let argv: Vec<&str> = ["target", "prune"]
+    let command_line: Vec<&str> = ["target", "prune"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let ran = batten::prune::with_free_mb(free, || common::run_in(dir, &argv));
+    let ran = batten::prune::with_free_mb(free, || common::run_in(dir, &command_line));
     Pruned {
         status: Status(ran.code),
         out: ran.out,
@@ -229,8 +229,8 @@ struct Pruned {
 struct Status(i32);
 
 impl Status {
-    fn code(&self) -> Option<i32> {
-        Some(self.0)
+    const fn code(&self) -> i32 {
+        self.0
     }
 
     fn success(&self) -> bool {
@@ -383,7 +383,7 @@ fn target_prune_collects_to_max_free_without_a_floor() {
     let free = (MAX_FREE_MB - 1).to_string();
     let output = prune(&repo, &free, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(
         !profile.join("deps/stale-aaaaaaaaaaaaaaaa").exists(),
         "the least recently used unit goes: {said}"
@@ -412,7 +412,7 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
     let free = (MAX_FREE_MB - 1).to_string();
     let output = prune(&repo, &free, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(
         !profile.join("deps/oldest-aaaaaaaaaaaaaaaa").exists(),
         "{said}"
@@ -448,7 +448,7 @@ fn an_undeclared_band_collects_at_the_default() {
 
     let output = prune(&repo, "1", &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(!said.contains("no min_free_mb/max_free_mb"), "{said}");
     assert!(
         survivors(&deps) < 3,
@@ -979,7 +979,7 @@ fn an_unbuilt_tree_beside_a_manifest_collects_nothing_at_exit_zero() {
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert_eq!(collected_units(&said), Some(0), "{said}");
 }
 
@@ -993,7 +993,7 @@ fn no_build_directory_and_no_manifest_is_could_not_look() {
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert_eq!(output.status.code(), 3, "{said}");
     assert!(said.contains("nothing was examined"), "{said}");
 }
 
@@ -1005,7 +1005,7 @@ fn a_named_root_that_is_absent_is_could_not_look_whatever_the_cwd_holds() {
 
     let output = prune(&repo, FREE, &["-y", "--root", "nowhere"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert_eq!(output.status.code(), 3, "{said}");
     assert!(said.contains("nothing was examined"), "{said}");
 }
 
@@ -1079,7 +1079,7 @@ fn a_held_profile_is_reported_by_its_lock() {
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(
         profile.join("deps/stale-cccccccccccccccc").exists(),
         "a held profile is never collected: {said}"
