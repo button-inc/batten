@@ -414,7 +414,7 @@ fn fires(repo: &Path, command: &str) -> String {
 fn fires_in(repo: &Path, session: Option<&str>, agent: Option<&str>, command: &str) -> String {
     let delivered = delivered_in(repo, session, agent, command);
     delivered
-        .strip_prefix(batten::refusal::LEGEND)
+        .strip_prefix(batten::sighting::LEGEND)
         .map_or(delivered.as_str(), str::trim_start)
         .to_owned()
 }
@@ -799,7 +799,7 @@ fn a_compaction_forgets_and_the_next_firing_is_full() {
     // then does not need to.
     let started = String::from_utf8_lossy(&compacted.stdout);
     assert!(
-        started.contains(batten::refusal::LEGEND) || next.starts_with(batten::refusal::LEGEND),
+        started.contains(batten::sighting::LEGEND) || next.starts_with(batten::sighting::LEGEND),
         "the new epoch opens with the legend: {started}\n---\n{next}"
     );
 }
@@ -883,7 +883,7 @@ fn a_resume_keeps_the_window() {
         "a resumed window keeps its pointer: {next}"
     );
     assert!(
-        !next.contains(batten::refusal::LEGEND),
+        !next.contains(batten::sighting::LEGEND),
         "and does not re-read the legend: {next}"
     );
     starts(&repo, "fork");
@@ -899,7 +899,7 @@ fn a_resume_keeps_the_window() {
 fn the_first_finding_of_an_epoch_carries_the_legend() {
     let repo = fixture("legend-once");
     let first = delivered_in(&repo, Some("A"), None, "head -40 batten.toml");
-    assert!(first.starts_with(batten::refusal::LEGEND), "{first}");
+    assert!(first.starts_with(batten::sighting::LEGEND), "{first}");
     let other = delivered_in(
         &repo,
         Some("A"),
@@ -911,12 +911,12 @@ fn the_first_finding_of_an_epoch_carries_the_legend() {
         "another gate's first sighting is full: {other}"
     );
     assert!(
-        !other.contains(batten::refusal::LEGEND),
+        !other.contains(batten::sighting::LEGEND),
         "the legend is once per epoch, not per gate: {other}"
     );
     let session_less = delivered_in(&repo, None, None, "head -40 batten.toml");
     assert!(
-        !session_less.contains(batten::refusal::LEGEND),
+        !session_less.contains(batten::sighting::LEGEND),
         "a reader that cannot be named has no epoch to open: {session_less}"
     );
 }
@@ -924,7 +924,7 @@ fn the_first_finding_of_an_epoch_carries_the_legend() {
 /// The legend is within the ceiling the design gives it: 96 tokens (CLOUD-2145).
 #[test]
 fn the_legend_is_within_its_ceiling() {
-    let cost = estimated_tokens(batten::refusal::LEGEND);
+    let cost = estimated_tokens(batten::sighting::LEGEND);
     assert!(cost <= 96, "the legend costs {cost} tokens");
 }
 

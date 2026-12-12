@@ -2998,7 +2998,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
         // payload naming none has no epoch to open. It travels JSON-escaped, and
         // in every field a host's deny document repeats the reason in.
         let opened = String::from_utf8_lossy(&a.stdout)
-            .replace(&format!("{}\\n", batten::refusal::LEGEND), "");
+            .replace(&format!("{}\\n", batten::sighting::LEGEND), "");
         assert_eq!(
             opened,
             String::from_utf8_lossy(&b.stdout),

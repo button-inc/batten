@@ -252,7 +252,7 @@ fn payload(output: &Output) -> Vec<String> {
     let text = advisory_context(output).unwrap_or_else(|| common::stderr(output));
     text.lines()
         .filter(|line| !line.starts_with("batten: "))
-        .filter(|line| *line != batten::refusal::LEGEND)
+        .filter(|line| *line != batten::sighting::LEGEND)
         .filter(|line| !line.is_empty())
         .filter(|line| !is_remedy(line))
         .map(ToOwned::to_owned)

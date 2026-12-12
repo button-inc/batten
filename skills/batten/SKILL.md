@@ -126,7 +126,7 @@ Both are the same policy verdict. On the first kind of host, exit `0` from
 The first finding in a context window arrives after one line saying where to
 look up a definition no longer in context. That line, verbatim:
 
-<!-- legend: the text of `refusal::LEGEND`; `skill_contract.rs` fails on drift -->
+<!-- legend: the text of `sighting::LEGEND`; `skill_contract.rs` fails on drift -->
 
 > `batten policy explain <class>` prints any finding's definition.
 

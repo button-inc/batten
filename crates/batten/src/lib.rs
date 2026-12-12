@@ -194,6 +194,7 @@ pub mod recorder;
 pub mod redirect;
 pub mod refusal;
 pub mod rego_units;
+pub mod sighting;
 pub use batten_facts::register;
 pub mod release;
 pub mod release_guard;
@@ -1661,7 +1662,7 @@ fn follow_line(pinned: &str) -> String {
 
 /// Write [`follow_line`] once per reader the payload names (CLOUD-2595 §2e),
 /// marked in the sighting store every once-per-context line shares
-/// ([`refusal::first_sighting`]): created exclusively, so a parallel batch of
+/// ([`sighting::first_sighting`]): created exclusively, so a parallel batch of
 /// one session's calls says it once, and forgotten with the window, so a
 /// compacted session hears it again.
 ///
@@ -1676,7 +1677,7 @@ fn say_follow_once(
     let first = hook::present_str(value, "session_id").is_none_or(|session| {
         let context = hook::sighting_context(&session, agent.as_deref());
         // The store `expire_sightings` forgets, so a compacted window hears it again.
-        refusal::first_sighting(hook_authority_root(), &context, "engine-followed", &line)
+        sighting::first_sighting(hook_authority_root(), &context, "engine-followed", &line)
     });
     if first {
         writeln!(err, "{line}")?;
@@ -26617,7 +26618,7 @@ impl<'a> HookSighter<'a> {
 impl advisory::Sighter for HookSighter<'_> {
     fn peek(&self, refusal: &Refusal) -> refusal::Arm {
         match (self.reached, self.envelope.context()) {
-            (true, Some(context)) => refusal::peek(hook_session_home(), &context, refusal),
+            (true, Some(context)) => sighting::peek(hook_session_home(), &context, refusal),
             _ => refusal::Arm::Full,
         }
     }
@@ -26665,7 +26666,7 @@ fn closed_emission(
 /// to mark it in, which is the session-less payload every other store skips too.
 fn legend_for(envelope: &hook::Envelope, text: String) -> String {
     match envelope.context() {
-        Some(context) => refusal::with_legend(hook_session_home(), &context, &text),
+        Some(context) => sighting::with_legend(hook_session_home(), &context, &text),
         None => text,
     }
 }
@@ -26953,7 +26954,7 @@ fn expire_sightings(envelope: &hook::Envelope) {
     };
     match envelope.start_source.as_deref() {
         Some("resume" | "fork") => {}
-        _ => refusal::forget_sightings(hook_session_home(), &context),
+        _ => sighting::forget_sightings(hook_session_home(), &context),
     }
 }
 
@@ -27375,7 +27376,7 @@ fn collapse_seen_output(envelope: &hook::Envelope) -> Option<serde_json::Value> 
             continue;
         };
         let cut = refusal::collapse(text, |key, full| {
-            refusal::first_sighting(root, &context, key, full)
+            sighting::first_sighting(root, &context, key, full)
         });
         if cut != text {
             changed = true;
@@ -33309,7 +33310,7 @@ fn arm_for(source: hook::HookSource, envelope: &hook::Envelope, refusal: &Refusa
     }
     match (source.finding_lifecycle(), envelope.context()) {
         (hook::Lifecycle::Sighted, Some(context)) => {
-            refusal::sight(hook_session_home(), &context, refusal)
+            sighting::sight(hook_session_home(), &context, refusal)
         }
         (hook::Lifecycle::Sighted, None) | (hook::Lifecycle::PrintedFull, _) => refusal::Arm::Full,
     }
@@ -33366,8 +33367,8 @@ fn render(
             // earns the epoch's legend unconditionally (CLOUD-2145).
             let legend = envelope
                 .context()
-                .is_some_and(|context| refusal::legend_due(hook_session_home(), &context))
-                .then_some(refusal::LEGEND);
+                .is_some_and(|context| sighting::legend_due(hook_session_home(), &context))
+                .then_some(sighting::LEGEND);
             let rendered = refusal.render_finding(arm);
             let reason = match legend {
                 Some(legend) => format!("{legend}\n{rendered}"),
