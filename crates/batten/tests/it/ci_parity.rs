@@ -2307,17 +2307,17 @@ fn build_legs(file: &str, job: &str) -> (String, Vec<String>) {
     let doc = workflow_doc(file);
     let node = &doc["jobs"][job];
     if let Some(called) = node["uses"].as_str() {
-        let called = called
+        let file = called
             .strip_prefix("./.github/workflows/")
             .expect("a local reusable workflow");
-        let callee = workflow_doc(called);
+        let callee = workflow_doc(file);
         let (name, _) = callee["jobs"]
             .as_hash()
             .unwrap()
             .iter()
             .find(|(_, job)| !job["strategy"]["matrix"].is_badvalue())
             .expect("the called workflow has a matrix job");
-        return build_legs(called, name.as_str().unwrap());
+        return build_legs(file, name.as_str().unwrap());
     }
     let matrix = &node["strategy"]["matrix"];
     let mut legs: Vec<String> = match matrix["include"].as_vec() {
