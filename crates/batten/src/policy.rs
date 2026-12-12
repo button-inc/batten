@@ -5010,12 +5010,20 @@ pub fn registry_for(
 pub fn registry_shared(
     verdicts: &[crate::config_model::DeclaredVerdict],
 ) -> Result<std::sync::Arc<[crate::config_model::DeclaredVerdict]>> {
+    Ok(registry_merged(verdicts))
+}
+
+/// [`registry_shared`], infallible: the one merge both it and a run's lazy
+/// registry take.
+pub(crate) fn registry_merged(
+    verdicts: &[crate::config_model::DeclaredVerdict],
+) -> std::sync::Arc<[crate::config_model::DeclaredVerdict]> {
     // A config declaring no `[[verdict]]` row IS the shipped table, so it gets
     // that table itself — no copy of it.
     if verdicts.is_empty() {
-        return Ok(shipped_registry().1.clone());
+        return shipped_registry().1.clone();
     }
-    Ok(merged(verdicts).into())
+    merged(verdicts).into()
 }
 
 /// The shipped half of every registry, deduplicated by id and built once per
