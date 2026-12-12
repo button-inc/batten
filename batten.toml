@@ -12110,6 +12110,11 @@ scope = ["**", "!crates/*/tests/**"]
 # WHERE A PRESET GATE'S MODULES LIVE, for every route that sweeps: without it a
 # bare `batten step run mutant-sweep` resolved `mise` to `no-such-gate`.
 presets = "crates/batten/src/policy/presets"
+# THE OVERLAY, FOR EVERY ROUTE TOO: a suite built with these features reads a
+# mutated preset from the copy this variable names, so a bare `mutate sweep`
+# never rebuilds the crate per preset row (~60 s a row without them).
+overlay_env = "BATTEN_PRESET_OVERLAY"
+overlay_features = "preset-overlay"
 gates = [
   ".config/nextest.toml",
   ".github/workflows/dev-prerelease.yml",
