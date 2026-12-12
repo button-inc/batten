@@ -65,6 +65,15 @@ impl Selector {
     /// Whether `path` — repo-relative, `/`-separated — is selected.
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
+        // A PATTERN WITH NO GLOB SYNTAX SELECTS ITSELF (CLOUD-2904): globset's
+        // own literal strategy is an exact comparison, so equality answers as
+        // the compiled matcher would without building a regex. Most declared
+        // sources are plain paths (`mise.toml`, `hk.pkl`), and compiling them
+        // was 10% of a warm `ci_parity` case (callgrind, 12 Dec).
+        let pattern = self.glob.glob();
+        if !pattern.contains(GLOB_SYNTAX) {
+            return path == pattern;
+        }
         self.matcher
             .get_or_init(|| compiled(&self.glob))
             .is_match(path)
@@ -76,6 +85,10 @@ impl Selector {
         self.glob.glob()
     }
 }
+
+/// Every character globset reads as syntax rather than as itself. A pattern
+/// holding none of them is a literal path.
+const GLOB_SYNTAX: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
 
 /// `glob`'s matcher, compiled once per process per pattern (CLOUD-2904).
 ///
@@ -133,4 +146,46 @@ impl Eq for Selector {}
 #[must_use]
 pub fn glob_match(pattern: &str, path: &str) -> bool {
     Selector::new(pattern).is_ok_and(|selector| selector.matches(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails by: the literal fast path answering a path the compiled matcher
+    /// answers differently — a case change, a `./` prefix, a trailing slash, a
+    /// parent or child directory (CLOUD-2904).
+    #[test]
+    fn a_literal_pattern_matches_exactly_as_its_compiled_glob() {
+        let patterns = ["mise.toml", "crates/batten/src/lib.rs", "hk.pkl", ".github"];
+        let paths = [
+            "mise.toml",
+            "Mise.toml",
+            "./mise.toml",
+            "mise.toml/",
+            "a/mise.toml",
+            "crates/batten/src/lib.rs",
+            "crates/batten/src",
+            "crates/batten/src/lib.rs/x",
+            "hk.pkl",
+            ".github",
+            ".github/workflows/ci.yml",
+            "",
+        ];
+        for pattern in patterns {
+            assert!(
+                !pattern.contains(GLOB_SYNTAX),
+                "{pattern} takes the fast path"
+            );
+            let selector = Selector::new(pattern).unwrap();
+            let compiled = selector.glob.compile_matcher();
+            for path in paths {
+                assert_eq!(
+                    selector.matches(path),
+                    compiled.is_match(path),
+                    "{pattern} against {path}"
+                );
+            }
+        }
+    }
 }
