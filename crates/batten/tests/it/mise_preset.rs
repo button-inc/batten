@@ -80,6 +80,9 @@ fn tree(name: &str, pins: &str, workflow: &str) -> PathBuf {
 }
 
 fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
+    // THROUGH THE SHARED CACHE (CLOUD-2904): the vendored preset's modules are
+    // content-keyed, so a process deciding them again compiles nothing.
+    common::share_compiled_policy();
     // The empty vocabulary is what a consumer hands a preset, and it is the
     // point rather than a shortcut. A preset's verdicts are the binary's own
     // vendored table; its `[[pattern]]` lookups would resolve to undefined for
