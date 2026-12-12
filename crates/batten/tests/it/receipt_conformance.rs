@@ -8393,10 +8393,84 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 /// a unit is skipped (`ran` short), or a record written twice at one head.
 #[cfg(target_os = "linux")]
 fn record_after_a_stop(case: &Case) -> Outcome {
-    use batten_facts::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
-    for point in ["K2", "K3", "K6"] {
+    // EVERY STOP POINT AT ONCE (CLOUD-2904): each builds a fixture of its own
+    // and shares nothing with another, so running them side by side changes no
+    // counter; they are judged below in K2, K3, K6 order, as they ran.
+    let (local, published) = std::thread::scope(|scope| {
+        let local: Vec<_> = ["K2", "K3", "K6"]
+            .into_iter()
+            .map(|point| (point, scope.spawn(move || stopped_at(case, point))))
+            .collect();
+        let published: Vec<_> = ["K4", "K5"]
+            .into_iter()
+            .map(|point| scope.spawn(move || record_published_after_a_stopped_push(case, point)))
+            .collect();
+        (
+            local
+                .into_iter()
+                .map(|(point, run)| (point, run.join().expect("a stop point")))
+                .collect::<Vec<_>>(),
+            published
+                .into_iter()
+                .map(|run| run.join().expect("a stop point"))
+                .collect::<Vec<_>>(),
+        )
+    });
+    for (point, (next, after, left_open)) in local {
+        // ONE RECORD PER STEP AT HEAD, NONE COUNTED TWICE (the case author's
+        // 6 Dec ruling, measured): before K6 nothing was written, so the next
+        // run writes every step's record; from K6 on the killed lap left some
+        // open (`left_open`, at least the held unit's step), which the next
+        // run closes once, and it writes the records of steps the killed lap
+        // never reached. Either way `records` is the fixture's step count.
+        // THE STEP COUNT IS K2's OWN: stopped before any record was written,
+        // its next run writes one per step; K3 and K6 must write that many.
+        let next_records = next.counters.get("records").cloned();
+        let steps = per_step.get_or_insert_with(|| next_records.clone().unwrap_or_default());
+        let wrote_as_owed = next_records
+            .as_deref()
+            .is_some_and(|n| n != "0" && n == steps)
+            && (point != "K6" || left_open > 0);
+        let none = after.counters.get("records").map(String::as_str) == Some("0");
+        let ran_all = next.counters.get("ran").map(String::as_str) == Some("2");
+        let ran_none = after.counters.get("ran").map(String::as_str) == Some("0");
+        if !ran_all || !ran_none || !none || !wrote_as_owed {
+            outcome.broken.insert(String::from("ran"));
+            // WHICH STOP, AND WHICH CLAUSE: the counters below are the last
+            // point's, so a failure at K2 or K3 would otherwise read as K6's.
+            outcome.counters.insert(
+                format!("failed_{}", point.to_lowercase()),
+                format!(
+                    "ran_all={ran_all} ran_none={ran_none} none={none} \
+                     wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
+                     left_open={left_open}"
+                ),
+            );
+        }
+        // THE JUDGE READS `ran` FROM THE NEXT RUN (`ran = |need|`) AND
+        // `records` FROM THE ONE AFTER IT (`records=0`, the case author's 6 Dec
+        // ruling), so each clause is measured on the run it is about.
+        let after_records = after.counters.get("records").cloned();
+        outcome.counters.extend(next.counters);
+        if let Some(records) = after_records {
+            outcome.counters.insert(String::from("records"), records);
+        }
+    }
+    // K4 AND K5, judged as they always were.
+    if published.iter().any(|held| !held) {
+        outcome.broken.insert(String::from("ran"));
+    }
+    outcome
+}
+
+/// One X6b stop point among K2, K3 and K6 (K6 a held unit, the others an
+/// engine stop): the lap killed there, then the next run and the one after it,
+/// and how many start records the killed lap left open.
+fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
+    use batten_facts::stop::{GO, REPORT, STOP};
+    {
         let (dir, ledger) = fixture(&own(case, &format!("-{}", point.to_lowercase())));
         let root = dir.parent().expect("the fixture's root").to_path_buf();
         let (report, go) = (root.join("report"), root.join("go"));
@@ -8440,51 +8514,8 @@ fn record_after_a_stop(case: &Case) -> Outcome {
         let next = measure(&lap(&dir, &mark), &ledger, from);
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
-        // ONE RECORD PER STEP AT HEAD, NONE COUNTED TWICE (the case author's
-        // 6 Dec ruling, measured): before K6 nothing was written, so the next
-        // run writes every step's record; from K6 on the killed lap left some
-        // open (`left_open`, at least the held unit's step), which the next
-        // run closes once, and it writes the records of steps the killed lap
-        // never reached. Either way `records` is the fixture's step count.
-        // THE STEP COUNT IS K2's OWN: stopped before any record was written,
-        // its next run writes one per step; K3 and K6 must write that many.
-        let next_records = next.counters.get("records").cloned();
-        let steps = per_step.get_or_insert_with(|| next_records.clone().unwrap_or_default());
-        let wrote_as_owed = next_records
-            .as_deref()
-            .is_some_and(|n| n != "0" && n == steps)
-            && (point != "K6" || left_open > 0);
-        let none = after.counters.get("records").map(String::as_str) == Some("0");
-        let ran_all = next.counters.get("ran").map(String::as_str) == Some("2");
-        let ran_none = after.counters.get("ran").map(String::as_str) == Some("0");
-        if !ran_all || !ran_none || !none || !wrote_as_owed {
-            outcome.broken.insert(String::from("ran"));
-            // WHICH STOP, AND WHICH CLAUSE: the counters below are the last
-            // point's, so a failure at K2 or K3 would otherwise read as K6's.
-            outcome.counters.insert(
-                format!("failed_{}", point.to_lowercase()),
-                format!(
-                    "ran_all={ran_all} ran_none={ran_none} none={none} \
-                     wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
-                     left_open={left_open}"
-                ),
-            );
-        }
-        // THE JUDGE READS `ran` FROM THE NEXT RUN (`ran = |need|`) AND
-        // `records` FROM THE ONE AFTER IT (`records=0`, the case author's 6 Dec
-        // ruling), so each clause is measured on the run it is about.
-        let after_records = after.counters.get("records").cloned();
-        outcome.counters.extend(next.counters);
-        if let Some(records) = after_records {
-            outcome.counters.insert(String::from("records"), records);
-        }
+        (next, after, left_open)
     }
-    for point in ["K4", "K5"] {
-        if !record_published_after_a_stopped_push(case, point) {
-            outcome.broken.insert(String::from("ran"));
-        }
-    }
-    outcome
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
