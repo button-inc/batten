@@ -213,6 +213,22 @@ pub fn key(format: &str, inputs: &[&[u8]]) -> String {
     crate::identity::cache_key(&fields).to_hex()
 }
 
+/// The key for an entry that is a function of its `inputs` alone, whichever
+/// binary computes it: [`key`] without the running binary (CLOUD-2904).
+///
+/// For a caller whose inputs already name everything its value depends on,
+/// the code that derives it included. Keyed by the binary, every rebuild —
+/// one test edited — made every entry a miss, so each test process paid a
+/// compile the inputs had not changed.
+#[must_use]
+pub fn content_key(format: &str, inputs: &[&[u8]]) -> String {
+    let mut fields: Vec<&[u8]> = Vec::with_capacity(inputs.len() + 2);
+    fields.push(format.as_bytes());
+    fields.push(env!("CARGO_PKG_VERSION").as_bytes());
+    fields.extend_from_slice(inputs);
+    crate::identity::cache_key(&fields).to_hex()
+}
+
 /// The body stored at `path` under exactly `key`, or `None`.
 ///
 /// The entry is `<key>\n<length> <blake3(body)>\n<body>`: the key decides

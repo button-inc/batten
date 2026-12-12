@@ -1239,7 +1239,35 @@ pub fn load_from(
                     *text = without_test_rules(text);
                 }
             }
-            let bundle = compile_for(root, &rule.id, &sources, data, (checks, Origin::Shipped))?;
+            // FROM THE SHARED CACHE WHERE THESE INPUTS WERE CHECKED (CLOUD-2904),
+            // as a tree module's checked load is below.
+            let key = registry.as_deref().and_then(|registry| {
+                let (_, digest) = pattern_text_of(data);
+                checked_key(
+                    rule,
+                    &sources,
+                    digest,
+                    (&declared_patterns, registry),
+                    Origin::Shipped,
+                )
+            });
+            let hit = key.as_deref().and_then(|key| {
+                let (text, digest) = pattern_text_of(data);
+                read_checked(
+                    root,
+                    (rule, key),
+                    &sources,
+                    (data.0, text, digest),
+                    Origin::Shipped,
+                )
+            });
+            let (bundle, cached) = match hit {
+                Some((bundle, classes)) => (bundle, Some(classes)),
+                None => (
+                    compile_for(root, &rule.id, &sources, data, (checks, Origin::Shipped))?,
+                    None,
+                ),
+            };
             let declared = bundle.declared.clone();
             check_predicate_severity(rule, &declared, source_key)?;
             // A PRESET IS A MODULE TOO, and this branch's `continue` skipped the
@@ -1248,15 +1276,26 @@ pub fn load_from(
             // have loaded as a dead gate — the exact failure the check exists to
             // refuse, arriving through the one source that bypasses it.
             if let Some(registry) = registry.as_deref() {
-                let raised = (&mut emitted, &mut per_rule);
-                check_loaded(
-                    rule,
-                    &bundle,
-                    (&declared_patterns, None),
-                    registry,
-                    source_key,
-                    raised,
-                )?;
+                if let Some(classes) = cached {
+                    per_rule
+                        .entry(rule.id.clone())
+                        .or_default()
+                        .extend(classes.iter().cloned());
+                    emitted.extend(classes);
+                } else {
+                    let raised = (&mut emitted, &mut per_rule);
+                    check_loaded(
+                        rule,
+                        &bundle,
+                        (&declared_patterns, None),
+                        registry,
+                        source_key,
+                        raised,
+                    )?;
+                    if let Some(key) = key.as_deref() {
+                        write_checked(root, key, &bundle, &emitted_verdicts(&bundle));
+                    }
+                }
             }
             claim_ids(&mut ids, &declared, source_key)?;
             bundles.push(bundle.with_severity(rule));
@@ -1274,7 +1313,36 @@ pub fn load_from(
         // one engine from N sources, which is the whole of CLOUD-837. The hot
         // path reads it from the bytecode cache when nothing it is a function
         // of has changed (CLOUD-2236).
-        let bundle = compile_for(root, &rule.id, &sources, data, (checks, Origin::Tree))?;
+        // A CHECKED LOAD ANSWERED FROM THE SHARED CACHE (CLOUD-2904): the same
+        // inputs were checked before, so the bytecode and the classes it raises
+        // are read back and the interpreter compiles only if a reader asks.
+        let key = registry.as_deref().and_then(|registry| {
+            let (_, digest) = pattern_text_of(data);
+            checked_key(
+                rule,
+                &sources,
+                digest,
+                (&declared_patterns, registry),
+                Origin::Tree,
+            )
+        });
+        let hit = key.as_deref().and_then(|key| {
+            let (text, digest) = pattern_text_of(data);
+            read_checked(
+                root,
+                (rule, key),
+                &sources,
+                (data.0, text, digest),
+                Origin::Tree,
+            )
+        });
+        let (bundle, cached) = match hit {
+            Some((bundle, classes)) => (bundle, Some(classes)),
+            None => (
+                compile_for(root, &rule.id, &sources, data, (checks, Origin::Tree))?,
+                None,
+            ),
+        };
         let declared = bundle.declared.clone();
 
         // The pointer a bundle-level fault is reported against.
@@ -1283,15 +1351,26 @@ pub fn load_from(
         check_predicate_severity(rule, &declared, where_it_came_from)?;
 
         if let Some(registry) = registry.as_deref() {
-            let raised = (&mut emitted, &mut per_rule);
-            check_loaded(
-                rule,
-                &bundle,
-                (&declared_patterns, Some(sources.as_slice())),
-                registry,
-                where_it_came_from,
-                raised,
-            )?;
+            if let Some(classes) = cached {
+                per_rule
+                    .entry(rule.id.clone())
+                    .or_default()
+                    .extend(classes.iter().cloned());
+                emitted.extend(classes);
+            } else {
+                let raised = (&mut emitted, &mut per_rule);
+                check_loaded(
+                    rule,
+                    &bundle,
+                    (&declared_patterns, Some(sources.as_slice())),
+                    registry,
+                    where_it_came_from,
+                    raised,
+                )?;
+                if let Some(key) = key.as_deref() {
+                    write_checked(root, key, &bundle, &emitted_verdicts(&bundle));
+                }
+            }
         }
 
         claim_ids(&mut ids, &declared, where_it_came_from)?;
@@ -1436,6 +1515,18 @@ fn check_loaded(
 /// the table, and each used to serialise it, then hash all of it, again.
 type PatternText = std::cell::OnceCell<(String, [u8; 32])>;
 
+/// The pattern table's text and digest, rendered on the first ask.
+fn pattern_text_of<'a>(
+    (pattern_data, pattern_text): (&serde_json::Value, &'a PatternText),
+) -> (&'a str, &'a [u8; 32]) {
+    let (text, digest) = pattern_text.get_or_init(|| {
+        let text = pattern_data.to_string();
+        let digest = *blake3::hash(text.as_bytes()).as_bytes();
+        (text, digest)
+    });
+    (text, digest)
+}
+
 /// One row's bundle: from the bytecode cache on the hot path, whose loads skip
 /// every check that needs the interpreter's AST, and compiled from source
 /// everywhere else (CLOUD-2236).
@@ -1446,11 +1537,7 @@ fn compile_for(
     (pattern_data, pattern_text): (&serde_json::Value, &PatternText),
     (checks, origin): (ModuleChecks, Origin),
 ) -> Result<Bundle> {
-    let (text, digest) = pattern_text.get_or_init(|| {
-        let text = pattern_data.to_string();
-        let digest = *blake3::hash(text.as_bytes()).as_bytes();
-        (text, digest)
-    });
+    let (text, digest) = pattern_text_of((pattern_data, pattern_text));
     if checks == ModuleChecks::SkipOnHotPath {
         compile_cached(root, id, sources, pattern_data, (text, digest), origin)
     } else {
@@ -2166,10 +2253,48 @@ enum Evaluator {
     /// loaded it: its checks, `policy test` and the sweeps read the AST, which
     /// bytecode does not carry. It never decides a verdict here. Shared, so a
     /// bundle clone stays a refcount.
-    Compiled(
-        std::sync::Arc<Compiled>,
-        Option<std::sync::Arc<regorus::Engine>>,
-    ),
+    Compiled(std::sync::Arc<Compiled>, Option<std::sync::Arc<Interp>>),
+}
+
+/// The interpreter a checked bytecode bundle carries for its AST readers:
+/// held, or compiled from its sources the first time one asks (CLOUD-2904).
+///
+/// A checked load answered from the cache ([`read_checked`]) decides on the
+/// cached bytecode and has already been checked under its key, so most loads
+/// never read the interpreter at all; compiling it eagerly was a parse, a
+/// smoke query and an AST render per row per process, for nothing.
+struct Interp {
+    engine: std::sync::OnceLock<Option<regorus::Engine>>,
+    from: Option<(Vec<(String, String)>, serde_json::Value)>,
+}
+
+impl Interp {
+    /// An interpreter already compiled.
+    fn ready(engine: regorus::Engine) -> Self {
+        Self {
+            engine: std::sync::OnceLock::from(Some(engine)),
+            from: None,
+        }
+    }
+
+    /// One compiled from `sources` over `data` when first read.
+    fn lazy(sources: &[(String, String)], data: &serde_json::Value) -> Self {
+        Self {
+            engine: std::sync::OnceLock::new(),
+            from: Some((sources.to_vec(), data.clone())),
+        }
+    }
+
+    /// The interpreter; `None` only where the sources that compiled before
+    /// will not compile now, which their key rules out.
+    fn get(&self) -> Option<&regorus::Engine> {
+        self.engine
+            .get_or_init(|| {
+                let (sources, data) = self.from.as_ref()?;
+                prepared(sources, data).ok().map(|(engine, _, _)| engine)
+            })
+            .as_ref()
+    }
 }
 
 impl Evaluator {
@@ -2178,7 +2303,7 @@ impl Evaluator {
     fn engine(&self) -> Option<&regorus::Engine> {
         match self {
             Self::Interpreted { engine, .. } => Some(engine.as_ref()),
-            Self::Compiled(_, engine) => engine.as_deref(),
+            Self::Compiled(_, engine) => engine.as_deref().and_then(Interp::get),
         }
     }
 }
@@ -3394,17 +3519,16 @@ fn cache_key_over(
     fields.push(origin.tag());
     for (path, source) in sources {
         fields.push(path.as_bytes());
-        // A SHIPPED module's bytes are the binary's own, which the key already
-        // names by its build ID, so hashing them again on every call keys
-        // nothing the binary does not (2026-11-16). A tree module's are hashed.
-        // IN A SWEEP'S OVERLAY BUILD THE BYTES ARE NOT THE BINARY'S: its one
-        // binary reads each mutated preset copy (`preset::read_overlay`), and
-        // an entry keyed without them would answer every mutant with the
-        // unmutated program, so that build hashes them like a tree module's.
-        if origin == Origin::Tree || crate::preset::overlay_built() {
-            fields.push(source.as_bytes());
-        }
+        // EVERY MODULE'S BYTES, SHIPPED ONES TOO (CLOUD-2904). The key no longer
+        // names the binary, so a shipped module's bytes are no longer implied
+        // by it; and a sweep's overlay build, whose one binary reads each
+        // mutated preset copy, needed them hashed anyway.
+        fields.push(source.as_bytes());
     }
+    // WHAT DERIVES THE PROGRAM FROM THOSE BYTES: the evaluator that compiles
+    // it and this file, whose guard splice and miscompile refusals shape it.
+    fields.push(EVALUATOR.as_bytes());
+    fields.push(compiler_digest());
     // THE LIBRARY A BUNDLE COMPOSES IS PART OF ITS PROGRAM (CLOUD-2253). The
     // binary's identity keyed it while only a rebuild could change it; under a
     // sweep's overlay one binary compiles many library texts, and an entry
@@ -3416,7 +3540,18 @@ fn cache_key_over(
         }
     }
     fields.push(data);
-    crate::cache::key(CACHE_FORMAT, &fields)
+    crate::cache::content_key(CACHE_FORMAT, &fields)
+}
+
+/// The evaluator that compiles every bundle, as `Cargo.lock` pins it; held to
+/// the lock by `the_evaluator_is_the_locked_regorus`.
+const EVALUATOR: &str = "regorus 0.15.0";
+
+/// The digest of this file's text: the code that turns module bytes into a
+/// program, so an edit to it is a different compiler and every entry misses.
+fn compiler_digest() -> &'static [u8] {
+    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(|| *blake3::hash(include_bytes!("policy.rs")).as_bytes())
 }
 
 /// Where a bundle's module sources came from, which decides what keys them.
@@ -3511,6 +3646,107 @@ fn read_cached(
         ast: std::sync::OnceLock::new(),
         reads: std::sync::OnceLock::new(),
     })
+}
+
+/// What a checked load concluded about one row, kept beside its bytecode so the
+/// next checked load of the same inputs repeats none of it (CLOUD-2904): what
+/// the bundle publishes, its packages, and the classes it raises.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CheckedEntry {
+    declared: BTreeSet<String>,
+    packages: BTreeSet<Vec<String>>,
+    classes: BTreeSet<String>,
+}
+
+/// The inputs a checked load's verdict is a function of, as one key: the row,
+/// every module's bytes, the pattern table, the pattern ids and registry the
+/// checks read, where the modules came from, and the compiler.
+fn checked_key(
+    rule: &Rule,
+    sources: &[(String, String)],
+    digest: &[u8; 32],
+    (declared_patterns, registry): (&BTreeSet<&str>, &[crate::config_model::DeclaredVerdict]),
+    origin: Origin,
+) -> Option<String> {
+    let row = serde_json::to_vec(rule).ok()?;
+    let registry = serde_json::to_vec(registry).ok()?;
+    let patterns = declared_patterns
+        .iter()
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\0");
+    let mut fields: Vec<&[u8]> = vec![b"checked", &row, origin.tag()];
+    for (path, source) in sources {
+        fields.push(path.as_bytes());
+        fields.push(source.as_bytes());
+    }
+    fields.extend([
+        &digest[..],
+        patterns.as_bytes(),
+        &registry,
+        EVALUATOR.as_bytes(),
+        compiler_digest(),
+    ]);
+    Some(crate::cache::content_key(CACHE_FORMAT, &fields))
+}
+
+/// Where row `id`'s checked entry lives, beside its bytecode entry.
+fn checked_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
+    cache_path(root, &format!("{id}\0checked"))
+}
+
+/// Row `rule`'s checked bundle and the classes it raises, from the cache, where
+/// both its checked entry and its bytecode entry were written from exactly
+/// these inputs. The interpreter is compiled only if a reader asks for it.
+fn read_checked(
+    root: &Path,
+    (rule, key): (&Rule, &str),
+    sources: &[(String, String)],
+    (data, text, digest): (&serde_json::Value, &str, &[u8; 32]),
+    origin: Origin,
+) -> Option<(Bundle, BTreeSet<String>)> {
+    let entry: CheckedEntry =
+        serde_json::from_slice(&crate::cache::read(&checked_path(root, &rule.id)?, key)?).ok()?;
+    let stripped: Vec<(String, String)> = sources
+        .iter()
+        .map(|(path, text)| (path.clone(), without_test_rules(text)))
+        .collect();
+    let program_key = cache_key(&rule.id, &stripped, digest, origin);
+    let (_, compiled) = read_program(&cache_path(root, &rule.id)?, &program_key, text)?;
+    let bundle = Bundle {
+        id: rule.id.clone(),
+        modules: sources
+            .iter()
+            .map(|(path, _)| Module { path: path.clone() })
+            .collect(),
+        declared: entry.declared,
+        packages: entry.packages,
+        severity: crate::severity::RuleSeverity::Deny,
+        predicate_severity: BTreeMap::new(),
+        evaluator: Evaluator::Compiled(
+            std::sync::Arc::new(compiled),
+            Some(std::sync::Arc::new(Interp::lazy(sources, data))),
+        ),
+        described: std::sync::OnceLock::new(),
+        ast: std::sync::OnceLock::new(),
+        reads: std::sync::OnceLock::new(),
+    };
+    Some((bundle, entry.classes))
+}
+
+/// Record what a checked load concluded about `bundle` under `key`.
+fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<String>) {
+    let Some(path) = checked_path(root, &bundle.id) else {
+        return;
+    };
+    let entry = CheckedEntry {
+        declared: bundle.declared.clone(),
+        packages: bundle.packages.clone(),
+        classes: classes.clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
+        crate::cache::write(&path, key, &bytes);
+    }
 }
 
 /// Seed interpreted `bundle`'s read set from the entry at `path` under `key`,
@@ -3725,7 +3961,9 @@ impl Compiled {
     /// which it keeps for its AST readers where `keep_ast`.
     fn into_bundle(self, bundle: Bundle, keep_ast: bool) -> Bundle {
         let ast = match bundle.evaluator {
-            Evaluator::Interpreted { engine, .. } if keep_ast => Some(std::sync::Arc::new(*engine)),
+            Evaluator::Interpreted { engine, .. } if keep_ast => {
+                Some(std::sync::Arc::new(Interp::ready(*engine)))
+            }
             Evaluator::Compiled(_, engine) if keep_ast => engine,
             _ => None,
         };
@@ -7868,6 +8106,21 @@ mod tests {
     const MODULE: &str = "package batten.a\nimport rego.v1\n\nrules contains \"a\"\n\n\
 violation contains {\"rule\": \"a\", \"verdict\": \"a\"} if {\n\tinput.call.operation == \"write\"\n}\n\n\
 test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation\": \"write\"}}\n}\n";
+
+    /// The evaluator the cache keys name is the one the lock pins: a bumped
+    /// regorus with this string left behind would answer from programs the old
+    /// compiler wrote (CLOUD-2904).
+    #[test]
+    fn the_evaluator_is_the_locked_regorus() {
+        let lock = include_str!("../../../Cargo.lock");
+        let pinned = lock
+            .split("[[package]]")
+            .find(|entry| entry.contains("\nname = \"regorus\"\n"))
+            .and_then(|entry| entry.split("\nversion = \"").nth(1))
+            .and_then(|rest| rest.split('"').next())
+            .expect("Cargo.lock pins regorus");
+        assert_eq!(EVALUATOR, format!("regorus {pinned}"));
+    }
 
     /// A bundle composing the library keys on the library's text (CLOUD-2253):
     /// under the sweep's overlay one binary compiles many library texts, so an
