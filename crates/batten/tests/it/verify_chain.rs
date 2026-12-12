@@ -506,10 +506,10 @@ fn every_variable_a_grouped_row_spells_the_lap_sets() {
                 // stands in, so only a bare `${NAME}` must be one the lap sets.
                 let spelled = &tail[..end];
                 let name = spelled.split(":-").next().unwrap_or(spelled);
-                // `FILES` and `BATTEN_LAP_BASE` are the engine's own, computed
+                // `FILES`, `BATTEN_LAP_BASE` and `BATTEN_HOST` are the engine's own, computed
                 // where a row reads them (`step::env_var`, CLOUD-2973).
                 assert!(
-                    ["FILES", "BATTEN_LAP_BASE"].contains(&name)
+                    ["FILES", "BATTEN_LAP_BASE", "BATTEN_HOST"].contains(&name)
                         || spelled.contains(":-")
                         || set.iter().any(|k| k == name),
                     "`${{{name}}}` in a grouped row the lap does not set: {row}"
