@@ -217,7 +217,7 @@ fn the_schema_requires_the_keys_the_binary_requires() {
 fn generate_schema_writes_no_file() {
     // What keeps `generate schema`'s `read` effect structurally honest (§5):
     // the verb emits on stdout and touches nothing. The redirect that refreshes
-    // the committed artifact is `mise run schema`, in the caller.
+    // the committed artifact is `artifacts write --schema schema`, in the caller.
     let dir = common::scratch_outside_tree("config-schema", "writes-no-file");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
