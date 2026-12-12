@@ -2221,7 +2221,26 @@ const CLAUDE_HOME: &str = ".claude/";
 /// and `.claude` under the home otherwise; every other harness's layout is the
 /// home's.
 pub(crate) fn user_config_path(harness: Harness, home: &Path, surface: &str) -> PathBuf {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    user_config_path_in(harness, home, surface, &process_env)
+}
+
+/// An environment reader: the process's own in production, a fixture's in an
+/// in-process case (CLOUD-2904), since `set_var` is `unsafe`.
+pub(crate) type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
+
+/// The process environment, as an [`EnvRead`].
+pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key)
+}
+
+/// [`user_config_path`] over an injected environment.
+pub(crate) fn user_config_path_in(
+    harness: Harness,
+    home: &Path,
+    surface: &str,
+    env: &EnvRead,
+) -> PathBuf {
+    let config = env("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
     match (harness, config, surface.strip_prefix(CLAUDE_HOME)) {
         (Harness::ClaudeCode, Some(config), Some(rest)) => PathBuf::from(config).join(rest),
         _ => home.join(surface),
@@ -2232,11 +2251,17 @@ pub(crate) fn user_config_path(harness: Harness, home: &Path, surface: &str) -> 
 /// over every harness's own host statement (CLOUD-2953): the variable, or the
 /// marker directory under its user config directory.
 pub(crate) fn disposable_here(home: Option<&Path>) -> bool {
+    disposable_here_in(home, &process_env)
+}
+
+/// [`disposable_here`] over an injected environment.
+pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead) -> bool {
+    let read = |key: &str| env(key).and_then(|value| value.into_string().ok());
     Harness::ALL.iter().any(|harness| {
         let marker = home.zip(harness.host_marker()).map(|(home, marker)| {
-            user_config_path(*harness, home, &format!("{CLAUDE_HOME}{marker}"))
+            user_config_path_in(*harness, home, &format!("{CLAUDE_HOME}{marker}"), env)
         });
-        crate::environment::disposable(harness.host_signal(), marker.as_deref())
+        crate::environment::disposable_with(harness.host_signal(), marker.as_deref(), &read)
     })
 }
 

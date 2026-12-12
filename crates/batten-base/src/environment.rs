@@ -71,7 +71,18 @@ const DISPOSABLE: &str = "disposable";
 #[must_use]
 pub fn disposable(signal: Option<HostSignal>, marker: Option<&std::path::Path>) -> bool {
     let read = |key: &str| std::env::var(key).ok();
-    disposable_of(signal, marker.is_some_and(std::path::Path::is_dir), &read)
+    disposable_with(signal, marker, &read)
+}
+
+/// [`disposable`] over an injected environment reader: the seam an in-process
+/// case drives, since `set_var` is `unsafe` (CLOUD-2904).
+#[must_use]
+pub fn disposable_with(
+    signal: Option<HostSignal>,
+    marker: Option<&std::path::Path>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    disposable_of(signal, marker.is_some_and(std::path::Path::is_dir), read)
 }
 
 /// [`disposable`]'s decision over an environment reader and whether the marker

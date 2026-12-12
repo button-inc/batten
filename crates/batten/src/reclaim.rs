@@ -627,7 +627,12 @@ mod tests {
     /// when it is already the last one recorded.
     #[test]
     fn a_boot_is_recorded_once_until_another_follows_it() {
-        let git_dir = crate::scratch::scratch("reclaim-boots");
+        // ON TMPFS (CLOUD-2904): each append is durable, and an fsync on the
+        // ext4 temp dir costs ~2 ms, two of which broke the trophy budget.
+        let git_dir = crate::claim::tests::scratch_base()
+            .join(format!("batten-reclaim-boots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&git_dir);
+        std::fs::create_dir_all(&git_dir).unwrap();
         assert_eq!(fold(&git_dir, BOOTS), Some(Vec::new()));
         assert_eq!(record_boot(&git_dir, "100"), Some(()));
         assert_eq!(record_boot(&git_dir, "100"), Some(()));
@@ -635,6 +640,7 @@ mod tests {
         record_boot(&git_dir, "200").unwrap();
         assert_eq!(fold(&git_dir, BOOTS), Some(lines(&["100", "200"])));
         assert!(store(&git_dir, BOOTS).starts_with(&git_dir));
+        let _ = std::fs::remove_dir_all(&git_dir);
     }
 
     #[test]
