@@ -1544,6 +1544,16 @@ pub(crate) fn refuse_in_checkout(cwd: &Path) {
 }
 
 impl Batten {
+    /// What this command hands the child for `name`: `Some(Some(value))` set,
+    /// `Some(None)` removed, `None` inherited from this process — the same
+    /// three answers [`batten_base::lap_env::host::scoped`] gives in process.
+    pub(crate) fn env_of(&self, name: &str) -> Option<Option<String>> {
+        self.0
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new(name))
+            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    }
+
     /// Panic if this command's working directory — its own, or the case's it
     /// inherits — falls through to the checkout or runs inside it.
     fn refuse_fall_through(&self) {
