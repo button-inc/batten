@@ -23,8 +23,37 @@ const SPECIAL_RANKS: [u32; 2] = [199_999, 200_018];
 
 type Built = Result<(), Box<dyn std::error::Error>>;
 
+/// The variable a release build sets (`dist.yml`): the one way a binary
+/// reports the crate version as its identity.
+const RELEASE_MARK: &str = "BATTEN_RELEASE_BUILD";
+
+/// THE BUILD'S IDENTITY (CLOUD-3120, the minimal port of CLOUD-2903). A build
+/// of a checkout reports a dev pre-release of the NEXT patch, never the crate
+/// version: the crate version is the last release's number, and a checkout
+/// build reporting it satisfied that release's pin without being it — the
+/// in-tree build `engine::check`'s release arm then accepted as the release.
+/// Only `dist.yml`, which builds the published binaries, sets [`RELEASE_MARK`].
+fn identity(version: &str, release: bool) -> Result<String, Box<dyn std::error::Error>> {
+    if release {
+        return Ok(version.to_owned());
+    }
+    let mut parts = version.splitn(3, '.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("the crate version {version} is not major.minor.patch").into());
+    };
+    let patch: u64 = patch.parse()?;
+    Ok(format!("{major}.{minor}.{}-dev.local", patch + 1))
+}
+
 fn main() -> Built {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed={RELEASE_MARK}");
+    let version = std::env::var("CARGO_PKG_VERSION")?;
+    let release = std::env::var_os(RELEASE_MARK).is_some_and(|value| value == "1");
+    println!(
+        "cargo:rustc-env=BATTEN_BUILD_IDENTITY={}",
+        identity(&version, release)?
+    );
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
     let bpe = tiktoken_rs::o200k_base()?;
     let mut entries: Vec<(Vec<u8>, u32)> = (0..=200_018_u32)

@@ -92,7 +92,10 @@ fn verdict(payload: &str) -> Option<(String, String)> {
 
 fn assert_granted_by(payload: &str, rule: &str) {
     let (decision, reason) = verdict(payload).unwrap_or_default();
-    assert_eq!(decision, "allow", "must be pre-approved: {payload}");
+    assert_eq!(
+        decision, "allow",
+        "must be pre-approved: {payload}\nanswered: {reason}"
+    );
     assert!(
         reason.contains(rule),
         "the grant must be `{rule}`'s: {reason}"

@@ -575,8 +575,8 @@ fn the_committed_provisioning_declares_every_step_in_order() {
 
 /// The two entry points that compile the engine, named once.
 ///
-/// `install:local` declares `depends = ["build:release"]`, so either spelling
-/// reaching a session-start task is the same four-minute compile.
+/// `install:local` runs `build:release` as a step, so either spelling reaching
+/// a session-start task is the same four-minute compile.
 const COMPILE_ENTRY_POINTS: [&str; 2] = ["install:local", "build:release"];
 
 /// The task each `session-start` row dispatches, plus every task those bodies
@@ -597,9 +597,8 @@ const COMPILE_ENTRY_POINTS: [&str; 2] = ["install:local", "build:release"];
 /// retired mechanism is supposed to still be written down.
 ///
 /// So this reads `run` and `depends` — what mise will actually execute —
-/// discarding the commentary around them. `depends` is here because
-/// `install:local` carries `depends = ["build:release"]`: a task can compile
-/// without its own body naming a compiler.
+/// discarding the commentary around them. `depends` is here because a task
+/// can compile through one without its own body naming a compiler.
 ///
 /// `[tasks."name"]` and `[tasks.name]` are both spelled in this file, and both
 /// are anchored to their own line: `[tasks.verify]` appears inside two comments
@@ -959,10 +958,13 @@ fn the_install_step_is_declared_lockfile_free() {
 /// a reclaim step: neither the build nor the install it serves declares one.
 #[test]
 fn no_build_entry_point_waits_on_a_reclaim_step() {
-    let install = task_depends("install:local");
+    // A STEP, NO LONGER A `depends` (CLOUD-2840): the install asks the pin
+    // before it compiles, and a `depends` would run the build ahead of that
+    // question. It still runs the build, so it inherits what the build declares.
+    let install = task_surface("install:local").expect("the local install is a declared task");
     assert!(
-        install.iter().any(|entry| entry == "build:release"),
-        "the install DECLARES the build, so it inherits what the build declares: {install:?}"
+        install.contains("mise run build:release"),
+        "the install RUNS the build, so it inherits what the build declares: {install}"
     );
     for name in ["build:release", "install:local"] {
         let depends = task_depends(name);
@@ -996,13 +998,13 @@ fn the_reclaim_itself_stays_dependency_free_and_the_surfaces_are_not_empty() {
     );
 }
 
-/// A LOCAL RELEASE BUILD IS THE ENGINE IN USE (CLOUD-2232): built, stamped with
-/// this tree's digest, and pinned by it, in that order, by the binary just
-/// built. A build that skipped either left an unstamped binary first on
-/// `_.path` while `batten.toml` named the release, so the branch was judged by
-/// an engine it had not built.
+/// A LOCAL RELEASE BUILD IS THE ENGINE IN USE (CLOUD-2232): built, then stamped
+/// with this tree's digest by the binary just built. A build that skipped the
+/// stamp left an unstamped binary first on `_.path`. It never rewrites the
+/// committed pin: the build runs under session-start repairs, and a pin written
+/// mid-lap moved the admission epoch and every step key (#1276).
 #[test]
-fn a_local_release_build_is_stamped_and_pinned_by_itself() {
+fn a_local_release_build_is_stamped_and_leaves_the_pin_alone() {
     let build = task_surface("build:release").expect("the release build is a declared task");
     let at = |needle: &str| {
         build
@@ -1011,10 +1013,12 @@ fn a_local_release_build_is_stamped_and_pinned_by_itself() {
     };
     let compiled = at("cargo build --quiet --release -p batten");
     let stamped = at("target/release/batten engine stamp");
-    let pinned = at("target/release/batten engine pin source");
+    assert!(compiled < stamped, "built, then stamped: {build}");
+    // A build writes no tracked file: `engine pin` rewrites `batten.toml`, and a
+    // build runs under session-start repairs, mid-lap included (#1276).
     assert!(
-        compiled < stamped && stamped < pinned,
-        "built, then stamped, then pinned: {build}"
+        !build.contains("engine pin") && !build.contains("engine update"),
+        "build:release rewrites the committed pin: {build}"
     );
 }
 
