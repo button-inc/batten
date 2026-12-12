@@ -8586,7 +8586,8 @@ mod keyed_command_tests {
 }
 
 /// The receipt decision over in-memory receipts (CLOUD-2904): each branch the
-/// conformance rows' counters rest on, with no store, tree or lap.
+/// conformance rows' counters rest on, with no store, tree or lap. cargo-mutants
+/// over `decide` against these cases alone: 4 caught, 3 unviable, 0 missed.
 #[cfg(test)]
 mod decide_tests {
     use super::{Decided, Failure, decide};
