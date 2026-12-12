@@ -22664,6 +22664,40 @@ run = ["batten", "check", "--rule", "workspace carry unsafe"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "policy/macos-link.rego"]
 tools = [["batten", "step", "config"]]
 
+# THE EVALUATOR'S REAL GRAPH, RECORDED THEN DECIDED (CLOUD-2904), as the
+# macOS pair above: `layer reach unsafe` reads the `evaluator-closure` record
+# and an absent record is silence, so without a producer in the lap the rule
+# judged nothing. The derive is `[tasks.evaluator-closure-record]`'s argv.
+[[step]]
+id = "evaluator-closure-derive"
+group = "ci"
+depends_on = ["tree-clean"]
+run = [
+  "batten",
+  "record",
+  "derive",
+  "evaluator-closure",
+  "--input",
+  "roots=evaluator-package",
+  "--input",
+  "bears=evaluator-io-crate",
+  "--input",
+  "resolve=any",
+]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo"]
+tools = [
+  ["batten", "step", "config"],
+  ["batten", "step", "exists", "--", "crates"],
+]
+
+[[step]]
+id = "evaluator-closure-check"
+group = "ci"
+depends_on = ["tree-clean", "evaluator-closure-derive"]
+run = ["batten", "check", "--rule", "layer reach unsafe"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "policy/evaluator-closure.rego"]
+tools = [["batten", "step", "config"]]
+
 [[step]]
 id = "ntia-sbom"
 group = "ci"
