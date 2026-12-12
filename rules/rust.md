@@ -94,10 +94,8 @@ Two principles govern the engine:
   a parse is acquired on first read and shared through the call. No
   per-thread content cache stands in for passing the one value down.
 - **100% async stream processing.** Input is consumed as a stream, not read
-  whole. Concurrency is async tasks on **tokio**, not a thread per pipe. The
-  owner ruled tokio, which supersedes CLOUD-1945 and CLOUD-2782's "compio
-  stands". The compio code that remains (`disk_watch.rs`, `pr_watch.rs`,
-  `batten-fsio`, `mutate.rs`) is owed its port.
+  whole. Concurrency is async tasks, not a thread per pipe. The runtime choice
+  (CLOUD-1945, CLOUD-2782) is not reopened by this ruling.
 
 The table below records CLOUD-747's older verdicts: "threads stay, async confined
 to the network row" because "nothing measured asks otherwise". **Those verdicts
