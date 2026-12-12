@@ -66,6 +66,7 @@ fn main() -> Built {
     stamp_identity(&manifest)?;
     refuse_hand_rolled_mutation(&manifest)?;
     let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
+    committed_patterns(&manifest, &out)?;
     // THE TABLES ARE BUILT ONCE PER `OUT_DIR`, which cargo keys on this package
     // and its dependencies: the scan above reruns this script on every source
     // edit, and rebuilding a 200k-entry table each time would put seconds on
@@ -387,4 +388,39 @@ fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
             into.push(path);
         }
     }
+}
+
+/// The committed `[[pattern]]` rows as a Rust table, for test builds
+/// (CLOUD-2697).
+///
+/// A case that judges with the committed grammar paid ~17 ms to parse the whole
+/// root `batten.toml` for 179 rows before compiling ~5 ms of regexes. Parsed here,
+/// once per build, a case pays only the compile. A packaged crate carries no root
+/// config, so the table is empty there, as the runtime read's default was.
+fn committed_patterns(manifest: &Path, out: &Path) -> Built {
+    let config = manifest.join("../../batten.toml");
+    println!("cargo:rerun-if-changed={}", config.display());
+    let rows: Vec<(String, String)> = std::fs::read_to_string(&config)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| {
+            table
+                .get("pattern")
+                .and_then(|rows| rows.as_array())
+                .cloned()
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key)?.as_str().map(str::to_owned);
+            Some((text("id")?, text("regex")?))
+        })
+        .collect();
+    let mut table = Vec::from(&b"&[\n"[..]);
+    for (id, regex) in rows {
+        writeln!(table, "    ({id:?}, {regex:?}),")?;
+    }
+    table.extend_from_slice(b"]\n");
+    std::fs::write(out.join("committed_patterns.rs"), table)?;
+    Ok(())
 }

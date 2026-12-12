@@ -1554,7 +1554,7 @@ mod tests {
             live_prs: vec![String::from("1300")],
             ..moved.clone()
         };
-        let grammar = crate::ready::Grammar::inert();
+        let grammar = crate::ready::Grammar::committed();
         // The keys come the way `with_own_pr` takes them: named by the branch's
         // commit messages, so a second session reading the same log agrees.
         let judged = |row: &Issue, log: &str| {
