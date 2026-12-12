@@ -244,7 +244,7 @@ pub const PENDING: &str = "step-pending";
 pub const BYPASS: &str = "BATTEN_STEP_RECEIPT_BYPASS";
 
 /// The variable a supervising task exports its registry pid in (CLOUD-425).
-pub(crate) const TASK_PID: &str = "BATTEN_TASK_PID";
+pub(crate) const TASK_PID: &str = batten_facts::lap_probe::TASK_PID;
 
 /// How much of the key a line shows. A pointer, never the whole digest.
 const SHOWN: usize = 12;
@@ -1283,7 +1283,7 @@ fn answer_at_head(
     } else {
         answer_for(step, here.key.as_deref()?)
     };
-    let commit = crate::lap_corpus::Base::Commit;
+    let commit = crate::lap_counts::Base::Commit;
     bases_to_supervisor(step, &[commit], answer.is_some().then_some(commit));
     answer
 }
@@ -1353,10 +1353,10 @@ fn base_answer(
         named().is_some(),
         on_target().is_some(),
     );
-    let held: Vec<crate::lap_corpus::Base> = [
-        (held_branch, crate::lap_corpus::Base::Branch),
-        (held_last, crate::lap_corpus::Base::Last),
-        (held_merge, crate::lap_corpus::Base::MergeBase),
+    let held: Vec<crate::lap_counts::Base> = [
+        (held_branch, crate::lap_counts::Base::Branch),
+        (held_last, crate::lap_counts::Base::Last),
+        (held_merge, crate::lap_counts::Base::MergeBase),
     ]
     .into_iter()
     .filter_map(|(held, base)| held.then_some(base))
@@ -1400,11 +1400,11 @@ fn base_answer(
         found.is_some_and(|(found, _)| std::ptr::eq(found, record))
     };
     let base = if same(on_branch) {
-        crate::lap_corpus::Base::Branch
+        crate::lap_counts::Base::Branch
     } else if same(named()) {
-        crate::lap_corpus::Base::Last
+        crate::lap_counts::Base::Last
     } else {
-        crate::lap_corpus::Base::MergeBase
+        crate::lap_counts::Base::MergeBase
     };
     bases_to_supervisor(step, &held, answer.is_some().then_some(base));
     answer
@@ -1414,19 +1414,19 @@ fn base_answer(
 /// a record, and which one answered.
 fn bases_to_supervisor(
     step: &str,
-    held: &[crate::lap_corpus::Base],
-    answered: Option<crate::lap_corpus::Base>,
+    held: &[crate::lap_counts::Base],
+    answered: Option<crate::lap_counts::Base>,
 ) {
     use crate::lap_counts::{Field, to_supervisor};
     to_supervisor(
         Some(step),
         Field::Bases,
-        crate::lap_corpus::Base::mask(held),
+        crate::lap_counts::Base::mask(held),
     );
     to_supervisor(
         Some(step),
         Field::BaseAnswer,
-        answered.map_or(0, |base| crate::lap_corpus::Base::mask(&[base])),
+        answered.map_or(0, |base| crate::lap_counts::Base::mask(&[base])),
     );
 }
 

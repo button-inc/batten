@@ -184,7 +184,10 @@ const DEEPEST_CLOSURE: usize = 95;
 /// lap rows: the four [`DEEPEST_CLOSURE`] names, plus `subagent_report`, each
 /// added on purpose; 124 less those five is the 119 recorded before them.
 /// 126 since `artifact` and `step_state` ([`DEEPEST_CLOSURE`]'s two leaves).
-const ROOT_CLOSURE: usize = 126;
+/// 128 since `lap_corpus` (CLOUD-3123's `land corpus`, reached only from
+/// `lib`) and `sighting` (moved out of `refusal`, CLOUD-2904), each added on
+/// purpose; neither deepens `step`.
+const ROOT_CLOSURE: usize = 128;
 
 /// Every top-level module of the library, mapped to the modules it reaches.
 ///

@@ -1050,7 +1050,9 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, heartbeat: &str) {
         .env_remove("BATTEN_TASK_PID")
         .streamed_output()
         .expect("seed the failure");
-    assert_eq!(seeded.status.code(), Some(5), "{}", stderr(&seeded));
+    // THE CHILD'S 5 IS FOLDED TO VIOLATION AT `step run` (235873068, rule 5's
+    // one table): a seed that failed answers 2, and one that passed answers 0.
+    assert_eq!(seeded.status.code(), Some(2), "{}", stderr(&seeded));
     let marker = repo.join("gate.pid");
     // THE WEDGE IS BOUNDED (CLOUD-2789): the cancel ends it within a beat of the
     // red step, long before 12 s. A red never read then ends the gate green on

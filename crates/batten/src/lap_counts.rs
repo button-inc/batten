@@ -12,137 +12,7 @@
 use std::io::Write;
 use std::path::Path;
 
-/// The grouped family the counts live in, one group per lap task pid.
-pub const FAMILY: &str = "step-counts";
-/// The environment variable a stage's command reads its step id from.
-pub const STEP: &str = batten_facts::unit_store::STEP_ENV;
-/// The environment variable a stage's command reads its shard from (`-` for none).
-pub const SHARD: &str = "BATTEN_STEP_SHARD";
-
-/// One counted field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Field {
-    /// A step that ran its command.
-    Ran,
-    /// A step answered from a step receipt.
-    Hit,
-    /// A step that ended red.
-    Red,
-    /// Test cases a step ran.
-    Cases,
-    /// Mutants a step ran.
-    Mutants,
-    /// Comparisons a step made against a record or the target (CLOUD-3043).
-    Diffs,
-    /// Keys a step computed because a comparison could not decide.
-    Keys,
-    /// Step records a step wrote.
-    Records,
-    /// Unit-store rows a step's process published.
-    Pushed,
-    /// Milliseconds a stage took, hit, ran or red (the ledger's `secs`).
-    Millis,
-    /// Receipts a stage holds: 1 for a whole-step stage, its units for a
-    /// unit stage (the ledger's baseline `N_s`).
-    Receipts,
-    /// Of those, the receipts it reused rather than ran.
-    Reused,
-    /// Sealed receipts selection could see (CLOUD-3123 M1, M2).
-    Seen,
-    /// Of those, the receipts selection dropped as unusable (M2).
-    Dropped,
-    /// Cases a selection held (M3's denominator). A replay of a pass or red
-    /// the step itself recorded earlier is not a hold.
-    Held,
-    /// Held cases whose test process was started only to replay (M3).
-    HeldStarts,
-    /// 1 where the stage started over an unfinished run of itself.
-    Killed,
-    /// 1 where the stage's selection failed: its counts are no evidence.
-    Unread,
-    /// Microseconds nextest reported over cases whose test ran (M6r).
-    RunNext,
-    /// Microseconds the wrapper timed those tests at (M6r).
-    RunWrap,
-    /// Microseconds nextest reported over replayed cases (M6h), read before
-    /// any rewrite.
-    HeldNext,
-    /// The receipts' recorded run microseconds for those cases (M6h).
-    HeldSeal,
-    /// A whole-step stage's bases that held a record, a [`crate::lap_corpus::Base`] mask.
-    Bases,
-    /// The base that answered, its bit; 0 where none did.
-    BaseAnswer,
-    /// Receipts a step minted.
-    Minted,
-}
-
-impl Field {
-    /// The word the record carries.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ran => "ran",
-            Self::Hit => "hit",
-            Self::Red => "red",
-            Self::Diffs => "diffs",
-            Self::Keys => "keys",
-            Self::Records => "records",
-            Self::Pushed => "pushed",
-            Self::Cases => "cases",
-            Self::Mutants => "mutants",
-            Self::Millis => "millis",
-            Self::Receipts => "receipts",
-            Self::Reused => "reused",
-            Self::Seen => "seen",
-            Self::Dropped => "dropped",
-            Self::Held => "held",
-            Self::HeldStarts => "held_starts",
-            Self::Killed => "killed",
-            Self::Unread => "unread",
-            Self::RunNext => "run_next",
-            Self::RunWrap => "run_wrap",
-            Self::HeldNext => "held_next",
-            Self::HeldSeal => "held_seal",
-            Self::Bases => "bases",
-            Self::BaseAnswer => "base_answer",
-            Self::Minted => "minted",
-        }
-    }
-
-    /// The field a record's word names.
-    #[must_use]
-    pub fn parse(word: &str) -> Option<Self> {
-        Some(match word {
-            "ran" => Self::Ran,
-            "hit" => Self::Hit,
-            "red" => Self::Red,
-            "cases" => Self::Cases,
-            "mutants" => Self::Mutants,
-            "diffs" => Self::Diffs,
-            "keys" => Self::Keys,
-            "records" => Self::Records,
-            "pushed" => Self::Pushed,
-            "millis" => Self::Millis,
-            "receipts" => Self::Receipts,
-            "reused" => Self::Reused,
-            "seen" => Self::Seen,
-            "dropped" => Self::Dropped,
-            "held" => Self::Held,
-            "held_starts" => Self::HeldStarts,
-            "killed" => Self::Killed,
-            "unread" => Self::Unread,
-            "run_next" => Self::RunNext,
-            "run_wrap" => Self::RunWrap,
-            "held_next" => Self::HeldNext,
-            "held_seal" => Self::HeldSeal,
-            "bases" => Self::Bases,
-            "base_answer" => Self::BaseAnswer,
-            "minted" => Self::Minted,
-            _ => return None,
-        })
-    }
-}
+pub use batten_facts::lap_probe::{Base, FAMILY, Field, Rates, SHARD, STEP, probes};
 
 /// The summed counts of one lap.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -410,10 +280,10 @@ impl Best {
     /// The rates per stage, published at a lap's start (CLOUD-3123): each
     /// stage's own reuse rate, or the fastest anywhere, and its run rate.
     #[must_use]
-    pub fn rates(&self) -> crate::lap_corpus::Rates {
+    pub fn rates(&self) -> Rates {
         let stages: std::collections::BTreeSet<&String> =
             self.rho.keys().chain(self.u.keys()).collect();
-        crate::lap_corpus::Rates {
+        Rates {
             by_stage: stages
                 .into_iter()
                 .map(|stage| {
@@ -469,43 +339,6 @@ pub fn lap_line(
         ledger.len(),
         low_free_mb.map_or_else(|| String::from("unread"), |free| free.to_string())
     )
-}
-
-/// Every stage's counted fields under task `pid`, summed over shards, by
-/// stage then field (CLOUD-3123): what [`crate::lap_corpus`] reads. A value
-/// that does not parse is skipped, as [`ledger`] skips it.
-#[must_use]
-pub fn probes<'a>(
-    values: impl IntoIterator<Item = &'a str>,
-) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> {
-    let mut out: std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> =
-        std::collections::BTreeMap::new();
-    for value in values {
-        let words: Vec<&str> = value.split_whitespace().collect();
-        let [step, _shard, field, n] = words[..] else {
-            continue;
-        };
-        let (Some(field), Ok(n)) = (Field::parse(field), n.parse::<u64>()) else {
-            continue;
-        };
-        if step == "-" {
-            continue;
-        }
-        let slot = out
-            .entry(step.to_owned())
-            .or_default()
-            .entry(field.as_str())
-            .or_insert(0);
-        *slot = if matches!(
-            field,
-            Field::Bases | Field::BaseAnswer | Field::Killed | Field::Unread
-        ) {
-            *slot | n
-        } else {
-            slot.saturating_add(n)
-        };
-    }
-    out
 }
 
 /// Every stage's probes under task `pid` ([`probes`]).
