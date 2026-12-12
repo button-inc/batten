@@ -10832,24 +10832,43 @@ impl Derived {
     }
 
     /// The artifact of `kind` kept for `bytes`, if one is and it reads back.
+    ///
+    /// A TORN ARTIFACT IS A MISS, NEVER A VALUE (CLOUD-2904): each is kept
+    /// behind the digest of its own text ([`Derived::write`]), so one cut
+    /// short or overwritten in part reads as none and is derived again.
     fn read<T: serde::de::DeserializeOwned>(&self, kind: &str, bytes: &[u8]) -> Option<T> {
         let path = self.path(kind, bytes);
-        let held = crate::fsio::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())?;
+        let text = crate::fsio::read_to_string(&path).ok()?;
+        let (digest, json) = text.split_once('\n')?;
+        if blake3::hash(json.as_bytes()).to_hex().as_str() != digest {
+            return None;
+        }
+        let held = serde_json::from_str(json).ok()?;
         self.touch(path);
         Some(held)
     }
 
     /// Keep `artifact` as the one of `kind` for `bytes`. Best effort: one not
     /// kept is derived again by the next sweep, never read wrong.
+    ///
+    /// NO FSYNC (CLOUD-2904): every artifact is derived again from the tree
+    /// when it is missing, so a write the disk loses costs a derivation and
+    /// nothing else. Written whole to a file of its own and renamed into
+    /// place, behind the digest of its text, so a reader sees all of it or a
+    /// miss ([`Derived::read`]).
     fn write<T: serde::Serialize>(&self, kind: &str, bytes: &[u8], artifact: &T) {
-        if let Ok(text) = serde_json::to_string(artifact)
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if let Ok(json) = serde_json::to_string(artifact)
             && std::fs::create_dir_all(&self.dir).is_ok()
         {
             let path = self.path(kind, bytes);
-            if crate::durable::replace(&path, text).is_ok() {
+            let text = format!("{}\n{json}", blake3::hash(json.as_bytes()).to_hex());
+            let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_extension(format!("{}-{unique}.tmp", std::process::id()));
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
                 self.touch(path);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
@@ -25849,6 +25868,38 @@ mod tests {
         );
     }
 
+    /// A stored artifact cut short reads as missing and is derived again,
+    /// to the answer a fresh store gives; one kept whole is read, not derived.
+    ///
+    /// Fails by: the reader trusting the bytes it finds, so a write the disk
+    /// cut short (no fsync stands behind it) is taken for a value.
+    #[test]
+    fn a_torn_artifact_is_derived_again() {
+        let state = crate::scratch::scratch("schema-torn-artifact");
+        let store = Derived::at(&state, "build");
+        let made = std::cell::Cell::new(0);
+        let derive = || {
+            store.derive("kind", b"input", || {
+                made.set(made.get() + 1);
+                vec![1_234_567_u64, 89]
+            })
+        };
+        let fresh = derive();
+        assert_eq!(derive(), fresh, "a whole artifact is read");
+        assert_eq!(made.get(), 1, "and not derived again");
+        let path = store.path("kind", b"input");
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Cut inside the first number: what is left still parses as JSON.
+        let cut = text.find("1234567").unwrap() + 4;
+        std::fs::write(&path, &text[..cut]).unwrap();
+        assert_eq!(derive(), fresh, "a torn artifact gives the fresh answer");
+        assert_eq!(made.get(), 2, "because it was derived again");
+    }
+
+    /// One [`memo_fixture`] sweep's answer: each case's digest, and how many
+    /// cases it derived.
+    type Swept = (std::collections::BTreeMap<Case, String>, usize);
+
     /// The fixture [`a_warm_sweep_derives_no_case`] and its siblings sweep:
     /// `a::t` runs `f`, `a::u` runs `g`, and `w`, in another test binary,
     /// runs nothing it is probed for. Answers the root and a sweep, through
@@ -25859,7 +25910,7 @@ mod tests {
     ) -> (
         std::path::PathBuf,
         [Case; 3],
-        impl Fn(&[String], bool) -> (std::collections::BTreeMap<Case, String>, usize),
+        impl Fn(&[String], bool) -> Swept,
     ) {
         let root = crate::scratch::scratch(&format!("schema-case-memo-{name}"));
         let state = crate::scratch::scratch(&format!("schema-case-memo-{name}-state"));
