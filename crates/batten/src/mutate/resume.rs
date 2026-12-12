@@ -358,7 +358,10 @@ pub fn journaled(
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
-    let skip = selected.map(|census| census.skip).unwrap_or_default();
+    let skip = match selected {
+        Ok(census) => census.skip,
+        Err(_) => Vec::new(),
+    };
     wrap(root, &state, &inputs, command, &skip)
 }
 
