@@ -10470,6 +10470,41 @@ mod tests {
         );
     }
 
+    /// A cargo run's selection counts BOTH runners' case lines, is green only
+    /// where the run passed AND compiled, and is reported where EITHER runner
+    /// printed its summary.
+    ///
+    /// Fails by: the two counts subtracted or multiplied, `ok` taking a failed
+    /// run or a compile error as green, or a libtest-only run read as silent.
+    #[test]
+    fn a_cargo_selection_counts_both_runners_and_greens_only_a_compiled_pass() {
+        let suite = Suite::Cargo {
+            path: String::from("tests/toy.rs"),
+        };
+        let output = String::from(
+            "test a ... ok\ntest b ... ok\ntest result: ok.\n        PASS [   0.004s] batten::it c\n",
+        );
+        let of = |outcome: Outcome, output: &str| {
+            let ran = Ran {
+                outcome,
+                output: output.to_owned(),
+                stdout: String::new(),
+            };
+            selection_of(&ran, &suite, "a", Path::new("."), Path::new("junit.xml"))
+        };
+        assert_eq!(
+            of(Outcome::Passed, &output),
+            Selection {
+                selected: 3,
+                ok: true,
+                reach: Reach::Reported,
+            }
+        );
+        assert!(!of(Outcome::Failed(Some(1)), &output).ok);
+        let broken = format!("{output}error: could not compile `toy`\n");
+        assert!(!of(Outcome::Passed, &broken).ok);
+    }
+
     /// The bound ends a hung suite's WHOLE GROUP, a member it never started
     /// itself included, as `TimedOut`, and the row names the clock, never the filter (CLOUD-1860, CLOUD-2059):
     /// `mutate::a_suite_that_hangs_is_ended_by_the_sweeps_own_bound`'s
