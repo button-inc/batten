@@ -5673,6 +5673,44 @@ mod tests {
         );
     }
 
+    /// CI CONFIRMS INDEPENDENTLY, AND THE BYPASS IS NOT CI (CLOUD-2850):
+    /// under `CI` no journal answers a step, so every case runs every time;
+    /// the receipt bypass switches off the receipt alone and keeps it.
+    ///
+    /// IN PROCESS (CLOUD-2904): two cases ran a journaled step twice over a
+    /// toy crate, ~1.2 s each; the gate is the decision.
+    ///
+    /// Fails by: a journal set up under `CI`, so a passed case is answered
+    /// from it there; or the bypass read as CI, so a fixture's passed case
+    /// runs again; or an empty `CI` read as a runner.
+    #[test]
+    fn under_ci_no_journal_answers_and_the_bypass_is_not_ci() {
+        let from = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        assert!(crate::step::under_ci_in(from(&[("CI", "true")])));
+        assert!(
+            !crate::step::under_ci_in(from(&[("CI", "")])),
+            "an empty CI is none"
+        );
+        assert!(
+            !crate::step::under_ci_in(from(&[(crate::step::BYPASS, "1")])),
+            "the bypass keeps the journal"
+        );
+        let mut said = Vec::new();
+        let command = [String::from("cargo")];
+        assert!(crate::step::journal_for("suite", &command, (None, true), &mut said).is_none());
+        assert_eq!(
+            String::from_utf8(said).unwrap(),
+            "batten note journal unavailable for suite: CI is set\n"
+        );
+    }
+
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(
