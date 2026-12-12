@@ -684,48 +684,69 @@ fn env_forks(root: &Path) -> Vec<String> {
 /// `#MUTANT env-fork-unread` reddens here: a value CI renders one way and
 /// `verify` another is the gap #1209 found only in CI (CLOUD-2588). Each
 /// spelling mise's templates read `$CI` by is refused, not one of them.
+///
+/// ONE CASE PER SPELLING (CLOUD-2904): the loop over all of them ran past
+/// nextest's kill in one process. The `#MUTANT` line names this case, so it
+/// keeps the first spelling; [`an_env_value_spelled`] holds the rest.
 #[test]
 fn an_env_value_that_forks_on_ci_is_refused() {
-    for (case, fork) in [
-        ("if", "{% if env.CI %}ci{% else %}default{% endif %}"),
-        ("if-tight", "{% if env.CI%}ci{% else %}default{% endif %}"),
-        ("compare", "{% if env.CI==\"true\" %}ci{% endif %}"),
-        ("print", "{{env.CI}}"),
-        ("filter", "{{ env.CI|default(value='') }}"),
-        ("index", "{{ env[\"CI\"] }}"),
-        ("index-single", "{{ env['CI'] }}"),
-        ("get-env", "{{ get_env(name=\"CI\", default=\"\") }}"),
-        ("get-env-single", "{{ get_env(name='CI') }}"),
-        ("get-env-spaced", "{{ get_env(name = \"CI\") }}"),
-        ("get-env-lopsided", "{{ get_env(name  =\"CI\") }}"),
-        ("github-actions", "{% if env.GITHUB_ACTIONS %}ci{% endif %}"),
-        ("github-actions-index", "{{ env[\"GITHUB_ACTIONS\"] }}"),
-        ("runner-os", "{{ env.RUNNER_OS }}"),
-        ("runner-os-get-env", "{{ get_env(name=\"RUNNER_OS\") }}"),
-        ("get-env-tab", "{{ get_env(name=\t\"CI\") }}"),
-        ("and", "{% if env.CI and env.HOME %}ci{% endif %}"),
-        (
-            "github-event",
-            "{% if env.GITHUB_EVENT_NAME %}ci{% endif %}",
-        ),
-        ("gitlab", "{{ env.GITLAB_CI }}"),
-    ] {
-        let root = sound(&format!("env-fork-{case}"));
-        common::write(
-            &root,
-            "mise.toml",
-            &manifest_with(
-                "NEXTEST_PROFILE = \"default\"",
-                &format!("NEXTEST_PROFILE = {}", toml_string(fork)),
-            ),
-        );
-        assert_eq!(
-            env_forks(&root).len(),
-            1,
-            "{fork}: a value forking on CI should be refused: {:?}",
-            findings(&root)
-        );
+    refuses_fork("if", "{% if env.CI %}ci{% else %}default{% endif %}");
+}
+
+/// Each further spelling mise's templates read `$CI` by, one case each.
+mod an_env_value_spelled {
+    use super::refuses_fork;
+
+    macro_rules! spellings {
+        ($($name:ident => $case:literal, $fork:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    refuses_fork($case, $fork);
+                }
+            )*
+        };
     }
+
+    spellings! {
+        if_tight => "if-tight", "{% if env.CI%}ci{% else %}default{% endif %}";
+        compare => "compare", "{% if env.CI==\"true\" %}ci{% endif %}";
+        print => "print", "{{env.CI}}";
+        filter => "filter", "{{ env.CI|default(value='') }}";
+        index => "index", "{{ env[\"CI\"] }}";
+        index_single => "index-single", "{{ env['CI'] }}";
+        get_env => "get-env", "{{ get_env(name=\"CI\", default=\"\") }}";
+        get_env_single => "get-env-single", "{{ get_env(name='CI') }}";
+        get_env_spaced => "get-env-spaced", "{{ get_env(name = \"CI\") }}";
+        get_env_lopsided => "get-env-lopsided", "{{ get_env(name  =\"CI\") }}";
+        github_actions => "github-actions", "{% if env.GITHUB_ACTIONS %}ci{% endif %}";
+        github_actions_index => "github-actions-index", "{{ env[\"GITHUB_ACTIONS\"] }}";
+        runner_os => "runner-os", "{{ env.RUNNER_OS }}";
+        runner_os_get_env => "runner-os-get-env", "{{ get_env(name=\"RUNNER_OS\") }}";
+        get_env_tab => "get-env-tab", "{{ get_env(name=\t\"CI\") }}";
+        and => "and", "{% if env.CI and env.HOME %}ci{% endif %}";
+        github_event => "github-event", "{% if env.GITHUB_EVENT_NAME %}ci{% endif %}";
+        gitlab => "gitlab", "{{ env.GITLAB_CI }}";
+    }
+}
+
+/// A `NEXTEST_PROFILE` spelled `fork` is refused once.
+fn refuses_fork(case: &str, fork: &str) {
+    let root = sound(&format!("env-fork-{case}"));
+    common::write(
+        &root,
+        "mise.toml",
+        &manifest_with(
+            "NEXTEST_PROFILE = \"default\"",
+            &format!("NEXTEST_PROFILE = {}", toml_string(fork)),
+        ),
+    );
+    assert_eq!(
+        env_forks(&root).len(),
+        1,
+        "{fork}: a value forking on CI should be refused: {:?}",
+        findings(&root)
+    );
 }
 
 /// `#MUTANT table-form-unread` reddens here: mise's table form of an `[env]`

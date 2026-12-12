@@ -965,6 +965,11 @@ const MAY_ANSWER_COULD_NOT_LOOK: &[&str] = &[
     "hk contract",
     "hk drift",
     "hk observe",
+    // `hk plan` asks the same pinned runner for its plan, and `land corpus`
+    // runs the consumer's fixture runner against its cases file: neither
+    // stands up here, for the reason above.
+    "hk plan",
+    "land corpus",
     "mutate sweep",
     "lease acquire",
     "lease hold",
@@ -1797,6 +1802,22 @@ const CENSUS: &[Verb] = &[
         // one state token, and the token it was handed appears nowhere.
         path: "hk observe",
         args: &["--session", "pointer-only-census"],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    // `hk plan` (CLOUD-2904) prints the pinned runner's plan; with no runner
+    // stood up it answers could-not-look, a class token and a path.
+    Verb {
+        path: "hk plan",
+        args: &["check"],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    // `land corpus` (CLOUD-3123) holds a lap's metrics to their ratchets: a
+    // metric name, a number and a verdict, never a fixture's bytes.
+    Verb {
+        path: "land corpus",
+        args: &[],
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },

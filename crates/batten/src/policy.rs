@@ -7752,12 +7752,15 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
             return Ok(None);
         }
     }
-    // EVERY ROW LOADED, ONE EVALUATED: the registry check holds the declared
-    // verdicts against the raisers among the loaded bundles, so loading the one
-    // row would refuse every class another module raises.
+    // THE ONE ROW, OVER ITS SELECTION (CLOUD-2904). Every row loaded under
+    // `Run` was all of a hit's cost (a whole-set load, ~7 s in a debug build),
+    // to evaluate one bundle. `RunOverSelection` builds that bundle exactly as
+    // `Run` does and leaves only the whole-table questions (the registry, the
+    // collapse) to the unnarrowed run every `verify` makes: a case is a
+    // question about one module, which those cannot change.
     let bundles = load(
         root,
-        &config.rules,
+        std::slice::from_ref(rule),
         Vocabulary {
             patterns: &config.patterns,
             verdicts: &config.verdicts,
@@ -7767,7 +7770,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
             traversals: &config.traversals,
             records: &config.records,
         },
-        ModuleChecks::Run,
+        ModuleChecks::RunOverSelection,
         None,
     )?;
     let Some(bundle) = bundles.iter().find(|bundle| bundle.id() == rule.id) else {
