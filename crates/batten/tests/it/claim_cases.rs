@@ -592,12 +592,17 @@ mod claim {
     }
 
     #[test]
-    fn a_bare_object_is_accepted_as_well_as_an_array() {
+    fn a_bare_object_is_accepted() {
         // The same normalisation the board sweep performs, so a caller can pipe
         // either shape without reshaping what the tracker returned.
-        let (clone, _) = ready_to_pull("shapes");
+        let (clone, _) = ready_to_pull("shapes-object");
         let one = clone.check(&issue("CLOUD-1", "Todo"), &[]);
         assert_eq!(one.code, 0, "{}", one.err);
+    }
+
+    #[test]
+    fn an_array_is_accepted_as_well_as_a_bare_object() {
+        let (clone, _) = ready_to_pull("shapes-array");
         let array = clone.check(&serde_json::json!([issue("CLOUD-1", "Todo")]), &[]);
         assert_eq!(array.code, 0, "{}", array.err);
     }
@@ -857,9 +862,16 @@ mod claim {
         assert!(taken.err.contains("refined-this-session"), "{}", taken.err);
         assert!(taken.err.contains("--bypass-sequence"), "{}", taken.err);
         assert!(clone.claim_receipt().is_none());
+    }
 
-        // And the OTHER hatch does clear it, so the two stay distinct.
-        let bypassed = clone.check(&payload, &["--bypass-sequence"]);
+    /// And the OTHER hatch does clear a sequence refusal, so the two stay
+    /// distinct (CLOUD-816).
+    #[test]
+    fn the_bypass_clears_a_sequence_refusal_and_says_so_in_the_receipt() {
+        let clone = Clone::new("sequence-bypass");
+        clone.stamp();
+        clone.read_receipt("CLOUD-1", "a different body entirely");
+        let bypassed = clone.check(&issue("CLOUD-1", "Todo"), &["--bypass-sequence"]);
         assert_eq!(bypassed.code, 0, "{}", bypassed.err);
         let receipt = clone.claim_receipt().expect("the bypass mints a receipt");
         assert!(receipt.contains("bypassed"), "{receipt}");
@@ -1028,12 +1040,6 @@ mod claim {
     fn the_checkout_reads_its_own_commits_as_this_branchs_claim() {
         let mut moved = issue("CLOUD-1", "In Progress");
         moved["assignee"] = serde_json::json!("the shared tracker identity");
-
-        let rival = checkout_repo("checkout-rival", "feat: another row's work (CLOUD-2)");
-        let refused = check_checkout(&rival, &moved, &[]);
-        assert_eq!(refused.code, 2, "{}", refused.err);
-        assert!(refused.err.contains("not-todo"), "{}", refused.err);
-
         let sibling = checkout_repo(
             "checkout-sibling",
             "feat: the first session's work (CLOUD-1)",
@@ -1052,8 +1058,20 @@ mod claim {
             .unwrap()
             .unwrap();
         assert!(receipt.contains(&format!("base {base}")), "{receipt}");
-        std::fs::remove_dir_all(&rival).unwrap();
         std::fs::remove_dir_all(&sibling).unwrap();
+    }
+
+    /// The mirror over the real checkout: a branch whose commit names ANOTHER
+    /// row is no claimant for this one, and the moved row is refused.
+    #[test]
+    fn the_checkout_refuses_a_row_its_commits_do_not_name() {
+        let mut moved = issue("CLOUD-1", "In Progress");
+        moved["assignee"] = serde_json::json!("the shared tracker identity");
+        let rival = checkout_repo("checkout-rival", "feat: another row's work (CLOUD-2)");
+        let refused = check_checkout(&rival, &moved, &[]);
+        assert_eq!(refused.code, 2, "{}", refused.err);
+        assert!(refused.err.contains("not-todo"), "{}", refused.err);
+        std::fs::remove_dir_all(&rival).unwrap();
     }
 
     /// Adoption over the real checkout: a stranded receipt whose branch still
