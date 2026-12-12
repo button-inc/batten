@@ -4590,31 +4590,40 @@ explain` and its routes have never been walked by anybody. Delete the row, or gi
 pub fn registry_for(
     verdicts: &[crate::config_model::DeclaredVerdict],
 ) -> Result<Vec<crate::config_model::DeclaredVerdict>> {
-    let shipped = crate::config_check::verdict::vendored();
+    // THE SHIPPED HALF IS BUILT ONCE PER PROCESS (CLOUD-2904): it is a pure
+    // projection of compiled-in tables, and rebuilding it — every doc joined,
+    // every preset manifest read — was a quarter of an in-process adjudication
+    // (callgrind, 12 Dec: 14.4M of 56.9M Ir in a three-call case).
+    static SHIPPED: std::sync::LazyLock<(
+        BTreeSet<String>,
+        Vec<crate::config_model::DeclaredVerdict>,
+    )> = std::sync::LazyLock::new(|| {
+        let shipped = crate::config_check::verdict::vendored();
+        // A later shipped row of one id replaces an earlier one.
+        let last: BTreeMap<String, usize> = shipped
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| (entry.id.clone(), at))
+            .collect();
+        let ids = last.keys().cloned().collect();
+        let rows = shipped
+            .into_iter()
+            .enumerate()
+            .filter(|(at, entry)| last.get(entry.id.as_str()) == Some(at))
+            .map(|(_, entry)| entry)
+            .collect();
+        (ids, rows)
+    });
+    let (ids, shipped) = &*SHIPPED;
     // ONE PASS, NOT ONE PER SHIPPED ROW: a `retain` over the whole registry for
     // each shipped class was a quadratic 1.3M instructions on every hook call
-    // (callgrind, 2026-11-16). A consumer row a shipped one shadows is dropped,
-    // and a later shipped row of one id still replaces an earlier one.
-    let ids: BTreeSet<&str> = shipped.iter().map(|entry| entry.id.as_str()).collect();
+    // (callgrind, 2026-11-16). A consumer row a shipped one shadows is dropped.
     let mut registry: Vec<_> = verdicts
         .iter()
         .filter(|row| !ids.contains(row.id.as_str()))
         .cloned()
         .collect();
-    let last: BTreeMap<String, usize> = shipped
-        .iter()
-        .enumerate()
-        .map(|(at, entry)| (entry.id.clone(), at))
-        .collect();
-    // MOVED, NOT CLONED (perf-gate, `check`): `vendored` builds a fresh vector
-    // on every call, so its rows are taken by value rather than copied again.
-    registry.extend(
-        shipped
-            .into_iter()
-            .enumerate()
-            .filter(|(at, entry)| last.get(entry.id.as_str()) == Some(at))
-            .map(|(_, entry)| entry),
-    );
+    registry.extend(shipped.iter().cloned());
     Ok(registry)
 }
 
