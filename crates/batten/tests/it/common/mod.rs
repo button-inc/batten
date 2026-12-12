@@ -5174,7 +5174,12 @@ pub(crate) fn adjudicate_as(
     let _opens = batten::git::open_scope();
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let answered = batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err);
+    // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
+    // and removes, answered through the engine's host-environment seam, so
+    // this path decides what the spawned hook decides.
+    let answered = batten_base::lap_env::host::with_env(spawn_env(), || {
+        batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err)
+    });
     let code = match answered {
         Ok(code) => code.code(),
         Err(failure) => {
@@ -5328,6 +5333,25 @@ impl GixRepo {
             .expect("commit")
             .detach()
     }
+}
+
+/// The environment [`batten_as`] gives a spawned engine, as the host-environment
+/// seam's scope: its pinned home, and the host variables it removes.
+pub(crate) fn spawn_env() -> batten_base::lap_env::host::HostEnv {
+    let home = scratch_home();
+    let home = home.to_string_lossy();
+    let mut env = batten_base::lap_env::host::HostEnv::default()
+        .set("HOME", home.as_ref())
+        .set("USERPROFILE", home.as_ref())
+        .unset("GIT_CONFIG_GLOBAL");
+    for name in case_scrubbed().into_iter().chain([
+        "BASH_MAX_TIMEOUT_MS",
+        "BASH_DEFAULT_TIMEOUT_MS",
+        "BATTEN_TASK_PROGRAM_ROOT",
+    ]) {
+        env = env.unset(name);
+    }
+    env
 }
 
 /// [`adjudicate_in`] as the [`Output`] a spawned `adjudicate` returns, so a

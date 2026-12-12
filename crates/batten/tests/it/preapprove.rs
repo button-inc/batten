@@ -127,9 +127,46 @@ fn assert_narrow_not_granted(payload: &str) {
     }
 }
 
-/// Every document the hook put on stdout, parsed.
+/// Every document the hook put on stdout, parsed, decided in process over
+/// [`root`] (CLOUD-2904): its reviewed scripts, session window and `batten mcp
+/// call` rewrite included, under the environment a spawn is given.
 fn documents(payload: &str) -> Vec<serde_json::Value> {
-    documents_from(&mut common::batten(), payload)
+    parsed(&common::adjudicate_output(
+        &root(),
+        &["--harness", "claude-code"],
+        payload,
+    ))
+}
+
+/// THE TWO PATHS DECIDE ALIKE (CLOUD-2904): the in-process verb and the
+/// spawned hook print the same documents for the inputs on which they once
+/// split — the host's raised background ceiling, and a host whose global git
+/// config signs through a program the posture refuses.
+///
+/// Fails by: the engine reading `BASH_MAX_TIMEOUT_MS` or the user git config
+/// past the host-environment seam, so an in-process verdict follows the host.
+#[test]
+fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
+    for payload in [
+        background(&serde_json::json!({
+            "command": "mise run mutant",
+            "run_in_background": true,
+        })),
+        background(&serde_json::json!({
+            "command": "mise run land --hold",
+            "run_in_background": true,
+            "timeout": 7_200_000,
+        })),
+        shell("plan", "git stash list"),
+    ] {
+        assert_eq!(
+            documents(&payload),
+            // PROCESS-BOUNDARY: the subject is the spawned hook's environment
+            // against the in-process verb's, so one side must be the process.
+            documents_from(&mut common::batten(), &payload),
+            "{payload}"
+        );
+    }
 }
 
 /// [`documents`], through a hook the caller has already configured.
@@ -201,7 +238,10 @@ fn verdict_spawned(payload: &str) -> Option<(String, String)> {
 
 fn assert_granted_by(payload: &str, rule: &str) {
     let (decision, reason) = verdict(payload).unwrap_or_default();
-    assert_eq!(decision, "allow", "must be pre-approved: {payload}");
+    assert_eq!(
+        decision, "allow",
+        "must be pre-approved: {payload}\n{reason}"
+    );
     assert!(
         reason.contains(rule),
         "the grant must be `{rule}`'s: {reason}"

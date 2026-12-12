@@ -139,6 +139,108 @@ pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
     body()
 }
 
+/// The host environment the engine reads, through one seam (CLOUD-2904).
+pub mod host {
+    //!
+    //! **THE SAME SEAM [`super`] IS, FOR THE HOOK.** A library caller
+    //! cannot set the environment (the workspace forbids the `unsafe` `set_var`
+    //! needs), so an in-process adjudication read the HOST's: a container whose
+    //! `BASH_MAX_TIMEOUT_MS` is raised pinned that ceiling, and one whose global git
+    //! config signs through a program under `/tmp` refused every commit-creating
+    //! call as `commit key unsafe`, where the spawned hook, its `HOME` pinned to a
+    //! scratch home, did neither. The two paths decided differently on one payload.
+    //!
+    //! [`with_env`] scopes a [`HostEnv`] to the calling thread: each name it holds
+    //! answers [`var`] with its value, or with unset, and every other name reads the
+    //! environment, as the binary always has.
+
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// Names this scope answers, each `Some(value)` or `None` for unset.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct HostEnv(BTreeMap<String, Option<String>>);
+
+    impl HostEnv {
+        /// `name` answers `value` in the scope.
+        #[must_use]
+        pub fn set(mut self, name: &str, value: impl Into<String>) -> Self {
+            self.0.insert(name.to_owned(), Some(value.into()));
+            self
+        }
+
+        /// `name` answers unset in the scope, whatever the host holds.
+        #[must_use]
+        pub fn unset(mut self, name: &str) -> Self {
+            self.0.insert(name.to_owned(), None);
+            self
+        }
+    }
+
+    thread_local! {
+        /// The scope [`with_env`] installed on this thread, if any.
+        static SCOPED: RefCell<Option<HostEnv>> = const { RefCell::new(None) };
+    }
+
+    /// The scoped answer for `name`: `Some(answer)` where the scope names it,
+    /// `None` where no scope does.
+    #[expect(
+        clippy::option_option,
+        reason = "the outer `None` is a name no scope holds; the inner, a name the scope holds unset"
+    )]
+    #[must_use]
+    pub fn scoped(name: &str) -> Option<Option<String>> {
+        SCOPED.with(|scoped| {
+            scoped
+                .borrow()
+                .as_ref()
+                .and_then(|env| env.0.get(name).cloned())
+        })
+    }
+
+    /// `$name`, as the scope answers it, else as the environment holds it.
+    #[must_use]
+    pub fn var(name: &str) -> Option<String> {
+        scoped(name).unwrap_or_else(|| std::env::var(name).ok())
+    }
+
+    /// Run `body` with `env` answering on this thread, the previous scope restored
+    /// on the way out, unwinding included.
+    pub fn with_env<T>(env: HostEnv, body: impl FnOnce() -> T) -> T {
+        /// Puts the scope it replaced back when dropped.
+        struct Restore(Option<HostEnv>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SCOPED.with(|scoped| scoped.replace(self.0.take()));
+            }
+        }
+        let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(env))));
+        body()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{HostEnv, var, with_env};
+
+        /// Fails by: a scoped unset reading the host's value, or a scope leaking
+        /// past its body.
+        #[test]
+        fn a_scope_answers_its_names_and_ends_with_its_body() {
+            let host = var("PATH");
+            assert!(host.is_some(), "the suite runs with a PATH");
+            let env = HostEnv::default()
+                .unset("PATH")
+                .set("BATTEN_HOST_ENV_CASE", "x");
+            with_env(env, || {
+                assert_eq!(var("PATH"), None);
+                assert_eq!(var("BATTEN_HOST_ENV_CASE").as_deref(), Some("x"));
+            });
+            assert_eq!(var("PATH"), host);
+            assert_eq!(var("BATTEN_HOST_ENV_CASE"), None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

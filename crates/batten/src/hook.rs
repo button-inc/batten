@@ -4051,9 +4051,11 @@ fn decode_fields(harness: Harness, value: &Value, raw_event: String) -> Envelope
 /// (CLOUD-2365): Claude Code, from the two variables its hook spawn inherits.
 fn background_ceiling(harness: Harness) -> Option<u64> {
     (harness == Harness::ClaudeCode).then(|| {
+        // Through the host-environment seam (CLOUD-2904), so an in-process
+        // adjudication pins what the spawned hook would.
         background_max(
-            std::env::var("BASH_MAX_TIMEOUT_MS").ok().as_deref(),
-            std::env::var("BASH_DEFAULT_TIMEOUT_MS").ok().as_deref(),
+            batten_base::lap_env::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+            batten_base::lap_env::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
         )
     })
 }
