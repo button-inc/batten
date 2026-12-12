@@ -19877,7 +19877,8 @@ tools = [
 # and the same predicate over the tree is an `#[ignore]`d `*_over_the_tree`
 # case (one per predicate, each inside the default profile's kill), run after
 # the example. Their reads widen the inputs past `crates`: the committed
-# config's portability rows, and the shell corpus the version census reads.
+# config's portability rows, its policy modules (the committed bundles'
+# published names), and the shell corpus the version census reads.
 [[step]]
 id = "tree-gates"
 group = "suite"
@@ -19892,6 +19893,7 @@ inputs = [
   "Cargo.toml",
   "Cargo.lock",
   "batten.toml",
+  "policy",
   "mise.toml",
   "mise-tasks",
   ".github/workflows",
