@@ -773,9 +773,9 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
 }
 
 /// `batten land verify` under a registered task, with the self-stall bound
-/// and a one-millisecond beat (CLOUD-2369, CLOUD-2904).
+/// and a five-millisecond beat (CLOUD-2369, CLOUD-2904).
 fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (i32, String) {
-    land_verify_beating(repo, gate, task, beats, "1")
+    land_verify_beating(repo, gate, task, beats, "5")
 }
 
 /// [`land_verify_supervised`] with the stall arm's beat set to `beat_ms`
@@ -812,7 +812,7 @@ fn land_verify_beating(
 }
 
 /// **A gate whose progress stands still is cancelled and reclaimed, in
-/// process** (CLOUD-2369, CLOUD-2904), at a 1 ms beat the binary's
+/// process** (CLOUD-2369, CLOUD-2904), at a 5 ms beat the binary's
 /// whole-second `LAND_LOCK_HEARTBEAT` cannot express: `verify_raced` answers
 /// `Stalled` after two still beats, records the reclaimed group, and the
 /// wedged gate is gone.
@@ -842,7 +842,7 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
     let stall = batten::land::Stall {
         git_dir: repo.join(".git"),
         pid: 424_242,
-        beat: std::time::Duration::from_millis(1),
+        beat: std::time::Duration::from_millis(5),
         red_every: batten::land::RED_EVERY,
         beats: 2,
         // A token that moved once and then stands still: the shape a gate
