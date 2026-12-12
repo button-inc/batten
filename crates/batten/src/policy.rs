@@ -3044,7 +3044,7 @@ fn compile_cached(
     origin: Origin,
 ) -> Result<Bundle> {
     let key = cache_key(id, sources, digest, origin);
-    if let Some(bundle) = cache_path(root, id)
+    if let Some(bundle) = cache_path(root, &key)
         .as_deref()
         .and_then(|path| read_cached(path, &key, id, sources, text))
     {
@@ -3093,7 +3093,7 @@ fn with_bytecode(
         sources
     };
     let key = cache_key(id, sources, digest, origin);
-    let path = cache_path(root, id);
+    let path = cache_path(root, &key);
     if keep_ast
         && let Some((_, compiled)) = path
             .as_deref()
@@ -3447,8 +3447,11 @@ struct CacheHeader {
 /// (step 13a), without which a bytecode bundle can only answer `Opaque`.
 const CACHE_FORMAT: &str = "batten-policy-rvm-5";
 
-/// The entry for row `id`, under the repository's cache directory: one file per
-/// row, overwritten on a miss, so the cache never grows past the row count.
+/// The entry named `id`, under the repository's cache directory. EVERY CALLER
+/// NAMES AN ENTRY BY ITS CONTENT KEY, NEVER BY ITS ROW ID (CLOUD-2904): filed
+/// by row id, two modules loaded under one id replaced each other's entry, so
+/// each load of either recompiled. One entry per distinct content, then: an
+/// edited module leaves its old entry behind rather than overwriting it.
 fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
     // Resolved once per root, not once per row (CLOUD-2315): every bundle of a
     // load asked, and each answer canonicalised the root, derived the state
@@ -3703,8 +3706,8 @@ fn checked_key(
 }
 
 /// Where row `id`'s checked entry lives, beside its bytecode entry.
-fn checked_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
-    cache_path(root, &format!("{id}\0checked"))
+fn checked_path(root: &Path, key: &str) -> Option<std::path::PathBuf> {
+    cache_path(root, &format!("{key}\0checked"))
 }
 
 /// Row `rule`'s checked bundle and the classes it raises, from the cache, where
@@ -3718,13 +3721,13 @@ fn read_checked(
     origin: Origin,
 ) -> Option<(Bundle, BTreeSet<String>)> {
     let entry: CheckedEntry =
-        serde_json::from_slice(&crate::cache::read(&checked_path(root, &rule.id)?, key)?).ok()?;
+        serde_json::from_slice(&crate::cache::read(&checked_path(root, key)?, key)?).ok()?;
     let stripped: Vec<(String, String)> = sources
         .iter()
         .map(|(path, text)| (path.clone(), without_test_rules(text)))
         .collect();
     let program_key = cache_key(&rule.id, &stripped, digest, origin);
-    let (_, compiled) = read_program(&cache_path(root, &rule.id)?, &program_key, text)?;
+    let (_, compiled) = read_program(&cache_path(root, &program_key)?, &program_key, text)?;
     let bundle = Bundle {
         id: rule.id.clone(),
         modules: sources
@@ -3748,7 +3751,7 @@ fn read_checked(
 
 /// Record what a checked load concluded about `bundle` under `key`.
 fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<String>) {
-    let Some(path) = checked_path(root, &bundle.id) else {
+    let Some(path) = checked_path(root, key) else {
         return;
     };
     let entry = CheckedEntry {
@@ -7118,7 +7121,9 @@ impl SuiteProgram {
         root: Option<&Path>,
     ) -> std::result::Result<Self, (Fallback, String)> {
         let key = suite_key(id, engine);
-        let path = root.and_then(|root| cache_path(root, &format!("{id}\0suite")));
+        let path = root
+            .zip(key.as_deref())
+            .and_then(|(root, key)| cache_path(root, &format!("{key}\0suite")));
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref())
             && let Some(program) = Self::read(path, key, engine)
         {
