@@ -22162,6 +22162,59 @@ severity = "deny"
 scope = "tree"
 no_fix_reason = "class 2 (the fsio codemod, `skills/codemod`): call `crate::fsio::read_to_string`, which batches on the completion queue; a direct `std::fs::read_to_string` is the shape the migration retired"
 
+# GOVERNING PRINCIPLES: LAZY EVALUATION, ASYNC STREAM PROCESSING (rules/rust.md,
+# owner ruling 2026-12-12, CLOUD-2904). The two rows above gate the SPELLING of a
+# read (direct `std::fs` versus `crate::fsio`); nothing counted the reads. These
+# count every spelling, so moving a read onto `fsio` is neutral and a NEW
+# whole-file read, a new eager `Fact::ALL` projection, or a new thread is a rise.
+# A test walking the tree took 0.3 s a case and broke the 10 ms trophy; a
+# whole-tree count is a gate, so it lives here, judged at the call and in
+# `enforce-tree`. Measured at the tip of PR #1276 against `origin/main`: string
+# reads 599 vs 301, byte reads 130 vs 78, threads 37 vs 26, eager loops 6 vs 6.
+[[rule]]
+id = "source read ahead"
+kind = "ratchet"
+glob = "crates/*/src/**/*.rs"
+regex = 'read_to_string\('
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): read the file as a stream or ask for only the bytes the decision needs; a whole-file read is eager work the principle forbids (rules/rust.md \"Governing principles\")"
+
+[[rule]]
+id = "path read ahead"
+kind = "ratchet"
+glob = "crates/*/src/**/*.rs"
+regex = '\b(fs|fsio)::read\('
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): stream the bytes or read only the range the decision needs; a whole-file read is eager work the principle forbids (rules/rust.md \"Governing principles\")"
+
+[[rule]]
+id = "fact read loose"
+kind = "ratchet"
+glob = "crates/*/src/**/*.rs"
+regex = '\bin (crate::facts::)?Fact::ALL\b'
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): project only the facts the module's `reads` names, computed on first read; a loop over every fact is eager work (rules/rust.md \"Governing principles\")"
+
+[[rule]]
+id = "spawn add ahead"
+kind = "ratchet"
+glob = "crates/*/src/**/*.rs"
+regex = '\bthread::(spawn|scope)\('
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): drive the IO as an async stream on the call's runtime (compio for files, tokio for the network, CLOUD-2692); a thread per pipe is the shape the principle forbids (rules/rust.md \"Governing principles\")"
+
 # CLOUD-2984. EVERY EXCEPTION SHAPE IN THE LAND LOOP IS COUNTED AND MAY ONLY FALL.
 # A switch, a cap, an undo step or a date answers an incident instead of fixing it;
 # each shape below is a count over one path that may not grow against the merge

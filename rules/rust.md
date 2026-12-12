@@ -110,11 +110,14 @@ no longer a reason. **Measured violations at `90cfa3e69` (CLOUD-2904):** eager
 all-facts projection at `hook.rs:9800` and `rules.rs:5655`; eager fact
 acquisition in `Facts`; `program_reach` recomputed five times per call; 627
 whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
-landed; `async fn` in 5 files. **The gate is
-`crates/batten/tests/it/principle_ratchet.rs`**: whole-file reads, `Fact::ALL`
-projection loops and OS-thread spawns in engine source are counted against
-`bench/suites/{WHOLE_READS,EAGER_FACT_LOOPS,THREAD_SPAWNS}`. A count may only
-fall, and a fall must lower its baseline. A groom checks each row against these
+landed; `async fn` in 5 files. **The gate is four `batten.toml` ratchet rows**
+against `origin/main`, judged at the call and in `enforce-tree`: `source read
+ahead` (every `read_to_string(` spelling, `fsio` included), `path read ahead`
+(`fs::read(` and `fsio::read(`), `fact read loose` (`in Fact::ALL`) and `spawn
+add ahead` (`thread::spawn(`, `thread::scope(`). A count may only fall. The
+`fsio` migration is neutral to them; a new whole-file read, eager projection or
+thread is a rise. A whole-tree count is a gate, never a test case (the 10 ms
+trophy). A groom checks each row against these
 principles (`skills/groom/SKILL.md`, check 8).
 
 ## Concurrency posture — one authority, a verdict per row
