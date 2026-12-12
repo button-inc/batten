@@ -2412,10 +2412,16 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 /// and a seed that fails leaves the selection as it was, which re-runs.
 #[must_use]
 pub fn seed(root: &Path) -> Seeded {
-    if ci_named(std::env::var_os("CI").as_deref()) {
+    seed_with(root, |name| std::env::var_os(name))
+}
+
+/// [`seed`], its environment read through `var`: what a case passes as data
+/// where the process's own cannot be set ([`nested`]).
+fn seed_with(root: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Seeded {
+    if ci_named(var("CI").as_deref()) {
         return Seeded::NotOnCi;
     }
-    if nested(|name| std::env::var_os(name)) {
+    if nested(&var) {
         return Seeded::Nested;
     }
     if step_states(root).iter().all(|state| owed(state).is_empty()) {
@@ -5469,6 +5475,62 @@ mod tests {
         assert!(
             matches!(ended, Some(Seeded::NotOnCi | Seeded::Deferred)),
             "{ended:?}"
+        );
+        batten_base::task::singleton_release(&git_dir, LAND_TASK);
+    }
+
+    /// A PASSING RUN'S SEED IS OWED TO THE LAP, AND NONE ON CI (CLOUD-2842):
+    /// a run that passed a case its selection did not hold owes a seed; with
+    /// a lap holding the land singleton it waits, owed, and none starts; on CI
+    /// none is owed at all.
+    ///
+    /// IN PROCESS (CLOUD-2904): the two cases ran a journaled step over a toy
+    /// crate, ~1 s each; the decision is [`seed_with`] over the step's notes.
+    ///
+    /// Fails by: a seed started beside a live lap, none left owed, or one owed
+    /// or started on CI.
+    #[test]
+    fn a_passing_runs_seed_waits_for_the_lap_and_none_runs_on_ci() {
+        let scratch = crate::scratch::scratch("resume-seed-gated");
+        crate::testing::contain_state(&scratch.join("state"));
+        let root = scratch.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let git_dir = crate::git::git_dir(&root).unwrap();
+        let state = steps_state(&run_root(&root).unwrap(), "suite");
+        std::fs::create_dir_all(state.join(RAN)).unwrap();
+        std::fs::write(
+            state
+                .join(RAN)
+                .join(expect_name("tests::uses_alpha", "fix")),
+            "tree\n--exact\x1ftests::uses_alpha",
+        )
+        .unwrap();
+        let owed = crate::state::repo_state_dir(&root)
+            .unwrap()
+            .join("test-run")
+            .join(SEED_PENDING);
+        let none = |_: &str| None;
+        assert_eq!(
+            seed_with(&root, |name: &str| (name == "CI").then(|| "1".into())),
+            Seeded::NotOnCi
+        );
+        assert!(!owed.exists(), "no seed is owed on CI");
+        let pid = std::process::id().to_string();
+        assert_eq!(
+            batten_base::task::singleton_acquire(
+                &git_dir,
+                LAND_TASK,
+                &pid,
+                std::time::Duration::ZERO
+            ),
+            batten_base::task::Claim::Taken
+        );
+        assert_eq!(seed_with(&root, none), Seeded::Deferred);
+        assert!(owed.is_file(), "the seed is owed to the lap's end");
+        assert!(
+            batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_none(),
+            "no seed runs beside a lap"
         );
         batten_base::task::singleton_release(&git_dir, LAND_TASK);
     }
