@@ -557,14 +557,16 @@ fn last_segment(inner: &str) -> &str {
 
 /// How many assertion macros a body invokes.
 fn assertions(body: &str) -> usize {
-    // `.expect(` and `panic!(` fail a test as surely as an assertion does, and a
-    // rewrite that checks a status through `.expect` asserts no less.
+    // `.expect(`, `.unwrap()` and `panic!(` fail a test as surely as an assertion
+    // does: a rewrite that checks a status through `.expect`, or spells a setup
+    // `.expect` as `.unwrap()`, asserts no less.
     [
         "assert!(",
         "assert_eq!(",
         "assert_ne!(",
         "assert_matches!(",
         ".expect(",
+        ".unwrap()",
         "panic!(",
     ]
     .iter()
