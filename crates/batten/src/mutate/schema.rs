@@ -390,7 +390,7 @@ struct Site {
 }
 
 /// The rendered file, and which mutant owns each stretch of it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rendered {
     /// The switched source.
     pub text: String,
@@ -10686,6 +10686,12 @@ fn own_file(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
 /// The schema store's directory of per-file artifacts ([`Derived`]).
 const DERIVED: &str = "derived";
 
+/// How many code versions the machine-wide store keeps ([`Derived::shared`]).
+const SHARED_VERSIONS: usize = 4;
+
+/// The list of a shared store's versions, oldest first ([`Derived::retain`]).
+const VERSIONS: &str = "versions";
+
 /// What a sweep derived from each source file, kept in the schema store by the
 /// file's content, so a file a later sweep finds byte-identical is never
 /// parsed again ([`case_digests`]).
@@ -10729,6 +10735,67 @@ impl Derived {
                 .join(DERIVED)
                 .join(&code.finalize().to_hex().as_str()[..16]),
             touched: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The store shared by every process on this machine for artifacts
+    /// derived by this module's code under `build`, under `root`: one
+    /// directory per version, keyed as [`Derived::at`] keys it, of which the
+    /// `keep` most recently opened stand ([`Derived::retain`]).
+    ///
+    /// SHARED, SO NEVER PRUNED BY ANOTHER VERSION'S SWEEP (CLOUD-2904): a
+    /// repository's store drops every other version before it derives
+    /// ([`Derived::drop_other_versions`]); here that would delete another
+    /// engine's live store mid-run, so the bound is a count of versions kept.
+    #[must_use]
+    pub fn shared_in(root: &std::path::Path, build: &str, keep: usize) -> Self {
+        let store = Self::at(root, build);
+        store.retain(keep);
+        store
+    }
+
+    /// The machine-wide [`Derived::shared_in`] under the user's cache
+    /// directory, keeping [`SHARED_VERSIONS`]; `None` where it cannot be
+    /// resolved. Not a contained test's: its artifacts are content-keyed, so
+    /// any process may read what another derived.
+    #[must_use]
+    pub fn shared(build: &str) -> Option<Self> {
+        use etcetera::BaseStrategy as _;
+        let root = etcetera::choose_base_strategy()
+            .ok()?
+            .cache_dir()
+            .join("batten");
+        Some(Self::shared_in(&root, build, SHARED_VERSIONS))
+    }
+
+    /// Record this version as the most recently opened under its root's
+    /// [`VERSIONS`] list, and remove the directories of every version past
+    /// the `keep` most recent. Best effort: a list that cannot be written
+    /// drops nothing.
+    fn retain(&self, keep: usize) {
+        let (Some(versions), Some(this)) = (
+            self.dir.parent(),
+            self.dir.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return;
+        };
+        let list = versions.join(VERSIONS);
+        let mut order: Vec<String> = crate::fsio::read_to_string(&list)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.is_empty() && *line != this)
+            .map(str::to_owned)
+            .collect();
+        order.push(this.to_owned());
+        let dropped = order.len().saturating_sub(keep.max(1));
+        let kept = order.split_off(dropped);
+        if std::fs::create_dir_all(versions).is_err()
+            || crate::durable::replace(&list, kept.join("\n") + "\n").is_err()
+        {
+            return;
+        }
+        for gone in order {
+            let _ = std::fs::remove_dir_all(versions.join(gone));
         }
     }
 
@@ -25927,6 +25994,47 @@ mod tests {
             (keyed, 0),
             "nothing the run read is removed, and every case keys as it did"
         );
+    }
+
+    /// A SHARED STORE OUTLIVES ANOTHER VERSION (CLOUD-2904): another
+    /// version opening the machine-wide store leaves this version's
+    /// directory and its artifacts standing, where a repository's store
+    /// drops every other version ([`Derived::drop_other_versions`]).
+    ///
+    /// Fails by: a version opened beside another deleting it, so a sweep
+    /// under one engine removes another's store mid-run.
+    #[test]
+    fn a_shared_store_leaves_another_versions_store_standing() {
+        let root = crate::fixture_root::fixture_root("schema-shared-standing");
+        let one = Derived::shared_in(&root, "one", SHARED_VERSIONS);
+        assert_eq!(one.derive("kind", b"bytes", || 7_u32), 7);
+        let _other = Derived::shared_in(&root, "other", SHARED_VERSIONS);
+        assert_eq!(
+            one.derive("kind", b"bytes", || 0_u32),
+            7,
+            "the first version's artifact still read back"
+        );
+    }
+
+    /// THE SHARED STORE KEEPS A DECLARED COUNT OF VERSIONS (CLOUD-2904): each
+    /// opened version moves to the newest, and every version past `keep` is
+    /// removed, oldest first; a version opened again is kept.
+    ///
+    /// Fails by: a store that grows by one version per engine build, the
+    /// newest dropped before the oldest, or a reopened version dropped.
+    #[test]
+    fn the_shared_store_drops_the_oldest_version_past_its_count() {
+        let root = crate::fixture_root::fixture_root("schema-shared-bound");
+        let open = |build: &str| {
+            let store = Derived::shared_in(&root, build, 2);
+            store.derive("kind", b"bytes", || 1_u32);
+            store.dir
+        };
+        let (a, b) = (open("a"), open("b"));
+        let _ = open("a");
+        let c = open("c");
+        assert!(!b.exists(), "the oldest past the count is removed");
+        assert!(a.exists() && c.exists(), "the two most recent stand");
     }
 
     /// A stored artifact cut short reads as missing and is derived again,
