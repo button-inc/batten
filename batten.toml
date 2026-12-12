@@ -20250,7 +20250,21 @@ run = [
 # set compiled every lap. A hit now stores the `evaluator-io-probe` record its
 # pass wrote, so `record-verdicts` reads it with nothing built. UNTRACED: cargo
 # reads outside the tree; the lines key what it reads.
-inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo"]
+#
+# KEYED ON WHAT THE VERDICT READS, NOT ON EVERY CRATE (CLOUD-2907 H4): whether
+# an evaluator feature admits I/O is decided by the feature graph (every
+# manifest, the lock, `.cargo`, the `[patch]`ed regorus), by the probe case
+# itself, and by `policy::load`, the code it probes. Keyed on all of `crates`,
+# any edit anywhere re-ran a 77 s second feature build.
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  ".cargo",
+  "crates/*/Cargo.toml",
+  "vendor/regorus",
+  "crates/batten/tests/policy_modules.rs",
+  "crates/batten/src/policy.rs",
+]
 tools = [
   ["batten", "step", "config", "--", "pattern"],
   ["batten", "step", "untraced"],
