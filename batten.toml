@@ -22169,13 +22169,16 @@ no_fix_reason = "class 2 (the fsio codemod, `skills/codemod`): call `crate::fsio
 # whole-file read, a new eager `Fact::ALL` projection, or a new thread is a rise.
 # A test walking the tree took 0.3 s a case and broke the 10 ms trophy; a
 # whole-tree count is a gate, so it lives here, judged at the call and in
-# `enforce-tree`. Measured at the tip of PR #1276 against `origin/main`: string
-# reads 599 vs 301, byte reads 130 vs 78, threads 37 vs 26, eager loops 6 vs 6.
+# `enforce-tree`. Measured at the tip of PR #1276 against `origin/main`: whole
+# reads 639 vs 330, byte reads 130 vs 78, threads 37 vs 26, eager loops 5 vs 6.
+# `source read ahead` counts the respellings of one whole read too
+# (`read_to_end(`, `.lines().collect`), so a respelled read is no conversion
+# (CLOUD-1525).
 [[rule]]
 id = "source read ahead"
 kind = "ratchet"
 glob = "crates/*/src/**/*.rs"
-regex = 'read_to_string\('
+regex = 'read_to_(string|end)\(|\.lines\(\)\s*\.collect'
 direction = "non_increasing"
 base = "origin/main"
 severity = "deny"
