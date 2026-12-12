@@ -460,7 +460,7 @@ mod claim {
     /// that default is load-bearing: the narrowing can only turn a false
     /// refusal into a pull, never a real competitor into a silent pass. One
     /// case per attachment, so each stays one fast behaviour.
-    fn attachment(name: &str, value: serde_json::Value, refuses: bool, why: &str) {
+    fn attachment(name: &str, value: &serde_json::Value, refuses: bool, why: &str) {
         let (clone, _) = ready_to_pull(name);
         let mut payload = issue("CLOUD-1", "Todo");
         payload["attachments"] = serde_json::json!([value]);
@@ -486,7 +486,7 @@ mod claim {
     fn a_merged_pull_request_is_a_predecessor() {
         attachment(
             "pr-merged",
-            serde_json::json!({ "url": PR, "state": "merged" }),
+            &serde_json::json!({ "url": PR, "state": "merged" }),
             false,
             "a merged pull request is a predecessor",
         );
@@ -496,7 +496,7 @@ mod claim {
     fn the_merged_boolean_alone_stands_the_pull_request_rule_down() {
         attachment(
             "pr-merged-bool",
-            serde_json::json!({ "url": PR, "merged": true }),
+            &serde_json::json!({ "url": PR, "merged": true }),
             false,
             "the merged BOOLEAN alone is enough, without a state string",
         );
@@ -506,7 +506,7 @@ mod claim {
     fn a_closed_unmerged_pull_request_is_not_in_flight() {
         attachment(
             "pr-closed",
-            serde_json::json!({ "url": PR, "state": "closed" }),
+            &serde_json::json!({ "url": PR, "state": "closed" }),
             false,
             "a closed unmerged pull request is not in flight either",
         );
@@ -516,7 +516,7 @@ mod claim {
     fn a_pull_request_state_is_read_case_insensitively() {
         attachment(
             "pr-upper",
-            serde_json::json!({ "url": PR, "state": "MERGED" }),
+            &serde_json::json!({ "url": PR, "state": "MERGED" }),
             false,
             "the state is read case-insensitively, as the API spells it",
         );
@@ -526,7 +526,7 @@ mod claim {
     fn a_pull_request_with_no_state_still_refuses() {
         attachment(
             "pr-absent",
-            serde_json::json!({ "url": PR }),
+            &serde_json::json!({ "url": PR }),
             true,
             "the SAME payload without the state still refuses",
         );
@@ -536,7 +536,7 @@ mod claim {
     fn an_open_pull_request_still_refuses() {
         attachment(
             "pr-open",
-            serde_json::json!({ "url": PR, "state": "open" }),
+            &serde_json::json!({ "url": PR, "state": "open" }),
             true,
             "an open pull request still refuses — the rule is not deleted",
         );
@@ -546,7 +546,7 @@ mod claim {
     fn a_malformed_pull_request_state_refuses() {
         attachment(
             "pr-nonsense",
-            serde_json::json!({ "url": PR, "state": "nonsense" }),
+            &serde_json::json!({ "url": PR, "state": "nonsense" }),
             true,
             "a malformed state refuses rather than reading as merged",
         );
@@ -556,7 +556,7 @@ mod claim {
     fn a_non_pr_attachment_carrying_a_state_is_ignored() {
         attachment(
             "pr-doc",
-            serde_json::json!({ "url": "https://example.com/doc", "state": "open" }),
+            &serde_json::json!({ "url": "https://example.com/doc", "state": "open" }),
             false,
             "a non-PR attachment carrying a state is still ignored",
         );

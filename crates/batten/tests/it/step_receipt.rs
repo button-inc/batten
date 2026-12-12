@@ -835,11 +835,18 @@ fn index_head(dir: &Path) {
         .tree_id()
         .expect("its tree")
         .detach();
-    let state = gix::index::State::from_tree(&tree, &repo.objects, Default::default())
-        .expect("an index from the tree");
+    let state = gix::index::State::from_tree(
+        &tree,
+        &repo.objects,
+        gix::validate::path::component::Options::default(),
+    )
+    .expect("an index from the tree");
     let mut file = gix::index::File::from_state(state, repo.index_path());
-    file.write(Default::default(), Default::default())
-        .expect("write the index");
+    file.write(
+        gix::index::write::Options::default(),
+        gix_fs::SharedPermissions::default(),
+    )
+    .expect("write the index");
 }
 
 /// Move the fixture to a new input state: a commit holding `input`, `HEAD` on it.
