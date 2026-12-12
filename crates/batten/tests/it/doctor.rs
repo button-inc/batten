@@ -105,18 +105,11 @@ fn doctor(dir: &Path, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        // A mediator fixture pins a source (CLOUD-3120): the binary under test is
-        // that fixture's engine, never a build the pin would otherwise send it to.
-        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor")
 }
 
 // --- doctor mediator: WHICH engine the registrations reach (CLOUD-1349) -------
-
-/// A config pinning the engine to source: the one tree whose own build is the
-/// engine, so the only one whose mediator is compared with it (CLOUD-2840).
-const SOURCE_PINNED: &str = "version = 1\nengine = { source = \"ab\" }\n";
 
 /// A checkout that builds a mediator, with `batten` on `PATH` resolving to
 /// `planted`.
@@ -126,7 +119,7 @@ const SOURCE_PINNED: &str = "version = 1\nengine = { source = \"ab\" }\n";
 /// hold. Nothing is executed, so neither needs to be a real program — which is
 /// also what keeps these cases fast and portable.
 fn mediator_fixture(name: &str, planted: &[u8], built: &[u8]) -> PathBuf {
-    let dir = scratch(name, true, Some(SOURCE_PINNED));
+    let dir = scratch(name, true, Some("version = 1\n"));
     // The manifest is what says "this tree builds a mediator". Its contents are
     // never parsed — only its existence decides the question is askable — so the
     // marker is deliberately minimal.
@@ -161,9 +154,6 @@ fn mediator(dir: &Path, bin: Option<&Path>, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        // A mediator fixture pins a source (CLOUD-3120): the binary under test is
-        // that fixture's engine, never a build the pin would otherwise send it to.
-        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor mediator")
 }
@@ -242,7 +232,7 @@ fn the_mediator_is_compared_against_the_build_this_tree_actually_writes() {
     // So the redirect points where the build IS, and the conventional path is
     // left EMPTY. A reader of the literal finds nothing and fails; only a reader
     // of the variable finds the build and matches it.
-    let dir = scratch("mediator-redirected-target", true, Some(SOURCE_PINNED));
+    let dir = scratch("mediator-redirected-target", true, Some("version = 1\n"));
     fs::create_dir_all(dir.join("crates/batten")).unwrap();
     fs::write(dir.join("crates/batten/Cargo.toml"), "# marker\n").unwrap();
     let elsewhere = dir.join("written-elsewhere");
@@ -265,9 +255,6 @@ fn the_mediator_is_compared_against_the_build_this_tree_actually_writes() {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        // A mediator fixture pins a source (CLOUD-3120): the binary under test is
-        // that fixture's engine, never a build the pin would otherwise send it to.
-        .env("BATTEN_ENGINE", "local")
         .output()
         .expect("run batten doctor mediator");
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
@@ -419,7 +406,7 @@ fn a_tree_that_builds_one_but_has_not_is_could_not_look_never_clean() {
     // have an artifact to compare and does not, which is a different claim from
     // a consumer checkout that never had one. Reading it as clean is the exact
     // shape — an unanswerable question passing — this verb is against.
-    let dir = scratch("mediator-unbuilt", true, Some(SOURCE_PINNED));
+    let dir = scratch("mediator-unbuilt", true, Some("version = 1\n"));
     fs::create_dir_all(dir.join("crates/batten")).unwrap();
     fs::write(dir.join("crates/batten/Cargo.toml"), "# marker\n").unwrap();
     let bin = dir.join("planted-bin");

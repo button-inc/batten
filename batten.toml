@@ -18298,10 +18298,9 @@ repair = ["mise", "run", "session:git-hooks"]
 #
 # THE REPAIR IS THE PINNED ENGINE, NOT `install:local` (CLOUD-2840). A session runs
 # the engine `engine` pins, as CI does, and `batten engine install` puts it over
-# whatever shadows it, `target/release` included. The check asks only under a
-# source pin (`diagnose_mediator`), the one case where the tree's own build is the
-# engine, and the only one where `engine install` builds; under a release pin a
-# mismatch is no fault, so nothing compiles. The cold
+# whatever shadows it, `target/release` included. Under a release pin the check
+# is not asked (`diagnose_mediator`, CLOUD-3120): the released engine serves the
+# tree, so an unbuilt `target/` is no fault and nothing compiles. The cold
 # `install:local` this row used to name cost 224.87s on session start, and 714s
 # of a `verify` when a compaction's SessionStart fired it mid-lap.
 #

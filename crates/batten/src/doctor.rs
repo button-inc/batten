@@ -1238,15 +1238,15 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     if !dir.join("crates/batten/Cargo.toml").is_file() {
         return Mediator::NotApplicable;
     }
-    // AND IT IS ASKED ONLY UNDER A SOURCE PIN (CLOUD-2840). A tree pinning a
-    // release, or pinning nothing, is served by the released engine exactly as
-    // CI is: its own `target/` is not the engine, so an unbuilt or older one is
-    // no fault, and the repair this verdict names — the local build — would be a
-    // cold `cargo build --release` on every session start for nothing. Only a
-    // source pin makes the checkout's build the engine to compare against.
-    let source_pinned = crate::worktree_pin(Some(dir))
-        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Source(_)));
-    if !source_pinned {
+    // AND IT IS NOT ASKED UNDER A RELEASE PIN (CLOUD-3120). A tree pinning a
+    // release is served by that released engine exactly as CI is: its own
+    // `target/` is not the engine, so an unbuilt or older one is no fault, and
+    // the repair this verdict names — the local build — would be a cold
+    // `cargo build --release` on every session start for nothing. A source pin,
+    // or no pin, still makes the checkout's build the engine to compare against.
+    let release_pinned = crate::worktree_pin(Some(dir))
+        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Release(_)));
+    if release_pinned {
         return Mediator::NotApplicable;
     }
     let Some(resolved) = crate::rules::on_path_verbatim("batten") else {
@@ -4389,15 +4389,14 @@ mod probe_tests {
         assert_eq!(diagnose_mediator(&dir), Mediator::NotApplicable);
     }
 
-    /// NO SOURCE PIN, NO BUILD TO COMPARE AGAINST (CLOUD-2840). A tree that
-    /// builds the engine but pins a release, or pins nothing, is served by the
-    /// released engine exactly as CI is, so its own unbuilt `target/` is not a
-    /// mediator fault and must not ask for the build. Only a source pin makes
-    /// the checkout's build the engine, and only then is the comparison asked.
-    /// Fails by: `Unbuilt` over a release-pinned tree with an empty `target/`,
-    /// whose repair is a cold release build on every session start.
+    /// A RELEASE PIN HAS NO BUILD TO COMPARE AGAINST (CLOUD-3120). A tree that
+    /// builds the engine but pins a release is served by that released engine
+    /// exactly as CI is, so its own unbuilt `target/` is not a mediator fault
+    /// and must not ask for the build. A source pin, or none, keeps the
+    /// comparison. Fails by: `Unbuilt` over a release-pinned tree with an empty
+    /// `target/`, whose repair is a cold release build on every session start.
     #[test]
-    fn only_a_source_pinned_tree_is_asked_for_its_build() {
+    fn a_release_pinned_tree_is_not_asked_for_its_build() {
         let tree = |name: &str, config: Option<&str>| {
             let dir = crate::scratch::scratch(name);
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
@@ -4413,9 +4412,7 @@ mod probe_tests {
         );
         assert_eq!(diagnose_mediator(&released), Mediator::NotApplicable);
         let unpinned = tree("doctor-mediator-no-pin", Some("version = 1\n"));
-        assert_eq!(diagnose_mediator(&unpinned), Mediator::NotApplicable);
-        let unconfigured = tree("doctor-mediator-no-config", None);
-        assert_eq!(diagnose_mediator(&unconfigured), Mediator::NotApplicable);
+        assert_ne!(diagnose_mediator(&unpinned), Mediator::NotApplicable);
         let sourced = tree(
             "doctor-mediator-source-pin",
             Some("version = 1\nengine = { source = \"ab\" }\n"),
@@ -4423,7 +4420,7 @@ mod probe_tests {
         assert_ne!(
             diagnose_mediator(&sourced),
             Mediator::NotApplicable,
-            "a source pin is the one tree whose build is the engine"
+            "a source pin's build is the engine"
         );
     }
 
