@@ -1959,7 +1959,7 @@ fn run_union(
     let argv = match wrapped {
         Some((state, key)) => {
             crate::mutate::resume::clear_tallies(state);
-            crate::mutate::resume::wrap(tree, state, key, &argv, &[]).unwrap_or(argv)
+            crate::mutate::resume::wrap(tree, state, key, &argv, (&[], &[])).unwrap_or(argv)
         }
         None => argv,
     };
