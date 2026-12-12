@@ -99,10 +99,6 @@ struct Case {
     scenario: Option<String>,
     /// Whether a `real` case's lap resumes a killed run (CLOUD-3123).
     #[serde(default)]
-    #[expect(
-        dead_code,
-        reason = "parsed from the corpus; no runner reads it yet (CLOUD-3123)"
-    )]
     killed: bool,
     #[serde(default)]
     kinds: Vec<String>,
