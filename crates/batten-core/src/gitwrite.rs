@@ -706,6 +706,21 @@ pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Res
     .map(|(rebase, _)| rebase)
 }
 
+/// Replay `upstream..tip` onto `onto` and point `target` at the result: the
+/// commits one ref gained, grafted onto a different one.
+///
+/// A trunk-replayed branch catching up with its own remote (CLOUD-2904):
+/// `tip` is the remote branch, `upstream` the pre-image the trunk replay
+/// rewrote, `onto` the replayed head, and `target` the branch. Only the
+/// sibling's commits move; the trunk's history stays where the replay put it.
+///
+/// # Errors
+///
+/// As [`rebase`].
+pub fn graft(dir: &Path, tip: &str, target: &str, upstream: &str, onto: &str) -> Result<Rebase> {
+    replay_range(dir, tip, target, (upstream, onto), &[], None, false).map(|(rebase, _)| rebase)
+}
+
 /// The replay every entry point above funnels into.
 ///
 /// `resolutions` is [`rebase_resolving`]'s and is empty for every other caller,
@@ -925,7 +940,15 @@ fn replay_range(
         }
     }
 
-    finish(dir, &repo, target, tip, cursor, replayed).map(|rebase| (rebase, Vec::new()))
+    // THE WORKTREE SITS WHERE `target` DOES, which is `tip` for every replay but
+    // a [`graft`]: there `target` is the branch at `onto` and `tip` the remote
+    // whose commits it takes, so diffing from `tip` would write the wrong bytes.
+    let checked_out = if target == branch || target == "HEAD" {
+        tip
+    } else {
+        resolve(target)?
+    };
+    finish(dir, &repo, target, checked_out, cursor, replayed).map(|rebase| (rebase, Vec::new()))
 }
 
 /// Move `branch` to the replayed head and make the worktree match.

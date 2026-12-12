@@ -1954,7 +1954,7 @@ pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<Entry
         };
         let tip_moved = last_tip.as_deref() != Some(tip.as_str());
         last_tip = Some(tip);
-        let replay = match replay_onto(root, &tracking, branch, &[]) {
+        let replay = match catch_up(root, &tracking, branch) {
             Ok(replay) => replay,
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
         };
@@ -1965,6 +1965,71 @@ pub fn publish_at_entry(root: &Path, remote: &str, branch: &str) -> Result<Entry
             return Ok(EntryPublish::Raced(attempts));
         }
     }
+}
+
+/// Bring `branch` level with its own remote at `tracking` after a raced push.
+///
+/// **A TRUNK REPLAY CATCHES UP BY GRAFT, NEVER BY REPLAY** (CLOUD-2904). A
+/// branch replayed onto the trunk records `rebase replayed H F`, F being the
+/// remote tip it rewrote. When a sibling then pushes the remote past F, the
+/// replay this used to run, of H onto the remote, carried the trunk's whole
+/// history onto the stale branch, conflicting at the trunk's first commit
+/// that touched a path the branch did too. What the remote gained is only
+/// `F..T`, so that range is grafted onto H, and the graft is recorded as a
+/// replay from T, so [`admitted`]'s replay chain lets the push replace T
+/// under the lease. Any other head replays onto the remote as before.
+///
+/// # Errors
+///
+/// As [`replay_onto`], and a graft that cannot be attempted.
+pub fn catch_up(root: &Path, tracking: &str, branch: &str) -> Result<Replay> {
+    let Some((head, from, tip)) = trunk_replay(root, tracking, branch) else {
+        return replay_onto(root, tracking, branch, &[]);
+    };
+    let outcome = gitwrite::graft(
+        root,
+        tracking,
+        &format!("refs/heads/{branch}"),
+        &from,
+        &head,
+    )
+    .with_context(|| format!("land: graft {from}..{tracking} onto {branch}"))?;
+    let grafted = match outcome {
+        Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
+        Rebase::Current => Replay::Current,
+        Rebase::Replayed { head, commits } => Replay::Replayed {
+            head,
+            commits,
+            from: tip,
+        },
+    };
+    record(root, branch, &grafted)?;
+    Ok(grafted)
+}
+
+/// `(head, from, tip)` when `branch`'s head is the newest recorded replay and
+/// that replay's pre-image is behind the remote tip it never carried: a trunk
+/// replay a sibling pushed past. `None` for every other head.
+fn trunk_replay(root: &Path, tracking: &str, branch: &str) -> Option<(String, String, String)> {
+    let head = pre_replay_head(root, branch);
+    let tip = crate::git::resolve_ref(root, tracking).ok().flatten()?;
+    if head == "-" || contains(root, &head, &tip) {
+        return None;
+    }
+    let from = branch_lap_lines(root, branch)
+        .iter()
+        .rev()
+        .find_map(|line| {
+            let columns: Vec<&str> = line.split(' ').collect();
+            (columns.len() == 4
+                && columns[0] == "rebase"
+                && columns[1] == "replayed"
+                && columns[2] == head
+                && columns[3] != "-")
+                .then(|| columns[3].to_owned())
+        })?;
+    (from != tip && contains(root, &tip, &from) && !contains(root, &head, &from))
+        .then_some((head, from, tip))
 }
 
 /// The head this branch's most recent gate run passed, or `None` when its
