@@ -296,3 +296,18 @@ fn the_store_is_per_checkout_and_never_committed() {
         "both cache components are in the name, which is what makes the once-per rule structural"
     );
 }
+
+/// THIS SESSION CAN OBSERVE THE PINNED RUNNER (CLOUD-2904, restored by name in
+/// process): the committed contract, read as a session reads it, observed against
+/// itself is `available`, never drifted or unknown.
+#[test]
+fn this_session_can_observe_the_pinned_runner() {
+    let committed = hk::Contract::parse(
+        &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
+    )
+    .expect("the committed contract is this build's shape");
+    assert_eq!(
+        hk::capability(Some(&committed), Some(&committed.clone())),
+        Capability::Available
+    );
+}

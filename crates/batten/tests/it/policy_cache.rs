@@ -492,3 +492,11 @@ fn mediated_row_answers_alike(slot: usize) {
         }
     }
 }
+
+/// Restored by name (CLOUD-2904; removed by a7c5eb9a0, which split its loop into
+/// the per-row module of the same name). The whole-set half of the original:
+/// mediated policy is enabled and every row has its per-row case.
+#[test]
+fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
+    every_mediated_row_has_a_slot();
+}
