@@ -21142,6 +21142,44 @@ fn passed_whole(pass: Option<&mutate::CargoPass>, out: &mut dyn Write) -> Result
     Ok(passed)
 }
 
+/// A sweep's shard (`index`, `of`), phase and runner registry.
+type MutateCargoEnv = (
+    Option<(usize, usize)>,
+    mutate::schema::Phase,
+    mutate::Registry,
+);
+
+/// The sweep's shard, phase and runner registry, read from its environment;
+/// `None`, with the reason written, where one will not parse (a usage error).
+fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
+    let shard = match mutate::shard_set(std::env::var(mutate::SHARD).ok())
+        .map(|shard| mutate::shard_parsed(&shard))
+        .transpose()
+    {
+        Ok(shard) => shard,
+        Err(reason) => {
+            writeln!(err, "::error:: mutate cargo: {reason}")?;
+            return Ok(None);
+        }
+    };
+    let phase =
+        match mutate::schema::phase_parsed(std::env::var(mutate::schema::PHASE).ok().as_deref()) {
+            Ok(phase) => phase,
+            Err(reason) => {
+                writeln!(err, "::error:: mutate cargo: {reason}")?;
+                return Ok(None);
+            }
+        };
+    let registry = match mutate::Registry::from_env() {
+        Ok(registry) => registry,
+        Err(reason) => {
+            writeln!(err, "::error:: mutate cargo: {reason:#}")?;
+            return Ok(None);
+        }
+    };
+    Ok(Some((shard, phase, registry)))
+}
+
 fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
@@ -21163,30 +21201,8 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         }
         (base, _) => base,
     };
-    let shard = match mutate::shard_set(std::env::var(mutate::SHARD).ok())
-        .map(|shard| mutate::shard_parsed(&shard))
-        .transpose()
-    {
-        Ok(shard) => shard,
-        Err(reason) => {
-            writeln!(err, "::error:: mutate cargo: {reason}")?;
-            return Ok(ExitCode::Usage);
-        }
-    };
-    let phase =
-        match mutate::schema::phase_parsed(std::env::var(mutate::schema::PHASE).ok().as_deref()) {
-            Ok(phase) => phase,
-            Err(reason) => {
-                writeln!(err, "::error:: mutate cargo: {reason}")?;
-                return Ok(ExitCode::Usage);
-            }
-        };
-    let registry = match mutate::Registry::from_env() {
-        Ok(registry) => registry,
-        Err(reason) => {
-            writeln!(err, "::error:: mutate cargo: {reason:#}")?;
-            return Ok(ExitCode::Usage);
-        }
+    let Some((shard, phase, registry)) = mutate_cargo_env(err)? else {
+        return Ok(ExitCode::Usage);
     };
     // NO cargo-mutants GLOB, NO LISTING (CLOUD-3123): with `MUTANT_RUNNERS`
     // unset every source is the declared runner's, so a change of any size

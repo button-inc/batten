@@ -112,7 +112,10 @@ fn every_committed_row_decides_as_it_did() {
             .filter(|path| {
                 path.file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("claude-code") && name.ends_with(".json"))
+                    .is_some_and(|name| name.starts_with("claude-code"))
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
             })
             .collect();
     fixtures.sort();

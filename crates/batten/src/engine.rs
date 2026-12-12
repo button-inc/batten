@@ -2060,8 +2060,9 @@ pub fn config_verbs(text: &str) -> std::collections::BTreeSet<String> {
         let argv: Vec<&str> = step
             .get("run")
             .and_then(toml::Value::as_array)
-            .map(|run| run.iter().filter_map(toml::Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |run| {
+                run.iter().filter_map(toml::Value::as_str).collect()
+            });
         if argv.first() == Some(&"batten") {
             verbs.insert(verb(&argv[1..].join(" ")));
         }
