@@ -174,6 +174,7 @@ row here, so a new module lands with its line.
 - `symbols.rs` — the first `Cost::Effect` fact's acquisition (CLOUD-760).
 - `preset.rs` — one manifest per vendored preset (CLOUD-1181): identity, the `scope` its modules decide, the modules themselves, and the refusal classes they raise.
 - `ast_node.rs` — a light, key-sorted rendering of a serialisable value shaped as `serde_json::Value`, which the policy AST walks read (CLOUD-2904).
+- `ast_walk.rs` — walks of the regorus AST itself, with no rendering: the miscompile refusals and the `:=` guard sites, each node visited in the rendered key order (CLOUD-2904).
 - `policy.rs` — the policy evaluator (CLOUD-647, CLOUD-689): a `[[rule]]` of kind `policy` names a registered Rego module, and the module decides over the resolved fact set; rule members are read only at the packages the modules declared (CLOUD-1969).
 - `perf.rs` — the paired latency measurement (CLOUD-875), retired out of `mise-tasks/perf-pair.sh` under CLOUD-1059.
 - `tokens.rs` — the token-economics benchmark (CLOUD-119), retired out of `mise-tasks/token-bench.sh` and `token-bench-check.sh` under CLOUD-1753.

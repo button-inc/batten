@@ -51,18 +51,26 @@ fn step_excludes(pkl: &str, step: &str) -> Option<Vec<String>> {
     let block = pkl
         .lines()
         .skip(start + 1)
-        .take_while(|line| *line != "  }");
+        .take_while(|line| *line != "  }")
+        .collect::<Vec<_>>()
+        .join("\n");
+    // ON ONE LINE OR WRAPPED: `pkl format` breaks a list past its width onto
+    // one entry per line, so the list is read up to its closing parenthesis.
     let mut globs = Vec::new();
-    for line in block {
-        let Some(list) = line.trim().strip_prefix("exclude = List(") else {
-            continue;
-        };
-        globs.extend(
-            list.trim_end_matches(')')
-                .split(',')
-                .map(|glob| glob.trim().trim_matches('"').to_owned())
-                .filter(|glob| !glob.is_empty()),
-        );
+    let mut rest = block.as_str();
+    while let Some(at) = rest.find("exclude =") {
+        let after = rest[at + "exclude =".len()..].trim_start();
+        if let Some(list) = after.strip_prefix("List(")
+            && let Some(end) = list.find(')')
+        {
+            globs.extend(
+                list[..end]
+                    .split(',')
+                    .map(|glob| glob.trim().trim_matches('"').to_owned())
+                    .filter(|glob| !glob.is_empty()),
+            );
+        }
+        rest = &rest[at + 1..];
     }
     Some(globs)
 }

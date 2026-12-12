@@ -690,7 +690,8 @@ local gate = new Mapping<String, Step> {
     // `tools/batten-profile` and `tools/batten-semantic` are nested workspaces of
     // the same shape, and like `fuzz/` nothing lints them yet: both are retired
     // (folded into a verb or a preset remedy, CLOUD-2812/CLOUD-2817), not linted.
-    exclude = List("fuzz/**", "tools/batten-profile/**", "tools/batten-semantic/**", "vendor/**")
+    exclude =
+      List("fuzz/**", "tools/batten-profile/**", "tools/batten-semantic/**", "vendor/regorus/**")
     // AND THE INDICATOR IS CLEARED, because excluding the nested workspaces did not
     // leave one job (CLOUD-2789). hk reads `workspace_indicator` as the NEAREST
     // `Cargo.toml` above each selected file, and every member crate has one, so the
