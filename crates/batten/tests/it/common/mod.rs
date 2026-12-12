@@ -3615,7 +3615,8 @@ impl Fixture {
     #[must_use]
     pub(crate) fn lean(name: &str) -> Self {
         let fixture = Fixture::at(scratch(name));
-        GixRepo::init(&fixture.dir);
+        // The layout alone: `lean` hands back a root, never a handle.
+        GixRepo::layout(&fixture.dir);
         fixture
     }
 
@@ -5219,6 +5220,15 @@ pub(crate) struct GixRepo {
 impl GixRepo {
     /// `git init` in `dir`, with a fixed committer.
     pub(crate) fn init(dir: &Path) -> Self {
+        Self::layout(dir);
+        let repo = gix::open(dir).expect("open the fixture");
+        Self { repo }
+    }
+
+    /// The layout git reads, and no handle on it: a caller that only needs a
+    /// repository ROOT skips `gix::open`, which reads the user's and the
+    /// system's git configuration for a handle nothing uses (CLOUD-2904).
+    pub(crate) fn layout(dir: &Path) {
         // THE LAYOUT GIT READS, WRITTEN DIRECTLY (CLOUD-2904): `gix::init` also
         // lays down its template set and resolves the configuration it just
         // wrote — 1.9M of a 36M-instruction case (callgrind, 12 Dec) for files
@@ -5233,8 +5243,6 @@ impl GixRepo {
             "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n",
         )
         .expect("config");
-        let repo = gix::open(dir).expect("open the fixture");
-        Self { repo }
     }
 
     fn who() -> gix::actor::Signature {
