@@ -6641,6 +6641,19 @@ impl<'a> Facts<'a> {
         self
     }
 
+    /// This fact set with the live lap's checkout and the call's writes that
+    /// land in it resolved ([`crate::land_live_at`]).
+    #[must_use]
+    pub const fn with_land_live(
+        mut self,
+        land_live: &'a Option<String>,
+        lap_held: &'a Option<Vec<Value>>,
+    ) -> Self {
+        self.land_live = land_live;
+        self.lap_held = lap_held;
+        self
+    }
+
     /// The fact set a caller that resolved nothing hands in.
     ///
     /// Every field its could-not-look value, which is what a surface with no

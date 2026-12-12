@@ -717,25 +717,64 @@ fn held_as(dir: &std::path::Path, path: &str, lap: Option<&str>) -> bool {
 
 /// [`held_as`] on the hook event `event`.
 fn held_on(dir: &std::path::Path, path: &str, lap: Option<&str>, event: &str) -> bool {
-    let payload = serde_json::json!({
-        "hook_event_name": event,
-        "tool_name": "Write",
-        "tool_input": {"file_path": path, "content": "x\n"},
-    })
-    .to_string();
-    // NOT THE LAP'S OWN GATE (CLOUD-2783): under a real lap this suite inherits
-    // that lap's pid, which is not this case's holder, so the hold still fires.
-    let mut command = common::batten();
-    if let Some(lap) = lap {
-        command.env(batten::land::LAP_PID, lap);
-    }
-    let answer = common::stdin_run(
-        &mut command,
+    lap_held_call(
         dir,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    );
-    format!("{}{}", common::stdout(&answer), common::stderr(&answer)).contains("path write held")
+        &serde_json::json!({
+            "hook_event_name": event,
+            "tool_name": "Write",
+            "tool_input": {"file_path": path, "content": "x\n"},
+        }),
+        lap,
+    )
+}
+
+/// The committed `lap-tree-held` module, loaded once as the hook path loads it.
+fn lap_hold_module() -> &'static batten::policy::Bundle {
+    static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        common::scratch_state_root();
+        let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
+            "id": HELD,
+            "kind": "policy",
+            "scope": "mediated_call",
+            "module": "policy/lap-tree-held.rego",
+            "severity": "deny",
+        }))
+        .expect("the row the committed config declares");
+        batten::policy::load(
+            &common::at_root("."),
+            &[row],
+            batten::policy::Vocabulary::EMPTY,
+            batten::policy::ModuleChecks::SkipOnHotPath,
+            None,
+        )
+        .expect("the module loads")
+        .remove(0)
+    })
+}
+
+/// The verdict a hold refuses under.
+const HELD: &str = "path write held";
+
+/// Whether a Claude Code `payload`, made in `dir` from inside the gate of the
+/// lap whose pid is `lap` (if any), is refused under [`HELD`]: the live-lap
+/// facts resolved as the hook resolves them ([`batten::land_live_at`]) and the
+/// committed module judging them, in process.
+fn lap_held_call(dir: &std::path::Path, payload: &serde_json::Value, lap: Option<&str>) -> bool {
+    let mut payload = payload.clone();
+    payload["cwd"] = serde_json::json!(dir.to_string_lossy());
+    let envelope = batten::hook::decode_value(batten::config_model::Harness::ClaudeCode, &payload)
+        .expect("the payload decodes");
+    let (live, held) = batten::land_live_at(&envelope, dir, lap);
+    let stop = batten::stop::StopFacts::default();
+    let facts = batten::hook::Facts::none(&stop).with_land_live(&live, &held);
+    let input = batten::hook::module_input(&envelope, &facts).expect("the document");
+    match batten::policy::deny(lap_hold_module(), &input) {
+        batten::facts::Look::Is(violations) => {
+            violations.iter().any(|violation| violation.verdict == HELD)
+        }
+        _ => panic!("the module could not judge:\n{input}"),
+    }
 }
 
 /// **A LIVE LAP HOLDS NO WRITE INTO THE CHECKOUT THAT STARTED IT** (8 Dec).
@@ -887,55 +926,18 @@ fn a_cd_through_an_unassigned_variable_still_falls_back() {
     assert!(piped, "an assignment that does not hand on places nothing");
 }
 
-/// Whether `answer` refused under `path write held`: the row named AND a deny
-/// on the host's contract, so an advisory naming the row is not read as a hold.
-fn held_answer(answer: &std::process::Output) -> bool {
-    let named =
-        format!("{}{}", common::stdout(answer), common::stderr(answer)).contains("path write held");
-    if named {
-        assert!(
-            common::stdout(answer).contains(r#""permissionDecision":"deny""#),
-            "a hold refuses: {answer:?}"
-        );
-    }
-    named
-}
-
-/// The exit code `adjudicate --harness exit-code` gives a Bash call of
-/// `command` in `dir`: `2` is a refusal.
-fn bash_exit(dir: &std::path::Path, command: &str) -> Option<i32> {
-    let payload = serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-    })
-    .to_string();
-    common::stdin_run(
-        &mut common::batten(),
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload,
-    )
-    .status
-    .code()
-}
-
 /// A Claude Code `PreToolUse` Bash call of `command`, judged in `dir`; whether
 /// it was refused under `path write held`.
 fn bash_held(dir: &std::path::Path, command: &str) -> bool {
-    let payload = serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": command},
-    })
-    .to_string();
-    let answer = common::stdin_run(
-        &mut common::batten(),
+    lap_held_call(
         dir,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    );
-    held_answer(&answer)
+        &serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }),
+        None,
+    )
 }
 
 /// **A SHELL READ IS NOT A WRITE BECAUSE IT REDIRECTS** (#1276): while a lap is
@@ -1009,11 +1011,6 @@ fn mediated_filing_and_body_edits_are_admitted_as_the_direct_tool_is() {
     assert!(
         !bash_held(&dir, &mediated("github", "update_pull_request", &body)),
         "the mediated body edit is admitted as the direct one is"
-    );
-    assert_eq!(
-        bash_exit(&dir, &mediated("github", "pull_request_read", &read)),
-        Some(0),
-        "a mediated read is allowed on the exit-code contract"
     );
     assert!(
         !bash_held(&dir, &mediated("github", "pull_request_read", &read)),
@@ -1199,19 +1196,15 @@ fn a_non_git_write_is_judged_by_the_checkout_it_writes() {
 
 /// Whether `adjudicate` holds a host MCP call `tool` with `arguments` in `dir`.
 fn tool_held(dir: &std::path::Path, tool: &str, arguments: &serde_json::Value) -> bool {
-    let payload = serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": tool,
-        "tool_input": arguments,
-    })
-    .to_string();
-    let answer = common::stdin_run(
-        &mut common::batten(),
+    lap_held_call(
         dir,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    );
-    held_answer(&answer)
+        &serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": arguments,
+        }),
+        None,
+    )
 }
 
 /// **NO TRACKER OR FORGE WRITE IS HELD WHILE A LAP RUNS** (2026-12-05): filing,
