@@ -16,8 +16,9 @@
 //!   `crates/`, plus the root `Cargo.toml` and `Cargo.lock` — as path, NUL, bytes,
 //!   NUL, in sorted order. Tracked, so `target/` and scratch never enter; the
 //!   bytes on disk, so an uncommitted edit to a tracked file does. `batten engine
-//!   stamp` writes it beside the running binary as `<binary>.source` once
-//!   `install:local` has installed it.
+//!   stamp` writes it beside the running binary as `<binary>.source` once a
+//!   source pin's build is installed. A release pin is never built: `batten
+//!   engine install` places the release (CLOUD-2840).
 //!
 //! # Before the parse, and on every load
 //!
@@ -84,10 +85,61 @@ impl Pin {
 /// The suffix of the stamp written beside an installed binary.
 pub const STAMP_SUFFIX: &str = "source";
 
-/// This binary's release identity.
+/// This binary's build identity, as `build.rs` computed it (CLOUD-3120): the
+/// crate version only for a release build `dist.yml` marked, else a dev
+/// pre-release of the next patch.
+pub const IDENTITY: &str = env!("BATTEN_BUILD_IDENTITY");
+
+/// This binary's release identity: what a release pin is compared against.
+///
+/// A CHECKOUT BUILD NEVER EQUALS A PUBLISHED TAG. It reports [`IDENTITY`], a
+/// `-dev` pre-release no release is ever cut at, so [`check`] judges it as the
+/// tree's own build at most ([`release_satisfied`]) and `engine install` never
+/// installs it as the release.
 #[must_use]
 pub fn release() -> String {
+    format!("v{IDENTITY}")
+}
+
+/// The release this source is, or will be cut as: `v{CARGO_PKG_VERSION}`.
+#[must_use]
+pub fn declared_release() -> String {
     format!("v{}", crate::config::VERSION)
+}
+
+/// Whether a release pin `tag` is met by a binary whose identity is `running`
+/// and whose source declares the release `declared` (CLOUD-2903, ported by
+/// CLOUD-3120): it IS the release, or the pin names the release that tree
+/// declares and `own_build` says this binary is that tree's own build — built
+/// inside it, or run with `BATTEN_ENGINE=local`. Compared as parsed versions,
+/// so no spelling difference admits anything.
+///
+/// THE OWN-BUILD ARM EXISTS BECAUSE `main` PINS A RELEASE AND EVERY TASK AND CI
+/// STEP IS A `cargo run` INSIDE THE TREE: without it every config-loading verb
+/// there would refuse. It never reaches an installed copy, which is the binary
+/// the hook and `engine install` resolve: that copy is judged by its identity,
+/// so the hook follows the cached release instead of running it.
+///
+/// `own_build` is asked last and only when it decides, so the released engine
+/// on the hook path costs no filesystem call.
+#[must_use]
+pub fn release_satisfied(
+    tag: &str,
+    running: &str,
+    declared: &str,
+    own_build: impl FnOnce() -> bool,
+) -> bool {
+    if tag == running {
+        return true;
+    }
+    let (Ok(pin), Ok(running), Ok(declared)) = (
+        release_version(tag),
+        release_version(running),
+        release_version(declared),
+    ) else {
+        return false;
+    };
+    pin == running || (pin == declared && own_build())
 }
 
 /// The stamp file beside `binary`.
@@ -337,11 +389,34 @@ fn shell_word(word: &str) -> String {
 //MUTANT pin-unread|s@^    let Some(pin) = declared(text) else {$@    let Some(pin) = None::<Pin> else {@|a_release_pin_naming_another_build_is_refused_with_its_install
 //MUTANT stamp-trusted-when-absent|s@^            if stamp.as_deref() != Some(digest.as_str()) {$@            if stamp.is_some() \&\& stamp.as_deref() != Some(digest.as_str()) {@|a_source_pin_without_a_stamp_is_refused
 
+/// The running binary's canonical path, including after a rebuild replaced it.
+///
+/// A REPLACED BINARY STILL LIVES WHERE IT WAS BUILT (CLOUD-3120). Linux names a
+/// running executable whose file was replaced `<path> (deleted)`, which no
+/// `canonicalize` resolves: measured, `verify`'s parallel cargo steps rebuilt
+/// `target/debug/batten` under a running `config lint`, which then read itself
+/// as outside its tree and refused the release pin its tree declares. The
+/// directory still resolves, so the path is that directory and the name.
+fn running_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if let Ok(canonical) = std::fs::canonicalize(&exe) {
+        return Some(canonical);
+    }
+    replaced_path(&exe)
+}
+
+/// [`running_path`]'s fallback over `exe`: its directory resolved, joined to
+/// its name less the ` (deleted)` the kernel appends to a replaced binary.
+fn replaced_path(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?.strip_suffix(" (deleted)")?;
+    Some(std::fs::canonicalize(exe.parent()?).ok()?.join(name))
+}
+
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
 //MUTANT in-tree-build-updated|s@^        .is_some_and(\x7croot\x7c exe.starts_with(root))$@        .is_some_and(\x7c_\x7c false)@|a_stale_build_of_the_checkout_names_the_rebuild
 fn built_in(source: &str) -> bool {
-    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
+    let Some(exe) = running_path() else {
         return false;
     };
     std::fs::canonicalize(source)
@@ -485,7 +560,11 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
     match pin.kind() {
         PinKind::Release(tag) => {
             let running = release();
-            if tag != running {
+            let in_tree = std::cell::OnceCell::new();
+            let built_here = || *in_tree.get_or_init(|| built_in(source));
+            if !release_satisfied(&tag, &running, &declared_release(), || {
+                runs_local() || built_here()
+            }) {
                 // A RELEASE PIN IS REPAIRED BY THE RELEASE, NEVER BY A BUILD.
                 // CLOUD-2220 named `cargo build` here for a stale in-tree binary,
                 // and that build reports the tag's version without being the
@@ -495,11 +574,7 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
                 // (then spelled `engine update`, CLOUD-2287) replaced
                 // `target/release` at 0.0.215 with the published 0.0.216. In-tree, the pinned spelling, so
                 // it runs as the binary `_.path` resolves.
-                let repair = if built_in(source) {
-                    REPAIR_PINNED
-                } else {
-                    REPAIR
-                };
+                let repair = if built_here() { REPAIR_PINNED } else { REPAIR };
                 return Err(UsageError::raise(format!(
                     "{source} pins batten {tag} and this engine is {running}: install the pin \
                      with `{repair}`"
@@ -569,7 +644,9 @@ pub fn stale(text: &str, stamp: impl FnOnce() -> Option<String>) -> Option<Pin> 
 fn stale_as(text: &str, stamp: impl FnOnce() -> Option<String>, local: bool) -> Option<Pin> {
     let pin = declared(text)?;
     let satisfied = match (pin.release.as_deref(), pin.source.as_deref()) {
-        (Some(tag), None) => tag == release(),
+        // An in-tree binary never reaches the follow, so only `local` makes
+        // this the tree's own build here.
+        (Some(tag), None) => release_satisfied(tag, &release(), &declared_release(), || local),
         // `BATTEN_ENGINE=local` satisfies a source pin here exactly as it does
         // in [`check`]: one answer to "is this the engine", or a test run of
         // the branch would try to BUILD the pin it was told to run without.
@@ -1753,8 +1830,68 @@ mod tests {
         assert!(stale("engine = { source = \"ab\" }\n", None).is_some());
     }
 
+    /// A CHECKOUT BUILD IS NEVER THE RELEASE IT DECLARES (CLOUD-3120): no build
+    /// but `dist.yml`'s carries the crate version as its identity, so an
+    /// installed copy of one does not satisfy the release pin naming that
+    /// version — only the tree's own build answers it, and only for that
+    /// version.
+    #[test]
+    fn a_checkout_build_answers_its_release_only_as_the_trees_own_build() {
+        let declared = declared_release();
+        assert_ne!(release(), declared, "a test binary carries a dev identity");
+        assert!(IDENTITY.ends_with("-dev.local"));
+        assert!(release_version(&release()).is_ok_and(|running| {
+            release_version(&declared).is_ok_and(|declared| running > declared)
+        }));
+        assert!(!release_satisfied(&declared, &release(), &declared, || {
+            false
+        }));
+        assert!(release_satisfied(&declared, &release(), &declared, || true));
+        assert!(!release_satisfied("v0.0.1", &release(), &declared, || true));
+        assert!(release_satisfied(&release(), &release(), &declared, || {
+            false
+        }));
+        assert!(!release_satisfied(
+            "not-a-tag",
+            &release(),
+            &declared,
+            || true
+        ));
+        // The identity itself never asks whether this is the tree's own build.
+        assert!(release_satisfied(&release(), &release(), &declared, || {
+            panic!("asked")
+        }));
+    }
+
+    /// A binary a rebuild replaced mid-run still names the directory it was
+    /// built in, so the tree it belongs to still claims it; a live path is not
+    /// read as replaced.
+    #[test]
+    fn a_replaced_binary_still_names_where_it_was_built() {
+        let dir = std::env::temp_dir();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(
+            replaced_path(&dir.join("batten (deleted)")),
+            Some(canonical.join("batten"))
+        );
+        assert_eq!(replaced_path(&dir.join("batten")), None);
+        assert_eq!(
+            replaced_path(&dir.join("missing-dir/batten (deleted)")),
+            None
+        );
+    }
+
+    /// The follow's question: an installed checkout build is stale under the
+    /// release its tree declares, so the hook follows the cached release.
+    #[test]
+    fn an_installed_checkout_build_is_stale_under_its_declared_release() {
+        let pin = format!("engine = {{ release = \"{}\" }}\n", declared_release());
+        assert!(stale_as(&pin, || None, false).is_some());
+        assert!(stale_as(&pin, || None, true).is_none());
+    }
+
     /// `BATTEN_ENGINE=local` (CLOUD-2232) answers a source pin and never a
-    /// release pin.
+    /// release pin but the one its tree declares (CLOUD-3120).
     #[test]
     fn the_local_engine_answers_a_source_pin_only() {
         assert!(stale_as("engine = { source = \"ab\" }\n", || None, true).is_none());

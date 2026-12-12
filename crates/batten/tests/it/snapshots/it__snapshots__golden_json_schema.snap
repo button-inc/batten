@@ -1645,6 +1645,14 @@ expression: stdout_of(&output)
               "help": "Exit 1 when the pin would change, and write nothing"
             },
             {
+              "name": "require_source",
+              "short": null,
+              "long": "require-source",
+              "takes_value": false,
+              "positional": false,
+              "help": "Exit 2 under a release pin, naming `batten engine install`, and write nothing; exit 0 under a source pin or none"
+            },
+            {
               "name": "value",
               "short": null,
               "long": null,

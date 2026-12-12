@@ -13,7 +13,12 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-const RELEASE: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+/// This build's identity as a tag (CLOUD-3120): the release pin the shared
+/// binary IS, and a `-dev` pre-release no release is cut at.
+const RELEASE: &str = concat!("v", env!("BATTEN_BUILD_IDENTITY"));
+
+/// The release this source declares, which no checkout build is.
+const DECLARED: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 fn repo(name: &str, config: &str) -> PathBuf {
     let dir = common::scratch(name);
@@ -86,6 +91,28 @@ fn a_release_pin_naming_this_build_loads() {
     );
     let output = run(&shared(), &dir, &["config", "show"]);
     assert!(output.status.success(), "{}", text(&output));
+}
+
+/// Fails by: a checkout build answering the release its source declares from
+/// outside its tree — the installed copy of a source build no pin names,
+/// passing as the published release (CLOUD-3120). Only the tree's own build,
+/// or one told `BATTEN_ENGINE=local`, answers it.
+#[test]
+fn a_checkout_build_outside_its_tree_is_not_the_release_it_declares() {
+    assert_ne!(RELEASE, DECLARED, "a test build carries a dev identity");
+    let dir = repo(
+        "engine-pin-release-declared",
+        &format!("version = 1\nengine = {{ release = \"{DECLARED}\" }}\n"),
+    );
+    let output = run(&shared(), &dir, &["config", "show"]);
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(DECLARED) && said.contains(RELEASE),
+        "the refusal names both identities: {said}"
+    );
+    let local = run_engine(&shared(), &dir, &["config", "show"], true);
+    assert!(local.status.success(), "{}", text(&local));
 }
 
 #[test]
@@ -264,4 +291,65 @@ fn a_local_override_cannot_set_the_pin() {
         said.contains("`engine`"),
         "the refusal names the key: {said}"
     );
+}
+
+/// Fails by: `--require-source` passing a release pin, which sends the tree
+/// build a release-pinned session should never run (CLOUD-2840). The refusal is
+/// a verdict (`2`), names the one route to a release, and writes nothing.
+#[test]
+fn require_source_refuses_a_release_pin_and_names_the_install() {
+    let config = format!("version = 1\nengine = {{ release = \"{RELEASE}\" }}\n");
+    let dir = repo("engine-pin-require-source-release", &config);
+    let output = run(&shared(), &dir, &["engine", "pin", "--require-source"]);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+    assert!(
+        text(&output).contains("batten engine install"),
+        "the refusal names the install: {}",
+        text(&output)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
+        config,
+        "the guard writes nothing"
+    );
+}
+
+/// Fails by: `--require-source` refusing the cases a tree build is right for —
+/// a source pin, or no pin at all.
+#[test]
+fn require_source_admits_a_source_pin_and_no_pin() {
+    let source = repo(
+        "engine-pin-require-source-source",
+        "version = 1\nengine = { source = \"0000\" }\n",
+    );
+    // `local`: the shared binary is not the build of the pinned "0000", and
+    // proving it so is not the subject — the guard's answer is.
+    let output = run_engine(
+        &shared(),
+        &source,
+        &["engine", "pin", "--require-source"],
+        true,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let unpinned = repo("engine-pin-require-source-none", "version = 1\n");
+    let output = run(&shared(), &unpinned, &["engine", "pin", "--require-source"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+}
+
+/// Fails by: `engine pin version` writing the running build's `-dev` identity,
+/// a tag nothing publishes — the release PR runs it through `cargo run`.
+#[test]
+fn pin_version_writes_the_release_this_source_declares() {
+    let dir = repo("engine-pin-version-declared", "version = 1\n");
+    // The release PR's tree tracks engine inputs, which `engine digest` reads.
+    common::write(&dir, "Cargo.toml", "[workspace]\n");
+    common::git_in(&dir, &["add", "Cargo.toml"]);
+    let output = run(&shared(), &dir, &["engine", "pin", "version"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let written = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    assert!(
+        written.contains(&format!("release = \"{DECLARED}\"")),
+        "pins the declared release: {written}"
+    );
+    assert!(!written.contains("-dev"), "never a dev identity: {written}");
 }

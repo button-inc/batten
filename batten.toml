@@ -17535,9 +17535,10 @@ target = "policy/spawn-adapters.rego"
 # `install.sh` into a one-liner that takes the script from `main` and the binary
 # from the latest release, so a container puts `batten` on PATH before any hook
 # fires and this handler is dispatched by a binary that already exists. Nothing
-# moved out of the program: `install:local` stays because on a dev clone the
-# working tree's build must supersede the released binary, and it is the recovery
-# path when the setup step never ran. An earlier plan proposed hoisting
+# moved out of the program: `install:local` stays for a SOURCE pin, where the
+# working tree's build is the engine. Under a release pin it refuses and names
+# `batten engine install`, which is also the recovery path when the setup step
+# never ran (CLOUD-2840). An earlier plan proposed hoisting
 # provisioning into the environment's setup script and was wrong — it would have
 # cost both of those for nothing.
 #
@@ -18296,21 +18297,33 @@ repair = ["mise", "run", "session:git-hooks"]
 # answers `mediator-build-behind-source` on exactly this state. A verdict nothing
 # asks for is a sensor, not a gate (non-negotiable rule 2).
 #
-# THE REPAIR IS THE OPT-IN BUILD, which is the one case CLOUD-1620 left for it:
-# judging `crates/batten/**` with the engine that tree builds. It is the expensive
-# path and it belongs HERE, where the alternative is every dropped row deciding
-# nothing — not on the unconditional session-start path, where it cost 224.87s to
-# reproduce a binary that already existed.
+# THE REPAIR IS THE PINNED RELEASE, NEVER A BUILD (CLOUD-2840). A session runs the
+# engine `engine` pins, as CI does, and `batten engine install` puts that release
+# over whatever shadows it, `target/release` included. The check asks only under
+# a source pin (`diagnose_mediator`), the one case where the tree's own build is
+# the engine; without one a mismatch is no fault, so nothing compiles. The cold
+# `install:local` this row used to name cost 224.87s on session start, and 714s
+# of a `verify` when a compaction's SessionStart fired it mid-lap.
 #
 # NOT CLOUD-1650's TRIGGER, and the two do not overlap. That row re-checks after a
 # tree move MID-session and needs `command_matcher`, which is unlanded. This is the
 # session-start half, needs no new mechanism, and covers the moment a container
 # comes up already stale — which is how this one came up.
+#
+# KEPT, NOT WITHHELD, WHILE THE PIN PREDATES THE SOURCE-PIN GATE (CLOUD-3120).
+# The pinned v0.0.223's `doctor mediator` compares the PATH batten with
+# `target/release/batten` whatever the pin's kind, so in a cold container it
+# answers `mediator-unbuilt` until the pin moves past it. That is a failed row,
+# never a build: the old repair, `install:local`, compiled the engine for 4m13s
+# at session start and rewrote this file's release pin to a source pin, and the
+# repair now cannot compile. A row withheld to quiet it would drop a gate the
+# next release answers correctly; a row failing loudly for one release costs a
+# report line.
 [[startup]]
 id = "mediator-matches-the-tree"
 gloss = "the engine adjudicating this tree was built from it, so a declared gate is not silently dropped"
 check = ["batten", "doctor", "mediator"]
-repair = ["mise", "run", "install:local"]
+repair = ["batten", "engine", "install"]
 
 # AND THE ENGINE ON `PATH` MUST RESOLVE EVERY ROW OF THIS CONFIG.
 #
@@ -18324,12 +18337,13 @@ repair = ["mise", "run", "install:local"]
 # design. Only the bare report's `config` check answered `config-rows-dropped`,
 # and no row asked it; `doctor config` is that check alone. An installed engine
 # too old to know the sub-verb fails it as a usage error, and the same repair —
-# the tree's build — is the right one there too.
+# the pinned release, which reads every key this config's pin admits — is the
+# right one there too (CLOUD-2840).
 [[startup]]
 id = "engine-resolves-every-row"
 gloss = "the engine on PATH resolves every row of this config, so none is dropped undecided"
 check = ["batten", "doctor", "config"]
-repair = ["mise", "run", "install:local"]
+repair = ["batten", "engine", "install"]
 
 # THE STEP CACHE'S TABLE (CLOUD-424), retiring `[tasks.step-receipt]`'s hard-coded
 # `case` under CLOUD-843. Each row is a step a task brackets with `batten step`:

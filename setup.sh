@@ -222,8 +222,14 @@ mise run deps-install || echo "setup: 'deps-install' incomplete — see output a
 #
 #     The CONSUMER-side question — whether `install.sh` should prefer `-gnu`
 #     where glibc is present — is CLOUD-1861 and is deliberately not decided here.
-mise run install:local ||
-	echo "setup: 'install:local' incomplete — the slower musl build stays on PATH" >&2
+#
+#     SUPERSEDED BY THE PINNED RELEASE (CLOUD-3120, back-porting CLOUD-2840). A
+#     build here is a source build no source pin names: `install:local` now
+#     refuses under a release pin before `cargo` runs, and `batten engine install`
+#     fetches the pin's gnu build wherever a gnu binary runs (`engine::gnu_twin`),
+#     which is the allocator half of the reason above without the compile.
+batten engine install ||
+	echo "setup: 'batten engine install' incomplete — the slower musl build stays on PATH" >&2
 
 # 6b. THE ONE FACT ONLY THIS ENVIRONMENT CAN STATE (CLOUD-1383).
 #

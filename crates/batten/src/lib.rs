@@ -1880,6 +1880,16 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
         _ => {}
     }
     let root = git::worktree_root(Path::new("."))?;
+    // THE GUARD READS THE PIN AND NOTHING ELSE (CLOUD-3120): a release-pinned
+    // tree, or one tracking no engine input, still gets the guard's answer, so
+    // it is asked before the digest a tree naming no source refuses.
+    if let cli::EngineCommand::Pin {
+        require_source: true,
+        ..
+    } = command
+    {
+        return engine_pin_source_only(&root, out);
+    }
     let digest = engine::digest(&root)?;
     match command {
         cli::EngineCommand::Digest => writeln!(out, "{digest}")?,
@@ -1889,7 +1899,7 @@ fn run_engine(command: cli::EngineCommand, out: &mut dyn Write) -> Result<ExitCo
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => return engine_update(out),
-        cli::EngineCommand::Pin { value, check } => {
+        cli::EngineCommand::Pin { value, check, .. } => {
             return engine_pin(&root, &digest, value.as_deref(), check, out);
         }
         cli::EngineCommand::Gate { lanes } => return engine_gate(&root, &lanes, out),
@@ -1975,7 +1985,9 @@ fn engine_pin(
             _ => return Ok(ExitCode::Success),
         },
         Some("source") => source(digest),
-        Some("version") => release(engine::release()),
+        // The release this source declares, never the running identity: the
+        // release PR runs this through `cargo run`, a `-dev` build no tag names.
+        Some("version") => release(engine::declared_release()),
         Some(tag) if tag.starts_with('v') => release(tag.to_owned()),
         Some(other) => {
             return Err(UsageError::raise(format!(
@@ -1994,6 +2006,39 @@ fn engine_pin(
     durable::replace(&path, rewritten)?;
     writeln!(out, "{}", path.display())?;
     Ok(ExitCode::Success)
+}
+
+/// `batten engine pin --require-source` (CLOUD-2840): refuse a release pin
+/// before anything compiles.
+///
+/// A release pin names a published engine, and setup reaches it by
+/// `batten engine install` — the download, verified, and nothing else. A tree
+/// build under one is the engine nobody pinned, and the cold compile it costs
+/// is what CLOUD-2840 removed from setup. So a task that builds this tree (`mise
+/// run install:local`) asks here first, through the engine's own reading of the
+/// pin rather than a shell's reading of the text, and a release pin stops it
+/// with `2` before cargo is reached. A source pin, or none, is a tree build's
+/// own case and passes. A malformed pin is refused as every pin verb refuses it.
+fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+    let path = root.join(crate::config::CONFIG_FILE);
+    // An unreadable config, absent included, is an error: the guard fails
+    // closed, so no reading it cannot make reaches the compile.
+    let text = std::fs::read_to_string(&path)?;
+    match engine::declared(&text).map(engine::Pin::kind) {
+        None | Some(engine::PinKind::Source(_)) => Ok(ExitCode::Success),
+        Some(engine::PinKind::Release(tag)) => {
+            writeln!(
+                out,
+                "{} engine pin release {tag}: a release pin is installed, never built; run batten engine install",
+                path.display()
+            )?;
+            Ok(ExitCode::Violation)
+        }
+        Some(engine::PinKind::Malformed) => {
+            writeln!(out, "{} {}", path.display(), engine::MALFORMED_PIN)?;
+            Ok(ExitCode::Violation)
+        }
+    }
 }
 
 /// `batten engine gate` (CLOUD-2063): the pin as the landing path judges it.
@@ -29482,7 +29527,8 @@ fn run_doctor_config(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
 /// One pointer line, never a digest: a hash is stable per content but varies per
 /// machine, so emitting one would defeat the byte-stability §6 requires of this
 /// verb's output while telling the reader nothing they can act on. The remedy is
-/// `mise run install:local` and the verdict is what says whether to run it.
+/// `batten engine install` — the pin's engine, built only under a source pin
+/// (CLOUD-2840) — and the verdict is what says whether to run it.
 /// Would the agent proxy carry this container's requests (CLOUD-1399)?
 ///
 /// Reads THIS process's environment, which is the whole point: a consumer's own
