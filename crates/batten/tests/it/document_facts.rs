@@ -17,7 +17,7 @@ use crate::common;
 use std::fs;
 
 use batten::facts::{Format, Look, Node};
-use common::{Fixture, stderr, stdout};
+use common::Fixture;
 
 /// One well-formed document per format, each carrying the same shape: a table
 /// `pin` with a `rust` key. Written per format rather than generated, so the
@@ -649,9 +649,9 @@ fn a_document_rule_fails_the_run_and_reports_only_a_pointer() {
         )
         .file("pins.toml", "[pin]\nrust = \"s3cr3t-internal-host\"\n")
         .build();
-    let output = common::run(&dir, &["check"]);
-    assert_eq!(output.status.code(), Some(2), "a divergent node must fail");
-    let both = format!("{}{}", stdout(&output), stderr(&output));
+    let output = common::run_in(&dir, &["check"]);
+    assert_eq!(output.code, 2, "a divergent node must fail");
+    let both = format!("{}{}", output.out, output.err);
     assert!(both.contains("pins.toml"), "the pointer names the file");
     assert!(both.contains("pin-agreement"), "and names the rule");
     assert!(
@@ -682,10 +682,9 @@ fn a_document_that_cannot_be_parsed_fails_the_run_rather_than_passing_it() {
         )
         .file("pins.toml", "[pin\nrust = ")
         .build();
-    let output = common::run(&dir, &["check"]);
+    let output = common::run_in(&dir, &["check"]);
     assert_eq!(
-        output.status.code(),
-        Some(2),
+        output.code, 2,
         "a document that could not be looked at must not read as agreement"
     );
 }
@@ -706,8 +705,8 @@ fn a_matching_node_is_clean() {
         )
         .file("pins.yml", "pin:\n  rust: \"1.97.1\"\n")
         .build();
-    let output = common::run(&dir, &["check"]);
-    assert_eq!(output.status.code(), Some(0));
+    let output = common::run_in(&dir, &["check"]);
+    assert_eq!(output.code, 0);
 }
 
 /// The artifacts this repository's task layer parses by hand, and which

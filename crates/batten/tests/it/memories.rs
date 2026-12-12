@@ -45,7 +45,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{git_in, run_in, scratch, write};
 
 /// The rule's own id, which is also what `--rule` selects.
 const RULE: &str = "memory point missing";
@@ -171,8 +171,10 @@ target = "policy/memories.rego"
 /// while the exit code was already right — a false negative that looked like a
 /// broken predicate.
 fn judge(dir: &Path) -> (Option<i32>, String) {
-    let out = run(dir, &["check", "--rule", RULE]);
-    (out.status.code(), stdout(&out))
+    // IN PROCESS (CLOUD-2904): the same `check --rule` the binary dispatches,
+    // through `common::run_in`, so a case pays no process.
+    let ran = run_in(dir, &["check", "--rule", RULE]);
+    (Some(ran.code), ran.out)
 }
 
 /// A memory tree whose graph is coherent.
@@ -527,11 +529,10 @@ fn a_memory_exactly_at_the_ceiling_passes() {
     // THE BOUNDARY IS `<=`. `memory-ceiling-off-by-one` turns the comparison into
     // `>=`, which refuses this file, so this case is what kills it.
     let dir = ceiling_fixture("memories-ceiling-at", CEILING);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
     assert_eq!(
-        out.status.code(),
-        Some(0),
+        out.code, 0,
         "a memory exactly at the ceiling is readable whole\n{said}"
     );
 }
@@ -541,9 +542,9 @@ fn a_memory_one_byte_over_the_ceiling_is_refused_by_path() {
     // One byte over refuses, and the finding points at the FILE — the thing to
     // split — never at the set, and never at the small sibling that is fine.
     let dir = ceiling_fixture("memories-ceiling-over", CEILING + 1);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
-    assert_eq!(out.status.code(), Some(2), "{said}");
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
+    assert_eq!(out.code, 2, "{said}");
     assert!(said.contains(".serena/memories/sized.md"), "{said}");
     assert!(!said.contains("small/note.md"), "{said}");
 }
