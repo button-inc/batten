@@ -3407,6 +3407,7 @@ pub fn rule_splits(bundle: &Bundle, data: &serde_json::Value, input: &str) -> Ve
 /// miscompile it does not refuse, so batten refuses it: the bundle stays on
 /// the interpreter with [`Fallback::KeyedPartialSet`]. Also `None` where the AST
 /// will not serialise, which [`guarded_sources`] then reports.
+#[cfg(test)]
 fn keyed_partial_set_at(map: &crate::ast_node::Map) -> Option<u64> {
     let head = map.get("Set")?;
     head.get("refr")?.get("RefBrack")?;
@@ -3424,6 +3425,7 @@ fn keyed_partial_set_at(map: &crate::ast_node::Map) -> Option<u64> {
 /// So an `else` is refused when a body before it holds a `some`, an `every`,
 /// or a bracket index by a variable — every spelling of iteration, and some
 /// that only look up, which costs the interpreter's speed and never a verdict.
+#[cfg(test)]
 fn rule_else_at(map: &crate::ast_node::Map) -> Option<u64> {
     fn iterates(node: &crate::ast_node::Node) -> bool {
         match node {
@@ -3493,11 +3495,41 @@ fn unguardable_assignment_at(map: &crate::ast_node::Map) -> Option<u64> {
     }
 }
 
+/// The miscompile refusal `engine`'s modules earn, read from the regorus AST
+/// itself with no render ([`crate::ast_walk::refusals`], CLOUD-2904): each
+/// shape's first `path:line` in module order, then the first shape in the
+/// order the loads check them, as the rendered walk answered.
+fn miscompile_refusal_of(engine: &regorus::Engine) -> Option<(Fallback, String)> {
+    let mut engine = engine.clone();
+    let mut first: [Option<String>; 3] = [None, None, None];
+    for module in engine.get_modules() {
+        let path = module.package.span.source.file();
+        let found = crate::ast_walk::refusals(module);
+        let lines = [found.unguardable, found.keyed_set, found.rule_else];
+        for (slot, line) in first.iter_mut().zip(lines) {
+            if slot.is_none()
+                && let Some(line) = line
+            {
+                *slot = Some(format!("{path}:{line}"));
+            }
+        }
+    }
+    [
+        Fallback::GuardUnavailable,
+        Fallback::KeyedPartialSet,
+        Fallback::RuleElse,
+    ]
+    .into_iter()
+    .zip(first)
+    .find_map(|(fallback, at)| Some((fallback, at?)))
+}
+
 /// The miscompile refusal a bundle earns, in the order the loads check them,
 /// from ONE walk of the AST (CLOUD-2904): the three [`first_construct`] walks
 /// were each a full pass, 22M instructions of a cold load together. Each
 /// matcher keeps its own first match in the same pre-order, so the answer is
 /// the one the three walks in turn gave.
+#[cfg(test)]
 fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
     type Matcher = fn(&crate::ast_node::Map) -> Option<u64>;
     const MATCHERS: [(Fallback, Matcher); 3] = [
@@ -4108,8 +4140,8 @@ impl Compiled {
         // interpreter, which answers as OPA does (#1276).
         // ONE RENDER OF THE AST for the refusals and the guard (CLOUD-2830).
         let ast = bundle.ast();
-        if let Some(ast) = ast
-            && let Some(refusal) = miscompile_refusal(ast)
+        if ast.is_some()
+            && let Some(refusal) = bundle.evaluator.engine().and_then(miscompile_refusal_of)
         {
             return Err(refusal);
         }
@@ -7586,7 +7618,7 @@ impl SuiteProgram {
         // ONE RENDER OF THE DESUGARED AST for the refusals and the guard
         // (CLOUD-2830).
         let ast = Ast::of(&desugared).ok_or_else(unserialisable)?;
-        if let Some(refusal) = miscompile_refusal(&ast) {
+        if let Some(refusal) = miscompile_refusal_of(&desugared) {
             return Err(refusal);
         }
         let guarded = guarded_sources_of(&ast).ok_or_else(unserialisable)?;
@@ -8792,6 +8824,51 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
             }
         }
         assert!(rules > 1000, "the corpus's rules were read: {rules}");
+    }
+
+    /// Fails by: the native walk finding a different FIRST construct than the
+    /// rendered one for any of the three shapes, a field visited out of key
+    /// order or a nested query missed, over the committed corpus and a module
+    /// carrying each shape twice.
+    #[test]
+    fn the_native_refusal_walk_finds_what_the_rendered_one_found() {
+        const TWICE: &str = "package batten.twice\nimport rego.v1\n\n\
+            p[k] contains v if { some k, v in input.x }\n\n\
+            q[k] contains v if { some k, v in input.y }\n\n\
+            f := x if { some y in input.z; x := y } else := 0\n\n\
+            g := x if { some y in input.w; x := y } else := 1\n\n\
+            r if { [_, _] := input.a; {\"k\": _} := input.b }\n\n\
+            s := [t | some t in input.c; [_] := t]\n";
+        let mut engine = committed_corpus();
+        engine
+            .add_policy(String::from("policy/twice.rego"), String::from(TWICE))
+            .expect("the crafted module parses");
+        let ast = Ast::of(&engine).expect("the AST serialises");
+        let rendered = [
+            first_construct(&ast, &unguardable_assignment_at),
+            first_construct(&ast, &keyed_partial_set_at),
+            first_construct(&ast, &rule_else_at),
+        ];
+        let mut native: [Option<String>; 3] = [None, None, None];
+        let mut modules = engine.clone();
+        for module in modules.get_modules() {
+            let path = module.package.span.source.file();
+            let found = crate::ast_walk::refusals(module);
+            let lines = [found.unguardable, found.keyed_set, found.rule_else];
+            for (slot, line) in native.iter_mut().zip(lines) {
+                if slot.is_none()
+                    && let Some(line) = line
+                {
+                    *slot = Some(format!("{path}:{line}"));
+                }
+            }
+        }
+        assert!(
+            rendered.iter().all(Option::is_some),
+            "each shape is present: {rendered:?}"
+        );
+        assert_eq!(native, rendered);
+        assert_eq!(miscompile_refusal_of(&engine), miscompile_refusal(&ast));
     }
 
     /// Fails by: a rule's function head folded into its facts with `&=`, so
