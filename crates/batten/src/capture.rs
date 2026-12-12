@@ -4000,19 +4000,25 @@ mod tests {
 
     /// Fails by: an identical record rewritten through staging and rename on
     /// every store — the fixed per-run cost of a quiet stream (CLOUD-2904).
-    #[cfg(unix)]
+    ///
+    /// Every platform: the signal is the record's mtime, set to a fixed past
+    /// instant, which a staging write and rename would replace with now.
     #[test]
     fn an_identical_record_is_not_rewritten() {
-        use std::os::unix::fs::MetadataExt as _;
         let dir = scratch_live("same-record");
         let first = store_in(&dir, Stream::Stdout, b"").unwrap();
         let path = dir.join(format!("stdout-{}", first.digest));
-        let inode = std::fs::metadata(&path).unwrap().ino();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(past))
+            .unwrap();
         let again = store_in(&dir, Stream::Stdout, b"").unwrap();
         assert_eq!(again.digest, first.digest);
         assert_eq!(
-            std::fs::metadata(&path).unwrap().ino(),
-            inode,
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
             "the record was rewritten"
         );
         std::fs::write(&path, b"torn").unwrap();
