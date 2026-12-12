@@ -194,7 +194,6 @@ fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<serde_json::Value
 /// command, or settled to a different value.
 #[test]
 fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
-    let hook = common::batten();
     let names = common::case_scrubbed().into_iter().chain([
         "HOME",
         "USERPROFILE",
@@ -210,12 +209,22 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
         let Some(scoped) = scoped else {
             panic!("the in-process scope settles {name}");
         };
-        // What the child sees: its own setting, else this process's value.
-        let seen = hook
-            .env_of(name)
-            .unwrap_or_else(|| std::env::var(name).ok());
-        assert_eq!(seen, scoped, "{name}");
+        // SETTLED ON THE COMMAND, never left to inheritance: what this host
+        // happens to export must not decide what the child sees.
+        assert_eq!(common::hook_env(name), Some(scoped), "{name}");
     }
+}
+
+/// A HOST THAT SETS `GIT_CONFIG_GLOBAL` DOES NOT REACH THE HOOK: the command
+/// removes it, whatever the case's own environment carries, as the in-process
+/// scope does.
+///
+/// Fails by: `common::batten_as` leaving the variable to inheritance.
+#[test]
+fn a_host_global_git_config_never_reaches_the_hook() {
+    // `Some(None)` is REMOVED on the command, never inherited, so the answer is
+    // the same whether or not the host running this case exports it.
+    assert_eq!(common::hook_env("GIT_CONFIG_GLOBAL"), Some(None));
 }
 
 fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {

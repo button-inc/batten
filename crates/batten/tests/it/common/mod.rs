@@ -1223,11 +1223,28 @@ pub(crate) fn case_scrubbed() -> Vec<&'static str> {
     ]
 }
 
+/// The one door to the compiled binary, for cases whose subject is the process
+/// boundary (argv, exit codes, signals, stdout framing); every other caller is
+/// a defect counted by `binary_spawn_ratchet` (CLOUD-2904).
+pub(crate) fn batten_as(program: &Path) -> Batten {
+    hook_command(program)
+}
+
+/// What the engine's command hands its child for `name` — set, removed, or
+/// left to inheritance — read off the command [`batten_as`] builds, which is
+/// never spawned here (CLOUD-2904): the in-process cases compare it with
+/// [`spawn_env`]'s scope so the two paths cannot diverge.
+pub(crate) fn hook_env(name: &str) -> Option<Option<String>> {
+    hook_command(Path::new(batten_exe())).env_of(name)
+}
+
+/// The command [`batten_as`] spawns, configured and not yet run. Private, so
+/// its only callers are that door and [`hook_env`], which reads it.
 #[expect(
     clippy::disallowed_types,
-    reason = "stays, and test-only: the one door to the compiled binary, for cases whose subject is the process boundary (argv, exit codes, signals, stdout framing); every other caller is a defect counted by `binary_spawn_ratchet` (CLOUD-2904)"
+    reason = "test-only: builds the one door's command for `batten_as` and lets `hook_env` read its environment without a spawn (CLOUD-2904)"
 )]
-pub(crate) fn batten_as(program: &Path) -> Batten {
+fn hook_command(program: &Path) -> Batten {
     let mut command = Command::new(program);
     for name in declared_env_vars() {
         command.env_remove(name);
@@ -1242,6 +1259,10 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
     for name in case_scrubbed() {
         command.env_remove(name);
     }
+    // NOR THE HOST'S GLOBAL GIT CONFIG PATH (CLOUD-2904): `spawn_env` unsets it
+    // for the in-process verb, so the child must not see it either, or a host
+    // that sets it splits the two paths.
+    command.env_remove("GIT_CONFIG_GLOBAL");
     command.env("BATTEN_BIN", batten_exe());
     // THE SUITE'S TEMP ROOT AND ENGINE, ON THE CHILD'S OWN ENVIRONMENT
     // (CLOUD-2334): the nextest setup script used to publish both to every case
