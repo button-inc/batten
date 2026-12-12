@@ -85,10 +85,56 @@ struct Judge {
 /// The module this suite judges, relative to the root.
 const MODULE: [&str; 2] = ["policy", "land-stage-direct.rego"];
 
+/// The stage chain the committed manifest carries, reduced to its shape
+/// (CLOUD-2904): `verify` reaches `verify:gated`, which runs the policy stage;
+/// `land` runs the lap; `lint:clippy` receipts a step through `batten step run`;
+/// and `test:filter` runs the suite. Every spelling below reaches a stage
+/// through one of these; reading the whole committed `mise.toml` for them cost
+/// each case its 10 ms. That the committed tasks still reach those programs is the module's
+/// own `task-programs` derivation, which the binary case below runs.
+const STAGE_TASKS: &str = r#"
+[tasks.land]
+run = "batten land lap"
+
+[tasks.verify]
+run = ["mise run verify:gated"]
+
+[tasks."verify:gated"]
+run = "batten enforce --half live"
+
+[tasks.ci]
+run = "cargo build"
+
+[tasks."lint:clippy"]
+run = "batten step run lint:clippy -- cargo clippy --workspace --all-targets --all-features -- -D warnings"
+
+[tasks."test:filter"]
+run = "cargo nextest run --workspace --no-fail-fast"
+
+[tasks.deny]
+run = "batten step run deny -- cargo deny check"
+
+[tasks.semver]
+run = "batten step run semver -- batten semver check"
+
+[tasks."hk-drift"]
+run = "batten step run hk-drift -- batten hk drift"
+
+[tasks."policy-test"]
+run = "batten step run policy-test -- batten policy test"
+
+[tasks."perf-gate"]
+run = "batten step run perf-gate -- batten perf gate"
+
+[tasks."cross-check"]
+run = "batten step run cross-check -- env RUSTFLAGS='-D warnings' cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl"
+"#;
+
 fn judge() -> &'static Judge {
     static JUDGE: std::sync::OnceLock<Judge> = std::sync::OnceLock::new();
     JUDGE.get_or_init(|| {
-        let root = common::at_root(".");
+        let root = common::scratch("land-stage-tasks");
+        common::write(&root, "mise.toml", STAGE_TASKS);
         let bodies = batten::taskset::bodies(
             &root,
             &[batten::facts::TaskQuery {
@@ -101,7 +147,7 @@ fn judge() -> &'static Judge {
             "the committed manifests must yield task bodies"
         );
         let module = MODULE.join("/");
-        let source = std::fs::read_to_string(root.join(&module)).expect("read the module");
+        let source = std::fs::read_to_string(common::at_root(&module)).expect("read the module");
         let bundle = batten::policy::compile(
             "land-stage-direct",
             &[(module, source)],
