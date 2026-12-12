@@ -3436,6 +3436,25 @@ mod tests {
             (true, false, 2),
             "identical kept, changed moved, one cache entry per binary"
         );
+        // AN EMPTY CACHED DIGEST IS NONE: emptied under its stamp, the cache
+        // entry is derived again, never read back as the binary's digest.
+        let entry = std::fs::read_dir(state.path().join(super::DIGESTS))
+            .unwrap()
+            .flatten()
+            .find(|entry| {
+                std::fs::read_to_string(entry.path())
+                    .unwrap()
+                    .ends_with(&after.0)
+            })
+            .unwrap()
+            .path();
+        let stamped = std::fs::read_to_string(&entry).unwrap();
+        std::fs::write(&entry, stamped.strip_suffix(&after.0).unwrap()).unwrap();
+        assert_eq!(
+            digest(&same),
+            after.0,
+            "an empty cached digest is derived again"
+        );
         let _ = std::fs::remove_dir_all(state.path());
     }
 
