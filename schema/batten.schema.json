@@ -3628,6 +3628,22 @@
             "maxLength": 1536
           }
         },
+        "overlay_env": {
+          "description": "The variable that names the mutated preset copy to a suite, as\n`$MUTANT_OVERLAY_ENV` does. Declared here with [`Self::overlay_features`]\nso a bare `mutate sweep` mutates a copy rather than rebuilding the crate\nonce per preset row.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
+        "overlay_features": {
+          "description": "The cargo features a suite is built with so it reads that copy, as\n`$MUTANT_OVERLAY_FEATURES` does.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
         "presets": {
           "description": "The directory the consumer keeps its presets in, one subdirectory per\npreset of `.rego` modules, relative to the repository root (CLOUD-2974).\nAbsent, there is no preset arm. Declared here, never only in a task\nrunner's environment, so a bare `mutate census` counts what a lap does.",
           "type": [

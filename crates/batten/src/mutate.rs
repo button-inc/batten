@@ -3352,29 +3352,28 @@ impl Overlay {
     /// where any of the three variables is unset or blank.
     #[must_use]
     pub fn declared(root: &Path) -> Option<Self> {
-        Self::declared_with(
-            root,
-            overlay_var,
-            declared_mutate().and_then(|table| table.presets.as_deref()),
-        )
+        Self::declared_with(root, overlay_var, declared_mutate())
     }
 
-    /// [`Overlay::declared_by`], with `presets` standing in for an unset
-    /// `MUTANT_PRESETS`: the committed `[mutate].presets`, as [`presets_dir`]
-    /// reads it. Without it a route that declared only the overlay's variable
-    /// and features (the `mutant-sweep` row) had no overlay, so every preset
-    /// row was mutated in place and rebuilt the crate: ~55 s a row.
+    /// [`Overlay::declared_by`], with the committed `[mutate]` table standing
+    /// in for each unset variable: `presets` for `MUTANT_PRESETS`,
+    /// `overlay_env` and `overlay_features` for theirs. Read only from the
+    /// environment, a route that set none of them (a bare `mutate sweep`) or
+    /// only some (the `mutant-sweep` row) had no overlay, so every preset row
+    /// was mutated in place and rebuilt the crate: ~55 s a row.
     fn declared_with(
         root: &Path,
         var: impl Fn(&str) -> Option<String>,
-        presets: Option<&str>,
+        committed: Option<&crate::config_model::Mutate>,
     ) -> Option<Self> {
         Self::declared_by(root, |name| {
             var(name).or_else(|| {
-                if name == "MUTANT_PRESETS" {
-                    presets.map(str::to_owned)
-                } else {
-                    None
+                let table = committed?;
+                match name {
+                    "MUTANT_PRESETS" => table.presets.clone(),
+                    "MUTANT_OVERLAY_ENV" => table.overlay_env.clone(),
+                    "MUTANT_OVERLAY_FEATURES" => table.overlay_features.clone(),
+                    _ => None,
                 }
             })
         })
@@ -8507,6 +8506,17 @@ mod tests {
         assert!(with_overlay_vars(&[], || overlay_features(root)).is_empty());
     }
 
+    /// `[mutate]` with `presets` and, where `overlay` holds, the overlay's
+    /// variable and features.
+    fn committed_mutate(overlay: bool) -> crate::config_model::Mutate {
+        crate::config_model::Mutate {
+            presets: Some(String::from("crates/x/presets")),
+            overlay_env: overlay.then(|| String::from("BATTEN_PRESET_OVERLAY")),
+            overlay_features: overlay.then(|| String::from("preset-overlay")),
+            ..crate::config_model::Mutate::default()
+        }
+    }
+
     /// THE COMMITTED PRESETS KEY DECLARES THE OVERLAY'S ROOT: a route setting
     /// only the overlay's variable and features gets the overlay from
     /// `[mutate].presets`, and without either there is none. Fails by: the
@@ -8519,9 +8529,9 @@ mod tests {
             "MUTANT_OVERLAY_FEATURES" => Some(String::from("preset-overlay")),
             _ => None,
         };
+        let presets_only = committed_mutate(false);
         assert_eq!(
-            Overlay::declared_with(root, wired, Some("crates/x/presets"))
-                .map(|overlay| overlay.root),
+            Overlay::declared_with(root, wired, Some(&presets_only)).map(|overlay| overlay.root),
             Some(String::from("crates/x/presets"))
         );
         assert_eq!(Overlay::declared_with(root, wired, None), None);
@@ -8531,9 +8541,38 @@ mod tests {
                 .or_else(|| wired(name))
         };
         assert_eq!(
-            Overlay::declared_with(root, env, Some("crates/x/presets")).map(|overlay| overlay.root),
+            Overlay::declared_with(root, env, Some(&presets_only)).map(|overlay| overlay.root),
             Some(String::from("crates/env/presets")),
             "the environment outranks the committed key"
+        );
+    }
+
+    /// A BARE SWEEP GETS THE OVERLAY FROM `[mutate]` ALONE: with no variable
+    /// set, the committed `overlay_env` and `overlay_features` declare it, and
+    /// without them there is none. Fails by: either key left unread, which left
+    /// a bare `mutate sweep` mutating every preset row in place (~60 s a row).
+    #[test]
+    fn a_bare_sweep_takes_the_overlay_from_the_committed_table() {
+        let root = Path::new("/r");
+        let bare = |_: &str| None;
+        let overlay = Overlay::declared_with(root, bare, Some(&committed_mutate(true)))
+            .expect("the committed table declares the overlay");
+        assert_eq!(
+            (
+                overlay.root.as_str(),
+                overlay.env.as_str(),
+                overlay.features.as_str()
+            ),
+            (
+                "crates/x/presets",
+                "BATTEN_PRESET_OVERLAY",
+                "preset-overlay"
+            )
+        );
+        assert_eq!(
+            Overlay::declared_with(root, bare, Some(&committed_mutate(false))),
+            None,
+            "presets alone is no overlay"
         );
     }
 
