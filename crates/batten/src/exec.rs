@@ -295,7 +295,7 @@ pub(crate) fn resolved_argv(root: Option<&Path>, program: &str) -> (String, Vec<
 /// the one a well-behaved child cleans up on; escalating instantly would throw
 /// away the orderly shutdown that forwarding exists to deliver.
 #[cfg(unix)]
-const GROUP_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const GROUP_GRACE: Duration = Duration::from_secs(5);
 
 /// How long the pipes have to reach EOF once the child has been reaped.
 ///
@@ -1694,7 +1694,7 @@ impl Forwarding {
     /// internal error rather than a silent downgrade to unmanaged: a caller that
     /// asked Batten to own the tree and got an unowned one would find out by
     /// leaking processes, which is exactly the state this issue exists to end.
-    pub(crate) fn arm(decision: GroupDecision) -> Result<Self> {
+    pub(crate) fn arm(decision: GroupDecision, grace: Duration) -> Result<Self> {
         use std::sync::atomic::{AtomicI32, Ordering};
 
         if !decision.groups() {
@@ -1737,7 +1737,7 @@ impl Forwarding {
             //
             // Polled rather than slept through, so a group that dies promptly —
             // the common case — costs one poll interval and not the whole grace.
-            let deadline = std::time::Instant::now() + GROUP_GRACE;
+            let deadline = std::time::Instant::now() + grace;
             while std::time::Instant::now() < deadline {
                 if group_is_empty(pgid) {
                     return None;
@@ -1888,7 +1888,7 @@ impl Forwarding {
         clippy::unnecessary_wraps,
         reason = "one signature across both platforms; the unix half genuinely fails"
     )]
-    pub(crate) fn arm(_decision: GroupDecision) -> Result<Self> {
+    pub(crate) fn arm(_decision: GroupDecision, _grace: Duration) -> Result<Self> {
         Ok(Self)
     }
 
@@ -2043,6 +2043,7 @@ pub fn run_in_within(
     let decided = Decided {
         group: GroupDecision::observe(wants_group(settings)),
         drain,
+        grace: GROUP_GRACE,
     };
     let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
@@ -2059,6 +2060,38 @@ pub fn run_in_within(
 /// # Errors
 ///
 /// As [`run`].
+/// Dispatch `command` as an OWNED tree and answer `(exit code, the signal
+/// Batten received)` rather than re-raising that signal, with `grace` bounding
+/// how long a signalled group may stand before it is killed (CLOUD-2904).
+///
+/// THE SEAM A CASE DRIVES THE FORWARDER THROUGH, IN ITS OWN PROCESS. Every
+/// other entry re-raises a received signal with its default action, which is
+/// right for the binary and ends a case that called it in-process; and the
+/// production grace is [`GROUP_GRACE`], five seconds, which a tree holding a
+/// child that ignores every catchable signal waits out in full. A case signals
+/// its own process, the forwarder catches it, and the answer is data.
+///
+/// # Errors
+///
+/// As [`run_in_with_env`]: a command that cannot be split or spawned.
+#[doc(hidden)]
+pub fn run_owned_received(
+    repo_root: &Path,
+    command: &[String],
+    settings: &ExecConfig,
+    grace: Duration,
+) -> Result<(i32, Option<i32>)> {
+    let bundle = split_bundle(command)?;
+    let decided = Decided {
+        group: GroupDecision::OWNED,
+        drain: PIPE_DRAIN_TIMEOUT,
+        grace,
+    };
+    let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
+    let received = outcomes.iter().find_map(|outcome| outcome.received);
+    Ok((bundle_code(&outcomes), received))
+}
+
 pub(crate) fn run_owned_in_with_env(
     repo_root: &Path,
     command: &[String],
@@ -2070,6 +2103,7 @@ pub(crate) fn run_owned_in_with_env(
     let decided = Decided {
         group: GroupDecision::OWNED,
         drain: PIPE_DRAIN_TIMEOUT,
+        grace: GROUP_GRACE,
     };
     let outcomes = dispatch_decided(repo_root, &bundle, settings, published, next_run(), decided)?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
@@ -3376,6 +3410,7 @@ fn dispatch(
     let decided = Decided {
         group: decision,
         drain: PIPE_DRAIN_TIMEOUT,
+        grace: GROUP_GRACE,
     };
     dispatch_decided(repo_root, bundle, settings, published, run, decided)
 }
@@ -3388,6 +3423,10 @@ fn dispatch(
 struct Decided {
     group: GroupDecision,
     drain: Duration,
+    /// How long the forwarder waits for a signalled group to empty before it
+    /// escalates to `SIGKILL`: [`GROUP_GRACE`] everywhere but a test that
+    /// asserts the escalation itself (CLOUD-2904).
+    grace: Duration,
 }
 
 /// The grouping decision under the lap's `boundary` (plan G3, 8 Dec).
@@ -3444,6 +3483,7 @@ pub(crate) fn classify_bounded(
     let decided = Decided {
         group,
         drain: PIPE_DRAIN_TIMEOUT,
+        grace: GROUP_GRACE,
     };
     let outcomes = dispatch_decided(repo_root, &bundle, settings, published, next_run(), decided)?;
     reraise(&outcomes)?;
@@ -3587,7 +3627,7 @@ fn run_one(
     // the child was already a group leader while Batten still held the default
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
-    let forwarding = Forwarding::arm(decision)?;
+    let forwarding = Forwarding::arm(decision, decided.grace)?;
     // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.
@@ -4490,7 +4530,7 @@ mod tests {
     #[test]
     fn an_unmanaged_run_installs_nothing_and_records_nothing() {
         let decision = GroupDecision::decide(false, false, false);
-        let forwarding = Forwarding::arm(decision).expect("no forwarder to install");
+        let forwarding = Forwarding::arm(decision, GROUP_GRACE).expect("no forwarder to install");
         forwarding
             .adopt(std::process::id())
             .expect("adopting an unmanaged run is a no-op");
@@ -5257,6 +5297,7 @@ mod tests {
             super::Decided {
                 group: GroupDecision::OWNED,
                 drain,
+                grace: super::GROUP_GRACE,
             },
         )
     }
@@ -5559,7 +5600,7 @@ mod tests {
     fn forwarded(name: &str, on_term: &str) -> (Forwarding, Group) {
         let dir = crate::scratch::scratch(name);
         let got = Fifo::at(dir.join("got"));
-        let forwarder = Forwarding::arm(GroupDecision::OWNED).expect("arm");
+        let forwarder = Forwarding::arm(GroupDecision::OWNED, GROUP_GRACE).expect("arm");
         let trap = on_term.replace("GOT", &got.write("got"));
         let pid = detached_group(&dir, &format!("trap \"{trap}\" TERM;"));
         forwarder
@@ -5575,7 +5616,7 @@ mod tests {
     #[test]
     fn a_forwarded_signal_reaches_the_group_and_a_prompt_exit_is_not_escalated() {
         if !cfg!(unix) {
-            let forwarder = Forwarding::arm(GroupDecision::OWNED).expect("arm");
+            let forwarder = Forwarding::arm(GroupDecision::OWNED, GROUP_GRACE).expect("arm");
             assert_eq!(
                 forwarder.finish_reporting(),
                 (None, None),
@@ -5592,7 +5633,7 @@ mod tests {
     #[test]
     fn finish_reports_the_signal_batten_was_sent() {
         if !cfg!(unix) {
-            let forwarder = Forwarding::arm(GroupDecision::OWNED).expect("arm");
+            let forwarder = Forwarding::arm(GroupDecision::OWNED, GROUP_GRACE).expect("arm");
             assert_eq!(forwarder.finish(), None, "nothing forwards");
             return;
         }

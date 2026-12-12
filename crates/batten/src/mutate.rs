@@ -2392,7 +2392,8 @@ fn spawn_scrubbed(
     // ^C, mise's cancel — so the forwarder is armed BEFORE the spawn, for
     // `exec::Forwarding::arm`'s stated reason, and hands those signals on.
     crate::exec::lead_group(&mut command);
-    let forwarding = crate::exec::Forwarding::arm(crate::exec::GroupDecision::OWNED)?;
+    let forwarding =
+        crate::exec::Forwarding::arm(crate::exec::GroupDecision::OWNED, crate::exec::GROUP_GRACE)?;
     let mut child = command
         .spawn()
         .with_context(|| format!("mutate: could not run {program}"))?;

@@ -3331,6 +3331,17 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
     // Keyed by the state root too, which a test moves under one process, and by
     // the working directory where `root` is relative — the hook hands `.`, which
     // names a different repository after a `chdir` (code review of CLOUD-2315).
+    // A TEST'S SHARED DIRECTORY FIRST (CLOUD-2904): an entry is a function of
+    // its key alone, so every case process reads the program one compiled.
+    if let Some(shared) = crate::testing::shared_policy_cache() {
+        // `policy/` under it, so `cache::row_of` files the entry in a store at
+        // the shared directory itself and nowhere above it.
+        return Some(
+            shared
+                .join("policy")
+                .join(format!("{}.rvm", blake3::hash(id.as_bytes()).to_hex())),
+        );
+    }
     type Asked = (std::path::PathBuf, std::path::PathBuf);
     type Held = Option<(Asked, Option<std::path::PathBuf>)>;
     thread_local! {

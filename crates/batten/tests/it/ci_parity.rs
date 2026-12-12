@@ -238,7 +238,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
     // The COMMITTED `[[pattern]]` rows, so a fixture cannot pass over a regex
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
-    rules::run_static(
+    rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -251,6 +251,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .findings
@@ -273,7 +274,7 @@ fn verdicts_raised(root: &Path) -> Vec<String> {
     // The COMMITTED `[[pattern]]` rows, so a fixture cannot pass over a regex
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
-    let mut raised: Vec<String> = rules::run_static(
+    let mut raised: Vec<String> = rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -286,6 +287,7 @@ fn verdicts_raised(root: &Path) -> Vec<String> {
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .classes
@@ -452,23 +454,11 @@ fn sound(name: &str) -> PathBuf {
 // The tree this row actually defends.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn this_repository_is_clean_today() {
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    // The vocabulary comes from a directory holding only this module, for the
-    // reason `findings_declared_by` states; the scratch name is this case's own,
-    // because nextest runs each case in its own process and a shared name is a
-    // wipe under another process's read.
-    let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
-    install_module(&only);
-    let found = findings_declared_by(&root, &only);
-    assert!(
-        found.is_empty(),
-        "the committed wiring should satisfy its own row: {found:?}"
-    );
-}
+// THE COMMITTED WIRING IS JUDGED BY `enforce-tree`, ONCE PER `verify`
+// (CLOUD-2904). `this_repository_is_clean_today` ran this row over the whole
+// checkout from a case: 4.5 s, every run, to answer what `verify`'s
+// `batten-check` group already answers by running `batten enforce --half tree`
+// over the same tree with this row loaded as `batten.toml` declares it.
 
 #[test]
 fn the_fixture_shape_is_clean_too() {
