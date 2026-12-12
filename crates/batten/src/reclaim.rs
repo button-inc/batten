@@ -86,6 +86,28 @@ pub fn parse_btime(stat: &str) -> Option<String> {
     })
 }
 
+thread_local! {
+    /// The boot time [`with_boot_time`] scoped to this thread, if any.
+    static BOOT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with [`boot_time`] answering `boot` on this thread, as
+/// `BATTEN_BOOT_TIME` set to `boot` would (CLOUD-3129): the crate forbids the
+/// `unsafe` `set_var` needs, so an in-process caller scopes the value instead.
+/// Thread-scoped, as `rest::with_fixture` is, and restored on the way out.
+#[doc(hidden)]
+pub fn with_boot_time<T>(boot: &str, body: impl FnOnce() -> T) -> T {
+    /// Puts the scope it replaced back when dropped.
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BOOT.with(|boot| boot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(BOOT.with(|scoped| scoped.replace(Some(boot.to_owned()))));
+    body()
+}
+
 /// This container's boot time, as the decimal seconds the stores key on.
 ///
 /// `BATTEN_BOOT_TIME` first, and when it is SET it is the answer or the refusal:
@@ -100,6 +122,9 @@ pub fn parse_btime(stat: &str) -> Option<String> {
 ///
 /// [`BootUnreadable`] as above.
 pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
+    if let Some(value) = BOOT.with(|boot| boot.borrow().clone()) {
+        return parse_override(&value).ok_or(BootUnreadable::Malformed);
+    }
     if let Some(value) = std::env::var_os(BOOT_TIME_ENV) {
         let value = value.to_str().and_then(parse_override);
         return value.ok_or(BootUnreadable::Malformed);
