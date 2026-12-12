@@ -1592,6 +1592,17 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
         !entry.path().join(NESTED_REPOSITORY_MARKER).exists()
     });
 
+    // SERIAL WHILE SMALL (CLOUD-2904): `ignore`'s parallel workers poll for
+    // work in 1 ms sleeps, so a fixture-sized tree paid ~3 ms of idle wait a
+    // walk (strace: 18 `clock_nanosleep` of 1 ms over two walks of a two-file
+    // tree). A serial pass answers a tree of at most `SERIAL_DIRECTORIES`
+    // directories; past that it is abandoned for the parallel walk below, so a
+    // large tree re-walks at most that many directories.
+    if let Some(files) = serial_walk(&walker, &root)? {
+        return Ok(files);
+    }
+    #[cfg(test)]
+    PARALLEL_WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // PARALLEL, THEN SORTED (CLOUD-2974): every step process walks the tree
     // to ask whether it is clean, measured 1,778 directories on a hit, and a
     // walk across the cores yields the same set; the sort below is what makes
@@ -1629,6 +1640,40 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     // `ignore` yields in no fixed order; §6 byte-stability is this sort.
     files.sort();
     Ok(files)
+}
+
+/// The most directories [`tree_files`] walks serially before it hands the
+/// tree to the parallel walk.
+const SERIAL_DIRECTORIES: usize = 64;
+
+/// How many walks took the parallel path, for the case that holds a small
+/// tree to the serial one.
+#[cfg(test)]
+static PARALLEL_WALKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`tree_files`]' serial pass over `walker`: the sorted files, or `None` once
+/// it has entered more than [`SERIAL_DIRECTORIES`] directories.
+fn serial_walk(walker: &ignore::WalkBuilder, root: &Path) -> anyhow::Result<Option<Vec<String>>> {
+    let mut files = Vec::new();
+    let mut directories = 0usize;
+    for entry in walker.build() {
+        let entry = entry?;
+        let Some(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            directories += 1;
+            if directories > SERIAL_DIRECTORIES {
+                return Ok(None);
+            }
+        } else if kind.is_file()
+            && let Ok(rel) = entry.path().strip_prefix(root)
+        {
+            files.push(rel_to_slash(rel));
+        }
+    }
+    files.sort();
+    Ok(Some(files))
 }
 
 /// The gix crates, and their releases, [`read_by_open`]'s list was audited
@@ -8403,6 +8448,45 @@ mod tests {
     /// fixture under a checkout's `target/` read that checkout's `.git` — 2,112
     /// of the 2,407 cases the reach recorder found reading it — or the root's
     /// own, which made every walk over a checkout read its `.git`.
+    /// A tree within [`SERIAL_DIRECTORIES`] is walked serially; one past it
+    /// takes the parallel walk, and both answer the same sorted set
+    /// (CLOUD-2904).
+    ///
+    /// Fails by: the serial pass never answering (every walk parallel), or
+    /// never handing a large tree over.
+    #[test]
+    fn a_small_tree_walks_serially_and_a_large_one_in_parallel() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let small = crate::scratch::scratch("git-tree-files-serial");
+        fs::write(small.join("b.txt"), "x").expect("a file");
+        fs::write(small.join(".gitignore"), "*.log\n").expect("an ignore");
+        fs::write(small.join("dropped.log"), "x").expect("an ignored file");
+        let before = PARALLEL_WALKS.load(Relaxed);
+        assert_eq!(
+            tree_files(&small).expect("walk"),
+            [".gitignore", "b.txt"].map(String::from).to_vec()
+        );
+        assert_eq!(
+            PARALLEL_WALKS.load(Relaxed),
+            before,
+            "a small tree walks serially"
+        );
+        let large = crate::scratch::scratch("git-tree-files-parallel");
+        let mut want = Vec::new();
+        for n in 0..=SERIAL_DIRECTORIES {
+            let dir = large.join(format!("d{n:03}"));
+            fs::create_dir_all(&dir).expect("a directory");
+            fs::write(dir.join("f.txt"), "x").expect("a file");
+            want.push(format!("d{n:03}/f.txt"));
+        }
+        assert_eq!(tree_files(&large).expect("walk"), want);
+        assert_eq!(
+            PARALLEL_WALKS.load(Relaxed),
+            before + 1,
+            "a tree past the serial bound walks in parallel"
+        );
+    }
+
     #[test]
     fn no_walk_reads_an_info_exclude() {
         let stale = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
