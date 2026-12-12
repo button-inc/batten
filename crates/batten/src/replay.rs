@@ -557,10 +557,19 @@ fn last_segment(inner: &str) -> &str {
 
 /// How many assertion macros a body invokes.
 fn assertions(body: &str) -> usize {
-    ["assert!(", "assert_eq!(", "assert_ne!(", "assert_matches!("]
-        .iter()
-        .map(|mac| body.matches(mac).count())
-        .sum()
+    // `.expect(` and `panic!(` fail a test as surely as an assertion does, and a
+    // rewrite that checks a status through `.expect` asserts no less.
+    [
+        "assert!(",
+        "assert_eq!(",
+        "assert_ne!(",
+        "assert_matches!(",
+        ".expect(",
+        "panic!(",
+    ]
+    .iter()
+    .map(|mac| body.matches(mac).count())
+    .sum()
 }
 
 /// Every fn in `text` by name, with the assertion macros its own body invokes.
