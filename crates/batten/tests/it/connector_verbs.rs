@@ -196,7 +196,7 @@ fn each_refusal_names_its_own_remedy() {
     let repo = repo("row4-remedy");
     for (verb, remedy) in [
         // A subscription is what `land` replaces, so the loop is the remedy.
-        ("subscribe_pr_activity", "mise run land"),
+        ("subscribe_pr_activity", "batten land lap"),
         // A timer is what a backgrounded task's exit replaces.
         ("send_later", "act on its exit"),
         ("create_trigger", "act on its exit"),
