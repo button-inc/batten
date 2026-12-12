@@ -9091,14 +9091,14 @@ severity = "deny"
 # `pull_request` trigger is judged.
 #
 # `sources` RATHER THAN `line_sources`: the predicate is over PARSED structure —
-# `verify`'s `depends` list, a workflow's trigger map — which is what removes the
+# `[land] groups` and their rows, a workflow's trigger map — which is what removes the
 # span-carving and the word-boundary the shell needed.
 [[rule]]
 id = "gate report silent"
 no_fix_reason = "class 1 (a fix verb over config_edit): config_edit writes the TOML, but no verb exposes it as a command a row's `fix` can name, and the value to write is the judgement the finding asks for"
 kind = "policy"
 scope = "tree"
-sources = ["mise.toml", ".github/workflows/*.yml", ".github/workflows/*.yaml"]
+sources = ["batten.toml", ".github/workflows/*.yml", ".github/workflows/*.yaml"]
 module = "policy/report-only.rego"
 severity = "deny"
 [[rule]]

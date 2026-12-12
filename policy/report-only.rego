@@ -39,6 +39,12 @@
 #   task names and the body is a string, so a name either IS an entry or appears
 #   in the text, and the two are asked separately.
 #
+#   THE LANDING PATH IS THE LAP'S DECLARED GROUPS SINCE CLOUD-3129. The
+#   `verify` task chain retired: a lap runs `batten.toml`'s `[land] groups`
+#   itself, so a report is on the landing path when a `[[step]]` row of one of
+#   those groups runs it. The text a call is sought in is each such row's
+#   `run` argv, joined.
+#
 #   Pointer-only (non-negotiable rule 4): the task name and where it was found,
 #   never the matched line.
 #
@@ -51,37 +57,35 @@ import rego.v1
 
 rules contains "gate report silent"
 
-manifest := "mise.toml"
+config := "batten.toml"
 
 # The consumer's judgement, written beside the gate that enforces it.
 reports := {"coverage", "scorecard"}
 
-verify := task if {
-	task = input.tree.documents[manifest].tasks.verify
+# The groups a lap runs, each `NAME=N` jobs bound read as its NAME.
+lap_groups contains group if {
+	some entry in input.tree.documents[config].land.groups
+	group := split(entry, "=")[0]
 }
 
-# THE COULD-NOT-LOOK ARM. No `[tasks.verify]` means there is nothing to judge a
+# THE COULD-NOT-LOOK ARM. No `[land] groups` means there is nothing to judge a
 # report against, and reporting that as clean would be the false green the
 # predecessor spent an explicit exit 2 on.
 violation contains {
 	"rule": "gate report silent",
 	"verdict": "task guard missing",
-	"subjects": [{"path": manifest}],
+	"subjects": [{"path": config}],
 } if {
-	input.tree.documents[manifest]
-	not verify
+	input.tree.documents[config]
+	count(lap_groups) == 0
 }
 
-# A report named in `verify`'s own `depends` list.
-violation contains {
-	"rule": "gate report silent",
-	"verdict": "task judge silent",
-	"subjects": [{"path": manifest}],
-} if {
-	some task in reports
-	some named in verify.depends
-	named == task
-}
+# The text the lap runs: every row of a lap group, its `run` argv joined.
+lap_text := concat("\n", [concat(" ", row.run) |
+	some row in input.tree.documents[config].step
+	row.group in lap_groups
+	is_array(row.run)
+])
 
 # Or reached from its body. A string rather than a list, so this is a text
 # question — and it is the one the predecessor's `COVERAGE_OUT_DIR` case is
@@ -130,24 +134,13 @@ on_pull_request(doc) if doc.on == "pull_request"
 violation contains {
 	"rule": "gate report silent",
 	"verdict": "task judge silent",
-	"subjects": [{"path": manifest}],
+	"subjects": [{"path": config}],
 } if {
 	some task in reports
-	invokes_task(run_text(verify), task)
+	invokes_task(lap_text, task)
 }
 
-# THE BODY IS A STRING OR A SEQUENCE OF STRINGS (CLOUD-843). `verify` became a
-# `run` array when its shell mapper retired — mise runs each entry in order — so
-# the text a call is sought in is every entry, joined, rather than one scalar a
-# sequence would make undefined and so silently unjudged.
-run_text(task) := task.run if is_string(task.run)
-
-run_text(task) := text if {
-	is_array(task.run)
-	text := concat("\n", [entry | some entry in task.run; is_string(entry)])
-}
-
-# The other way onto the landing path, and the one `verify` cannot see.
+# The other way onto the landing path, and the one the lap cannot see.
 violation contains {
 	"rule": "gate report silent",
 	"verdict": "task judge silent",
@@ -164,69 +157,63 @@ violation contains {
 
 # --- the load-time tier ------------------------------------------------------
 
-verify_task(task) := {"tree": {"documents": {"mise.toml": {"tasks": {"verify": task}}}}}
+# A config whose lap runs one group, `g`, holding `rows`.
+lap(rows) := {"tree": {"documents": {"batten.toml": {"land": {"groups": ["g=1"]}, "step": rows}}}}
 
-test_a_clean_manifest_passes if {
-	count(violation) == 0 with input as verify_task({"depends": ["ci"], "run": "mise run land-divergence"})
+lap_row(run) := {"id": "r", "group": "g", "run": run}
+
+test_a_clean_lap_passes if {
+	count(violation) == 0 with input as lap([lap_row(["mise", "run", "land-divergence"])])
 }
 
 # **A LONGER NAME IS A DIFFERENT TASK** (review of #928). `mise run coverage`
 # used to match inside `mise run coverage-report-check`, so a gate that judges
-# was reported as a report that does not. Both clauses are covered: the manifest
-# one here and the workflow one below.
+# was reported as a report that does not. Both clauses are covered: the lap one
+# here and the workflow one below.
 test_a_longer_task_name_is_not_the_report if {
-	count(violation) == 0 with input as verify_task({"depends": [], "run": "mise run coverage-report-check"})
+	count(violation) == 0 with input as lap([lap_row(["mise", "run", "coverage-report-check"])])
 }
 
-test_the_report_itself_is_still_refused_in_the_run if {
-	some v in violation with input as verify_task({"depends": [], "run": "mise run coverage"})
+test_a_report_run_by_a_lap_row_is_refused if {
+	some v in violation with input as lap([lap_row(["mise", "run", "coverage"])])
 	v.verdict == "task judge silent"
 }
 
-# AND A NAME ENDING THE STRING IS STILL A CALL, which is the other unbounded
+# AND A NAME ENDING A ROW IS STILL A CALL, which is the other unbounded
 # position — the residue `dead-capability`'s `reached` paid for three times.
-test_a_report_ending_the_run_string_is_refused if {
-	some v in violation with input as verify_task({"depends": [], "run": "cd x && mise run scorecard"})
+test_a_report_ending_a_row_is_refused if {
+	some v in violation with input as lap([lap_row(["sh", "-c", "cd x && mise run scorecard"])])
 	v.verdict == "task judge silent"
 }
 
-test_a_report_in_verifys_depends_is_refused if {
-	some v in violation with input as verify_task({"depends": ["ci", "coverage"], "run": ""})
+# EVERY ROW OF A LAP GROUP IS READ (CLOUD-3129): a report in the second row is
+# on the landing path exactly as in the first.
+test_a_report_in_any_row_of_a_lap_group_is_refused if {
+	rows := [lap_row(["mise", "run", "target-prune:lap"]), lap_row(["mise", "run", "coverage"])]
+	some v in violation with input as lap(rows)
 	v.verdict == "task judge silent"
 }
 
-test_a_report_invoked_by_verifys_body_is_refused if {
-	count(violation) == 1 with input as verify_task({"depends": ["ci"], "run": "mise run scorecard"})
+# A GROUP THE LAP DOES NOT RUN IS NOT THE LANDING PATH, and a `=N` jobs bound is
+# read as its group's name.
+test_a_report_in_a_group_the_lap_does_not_run_is_clean if {
+	off := {"id": "r", "group": "other", "run": ["mise", "run", "coverage"]}
+	count(violation) == 0 with input as lap([off])
 }
 
-# A SEQUENCE BODY IS READ ENTRY BY ENTRY (CLOUD-843): `verify` is a `run` array,
-# and a report named in any one entry is on the landing path exactly as it was in
-# the scalar body.
-test_a_report_in_one_entry_of_a_sequence_body_is_refused if {
-	some v in violation with input as verify_task({"run": ["mise run target-prune:lap", "mise run coverage"]})
-	v.verdict == "task judge silent"
-}
-
-test_a_sequence_body_naming_no_report_is_clean if {
-	count(violation) == 0 with input as verify_task({"run": ["mise run target-prune:lap", "mise run verify:gated"]})
-}
-
-# THE BOUNDARY CASE the predecessor word-bounded a grep for. A parsed `depends`
-# is a list of names, so a longer identifier is simply a different entry.
+# THE BOUNDARY CASE the predecessor word-bounded a grep for: an output path that
+# merely names the report does not run it.
 test_a_longer_identifier_merely_containing_the_name_does_not_fire if {
-	count(violation) == 0 with input as verify_task({
-		"depends": ["coverage-report-check"],
-		"run": "echo $COVERAGE_OUT_DIR",
-	})
+	count(violation) == 0 with input as lap([lap_row(["echo", "$COVERAGE_OUT_DIR"])])
 }
 
-test_no_verify_task_is_could_not_look if {
-	some v in violation with input as {"tree": {"documents": {"mise.toml": {"tasks": {}}}}}
+test_no_lap_groups_is_could_not_look if {
+	some v in violation with input as {"tree": {"documents": {"batten.toml": {"land": {}}}}}
 	v.verdict == "task guard missing"
 }
 
 workflow(trigger, run) := {"tree": {"documents": {
-	"mise.toml": {"tasks": {"verify": {"depends": ["ci"], "run": ""}}},
+	"batten.toml": {"land": {"groups": ["g"]}, "step": []},
 	".github/workflows/report.yml": {"on": trigger, "jobs": {"j": {"steps": [{"run": run}]}}},
 }}}
 
@@ -271,6 +258,6 @@ test_a_report_run_on_a_schedule_is_the_point_not_a_violation if {
 # mutation was a no-op reported as caught — a survivor wearing a pass. The
 # catcher is the case that actually reddens when the trigger test stops deciding.
 #MUTANT report-on-pull-request-passes|s@^\ton_pull_request(doc)$@\ttrue@|a_report_run_by_a_scheduled_workflow_is_the_point_not_a_violation
-#MUTANT report-in-depends-unread|s@named == task@false@|a_report_in_verifys_depends_is_refused_over_the_binary
-#MUTANT report-no-verify-unread|s@not verify$@false@|a_manifest_with_no_verify_task_cannot_be_judged_and_says_so
-#MUTANT report-sequence-body-unread|s@^run_text(task) := text if {$@run_text_retired(task) := text if {@|a_report_in_one_entry_of_a_sequence_body_is_refused_over_the_binary
+#MUTANT report-lap-unread|s@^\tinvokes_task(lap_text, task)$@\tfalse@|a_report_run_by_a_lap_row_is_refused
+#MUTANT report-group-unfiltered|s@^\trow.group in lap_groups$@\ttrue@|a_report_in_a_group_the_lap_does_not_run_is_not_refused
+#MUTANT report-no-lap-unread|s@^\tcount(lap_groups) == 0$@\tfalse@|a_config_with_no_lap_groups_cannot_be_judged_and_says_so
