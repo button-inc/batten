@@ -9540,7 +9540,8 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         }
     }
 
-    /// A `some k, v in input.tree.X` read is in the tree read set (CLOUD-2904).
+    /// A `some k, v in input.tree.documents` read is in the tree read set
+    /// (CLOUD-2904).
     ///
     /// Fails by: the some-in collection left out of the input paths, so a
     /// lazy projection drops a key the module reads (measured: the ci-hygiene
