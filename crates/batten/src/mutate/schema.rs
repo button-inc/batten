@@ -1312,6 +1312,7 @@ fn probe_sites(
     // in one hasher wherever the walk meets them.
     let mut items: std::collections::BTreeMap<usize, Grouped> = std::collections::BTreeMap::new();
     let mut cut = cuts.iter().peekable();
+    let mut modules = Modules::new();
     for token in root
         .descendants_with_tokens()
         .filter_map(ra_ap_syntax::NodeOrToken::into_token)
@@ -1354,7 +1355,7 @@ fn probe_sites(
         hasher.update(token.text().as_bytes());
         hasher.update(b"\x1f");
         push_code(own, &token);
-        token_mentions(&token, place, mentions);
+        token_mentions(&token, place, mentions, &mut modules);
     }
     for (at, grouped) in items {
         seal_item(at, grouped, (&whole, place), &mut probed);
@@ -2846,14 +2847,20 @@ fn path_attr(attr: &ast::Attr) -> Option<String> {
     })
 }
 
+/// The module path at each parent node one tree walk has met
+/// ([`FileScope::module_at`]): its tokens share a parent, and the walk up
+/// from it is the same walk. Held for one walk over one parse alone.
+type Modules = std::collections::HashMap<SyntaxNode, String>;
+
 /// Every name `node` mentions, as mention keys ([`token_mentions`]).
 fn mentions_in(node: &SyntaxNode, place: &FileScope) -> BTreeSet<String> {
     let mut mentions = BTreeSet::new();
+    let mut modules = Modules::new();
     for token in node
         .descendants_with_tokens()
         .filter_map(ra_ap_syntax::NodeOrToken::into_token)
     {
-        token_mentions(&token, place, &mut mentions);
+        token_mentions(&token, place, &mut mentions, &mut modules);
     }
     mentions
 }
@@ -2866,6 +2873,7 @@ fn token_mentions(
     token: &ra_ap_syntax::SyntaxToken,
     place: &FileScope,
     mentions: &mut BTreeSet<String>,
+    modules: &mut Modules,
 ) {
     let mut names = BTreeSet::new();
     token_names(token, &mut names);
@@ -2877,7 +2885,15 @@ fn token_mentions(
         || token
             .parent_ancestors()
             .any(|node| matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF));
-    let module = place.module_at(token.parent().as_ref());
+    let module = token.parent().map_or_else(
+        || place.module_at(None),
+        |parent| {
+            modules
+                .entry(parent)
+                .or_insert_with_key(|parent| place.module_at(Some(parent)))
+                .clone()
+        },
+    );
     let scope = (!unscoped).then(|| {
         // A METHOD CALL REACHES ITS MODULE'S `use`S, AND EVERY MENTION ITS
         // GLOBS (CLOUD-2904): swapping the trait in scope changes what a call
