@@ -8365,6 +8365,17 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Write,
         flags: &[JSON, SLOW_BASE, REPLAY_STRUCTURAL],
     },
+    // CLOUD-2904. `read`: it diffs and parses, and writes nothing. The fleet's
+    // pre-push filter, derived from the tree rather than hand-kept.
+    CommandDecl {
+        path: "test select",
+        id: "test.select",
+        about: "Print the nextest filter of every case the diff against a base can affect; unmappable selects all()",
+        data_channel: true,
+        exits: EXITS_STANDARD,
+        effect: Effect::Read,
+        flags: &[SLOW_BASE],
+    },
     // CLOUD-2690. THE FORGE'S DOOR: one event payload on stdin, normalized by
     // `forge_event`, deduplicated by its seen ring, and dispatched through the
     // same `dispatch_envelope` a harness hook takes. No server (CLOUD-204).

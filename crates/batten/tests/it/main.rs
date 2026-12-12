@@ -98,6 +98,7 @@ mod canonical_spelling;
 mod cap_drift;
 mod capture_fidelity;
 mod captured_facts;
+mod case_select;
 mod census_shell;
 mod cfg_gated_test;
 mod checks_green;
