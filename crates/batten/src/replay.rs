@@ -532,19 +532,62 @@ fn write_rows(
     Ok(())
 }
 
-/// Every test body in `files`, by canonical shape under `index` with no
-/// moves applied: what tells a test that moved files from one that is gone.
-/// Every test name in `files`, by its last path segment, with the most
-/// assertions any test of that name makes.
-fn test_names(files: &BTreeMap<String, String>) -> BTreeMap<String, usize> {
-    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+/// What a test body checks, in two kinds that a move must each keep
+/// (CLOUD-2904): assertion macros and explicit panics, and the `.expect` and
+/// `.unwrap()` that fail a test as surely. Counted apart, so a move cannot trade
+/// an assertion for a setup unwrap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Checks {
+    asserts: usize,
+    guards: usize,
+}
+
+impl Checks {
+    fn of(body: &str) -> Self {
+        let count = |needles: &[&str]| -> usize {
+            needles
+                .iter()
+                .map(|needle| body.matches(needle).count())
+                .sum()
+        };
+        Self {
+            asserts: count(&[
+                "assert!(",
+                "assert_eq!(",
+                "assert_ne!(",
+                "assert_matches!(",
+                "panic!(",
+            ]),
+            guards: count(&[".expect(", ".unwrap()"]),
+        }
+    }
+
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            asserts: self.asserts + other.asserts,
+            guards: self.guards + other.guards,
+        }
+    }
+
+    /// Whether `self` keeps every kind of check `base` made.
+    const fn covers(self, base: Self) -> bool {
+        self.asserts >= base.asserts && self.guards >= base.guards
+    }
+}
+
+/// Every test name in `files`, by its last path segment: the checks of the
+/// test bearing it, and how many tests bear it.
+fn test_names(files: &BTreeMap<String, String>) -> BTreeMap<String, (Checks, usize)> {
+    let mut names: BTreeMap<String, (Checks, usize)> = BTreeMap::new();
     for text in files.values() {
-        let helpers = fn_assertions(text);
+        let helpers = fn_checks(text);
         for test in tests_in(text).unwrap_or_default() {
-            let count = assertions_through(&text[test.body.0..test.body.1], &helpers);
-            let name = last_segment(&test.inner).to_owned();
-            let most = names.entry(name).or_default();
-            *most = (*most).max(count);
+            let checks = checks_through(&text[test.body.0..test.body.1], &helpers);
+            let entry = names
+                .entry(last_segment(&test.inner).to_owned())
+                .or_default();
+            entry.0 = checks;
+            entry.1 += 1;
         }
     }
     names
@@ -555,27 +598,8 @@ fn last_segment(inner: &str) -> &str {
     inner.rsplit("::").next().unwrap_or(inner)
 }
 
-/// How many assertion macros a body invokes.
-fn assertions(body: &str) -> usize {
-    // `.expect(`, `.unwrap()` and `panic!(` fail a test as surely as an assertion
-    // does: a rewrite that checks a status through `.expect`, or spells a setup
-    // `.expect` as `.unwrap()`, asserts no less.
-    [
-        "assert!(",
-        "assert_eq!(",
-        "assert_ne!(",
-        "assert_matches!(",
-        ".expect(",
-        ".unwrap()",
-        "panic!(",
-    ]
-    .iter()
-    .map(|mac| body.matches(mac).count())
-    .sum()
-}
-
-/// Every fn in `text` by name, with the assertion macros its own body invokes.
-fn fn_assertions(text: &str) -> BTreeMap<String, usize> {
+/// Every fn in `text` by name, with the checks its own body makes.
+fn fn_checks(text: &str) -> BTreeMap<String, Checks> {
     let mut found = BTreeMap::new();
     let mut rest = text;
     while let Some(at) = rest.find("fn ") {
@@ -601,34 +625,46 @@ fn fn_assertions(text: &str) -> BTreeMap<String, usize> {
             }
         }
         if !name.is_empty() {
-            found.insert(name, assertions(&after[open..end]));
+            found.insert(name, Checks::of(&after[open..end]));
         }
-        rest = &after[open.min(after.len())..];
-        rest = rest.get(1..).unwrap_or("");
+        rest = after.get(open + 1..).unwrap_or("");
     }
     found
 }
 
-/// A body's assertions, counting once each same-file fn it calls: a rewrite
-/// that moved its assertions into a shared helper asserts no less.
-fn assertions_through(body: &str, helpers: &BTreeMap<String, usize>) -> usize {
-    let called: BTreeSet<&str> = helpers
-        .keys()
-        .map(String::as_str)
-        .filter(|name| body.contains(&format!("{name}(")))
-        .collect();
-    assertions(body) + called.iter().map(|name| helpers[*name]).sum::<usize>()
+/// A body's checks, counting once each same-file fn it calls: a rewrite that
+/// moved its assertions into a shared helper checks no less.
+fn checks_through(body: &str, helpers: &BTreeMap<String, Checks>) -> Checks {
+    helpers
+        .iter()
+        .filter(|(name, _)| body.contains(&format!("{name}(")))
+        .fold(Checks::of(body), |sum, (_, checks)| sum.plus(*checks))
 }
 
 /// A MOVE WHOSE BODY WAS REWRITTEN IS NOT A REMOVAL (CLOUD-2904): a base test
-/// gone from its file whose name is a test at HEAD, asserting at least as often
-/// as it did, moved. Asserting less is still `test-removed`.
-fn moved_by_name(names: &BTreeMap<String, usize>, inner: &str, base_body: &str) -> bool {
-    names
-        .get(last_segment(inner))
-        .is_some_and(|&count| count >= assertions(base_body))
+/// gone from its file moved when its name is borne by exactly one test at base
+/// and exactly one at HEAD, and the HEAD one keeps every kind of check the base
+/// one made. An ambiguous name, or a body that checks less, stays
+/// `test-removed`.
+fn moved_by_name(
+    base: &BTreeMap<String, (Checks, usize)>,
+    head: &BTreeMap<String, (Checks, usize)>,
+    inner: &str,
+    base_body: &str,
+) -> bool {
+    let name = last_segment(inner);
+    let unique = |names: &BTreeMap<String, (Checks, usize)>| {
+        names
+            .get(name)
+            .filter(|(_, bearers)| *bearers == 1)
+            .map(|(checks, _)| *checks)
+    };
+    unique(base).is_some()
+        && unique(head).is_some_and(|checks| checks.covers(Checks::of(base_body)))
 }
 
+/// Every test body in `files`, by canonical shape under `index` with no
+/// moves applied: what tells a test that moved files from one that is gone.
 fn test_shapes(
     files: &BTreeMap<String, String>,
     index: &crate::item_index::Index,
@@ -828,8 +864,12 @@ fn run_over(
     let shapes_at_head = || head_shapes.get_or_init(|| test_shapes(&after, &head_index));
     // Every test name at HEAD with the most assertions any test of that name
     // makes, read only if some base test left its file (CLOUD-2904).
-    let head_names: std::cell::OnceCell<BTreeMap<String, usize>> = std::cell::OnceCell::new();
+    let head_names: std::cell::OnceCell<BTreeMap<String, (Checks, usize)>> =
+        std::cell::OnceCell::new();
     let names_at_head = || head_names.get_or_init(|| test_names(&after));
+    let base_names: std::cell::OnceCell<BTreeMap<String, (Checks, usize)>> =
+        std::cell::OnceCell::new();
+    let names_at_base = || base_names.get_or_init(|| test_names(&before));
     for (path, base_text) in &before {
         // A file gone at HEAD is compared against nothing, so each of its base
         // tests is removed; a moved one is compared at the path it moved to.
@@ -848,7 +888,7 @@ fn run_over(
             head_text,
             &|body| translate(body, test_path, &moves),
             &|body| shapes_at_head().contains(body),
-            &|inner, body| moved_by_name(names_at_head(), inner, body),
+            &|inner, body| moved_by_name(names_at_base(), names_at_head(), inner, body),
             &|body| crate::item_index::canonical(body, &base_crate, &base_index, &item_moves),
             &|body| crate::item_index::canonical(body, &head_crate, &head_index, &no_moves),
         );
@@ -2543,41 +2583,65 @@ mod tests {
     }
 
     /// Fails by: a test rewritten as it moved to another file (an `it` case
-    /// moved in process) read as removed, or a move that asserts less read
-    /// as a move (CLOUD-2904).
+    /// moved in process) read as removed; or, the other way, a deletion read
+    /// as a move because some other test shares its name, or because the
+    /// survivor traded an assertion for a setup unwrap (CLOUD-2904).
     #[test]
-    fn a_test_rewritten_as_it_moved_is_moved_unless_it_asserts_less() {
-        let base = "#[test]\nfn gone() {\n    let x = run();\n    assert_eq!(x, 1);\n    assert!(ok());\n}\n";
-        let rewritten = "mod cases {\n    #[test]\n    fn gone() {\n        let x = in_process();\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n}\n";
-        let thinner =
-            "mod cases {\n    #[test]\n    fn gone() {\n        assert!(ok());\n    }\n}\n";
-        let judged = |home: &str| {
-            let names = test_names(&BTreeMap::from([(
-                String::from("src/cases.rs"),
-                home.to_owned(),
+    fn a_test_rewritten_as_it_moved_is_moved_unless_it_checks_less_or_is_ambiguous() {
+        let base = "#[test]\nfn gone() {\n    let x = run().expect(\"runs\");\n    assert_eq!(x, 1);\n    assert!(ok());\n}\n";
+        let judged = |head: &[&str]| {
+            let base_names = test_names(&BTreeMap::from([(
+                String::from("tests/a.rs"),
+                base.to_owned(),
             )]));
+            let head_names = test_names(
+                &head
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| (format!("src/cases{at}.rs"), (*text).to_owned()))
+                    .collect(),
+            );
             let same = |body: &str| body.to_owned();
             compare_canonical(
                 base,
                 "",
                 &same,
                 &|_| false,
-                &|inner, body| moved_by_name(&names, inner, body),
+                &|inner, body| moved_by_name(&base_names, &head_names, inner, body),
                 &same,
                 &same,
             )
             .removed
         };
+        let removed = vec![(String::from("gone"), 2)];
+        let rewritten = "mod cases {\n    #[test]\n    fn gone() {\n        let x = in_process().unwrap();\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n}\n";
         assert!(
-            judged(rewritten).is_empty(),
+            judged(&[rewritten]).is_empty(),
             "a rewritten move is not a removal"
         );
-        let helper = "mod cases {\n    fn checks(x: u8) {\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n    #[test]\n    fn gone() {\n        checks(in_process());\n    }\n}\n";
+        let helper = "mod cases {\n    fn checks(x: u8) {\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n    #[test]\n    fn gone() {\n        checks(in_process().unwrap());\n    }\n}\n";
         assert!(
-            judged(helper).is_empty(),
+            judged(&[helper]).is_empty(),
             "assertions moved into a same-file helper are still asserted"
         );
-        assert_eq!(judged(thinner), vec![(String::from("gone"), 2)]);
+        let thinner = "mod cases {\n    #[test]\n    fn gone() {\n        in_process().unwrap();\n        assert!(ok());\n    }\n}\n";
+        assert_eq!(
+            judged(&[thinner]),
+            removed,
+            "one assertion fewer is a removal"
+        );
+        let traded = "mod cases {\n    #[test]\n    fn gone() {\n        let x = in_process().unwrap();\n        x.check().unwrap();\n        assert!(ok());\n    }\n}\n";
+        assert_eq!(
+            judged(&[traded]),
+            removed,
+            "an assertion traded for an unwrap is a removal"
+        );
+        let other = "#[test]\nfn gone() {\n    let x = elsewhere().unwrap();\n    assert_eq!(x, 2);\n    assert!(fine());\n}\n";
+        assert_eq!(
+            judged(&[rewritten, other]),
+            removed,
+            "a name two tests bear at HEAD is ambiguous, so the deletion stands"
+        );
     }
 
     fn files(paths: &[&str]) -> BTreeMap<String, String> {
