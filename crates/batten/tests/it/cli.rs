@@ -4024,7 +4024,10 @@ const ALLOW_CENSUS: &[&str] = &[
 #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
 fn the_committed_config_decides_no_allowed_call() {
     let root = common::committed_repo().to_path_buf();
-    for tool in ALLOW_CENSUS {
+    // EVERY ROW AT ONCE (CLOUD-2904): each call is a whole-config load of its
+    // own, ~1.2 s cold, and the rows share nothing, so run serially the census
+    // outran the step's 10 s kill. Every row is still asserted.
+    census_in_parallel(ALLOW_CENSUS, |tool| {
         let output = run_hook_in_promoted(&root, "exit-code", &claude_verb_payload(tool), false);
         assert_eq!(
             output.status.code(),
@@ -4032,6 +4035,22 @@ fn the_committed_config_decides_no_allowed_call() {
             "no committed row may decide {tool}, got: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    });
+}
+
+/// Run `check` over every census row on its own thread, a few at a time, and
+/// fail with the first row that panicked — every row is still judged.
+fn census_in_parallel<T: Sync>(rows: &[T], check: impl Fn(&T) + Sync) {
+    let width = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    for chunk in rows.chunks(width.max(1)) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = chunk.iter().map(|row| scope.spawn(|| check(row))).collect();
+            for handle in running {
+                if let Err(panic) = handle.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        });
     }
 }
 
@@ -4052,7 +4071,7 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
         .filter(|rule| rule.severity() == batten::severity::RuleSeverity::Advise)
         .map(|rule| rule.id.as_str())
         .collect();
-    for case in SHAPE_CENSUS {
+    let judge = |case: &ShapeCase| {
         let dir = match case.site {
             CensusSite::Checkout => root.clone(),
             CensusSite::Keyless => keyless_committed_config_fixture(case.rule),
@@ -4106,7 +4125,21 @@ fn the_committed_shape_rules_fire_on_every_banned_shape() {
             case.call.describe(),
             case.rule
         );
+    };
+    // EVERY GROUP AT ONCE (CLOUD-2904): each row is a whole-config load of its
+    // own, and run serially the census outran the step's 10 s kill. Rows that
+    // share a site and a rule share a fixture directory, so a group runs in
+    // order and only distinct groups run together; every row is still judged.
+    let mut groups: std::collections::BTreeMap<(String, &str), Vec<&ShapeCase>> =
+        std::collections::BTreeMap::new();
+    for case in SHAPE_CENSUS {
+        groups
+            .entry((format!("{:?}", case.site), case.rule))
+            .or_default()
+            .push(case);
     }
+    let groups: Vec<Vec<&ShapeCase>> = groups.into_values().collect();
+    census_in_parallel(&groups, |group| group.iter().for_each(|case| judge(case)));
     // And the reads it must not refuse, from the same committed rows.
     //
     // `gh pr ready` is absent from this list and did not simply become a deny:
