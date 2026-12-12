@@ -203,15 +203,15 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
         "BATTEN_TASK_PROGRAM_ROOT",
     ]);
     for name in names {
-        let scoped = batten_base::lap_env::host::with_env(common::spawn_env(), || {
-            batten_base::lap_env::host::scoped(name)
-        });
-        let Some(scoped) = scoped else {
-            panic!("the in-process scope settles {name}");
-        };
+        let scoped = common::Settled::scoped(common::spawn_env(), name);
+        assert_ne!(
+            scoped,
+            common::Settled::Inherited,
+            "the in-process scope settles {name}"
+        );
         // SETTLED ON THE COMMAND, never left to inheritance: what this host
         // happens to export must not decide what the child sees.
-        assert_eq!(common::hook_env(name), Some(scoped), "{name}");
+        assert_eq!(common::hook_env(name), scoped, "{name}");
     }
 }
 
@@ -222,9 +222,12 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
 /// Fails by: `common::batten_as` leaving the variable to inheritance.
 #[test]
 fn a_host_global_git_config_never_reaches_the_hook() {
-    // `Some(None)` is REMOVED on the command, never inherited, so the answer is
-    // the same whether or not the host running this case exports it.
-    assert_eq!(common::hook_env("GIT_CONFIG_GLOBAL"), Some(None));
+    // REMOVED on the command, never inherited, so the answer is the same
+    // whether or not the host running this case exports it.
+    assert_eq!(
+        common::hook_env("GIT_CONFIG_GLOBAL"),
+        common::Settled::Removed
+    );
 }
 
 fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {

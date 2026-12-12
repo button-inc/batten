@@ -1259,8 +1259,34 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
 /// left to inheritance — read off the command [`batten_as`] builds, which is
 /// never spawned here (CLOUD-2904): the in-process cases compare it with
 /// [`spawn_env`]'s scope so the two paths cannot diverge.
-pub(crate) fn hook_env(name: &str) -> Option<Option<String>> {
+pub(crate) fn hook_env(name: &str) -> Settled {
     hook_command(Path::new(batten_exe())).env_of(name)
+}
+
+/// What a command, or the in-process scope, does with one variable: leaves it
+/// to inheritance, removes it, or sets it — three answers kept apart, since
+/// "removed" and "not mentioned" are the distinction these cases test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// Not mentioned: the child inherits this process's value.
+    Inherited,
+    /// Removed for the child.
+    Removed,
+    /// Set for the child to this value.
+    Value(String),
+}
+
+impl Settled {
+    /// The in-process scope's answer for `name` under `env`, as a [`Settled`].
+    pub(crate) fn scoped(env: batten_base::lap_env::host::HostEnv, name: &str) -> Self {
+        let settled =
+            batten_base::lap_env::host::with_env(env, || batten_base::lap_env::host::scoped(name));
+        match settled {
+            None => Self::Inherited,
+            Some(None) => Self::Removed,
+            Some(Some(value)) => Self::Value(value),
+        }
+    }
 }
 
 /// The command [`batten_as`] spawns, configured and not yet run. Private, so
@@ -1590,14 +1616,18 @@ pub(crate) fn refuse_in_checkout(cwd: &Path) {
 }
 
 impl Batten {
-    /// What this command hands the child for `name`: `Some(Some(value))` set,
-    /// `Some(None)` removed, `None` inherited from this process — the same
-    /// three answers [`batten_base::lap_env::host::scoped`] gives in process.
-    pub(crate) fn env_of(&self, name: &str) -> Option<Option<String>> {
-        self.0
+    /// What this command hands the child for `name` — the same three answers
+    /// [`Settled::scoped`] reads in process.
+    pub(crate) fn env_of(&self, name: &str) -> Settled {
+        match self
+            .0
             .get_envs()
             .find(|(key, _)| *key == std::ffi::OsStr::new(name))
-            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        {
+            None => Settled::Inherited,
+            Some((_, None)) => Settled::Removed,
+            Some((_, Some(value))) => Settled::Value(value.to_string_lossy().into_owned()),
+        }
     }
 
     /// Panic if this command's working directory — its own, or the case's it
