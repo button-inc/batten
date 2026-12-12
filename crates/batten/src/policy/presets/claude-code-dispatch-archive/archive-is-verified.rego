@@ -27,13 +27,13 @@ package batten.claude_code_dispatch_archive
 
 import rego.v1
 
-rules contains "archive unverified"
+rules contains "check run missing"
 
 admitted if input.facts["dispatch-archive"].admitted == true
 
 violation contains {
-	"rule": "archive unverified",
-	"verdict": "archive unverified",
+	"rule": "check run missing",
+	"verdict": "check run missing",
 	"subjects": [{"artifact": object.get(input.call.arguments, "session_id", "")}],
 } if {
 	input.call.event == "pre-tool"
@@ -58,7 +58,7 @@ test_an_archive_with_no_receipt_is_refused if {
 
 test_an_archive_the_engine_could_not_judge_is_refused if {
 	some v in violation with input as archive(null)
-	v.verdict == "archive unverified"
+	v.verdict == "check run missing"
 }
 
 test_an_archive_with_an_exit_0_receipt_at_the_tip_is_allowed if {

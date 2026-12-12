@@ -61,15 +61,17 @@ pub fn safe_session(session: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// The first `session_…` id in a `create_session` result's text.
+/// The first `session_…` id in a `create_session` result's text, skipping the
+/// `session_id` key a JSON result names it under.
 #[must_use]
 pub fn session_in(result: &str) -> Option<&str> {
-    let at = result.find("session_")?;
-    let tail = &result[at..];
-    let end = tail
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .unwrap_or(tail.len());
-    Some(&tail[..end]).filter(|id| id.len() > "session_".len())
+    result.match_indices("session_").find_map(|(at, _)| {
+        let tail = &result[at..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(tail.len());
+        Some(&tail[..end]).filter(|id| id.len() > "session_".len() && *id != "session_id")
+    })
 }
 
 /// The branch a `create_session` dispatches on: `outcome_branch`, else the

@@ -2800,7 +2800,7 @@ skill until it reads Ready, then dispatch",
             ),
         }],
         verdicts: &[VendoredVerdict {
-            id: "archive unverified",
+            id: "check run missing",
             gloss: "a child session archived with no exit-0 goal-Check receipt at its branch tip",
             class: "A dispatched child is done when the Check it was dispatched with passes at \
 the tip of its branch, not when it reports done. That goal Check is recorded once, when \
