@@ -92,10 +92,82 @@ pub fn root() -> PathBuf {
 /// the probe ran was whether some other process had left a root behind, and a
 /// case's executed functions moved with what else had run on the host.
 fn root_in(parent: &Path) -> PathBuf {
-    let own = parent.join(std::process::id().to_string());
-    let _ = std::fs::create_dir_all(&own);
-    let _ = reap_the_dead(parent);
+    let (own, claimed) = acquire(parent);
+    // THE DELETE IS OFF EVERY CASE'S CLOCK (CLOUD-3129): another run's dead
+    // tree — 1,166 entries, measured — was removed inside whichever case
+    // touched scratch first, which then missed the trophy budget for work it
+    // never did. The tree is claimed by a rename on the path and removed by a
+    // thread the case never waits on.
+    if !claimed.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name(String::from("scratch-reaper"))
+            .spawn(move || collect(&claimed));
+    }
     own
+}
+
+/// Where a reaper moves the trees it claims, out of every process's
+/// namespace: `<parent>/.reaping/<reaper pid>-<dead pid>`.
+const REAPING: &str = ".reaping";
+
+/// This process's root under `parent`, and the dead trees it claimed for
+/// removal — renamed into [`REAPING`], never deleted here, and claimed at most
+/// once per parent per process (CLOUD-3129).
+///
+/// A claimed tree whose reaper also died (its thread never finished) is
+/// adopted the same way, so nothing is left for good.
+fn acquire(parent: &Path) -> (PathBuf, Vec<PathBuf>) {
+    static CLAIMED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let me = std::process::id();
+    let own = parent.join(me.to_string());
+    let _ = std::fs::create_dir_all(&own);
+    {
+        let Ok(mut seen) = CLAIMED.lock() else {
+            return (own, Vec::new());
+        };
+        if seen.iter().any(|done| done == parent) {
+            return (own, Vec::new());
+        }
+        seen.push(parent.to_path_buf());
+    }
+    let reaping = parent.join(REAPING);
+    let mut claimed = Vec::new();
+    let mut claim = |from: &Path, dead: &str| {
+        let _ = std::fs::create_dir_all(&reaping);
+        let to = reaping.join(format!("{me}-{dead}"));
+        if std::fs::rename(from, &to).is_ok() {
+            claimed.push(to);
+        }
+    };
+    for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if let Ok(pid) = name.parse::<i32>()
+            && !pid_is_live(pid)
+        {
+            claim(&entry.path(), &name);
+        }
+    }
+    for entry in std::fs::read_dir(&reaping).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some((reaper, dead)) = name.split_once('-') else {
+            continue;
+        };
+        if reaper.parse::<i32>().is_ok_and(|pid| !pid_is_live(pid)) {
+            claim(&entry.path(), dead);
+        }
+    }
+    (own, claimed)
+}
+
+/// Remove trees [`acquire`] claimed; best effort, as the reap always was.
+fn collect(claimed: &[PathBuf]) {
+    for tree in claimed {
+        let _ = std::fs::remove_dir_all(tree);
+    }
 }
 
 /// An EMPTY scratch directory named `name`, under this process's root.
@@ -132,6 +204,27 @@ fn reap_the_dead(root: &Path) -> (usize, u64) {
             continue;
         };
         if !pid_is_live(pid) {
+            let bytes = bytes_under(&entry.path());
+            if std::fs::remove_dir_all(entry.path()).is_ok() {
+                reaped = (reaped.0 + 1, reaped.1 + bytes);
+            }
+        }
+    }
+    // A CLAIMED TREE WHOSE REAPER DIED (CLOUD-3129): [`acquire`] renamed it
+    // here and its thread never finished, so the collector frees it too.
+    for entry in std::fs::read_dir(root.join(REAPING))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let reaper_dead = name
+            .split_once('-')
+            .and_then(|(reaper, _)| reaper.parse::<i32>().ok())
+            .is_some_and(|pid| !pid_is_live(pid));
+        if reaper_dead {
             let bytes = bytes_under(&entry.path());
             if std::fs::remove_dir_all(entry.path()).is_ok() {
                 reaped = (reaped.0 + 1, reaped.1 + bytes);
@@ -316,6 +409,67 @@ mod tests {
             mine.join("corpus").exists(),
             "this process's own scratch must survive its own reap"
         );
+    }
+
+    /// A CASE NEVER PAYS FOR ANOTHER RUN'S LEFTOVERS (CLOUD-3129). A dead
+    /// pid's tree of 1,000 entries is claimed on the acquire path by one
+    /// rename, out of the scratch namespace, with every entry still there: no
+    /// deletion ran on the path. A second acquire in the same process claims
+    /// nothing. [`collect`], the off-path half, then removes it.
+    ///
+    /// Fails by: the acquire path deleting the tree inline (the claimed tree is
+    /// empty or gone), reaping on every acquire, or leaving the corpse in the
+    /// namespace.
+    #[test]
+    fn scratch_acquire_does_no_reaping_work_on_its_path() {
+        if !cfg!(unix) {
+            return;
+        }
+        // A FRESH DIRECTORY, NEVER WIPED: `scratch()` would `remove_dir_all`
+        // the last run's claimed thousand on this path. This one sits under
+        // this process's root, which a later process reaps off its own path.
+        let parent = root().join(format!(
+            "reaper-thousand-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        let dead = parent.join(i32::MAX.to_string());
+        std::fs::create_dir_all(&dead).expect("the dead tree");
+        // One file, 1,000 links to it: one syscall per entry, so seeding the
+        // corpse stays inside the case's own budget.
+        let seed = parent.join("seed");
+        std::fs::write(&seed, "").expect("the seed file");
+        for n in 0..1_000 {
+            std::fs::hard_link(&seed, dead.join(n.to_string())).expect("a leftover entry");
+        }
+        let (own, claimed) = acquire(&parent);
+        assert_eq!(own, parent.join(std::process::id().to_string()));
+        assert!(!dead.exists(), "the corpse leaves the namespace");
+        assert_eq!(claimed.len(), 1, "{claimed:?}");
+        // Every entry is a link to the seed, so its link count is the tree's
+        // entry count plus one: one `stat` instead of reading a thousand back.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(
+                std::fs::metadata(&seed).expect("the seed").nlink(),
+                1_001,
+                "nothing was deleted on the acquire path"
+            );
+        }
+        assert!(acquire(&parent).1.is_empty(), "claimed once per process");
+    }
+
+    /// The off-path half: [`collect`] removes what [`acquire`] claimed.
+    ///
+    /// Fails by: a claimed tree left on disk for good.
+    #[test]
+    fn scratch_collect_removes_a_claimed_tree() {
+        let claimed = scratch("reaper-collect").join("claimed");
+        std::fs::create_dir_all(claimed.join("inner")).expect("a claimed tree");
+        collect(std::slice::from_ref(&claimed));
+        assert!(!claimed.exists());
     }
 
     /// [`root`]'s own half of the split: WHICH parent every caller shares.
