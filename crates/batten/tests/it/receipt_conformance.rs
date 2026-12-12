@@ -6982,6 +6982,13 @@ fn every_real_case_has_a_scenario() {
         Vec::<&str>::new(),
         "real cases with no scenario"
     );
+    let killed: BTreeSet<&str> = all
+        .case
+        .iter()
+        .filter(|case| case.killed)
+        .map(|case| case.id.as_str())
+        .collect();
+    assert_eq!(killed, ["A6", "A6b"].into(), "the killed laps, both real");
     let typed = |scenario: Option<&str>| Case {
         real: true,
         scenario: scenario.map(str::to_owned),

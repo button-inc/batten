@@ -173,7 +173,7 @@ expect = "`ran=0`; `keys` = the open units; each step's record is written once m
 id = "A1"
 section = "A. Same head"
 real = true
-scenario = "unset"
+scenario = "b"
 given = "setup: green lap at H, records listing none open — action: lap again, same container"
 expect = "`ran=0 keys=0 diffs=0 compiles=0 records=0 pushed=0`; zero-change ceiling"
 
@@ -181,7 +181,7 @@ expect = "`ran=0 keys=0 diffs=0 compiles=0 records=0 pushed=0`; zero-change ceil
 id = "A2"
 section = "A. Same head"
 real = true
-scenario = "unset"
+scenario = "cold"
 given = "setup: green lap at H elsewhere — action: lap in a fresh container"
 expect = "as A1; `record_listings=1`; fresh-container ceiling"
 
@@ -189,7 +189,7 @@ expect = "as A1; `record_listings=1`; fresh-container ceiling"
 id = "A3"
 section = "A. Same head"
 real = true
-scenario = "unset"
+scenario = "cold"
 given = "setup: as A2 — action: the fresh container runs a different engine build, same scheme version"
 expect = "as A2 for all kinds, `E` included"
 
@@ -216,7 +216,7 @@ id = "A6"
 section = "A. Same head"
 real = true
 killed = true
-scenario = "unset"
+scenario = "cold"
 given = "setup: lap at H killed after `j` of `n` units pushed, concurrency 1 — action: lap again, same container"
 expect = "`ran = n − j`, `records=1`, `diffs=0`"
 
@@ -225,7 +225,7 @@ id = "A6b"
 section = "A. Same head"
 real = true
 killed = true
-scenario = "unset"
+scenario = "cold"
 given = "setup: as A6 — action: lap again, fresh container"
 expect = "`n − j ≤ ran ≤ n − j` + units finished during the push in flight of the kill; `records=1`"
 
@@ -278,7 +278,7 @@ expect = "`minted=0 records=0`; no unit whose inputs are uncommitted is answered
 id = "B1"
 section = "B. A branch moving forward"
 real = true
-scenario = "unset"
+scenario = "other"
 given = "change: a path no unit of the step reads"
 expect = "`ran=0 keys=0`"
 
@@ -286,7 +286,7 @@ expect = "`ran=0 keys=0`"
 id = "B2"
 section = "B. A branch moving forward"
 real = true
-scenario = "unset"
+scenario = "other"
 given = "change: a path one unit reads"
 expect = "`ran=1 keys=1`; small-change ceiling"
 
@@ -396,7 +396,7 @@ expect = "`ran=1`"
 id = "B19"
 section = "B. A branch moving forward"
 real = true
-scenario = "unset"
+scenario = "other"
 given = "change: one engine source file"
 expect = "`ran=0` for every step that neither compiles nor reads engine source; that count is in the row"
 
@@ -478,7 +478,7 @@ expect = "every unit of every step"
 id = "C9"
 section = "C. Parts of the key that are not files"
 real = true
-scenario = "unset"
+scenario = "b"
 given = "change: the engine build, scheme version unchanged"
 expect = "`ran=0` for all kinds, `E` included"
 
@@ -560,7 +560,7 @@ expect = "`ran=0`"
 id = "D3"
 section = "D. The merge target and rewritten history"
 real = true
-scenario = "unset"
+scenario = "other"
 given = "action: rebase onto a moved target whose new tip was lapped; no conflict; same container"
 expect = "`diff_base=record` (the pre-rebase record); `keys ≤ |reach(target's move)|`; `ran` = units reading both a branch-changed and a target-moved path"
 
@@ -641,7 +641,7 @@ expect = "counters identical to a fresh container's; the target is fetched withi
 id = "E1"
 section = "E. Branches off the target"
 real = true
-scenario = "unset"
+scenario = "cold"
 given = "setup and action: new branch at a lapped target tip, no change, fresh container"
 expect = "as A2"
 
@@ -649,7 +649,7 @@ expect = "as A2"
 id = "E2"
 section = "E. Branches off the target"
 real = true
-scenario = "unset"
+scenario = "cold"
 given = "setup and action: as E1 with one unit changed"
 expect = "`ran=1 keys=1`; `diff_base=target`; small-change ceiling"
 
@@ -735,7 +735,7 @@ expect = "A1, A2, B2 and E2 counters are unchanged"
 id = "F5"
 section = "F. Scale"
 real = true
-scenario = "unset"
+scenario = "cold"
 given = "setup: fresh container on the 2,000-commit branch"
 expect = "as A2"
 
