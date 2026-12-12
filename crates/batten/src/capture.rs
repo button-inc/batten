@@ -1210,11 +1210,15 @@ impl Spool {
     ///
     /// Returns an error when the spool cannot be created.
     pub fn open_in(dir: &Path, stream: LiveStream, key: &str) -> Result<Self> {
-        // Lazy (CLOUD-2904): nothing touches the disk until the first commit, so
-        // a quiet stream costs no directory, file or watermark. A reader of a
-        // spool not yet written sees `LiveRead::Absent`, as it would a moment
-        // before the command started.
+        // Lazy (CLOUD-2904), but only past the directory: making it here is
+        // what fails a run whose spool cannot exist before its child does any
+        // work (`a_teed_child_is_reaped_when_its_output_cannot_be_written`),
+        // and once it exists that is one `mkdir` answering EEXIST. The data
+        // file and watermark wait for the first commit, so a reader of a spool
+        // not yet written sees `LiveRead::Absent`.
         let dir = dir.to_path_buf();
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("create the live capture directory {}", dir.display()))?;
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
         let watermark_path = dir.join(format!("{handle}.watermark"));
@@ -4028,7 +4032,18 @@ mod tests {
         let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "quiet").unwrap();
         spool.commit(b"").unwrap();
         let again = spool.reopen().unwrap();
-        assert!(!dir.exists(), "an unwritten spool made its directory");
+        let made = |suffix: &str| {
+            dir.join(format!(
+                "{}{suffix}",
+                live_handle(LiveStream::STDOUT, "quiet")
+            ))
+            .exists()
+        };
+        assert!(!made(""), "an unwritten spool made its data file");
+        assert!(
+            !made(".watermark"),
+            "an unwritten spool published a watermark"
+        );
         assert!(matches!(
             read_live_in(&dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
             LiveRead::Absent
