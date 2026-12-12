@@ -31924,7 +31924,12 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     let scan_inputs: [&[u8]; 2] = [label.as_bytes(), records.as_bytes()];
     let saved: Option<(hook_work::Cursor, Vec<String>)> =
         hook_work::load(cache.as_deref(), "filed-scan", &scan_inputs);
-    let delta = hook_work::changed_since(&hook_work::Checkout(root), saved.as_ref().map(|s| &s.0));
+    let mut work = hook_work::Work::default();
+    let delta = hook_work::changed_since(
+        &hook_work::Checkout(root),
+        saved.as_ref().map(|s| &s.0),
+        &mut work,
+    );
     let (scope, kept) = match (&delta, &saved) {
         (Some((Some(changed), _)), Some((_, flagged))) => (
             rules::Scope::Changed(changed.clone()),
@@ -31936,9 +31941,6 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         ),
         _ => (rules::Scope::Tree, Vec::new()),
     };
-    if let rules::Scope::Changed(changed) = &scope {
-        hook_work::record(|work| work.paths_scanned += changed.len());
-    }
     let scan = rules::run_static_over(
         &selected,
         &config.provisions,
@@ -32030,6 +32032,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
                     &base,
                     &grammar,
                     saved.as_ref(),
+                    &mut work,
                 )?;
                 if saved.as_ref() != Some(&closed) {
                     hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
@@ -32085,7 +32088,6 @@ fn row_closed(authority: &Path, key: &str) -> bool {
 /// after it, and a cursor the current head does not descend from is never
 /// trusted — the work is recomputed once, from nothing.
 pub mod hook_work {
-    use std::cell::Cell;
     use std::collections::BTreeSet;
 
     use serde::{Deserialize, Serialize};
@@ -32105,25 +32107,14 @@ pub mod hook_work {
         pub paths_scanned: usize,
     }
 
-    thread_local! {
-        static WORK: Cell<Work> = const {
-            Cell::new(Work { commits: 0, transcript_bytes: 0, modules_compiled: 0, paths_scanned: 0 })
-        };
-    }
-
-    /// Add to this thread's running count.
-    pub fn record(add: impl FnOnce(&mut Work)) {
-        WORK.with(|cell| {
-            let mut work = cell.get();
-            add(&mut work);
-            cell.set(work);
-        });
-    }
-
-    /// This thread's count since the last `take`, which starts it again at zero.
-    #[must_use]
-    pub fn take() -> Work {
-        WORK.with(|cell| cell.replace(Work::default()))
+    impl Work {
+        /// Add what `other` read to this count.
+        pub fn add(&mut self, other: Work) {
+            self.commits += other.commits;
+            self.transcript_bytes += other.transcript_bytes;
+            self.modules_compiled += other.modules_compiled;
+            self.paths_scanned += other.paths_scanned;
+        }
     }
 
     /// A history the closed-row set is read from: git in production
@@ -32160,6 +32151,7 @@ pub mod hook_work {
         base: &str,
         keys: &dyn race::Keys,
         saved: Option<&Closed>,
+        work: &mut Work,
     ) -> Option<Closed> {
         let head = history.head()?;
         let usable = saved.filter(|saved| saved.base == base);
@@ -32175,7 +32167,7 @@ pub mod hook_work {
             _ => (BTreeSet::new(), vec![base]),
         };
         let messages = history.messages(&head, &hidden)?;
-        record(|work| work.commits += messages.len());
+        work.commits += messages.len();
         for message in &messages {
             rows.extend(race::closes(message, keys));
         }
@@ -32211,6 +32203,7 @@ pub mod hook_work {
     pub fn changed_since(
         tree: &dyn Tree,
         saved: Option<&Cursor>,
+        work: &mut Work,
     ) -> Option<(Option<BTreeSet<String>>, Cursor)> {
         let head = tree.head()?;
         let dirty = tree.dirty()?;
@@ -32226,6 +32219,7 @@ pub mod hook_work {
             if let Some(saved) = saved {
                 changed.extend(saved.dirty.iter().cloned());
             }
+            work.paths_scanned += changed.len();
             changed
         });
         Some((changed, Cursor { head, dirty }))
@@ -32439,8 +32433,9 @@ pub mod hook_work {
         /// One warm adjudication after one new commit and one edit, counted.
         fn warm_step(n: usize) -> Work {
             let mut log = Log::branch(n);
-            let closed = closed_rows(&log, "trunk", &Keys, None);
-            let cursor = changed_since(&log, None).map(|(_, cursor)| cursor);
+            let mut cold = Work::default();
+            let closed = closed_rows(&log, "trunk", &Keys, None, &mut cold);
+            let cursor = changed_since(&log, None, &mut cold).map(|(_, cursor)| cursor);
             let head = log.head.clone();
             log.commit(
                 "next",
@@ -32449,13 +32444,11 @@ pub mod hook_work {
                 "src/next.rs",
             );
             log.dirty.insert("src/edit.rs".to_owned());
-            let _ = take();
-            let closed = closed_rows(&log, "trunk", &Keys, closed.as_ref());
+            let mut work = Work::default();
+            let closed = closed_rows(&log, "trunk", &Keys, closed.as_ref(), &mut work);
             assert!(closed.is_some_and(|closed| closed.rows.contains("CLOUD-9999")));
-            if let Some((Some(changed), _)) = changed_since(&log, cursor.as_ref()) {
-                record(|work| work.paths_scanned += changed.len());
-            }
-            take()
+            assert!(changed_since(&log, cursor.as_ref(), &mut work).is_some());
+            work
         }
 
         #[test]
@@ -32470,33 +32463,39 @@ pub mod hook_work {
         #[test]
         fn closed_rows_incremental_equals_the_whole_log() {
             let mut log = Log::branch(3);
-            let mut closed = closed_rows(&log, "trunk", &Keys, None);
+            let mut work = Work::default();
+            let mut closed = closed_rows(&log, "trunk", &Keys, None, &mut work);
             for at in 3..12 {
                 let head = log.head.clone();
                 let message = format!("step\n\nFixes CLOUD-{}", at * 7);
                 log.commit(&format!("c{at}"), Some(&head), &message, "src/x.rs");
-                closed = closed_rows(&log, "trunk", &Keys, closed.as_ref());
+                closed = closed_rows(&log, "trunk", &Keys, closed.as_ref(), &mut work);
             }
             let rows = closed.map(|closed| closed.rows).unwrap_or_default();
             assert_eq!(rows, whole(&log));
             assert_eq!(rows.len(), 10);
+            assert_eq!(work.commits, 12);
         }
 
         #[test]
         fn closed_rows_recompute_once_on_a_non_descendant_head() {
             let mut log = Log::branch(6);
-            let saved = closed_rows(&log, "trunk", &Keys, None);
+            let saved = closed_rows(&log, "trunk", &Keys, None, &mut Work::default());
             // A rewritten branch: the head no longer descends from the saved one.
             log.commit("r0", Some("trunk"), "redo\n\nCloses CLOUD-500", "src/r.rs");
-            let _ = take();
-            let warm = closed_rows(&log, "trunk", &Keys, saved.as_ref());
-            assert_eq!(take().commits, 1);
-            assert_eq!(warm, closed_rows(&log, "trunk", &Keys, None));
+            let mut work = Work::default();
+            let warm = closed_rows(&log, "trunk", &Keys, saved.as_ref(), &mut work);
+            assert_eq!(work.commits, 1);
+            let cold = closed_rows(&log, "trunk", &Keys, None, &mut Work::default());
+            assert_eq!(warm, cold);
             assert_eq!(warm.as_ref().map(|w| w.rows.clone()), Some(whole(&log)));
             // Once recomputed, the same head reads nothing.
-            let _ = take();
-            assert_eq!(closed_rows(&log, "trunk", &Keys, warm.as_ref()), warm);
-            assert_eq!(take().commits, 0);
+            let mut again = Work::default();
+            assert_eq!(
+                closed_rows(&log, "trunk", &Keys, warm.as_ref(), &mut again),
+                warm
+            );
+            assert_eq!(again.commits, 0);
         }
 
         #[test]
@@ -32507,41 +32506,59 @@ pub mod hook_work {
                 head: log.head.clone(),
                 rows: BTreeSet::from(["CLOUD-1".to_owned()]),
             };
-            let got = closed_rows(&log, "trunk", &Keys, Some(&saved));
+            let got = closed_rows(&log, "trunk", &Keys, Some(&saved), &mut Work::default());
             assert_eq!(got.map(|got| got.rows), Some(whole(&log)));
         }
 
         #[test]
         fn filed_here_cursor_reads_only_changed_paths() {
             let mut log = Log::branch(5);
-            assert_eq!(changed_since(&log, None).map(|(c, _)| c), Some(None));
+            let mut work = Work::default();
+            assert_eq!(
+                changed_since(&log, None, &mut work).map(|(c, _)| c),
+                Some(None)
+            );
             log.dirty.insert("a".to_owned());
-            let cursor = changed_since(&log, None).map(|(_, cursor)| cursor);
+            let cursor = changed_since(&log, None, &mut work).map(|(_, cursor)| cursor);
             log.dirty.clear();
+            assert_eq!(work.paths_scanned, 0);
             // Same head: only what was or is dirty.
-            let (same, cursor) = changed_since(&log, cursor.as_ref()).unwrap_or_default();
+            let (same, cursor) =
+                changed_since(&log, cursor.as_ref(), &mut work).unwrap_or_default();
             assert_eq!(same, Some(BTreeSet::from(["a".to_owned()])));
             assert!(cursor.dirty.is_empty());
             // A descendant head: only what its commits changed.
             let head = log.head.clone();
             log.commit("d", Some(&head), "x", "b");
-            let (ahead, cursor) = changed_since(&log, Some(&cursor)).unwrap_or_default();
+            let (ahead, cursor) = changed_since(&log, Some(&cursor), &mut work).unwrap_or_default();
             assert_eq!(ahead, Some(BTreeSet::from(["b".to_owned()])));
+            assert_eq!(work.paths_scanned, 2);
             // A rewritten head is the whole tree.
             log.commit("r", Some("trunk"), "x", "c");
             assert_eq!(
-                changed_since(&log, Some(&cursor)).map(|(c, _)| c),
+                changed_since(&log, Some(&cursor), &mut work).map(|(c, _)| c),
                 Some(None)
             );
         }
 
         #[test]
-        fn hook_work_take_resets() {
-            record(|work| work.modules_compiled += 2);
-            record(|work| work.transcript_bytes += 3);
-            let got = take();
-            assert_eq!((got.modules_compiled, got.transcript_bytes), (2, 3));
-            assert_eq!(take(), Work::default());
+        fn hook_work_add_sums_every_field() {
+            let mut work = Work {
+                commits: 1,
+                transcript_bytes: 2,
+                modules_compiled: 3,
+                paths_scanned: 4,
+            };
+            work.add(work);
+            assert_eq!(
+                work,
+                Work {
+                    commits: 2,
+                    transcript_bytes: 4,
+                    modules_compiled: 6,
+                    paths_scanned: 8,
+                }
+            );
         }
     }
 }
