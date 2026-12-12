@@ -138,7 +138,7 @@ fn a_declined_key_advanced_to_in_review_is_refused() {
         &["CLOUD-1110"],
         &[],
     );
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -152,11 +152,11 @@ fn a_declined_key_advanced_to_in_review_is_refused() {
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(2),
         "a dishonest column is the policy verdict"
     );
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(
         err.contains("CLOUD-1110"),
         "the finding names the key: {err}"
@@ -178,7 +178,7 @@ fn a_declined_key_still_in_the_queue_is_clean() {
         &["CLOUD-1110"],
         &[],
     );
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -192,10 +192,10 @@ fn a_declined_key_still_in_the_queue_is_clean() {
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -204,17 +204,17 @@ fn a_declined_key_still_in_the_queue_is_clean() {
 #[test]
 fn a_row_closed_in_the_body_and_merged_is_left_alone() {
     let dir = evidence("landed-closed", &[("CLOUD-1120", "726")], &[], &[]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-1120", "In Review")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -223,14 +223,14 @@ fn a_row_closed_in_the_body_and_merged_is_left_alone() {
 #[test]
 fn an_in_progress_row_a_merged_pr_closed_is_behind_git() {
     let dir = evidence("landed-behind", &[("CLOUD-1120", "726")], &[], &[]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-1120", "In Progress")]),
     );
 
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(Some(out.code), Some(2));
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("In Progress -> In Review"), "{err}");
     assert!(err.contains("behind-git"), "{err}");
 }
@@ -240,17 +240,17 @@ fn an_in_progress_row_a_merged_pr_closed_is_behind_git() {
 #[test]
 fn a_key_is_not_drained_by_a_longer_key_that_starts_with_it() {
     let dir = evidence("landed-substring", &[("CLOUD-179", "726")], &[], &[]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-17", "In Progress")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -259,7 +259,7 @@ fn a_key_is_not_drained_by_a_longer_key_that_starts_with_it() {
 #[test]
 fn an_asserted_landing_names_its_ref_in_the_finding() {
     let dir = evidence("landed-asserted", &[], &[], &[("CLOUD-903", "abc1234")]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -272,8 +272,8 @@ fn an_asserted_landing_names_its_ref_in_the_finding() {
         &board(&[("CLOUD-903", "In Progress")]),
     );
 
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(Some(out.code), Some(2));
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("asserted by --landed-by: abc1234"), "{err}");
 }
 
@@ -285,18 +285,18 @@ fn an_asserted_landing_names_its_ref_in_the_finding() {
 #[test]
 fn a_sweep_with_no_merged_pr_evidence_refuses_rather_than_passing() {
     let dir = scratch("landed-no-evidence");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check"],
         &board(&[("CLOUD-1120", "In Progress")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(1),
         "could-not-look is not the verdict code"
     );
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("--merged-prs"), "{err}");
     assert!(
         !err.contains("every column agrees"),
@@ -310,14 +310,14 @@ fn a_sweep_with_no_merged_pr_evidence_refuses_rather_than_passing() {
 #[test]
 fn evidence_that_cannot_be_read_refuses_rather_than_reading_as_empty() {
     let dir = scratch("landed-unreadable");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "nothing-here.tsv"],
         &board(&[("CLOUD-1120", "In Progress")]),
     );
 
-    assert_eq!(out.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(Some(out.code), Some(1));
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("cannot be read"), "{err}");
 }
 
@@ -326,13 +326,13 @@ fn evidence_that_cannot_be_read_refuses_rather_than_reading_as_empty() {
 #[test]
 fn a_payload_missing_status_is_could_not_look() {
     let dir = evidence("landed-bad-payload", &[("CLOUD-1", "1")], &[], &[]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         r#"[{"id":"CLOUD-1"}]"#,
     );
 
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(Some(out.code), Some(1));
 }
 
 /// A STRAY LINE IS SKIPPED RATHER THAN REFUSING THE RUN. These files are
@@ -344,17 +344,17 @@ fn a_header_line_in_the_evidence_does_not_stop_the_sweep() {
     let dir = scratch("landed-header");
     std::fs::write(dir.join("merged.tsv"), "issue\tpr\nCLOUD-1120\t726\n")
         .expect("write evidence with a header");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-1120", "In Progress")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(2),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -374,7 +374,7 @@ fn a_key_closed_by_a_commit_on_main_is_behind_git() {
     let dir = scratch("landed-claimed");
     std::fs::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
     std::fs::write(dir.join("claimed.tsv"), "CLOUD-1120\n").expect("write claimed evidence");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -388,12 +388,12 @@ fn a_key_closed_by_a_commit_on_main_is_behind_git() {
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(2),
         "the claimed arm must drain this row: {}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("In Progress -> In Review"), "{err}");
     assert!(err.contains("behind-git"), "{err}");
 }
@@ -406,17 +406,17 @@ fn a_key_closed_by_a_commit_on_main_is_behind_git() {
 fn the_same_row_is_clean_when_the_claimed_evidence_is_withheld() {
     let dir = scratch("landed-claimed-null");
     std::fs::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-1120", "In Progress")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "nothing but the claimed arm drains this row, so withholding it must be clean: {}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -427,19 +427,19 @@ fn the_same_row_is_clean_when_the_claimed_evidence_is_withheld() {
 #[test]
 fn a_sweep_without_the_claimed_arm_says_the_arm_is_unsupplied() {
     let dir = evidence("landed-claimed-unsaid", &[("CLOUD-1120", "726")], &[], &[]);
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
         &board(&[("CLOUD-9999", "Todo")]),
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "a clean board is still clean: {}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(
         err.contains("--claimed"),
         "a two-arm sweep must not read as a three-arm one: {err}"
@@ -453,7 +453,7 @@ fn a_sweep_with_the_claimed_arm_is_quiet_about_it() {
     let dir = scratch("landed-claimed-said");
     std::fs::write(dir.join("merged.tsv"), "CLOUD-1120\t726\n").expect("write merged evidence");
     std::fs::write(dir.join("claimed.tsv"), "CLOUD-903\n").expect("write claimed evidence");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -466,7 +466,7 @@ fn a_sweep_with_the_claimed_arm_is_quiet_about_it() {
         &board(&[("CLOUD-9999", "Todo")]),
     );
 
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(
         !err.contains("--claimed"),
         "the notice must fire only on the arm being absent: {err}"
@@ -490,7 +490,7 @@ fn a_declined_key_released_to_done_is_refused() {
         &["CLOUD-1110"],
         &[],
     );
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -504,12 +504,12 @@ fn a_declined_key_released_to_done_is_refused() {
     );
 
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(2),
         "a declined key that shipped is the strongest form of the lie: {}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str());
     assert!(err.contains("CLOUD-1110"), "{err}");
     assert!(err.contains("declined-but-advanced"), "{err}");
 }
@@ -543,7 +543,7 @@ fn the_finding_carries_no_body_text() {
         &["CLOUD-1110"],
         &[],
     );
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -559,8 +559,8 @@ fn the_finding_carries_no_body_text() {
 
     let whole = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.out.as_str()),
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
     assert!(
         !whole.contains("SECRET-CUSTOMER-DETAIL"),
@@ -588,7 +588,7 @@ fn dated_board(id: &str, updated: &str, attachment: Option<&str>, branch: &str) 
 }
 
 /// Run the arm against a scratch dir carrying empty merged-PR evidence.
-fn abandoned_run(name: &str, extra: &[&str], payload: &str) -> std::process::Output {
+fn abandoned_run(name: &str, extra: &[&str], payload: &str) -> common::Ran {
     let dir = scratch(name);
     std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
     let mut args = vec![
@@ -600,7 +600,7 @@ fn abandoned_run(name: &str, extra: &[&str], payload: &str) -> std::process::Out
         "2026-08-20",
     ];
     args.extend_from_slice(extra);
-    common::run_with_stdin(&dir, &args, payload)
+    common::run_in_with_stdin(&dir, &args, payload)
 }
 
 /// THE ENGINE READS THE THREE KEYS. A unit case cannot show this: it hands the
@@ -615,11 +615,11 @@ fn the_boundary_builds_the_claim_the_predicate_decides_over() {
     );
     let whole = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.out.as_str()),
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(2),
         "a dead claim is the verdict: {whole}"
     );
@@ -657,14 +657,10 @@ fn a_claim_a_pull_request_is_serving_is_left_alone() {
     );
     let whole = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.out.as_str()),
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a served claim is clean: {whole}"
-    );
+    assert_eq!(Some(out.code), Some(0), "a served claim is clean: {whole}");
     assert!(whole.contains("0 claimed-abandoned"), "{whole}");
 }
 
@@ -681,7 +677,7 @@ fn a_branch_named_in_the_refs_evidence_rescues_a_claim() {
 ",
     )
     .expect("refs are writable");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -696,10 +692,10 @@ fn a_branch_named_in_the_refs_evidence_rescues_a_claim() {
         &dated_board("CLOUD-1", "2026-08-01", None, "feat/live"),
     );
     assert_eq!(
-        out.status.code(),
+        Some(out.code),
         Some(0),
         "a live branch rescues: {}",
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
 }
 
@@ -713,7 +709,7 @@ fn the_report_names_the_bound_it_used_rather_than_the_default() {
         &["--max-idle-days", "5"],
         &dated_board("CLOUD-1", "2026-08-01", None, ""),
     );
-    let whole = String::from_utf8_lossy(&out.stdout).to_string();
+    let whole = std::borrow::Cow::<str>::Borrowed(out.out.as_str()).to_string();
     assert!(whole.contains("idle > 5d"), "{whole}");
 }
 
@@ -728,10 +724,10 @@ fn a_stale_row_missing_a_key_refuses_rather_than_sweeping_clean() {
     );
     let whole = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.out.as_str()),
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
-    assert_eq!(out.status.code(), Some(1), "could-not-look: {whole}");
+    assert_eq!(Some(out.code), Some(1), "could-not-look: {whole}");
     assert!(whole.contains("attachments"), "{whole}");
 }
 
@@ -741,13 +737,13 @@ fn a_stale_row_missing_a_key_refuses_rather_than_sweeping_clean() {
 #[test]
 fn a_sweep_with_no_merged_pr_evidence_refuses_rather_than_over_reporting() {
     let dir = scratch("abandoned-needs-evidence");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &["landed", "abandoned", "--instant", "2026-08-20"],
         &dated_board("CLOUD-1", "2026-08-01", None, ""),
     );
-    let whole = String::from_utf8_lossy(&out.stderr).to_string();
-    assert_eq!(out.status.code(), Some(1), "{whole}");
+    let whole = std::borrow::Cow::<str>::Borrowed(out.err.as_str()).to_string();
+    assert_eq!(Some(out.code), Some(1), "{whole}");
     assert!(whole.contains("--merged-prs"), "{whole}");
 }
 
@@ -765,8 +761,8 @@ fn the_abandonment_finding_carries_no_body_text() {
     );
     let whole = format!(
         "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::borrow::Cow::<str>::Borrowed(out.out.as_str()),
+        std::borrow::Cow::<str>::Borrowed(out.err.as_str())
     );
     assert!(
         !whole.contains("SECRET-CUSTOMER-DETAIL"),
@@ -784,7 +780,7 @@ fn an_abandonment_sweep_without_the_claimed_arm_says_so() {
         &[],
         &dated_board("CLOUD-1", "2026-08-20", None, ""),
     );
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str()).to_string();
     assert!(err.contains("--claimed"), "{err}");
     assert!(err.contains("reads as abandoned"), "{err}");
 }
@@ -794,7 +790,7 @@ fn an_abandonment_sweep_with_the_claimed_arm_is_quiet_about_it() {
     let dir = scratch("abandoned-claimed-supplied");
     std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
     std::fs::write(dir.join("claimed.tsv"), "CLOUD-9\n").expect("evidence is writable");
-    let out = common::run_with_stdin(
+    let out = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
@@ -808,6 +804,6 @@ fn an_abandonment_sweep_with_the_claimed_arm_is_quiet_about_it() {
         ],
         &dated_board("CLOUD-1", "2026-08-20", None, ""),
     );
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    let err = std::borrow::Cow::<str>::Borrowed(out.err.as_str()).to_string();
     assert!(!err.contains("--claimed"), "{err}");
 }
