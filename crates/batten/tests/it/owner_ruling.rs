@@ -58,6 +58,9 @@ fn repo_over(name: &str, whole: bool) -> PathBuf {
                 ("rule", "id", RULE),
                 ("rule", "id", "call answer unknown"),
                 ("mint", "name", "issue-read"),
+                // The class an override request names (`override request
+                // --verdict`), declared by the authority's `[[verdict]]` row.
+                ("verdict", "id", RULE),
             ]),
             common::declared_patterns()
         )
