@@ -229,7 +229,7 @@ fn cached_forge_slice(path: &Path, named: &str) -> Option<String> {
         &entry_for(named, "forge")?,
         &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
     )?;
-    String::from_utf8(body).ok()
+    String::from_utf8(body.into_vec()).ok()
 }
 
 /// Store `slice`, sliced from `text`, under the digest [`read_text`] took of it.

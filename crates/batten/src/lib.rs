@@ -32316,8 +32316,8 @@ pub mod hook_work {
         const EVENTS: [crate::config_model::Event; 6] = [
             crate::config_model::Event::Stop,
             crate::config_model::Event::SubagentStop,
-            crate::config_model::Event::PreToolUse,
-            crate::config_model::Event::PostToolUse,
+            crate::config_model::Event::PreTool,
+            crate::config_model::Event::PostTool,
             crate::config_model::Event::UserPromptSubmit,
             crate::config_model::Event::SessionStart,
         ];
