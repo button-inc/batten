@@ -1779,79 +1779,85 @@ fn a_comment_edit_derives_no_case_digest() {
     );
 }
 
-/// AN ORPHANED RECORDER ENDS ONLY THE SUITE IT STARTED UNDER (10 Dec, lap on
-/// `dfc4445`): the owner watch sent `SIGTERM` to whatever `getppid()` named
-/// once the owner was gone, and a recorder whose nextest had died with its seed
-/// was by then reparented to the lap's child subreaper, so a case that kills a
-/// seed mid-reach ended the lap's own `test:cargo` and `test:traced` (143).
-/// Here this case is the subreaper, and the recorder's starting parent, an
-/// `sh`, exits once the recorder is recording. Fails by: signalling the parent of the moment, which
-/// ends this case with `SIGTERM`.
+/// Cases whose subject exists only where `cfg(target_os = "linux")` holds: the gate
+/// sits on this module, not on each case.
 #[cfg(target_os = "linux")]
-#[test]
-fn an_orphaned_recorder_never_signals_its_new_parent() {
-    use std::io::BufRead as _;
-    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).expect("subreaper");
-    let reach = common::scratch("orphaned-recorder").join("reach");
-    std::fs::create_dir_all(&reach).unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the owner is a process this case ends, which `common::batten` cannot be"
-    )]
-    let mut owner = std::process::Command::new("cat")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .expect("start the owner");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the recorder's starting parent must exit first, so it is a shell's background job"
-    )]
-    let mut starter = std::process::Command::new("sh");
-    starter
-        .args([
-            "-c",
-            "\"$0\" __schema-record tail -f /dev/null </dev/null >/dev/null 2>&1 & echo $!; read -r _; exit 0",
-        ])
-        .arg(common::batten_exe())
-        .env(batten::mutate::schema::REACH, &reach)
-        .env("BATTEN_SUITE_OWNER", owner.id().to_string())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut starter, 0);
-    let mut shell = starter.spawn().expect("start the shell");
-    let group = shell.id();
-    let mut line = String::new();
-    std::io::BufReader::new(shell.stdout.take().expect("its stdout"))
-        .read_line(&mut line)
-        .expect("the recorder's pid");
-    // THE RECORDER STARTED UNDER ITS SHELL, as one starts under its nextest:
-    // its record directory exists only once it is past its owner watch.
-    while !std::fs::read_dir(&reach)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| entry.path().join("case").is_file())
-    {
-        std::thread::yield_now();
+mod linux {
+    use super::*;
+
+    /// AN ORPHANED RECORDER ENDS ONLY THE SUITE IT STARTED UNDER (10 Dec, lap on
+    /// `dfc4445`): the owner watch sent `SIGTERM` to whatever `getppid()` named
+    /// once the owner was gone, and a recorder whose nextest had died with its seed
+    /// was by then reparented to the lap's child subreaper, so a case that kills a
+    /// seed mid-reach ended the lap's own `test:cargo` and `test:traced` (143).
+    /// Here this case is the subreaper, and the recorder's starting parent, an
+    /// `sh`, exits once the recorder is recording. Fails by: signalling the parent of the moment, which
+    /// ends this case with `SIGTERM`.
+    #[test]
+    fn an_orphaned_recorder_never_signals_its_new_parent() {
+        use std::io::BufRead as _;
+        rustix::process::set_child_subreaper(Some(rustix::process::getpid())).expect("subreaper");
+        let reach = common::scratch("orphaned-recorder").join("reach");
+        std::fs::create_dir_all(&reach).unwrap();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "stays, and test-only: the owner is a process this case ends, which `common::batten` cannot be"
+        )]
+        let mut owner = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the owner");
+        #[expect(
+            clippy::disallowed_types,
+            reason = "stays, and test-only: the recorder's starting parent must exit first, so it is a shell's background job"
+        )]
+        let mut starter = std::process::Command::new("sh");
+        starter
+            .args([
+                "-c",
+                "\"$0\" __schema-record tail -f /dev/null </dev/null >/dev/null 2>&1 & echo $!; read -r _; exit 0",
+            ])
+            .arg(common::batten_exe())
+            .env(batten::mutate::schema::REACH, &reach)
+            .env("BATTEN_SUITE_OWNER", owner.id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        std::os::unix::process::CommandExt::process_group(&mut starter, 0);
+        let mut shell = starter.spawn().expect("start the shell");
+        let group = shell.id();
+        let mut line = String::new();
+        std::io::BufReader::new(shell.stdout.take().expect("its stdout"))
+            .read_line(&mut line)
+            .expect("the recorder's pid");
+        // THE RECORDER STARTED UNDER ITS SHELL, as one starts under its nextest:
+        // its record directory exists only once it is past its owner watch.
+        while !std::fs::read_dir(&reach)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.path().join("case").is_file())
+        {
+            std::thread::yield_now();
+        }
+        drop(shell.stdin.take());
+        assert!(shell.wait().expect("the shell ends").success());
+        let recorder = line.trim().parse::<i32>().expect("a pid");
+        drop(owner.stdin.take());
+        let _ = owner.wait();
+        let status = rustix::process::waitpid(
+            rustix::process::Pid::from_raw(recorder),
+            rustix::process::WaitOptions::empty(),
+        )
+        .expect("wait for the recorder")
+        .expect("it exited")
+        .1;
+        if let Some(leader) = rustix::process::Pid::from_raw(i32::try_from(group).expect("a pid")) {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+        assert_eq!(
+            status.exit_status(),
+            Some(3),
+            "the recorder ends itself once its owner is gone"
+        );
     }
-    drop(shell.stdin.take());
-    assert!(shell.wait().expect("the shell ends").success());
-    let recorder = line.trim().parse::<i32>().expect("a pid");
-    drop(owner.stdin.take());
-    let _ = owner.wait();
-    let status = rustix::process::waitpid(
-        rustix::process::Pid::from_raw(recorder),
-        rustix::process::WaitOptions::empty(),
-    )
-    .expect("wait for the recorder")
-    .expect("it exited")
-    .1;
-    if let Some(leader) = rustix::process::Pid::from_raw(i32::try_from(group).expect("a pid")) {
-        let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
-    }
-    assert_eq!(
-        status.exit_status(),
-        Some(3),
-        "the recorder ends itself once its owner is gone"
-    );
 }
