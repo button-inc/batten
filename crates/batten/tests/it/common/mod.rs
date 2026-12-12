@@ -652,7 +652,41 @@ fn the_found_tables_are_the_walked_ones() {
     }
 }
 
+/// [`scan_patterns_now`], kept ON DISK beside the scratch parent and keyed by
+/// the committed config's length and mtime, as [`line_index`] keeps its index
+/// (CLOUD-2904). nextest runs every case in its own process, so the in-memory
+/// memo above never hits: measured, the scan was 12.2M of a 49.9M-instruction
+/// `board_receipts` case (callgrind, 12 Dec), re-done by every case.
 fn scan_declared_patterns() -> String {
+    let config = at_root("batten.toml");
+    let stamp = fs::metadata(&config)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+        .and_then(|(len, modified)| {
+            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{len} {}\n", since.as_nanos()))
+        });
+    let home = scratch_parent();
+    let home = home.parent().unwrap_or(&home).to_path_buf();
+    let cache = home.join("declared-patterns.txt");
+    if let Some(stamp) = &stamp
+        && let Ok(body) = fs::read_to_string(&cache)
+        && let Some(rows) = body.strip_prefix(stamp.as_str())
+    {
+        return rows.to_owned();
+    }
+    let rows = scan_patterns_now();
+    if let Some(stamp) = stamp {
+        // A RENAME, so a concurrent reader sees the old file or the new one.
+        let partial = home.join(format!("declared-patterns.{}.tmp", std::process::id()));
+        if fs::write(&partial, format!("{stamp}{rows}")).is_ok() {
+            let _ = fs::rename(&partial, &cache);
+        }
+    }
+    rows
+}
+
+fn scan_patterns_now() -> String {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
     // A row opens at its own header and closes at the NEXT table header of any
     // kind — including the next `[[pattern]]` ([`tables`]).
