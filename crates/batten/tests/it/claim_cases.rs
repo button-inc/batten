@@ -351,7 +351,8 @@ mod claim {
     /// The committed grammar, once per process: each row builds on first use,
     /// and a case judging several payloads pays for it once.
     static GRAMMAR: std::sync::LazyLock<batten::ready::Grammar> = std::sync::LazyLock::new(|| {
-        batten::ready::Grammar::resolve(&crate::common::committed_patterns()).expect("the grammar")
+        batten::ready::Grammar::resolve_lazily(&crate::common::committed_patterns())
+            .expect("the grammar")
     });
 
     /// The committed board's columns.
