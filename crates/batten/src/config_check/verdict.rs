@@ -1389,3 +1389,24 @@ pub fn declared_from(entry: &VendoredVerdict) -> DeclaredVerdict {
         withdrawn: None,
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    /// NO VENDORED CLASS NAMES A TASK RUNNER (CLOUD-3129, rule 1): every class
+    /// the engine ships names batten's own verbs. Fails by: a vendored route
+    /// spelling `mise run land`, as `turn finish unmet`'s did.
+    #[test]
+    fn no_vendored_class_names_a_task_runner() {
+        let named: Vec<&str> = super::VENDORED
+            .iter()
+            .flat_map(|row| {
+                [row.gloss, row.class]
+                    .into_iter()
+                    .chain(row.routes.iter().map(|route| route.target))
+            })
+            .filter(|text| text.contains("mise run"))
+            .collect();
+        assert!(named.is_empty(), "{named:?}");
+    }
+}

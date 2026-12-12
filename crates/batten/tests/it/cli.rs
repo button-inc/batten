@@ -14738,3 +14738,41 @@ fn a_brief_whose_check_omits_the_declared_gate_is_refused() {
     assert_eq!(refused.ungated, ["check"]);
     assert!(report("tree-gate --all && cargo test").is_clean());
 }
+
+/// The refusal-bearing keys of a committed `batten.toml` line: what a reader
+/// is told to do, never a row's own `run` or `check` argv.
+const REFUSAL_KEYS: &[&str] = &["target", "reason", "mutation", "gloss", "no_fix_reason"];
+
+/// Every refusal-bearing line of `config` that names a task runner's run verb.
+fn task_runner_remedies(config: &str) -> Vec<String> {
+    config
+        .lines()
+        .filter(|line| {
+            REFUSAL_KEYS
+                .iter()
+                .any(|key| line.starts_with(&format!("{key} = ")))
+        })
+        .filter(|line| line.contains("mise run"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// NO BATTEN REFUSAL NAMES A TASK RUNNER (CLOUD-3129 Part 0.4, the owner's
+/// ruling): every remedy this repository's `batten.toml` declares names a
+/// batten verb (`batten step run <id>`, `batten land lap`), never `mise run`;
+/// the engine's own classes are held to the same by
+/// `config_check::verdict::tests::no_vendored_class_names_a_task_runner`.
+/// Fails by: a committed `target`/`reason` spelling `mise run land`, which is
+/// how `gate run twice` sent batten users to mise.
+#[test]
+fn no_refusal_names_a_task_runner() {
+    // The predicate itself, over a synthetic pair: a remedy is caught, an argv
+    // is not.
+    assert_eq!(
+        task_runner_remedies("target = \"mise run land\"\nrun = [\"mise\", \"run\", \"x\"]\n"),
+        ["target = \"mise run land\""]
+    );
+    let committed = fs::read_to_string(common::at_root("batten.toml")).expect("the authority");
+    let named = task_runner_remedies(&committed);
+    assert!(named.is_empty(), "{named:#?}");
+}
