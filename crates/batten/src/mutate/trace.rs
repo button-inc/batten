@@ -533,8 +533,13 @@ impl Cwds {
     }
 
     /// `pid`'s working directory as of line `index`, or `None` where unknown.
+    ///
+    /// NORMALIZED ONCE, AT THE END (CLOUD-2904): a lexical normalization over
+    /// an absolute base composes, so the walk joins raw and this normalizes
+    /// the whole; normalized at each level, a chain of n relative moves cost
+    /// n normalizations of a path n deep, on every line that asked.
     fn at(&self, pid: &str, index: usize) -> Option<PathBuf> {
-        self.walk_back(pid, index, 0)
+        self.walk_back(pid, index, 0).map(|path| lexical(&path))
     }
 
     fn walk_back(&self, pid: &str, index: usize, depth: usize) -> Option<PathBuf> {
@@ -553,9 +558,9 @@ impl Cwds {
         }) {
             let target = Path::new(target);
             if target.is_absolute() {
-                return Some(lexical(target));
+                return Some(target.to_path_buf());
             }
-            return Some(lexical(&self.walk_back(pid, *at, depth + 1)?.join(target)));
+            return Some(self.walk_back(pid, *at, depth + 1)?.join(target));
         }
         if pid == self.root {
             return self.start.clone();
