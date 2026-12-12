@@ -25,5 +25,11 @@ of them inside the regorus VM.
    every match rebuilt its search state. `src/builtins/regex.rs`, `src/cache.rs`.
    Case: `builtins::regex::batten_tests::a_cached_pattern_is_handed_out_shared`.
    Callgrind: 1,393.7M → 1,094.4M instructions (−21.5%).
-2. **`RuleInfo` is borrowed, not cloned, on each rule call.** _Pending._
+2. **`RuleInfo` is borrowed, not cloned, on each rule call.** Both rule-call
+   paths in `src/rvm/vm/rules.rs` took `rule_infos.get(..).clone()`, a deep copy
+   of the rule's definitions and metadata, before even checking the rule cache.
+   They now hold an `Arc` clone of the program and borrow the `RuleInfo` from it;
+   the definitions list is borrowed too. It is a pure copy elision with no
+   behaviour to turn red, so its proof is upstream's own suite (408 green) and
+   the count. Callgrind: 1,094.4M → 919.1M instructions (−16.0%).
 3. **No `VmError` is built for an undefined lookup.** _Pending._
