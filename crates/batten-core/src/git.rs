@@ -8295,6 +8295,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         .map(|spec| (spec.clone(), IndexFact::default()))
         .collect();
     let mut tracked: BTreeSet<String> = BTreeSet::new();
+    let mut refreshed = Vec::new();
     for entry in index.entries() {
         // A path is bytes; one that is not UTF-8 is dropped rather than lossily
         // converted, which is this module's standing rule.
@@ -8317,7 +8318,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
             oid: entry.id.to_string(),
             stage: entry.stage_raw(),
         };
-        let diverged = entry_diverges(&root, path, entry, hash, filemode, &index);
+        let diverged = entry_diverges(&root, path, entry, hash, filemode, (&index, &mut refreshed));
         for spec in selecting {
             let Some(fact) = facts.get_mut(spec) else {
                 continue;
@@ -8329,6 +8330,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
             }
         }
     }
+    refresh_stats(&repo, &refreshed);
     for path in tree_files(&root)? {
         // `.git` in a LINKED worktree is a regular file, and it is never tree
         // content — `working_tree_changes` measured the same false entry.
@@ -8370,13 +8372,51 @@ fn stat_unchanged(absolute: &Path, entry: &gix::index::Entry, index: &gix::index
         && !entry.stat.is_racy(index.timestamp(), options)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many worktree files [`entry_diverges`] hashed on this thread.
+    static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Write each of `refreshed`'s stats into `repo`'s index entry for its path,
+/// once, under the index lock (CLOUD-2904): every stat-stale entry a read
+/// hashed equal was hashed again on every later read, 1,600 files and 114M
+/// instructions of an unchanged `step check`. An economy: a lock another
+/// process holds, or a write that fails, leaves the entries to be hashed
+/// again, never a verdict changed.
+fn refresh_stats(repo: &gix::Repository, refreshed: &[(String, gix::index::entry::Stat)]) {
+    if refreshed.is_empty() {
+        return;
+    }
+    let Ok(mut file) = repo.open_index() else {
+        return;
+    };
+    for (path, stat) in refreshed {
+        if let Some(entry) = file.entry_mut_by_path_and_stage(
+            path.as_bytes().into(),
+            gix::index::entry::Stage::Unconflicted,
+        ) {
+            entry.stat = *stat;
+        }
+    }
+    // The process umask, git's own default where `core.sharedRepository` is
+    // unset.
+    let _ = file.write(
+        gix::index::write::Options::default(),
+        gix_fs::SharedPermissions::Umask,
+    );
+}
+
 fn entry_diverges(
     root: &Path,
     path: &str,
     entry: &gix::index::Entry,
     hash: gix::hash::Kind,
     filemode: bool,
-    index: &gix::index::File,
+    (index, refreshed): (
+        &gix::index::File,
+        &mut Vec<(String, gix::index::entry::Stat)>,
+    ),
 ) -> bool {
     use gix::index::entry::{Flags, Mode};
     // AN UNMERGED PATH IS A DIFFERENCE, whatever the file holds: `git diff`
@@ -8421,11 +8461,33 @@ fn entry_diverges(
     let Ok(content) = content else {
         return true;
     };
+    #[cfg(test)]
+    HASHED.with(|count| count.set(count.get() + 1));
     let Ok(hashed) = gix::objs::compute_hash(hash, gix::object::Kind::Blob, &content) else {
         return true;
     };
     if hashed != entry.id {
         return true;
+    }
+    // A STAT-STALE FILE THAT HASHED EQUAL IS RECORDED FRESH (CLOUD-2904): its
+    // bytes are the entry's, so its stat is written back to the index once
+    // ([`refresh_stats`]) and the next read trusts the stat, as `git
+    // update-index --refresh` would. A racy entry is never refreshed: the
+    // index's own write time decides that again on the next read.
+    // NOT A FILE CHANGED WITHIN THE TIMESTAMP TICK: refreshing it would give
+    // the index a write time after a change it never hashed (git's racy-index
+    // rule), so only a file last changed over two seconds ago is refreshed.
+    let settled = metadata.modified().is_ok_and(|modified| {
+        modified
+            .elapsed()
+            .is_ok_and(|age| age > std::time::Duration::from_secs(2))
+    });
+    if settled
+        && metadata.is_file()
+        && let Ok(on_disk) = gix::index::fs::Metadata::from_path_no_follow(&absolute)
+        && let Ok(stat) = gix::index::entry::Stat::from_fs(&on_disk)
+    {
+        refreshed.push((path.to_owned(), stat));
     }
     // The executable bit, where the platform has one and the repository asks for
     // it to count. A symlink carries no mode of its own.
@@ -9769,6 +9831,39 @@ mod tests {
     /// counted when `core.filemode` says it does not. Off unix there is no
     /// executable bit and no symlink, so the expected divergence is what the
     /// platform can make.
+    /// Fails by: a stat-stale entry whose bytes stand hashed again on every
+    /// read (CLOUD-2904: 1,600 files an unchanged `step check`), or reported
+    /// as diverged. Counted: the first read hashes it once and refreshes its
+    /// stat, the second hashes nothing, and neither reports it.
+    #[test]
+    fn a_stale_stat_that_hashes_equal_is_hashed_once() {
+        let dir = scratch("stale-stat-refresh");
+        crate::gitwrite::init_on_main(&dir).expect("init");
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+        crate::gitwrite::commit_paths(&dir, &[String::from("a.txt")], "m\n").expect("commit");
+        // A touch to a time past the tick: the bytes stand, the stat does not.
+        fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .unwrap();
+        let read = |dir: &Path| {
+            let before = HASHED.with(std::cell::Cell::get);
+            let diverged = index_facts(dir, &["*".to_owned()]).unwrap()["*"]
+                .diverged
+                .clone();
+            (HASHED.with(std::cell::Cell::get) - before, diverged)
+        };
+        let first = read(&dir);
+        let second = read(&dir);
+        assert_eq!(
+            (first, second),
+            ((1, Vec::new()), (0, Vec::new())),
+            "hashed once, refreshed, then trusted; never diverged"
+        );
+    }
+
     #[test]
     fn an_entry_diverges_on_content_type_and_mode_alone() {
         let dir = scratch("entry-diverges");
