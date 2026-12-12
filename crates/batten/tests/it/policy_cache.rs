@@ -281,7 +281,15 @@ fn a_hook_call_decides_a_literal_binding_as_the_interpreter_does() {
 fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recompiles() {
     let compiled = policy::Execution::Bytecode { cached: false };
     let cached = policy::Execution::Bytecode { cached: true };
-    let root = root_with("rvm-reuse", ANSWERS_EVERY_RULE);
+    // A TEXT NO OTHER CASE COMPILES (CLOUD-2904): every case process shares
+    // one policy cache, keyed by the module's text, so a first load is a
+    // compile only for a text this run has not seen.
+    let unique = format!(
+        "{ANSWERS_EVERY_RULE}\n# {} {:?}\n",
+        std::process::id(),
+        std::time::SystemTime::now()
+    );
+    let root = root_with("rvm-reuse", &unique);
     let first = load(&root, policy::ModuleChecks::Run);
     assert_eq!(
         first.execution(),
@@ -307,7 +315,10 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
     ] {
         std::fs::write(
             root.join("cached.rego"),
-            format!("{EDITED}\n# {checks:?}\n"),
+            format!(
+                "{EDITED}\n# {checks:?}\n{}",
+                &unique[ANSWERS_EVERY_RULE.len()..]
+            ),
         )
         .expect("edit module");
         let edited = load(&root, checks);
