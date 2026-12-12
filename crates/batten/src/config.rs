@@ -157,21 +157,28 @@ pub fn declare_for_process(dir: &Path) {
     #[cfg(test)]
     DECLARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
+    // THE FORGE SLICE FIRST, WHEN IT IS CACHED FOR THESE BYTES (CLOUD-2904).
+    // Only a full parse writes the parse cache, and `exec` never makes one, so
+    // every `exec` sliced the 1.1 MB authority again: 20.0M of `exec -- true`'s
+    // 24.4M instructions. And AHEAD of the warm parse: where that entry exists
+    // it decodes the whole `Config` to read one table, 6.1M of the 14.2M left.
+    // A verb that needs the rest decodes it itself, at the cost it always paid.
+    let named = canonical_source(&path.to_string_lossy());
+    if let Some(slice) = cached_forge_slice(&path, &named) {
+        declare_forge_slice(&slice);
+        return;
+    }
     // THE PARSE OF EXACTLY THESE BYTES, WITHOUT READING THEM, where the stamp
     // names them (2026-11-16): the read was most of this prologue's cost.
     if let Some(config) = warm_config(&path, &path.to_string_lossy()) {
         if let Some(forge) = config.forge_raw().clone() {
             crate::rest::declare(forge);
         }
-        return;
-    }
-    // THE FORGE SLICE, WHEN IT IS CACHED FOR THESE BYTES (CLOUD-2904). Only a
-    // full parse writes the parse cache, and `exec` never makes one, so every
-    // `exec` sliced the 1.1 MB authority again: 20.0M of `exec -- true`'s 24.4M
-    // instructions. The slice is a few hundred bytes, keyed like the parse cache.
-    let named = canonical_source(&path.to_string_lossy());
-    if let Some(slice) = cached_forge_slice(&path, &named) {
-        declare_forge_slice(&slice);
+        // ONCE PER AUTHORITY: the slice the next call answers from, so a warm
+        // parse is decoded here at most once per edit of these bytes.
+        if let Ok(text) = read_text(&path) {
+            store_forge_slice(&text, &named, &forge_text(&text));
+        }
         return;
     }
     let Ok(text) = read_text(&path) else {
