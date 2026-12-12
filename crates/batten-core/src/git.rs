@@ -3589,8 +3589,39 @@ pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
 /// ([`found_isolated`]): for a caller that would discard one.
 #[must_use]
 pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
+    if let Some(own) = git_dir_off_files(dir) {
+        return Some(own);
+    }
     let repo = found_isolated(dir, ceiling_dirs(), true)?;
     Some(canonical(repo.git_dir()))
+}
+
+/// The git directory `dir`'s own `.git` names, read off the files without
+/// opening the repository (CLOUD-3126), as [`git_dir`] would answer it: a
+/// `.git` directory, or the directory a `gitdir:` file names, canonical, and
+/// holding a `HEAD`. `None` wherever that does not settle it — no `.git` in
+/// `dir` itself, a file that names nothing, a directory with no `HEAD` — and
+/// the caller opens as before, so a removed tree is still "not a git
+/// repository".
+///
+/// THE OPEN WAS A LAP'S LARGEST COST: about 100 opens a lap, each a config
+/// load, and `git_dir` alone was 23 of them (OPENTRACE, 12 Dec). An isolated
+/// open ignores `GIT_DIR` and a ceiling only stops an upward walk, so where
+/// `dir` holds the `.git` the open's answer is this one.
+fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    let named = if dot.is_dir() {
+        dot
+    } else {
+        let text = crate::fsio::read_to_string(&dot).ok()?;
+        let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+        if named.is_absolute() {
+            named
+        } else {
+            dir.join(named)
+        }
+    };
+    named.join("HEAD").is_file().then(|| canonical(&named))
 }
 
 /// The absolute git directory for `dir` — **per-worktree**, not the common one.
@@ -3609,6 +3640,9 @@ pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository —
 /// "could not look", never an answer about a repository that is not there.
 pub fn git_dir(dir: &Path) -> Result<PathBuf> {
+    if let Some(own) = git_dir_off_files(dir) {
+        return Ok(own);
+    }
     let repo = open(dir)?;
     // PER-WORKTREE, which is the whole reason this and `common_dir` both exist:
     // `git_dir()` is the linked worktree's own directory where `common_dir()` is
