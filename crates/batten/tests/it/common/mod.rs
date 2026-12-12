@@ -4593,16 +4593,37 @@ pub(crate) fn committed_config_file(name: &str) -> PathBuf {
 /// A fifo at `path` (moved from `mutate`, CLOUD-2991). Compiled on every
 /// target so `cross-check` type-checks its callers; a caller off Unix returns
 /// before reaching it, by `cfg!`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
+///
+/// IN PROCESS ON LINUX (CLOUD-2904): `mknodat` makes it where `mkfifo` cost a
+/// fork and a fourteen-entry PATH search per fifo. Off Linux rustix makes none,
+/// so the program stays there.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::disallowed_types,
+        reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
+    )
 )]
 pub(crate) fn fifo(path: &Path) {
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("run mkfifo");
-    assert!(made.success(), "mkfifo {}", path.display());
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap_or_else(|err| panic!("mkfifo {}: {err}", path.display()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo {}", path.display());
+    }
 }
 
 /// Block until `pid`, no child of this case, has exited: its pidfd reads ready
