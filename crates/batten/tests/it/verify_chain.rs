@@ -473,6 +473,22 @@ fn every_keyed_row_carries_its_own_command() {
 /// task runner set, as `dist:lap`'s `${DIST_HOST}` did.
 #[test]
 fn every_variable_a_grouped_row_spells_the_lap_sets() {
+    // WHILE A TASK RUNS THE LAP'S GROUPS, ITS `env` IS WHAT THE LAP SETS: the
+    // pinned engine cannot read a nested default yet, so `dist:lap`'s host is
+    // `verify:tiers`'s `DIST_HOST` until the lap is `[land] groups` (CLOUD-3129).
+    // Read from that one task's block, never the whole manifest.
+    let task_set: Vec<String> = common::task_block("verify:tiers")
+        .and_then(|block| toml::from_str::<toml::Value>(&block).ok())
+        .and_then(|parsed| {
+            let env = parsed
+                .get("tasks")?
+                .as_table()?
+                .values()
+                .next()?
+                .get("env")?;
+            Some(env.as_table()?.keys().cloned().collect())
+        })
+        .unwrap_or_default();
     let mut grouped = 0;
     for row in step_rows() {
         if row.get("group").and_then(toml::Value::as_str).is_none() {
@@ -492,7 +508,8 @@ fn every_variable_a_grouped_row_spells_the_lap_sets() {
                 // where a row reads them (`step::env_var`, CLOUD-2973).
                 assert!(
                     ["FILES", "BATTEN_LAP_BASE", "BATTEN_HOST"].contains(&name)
-                        || spelled.contains(":-"),
+                        || spelled.contains(":-")
+                        || task_set.iter().any(|set| set == name),
                     "`${{{name}}}` in a grouped row the lap does not set: {row}"
                 );
                 rest = &tail[end + 1..];
