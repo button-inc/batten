@@ -458,45 +458,55 @@ fn sound(name: &str) -> PathBuf {
 // The tree this row actually defends.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn this_repository_is_clean_today() {
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    // The vocabulary comes from a directory holding only this module, for the
-    // reason `findings_declared_by` states; the scratch name is this case's own,
-    // because nextest runs each case in its own process and a shared name is a
-    // wipe under another process's read.
-    let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
-    install_module(&only);
-    // THE CHECKED LOAD, as before CLOUD-2904's cached-program helpers: over the
-    // real tree this case also proves the committed module loads without a
-    // config fault, which the cached path does not re-derive.
-    let verdicts = common::verdicts_in(&only);
-    let patterns = common::committed_patterns();
-    let found: Vec<(String, Option<usize>)> = rules::run_static(
-        &[row()],
-        &[],
-        batten::policy::Vocabulary {
-            patterns: &patterns,
-            verdicts: &verdicts,
-            words: None,
-            recorders: &[],
-            registers: &[],
-            traversals: &[],
-            records: &[],
-        },
-        &root,
-    )
-    .expect("the read surface runs a policy row")
-    .findings
-    .into_iter()
-    .map(|finding| (finding.path, finding.line))
-    .collect();
-    assert!(
-        found.is_empty(),
-        "the committed wiring should satisfy its own row: {found:?}"
-    );
+/// THE WHOLE REPOSITORY, JUDGED ONCE PER VERIFY (CLOUD-2904): this case
+/// parses every Rust source the census reads (23B instructions, 2.9 s), which
+/// no per-case 10 ms budget holds. The `tree-gates` step runs it, as it runs
+/// every `over_the_tree` case, so the real tree is still judged on every
+/// verify. The row's logic is held per case by the fixture cases above.
+mod over_the_tree {
+    use super::*;
+
+    #[test]
+    #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
+    fn this_repository_is_clean_today() {
+        let root = common::at_root(".")
+            .canonicalize()
+            .expect("this checkout is where the manifest says it is");
+        // The vocabulary comes from a directory holding only this module, for the
+        // reason `findings_declared_by` states; the scratch name is this case's own,
+        // because nextest runs each case in its own process and a shared name is a
+        // wipe under another process's read.
+        let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
+        install_module(&only);
+        // THE CHECKED LOAD, as before CLOUD-2904's cached-program helpers: over the
+        // real tree this case also proves the committed module loads without a
+        // config fault, which the cached path does not re-derive.
+        let verdicts = common::verdicts_in(&only);
+        let patterns = common::committed_patterns();
+        let found: Vec<(String, Option<usize>)> = rules::run_static(
+            &[row()],
+            &[],
+            batten::policy::Vocabulary {
+                patterns: &patterns,
+                verdicts: &verdicts,
+                words: None,
+                recorders: &[],
+                registers: &[],
+                traversals: &[],
+                records: &[],
+            },
+            &root,
+        )
+        .expect("the read surface runs a policy row")
+        .findings
+        .into_iter()
+        .map(|finding| (finding.path, finding.line))
+        .collect();
+        assert!(
+            found.is_empty(),
+            "the committed wiring should satisfy its own row: {found:?}"
+        );
+    }
 }
 
 #[test]
