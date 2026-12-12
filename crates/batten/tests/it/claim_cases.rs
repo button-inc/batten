@@ -267,35 +267,43 @@ mod claim {
         /// `batten claim check <flags>` with `stdin`, parsed by the real argv
         /// parser and answered by the verb's own path over this clone.
         fn run(&self, flags: &[&str], stdin: &str) -> Ran {
-            let mut argv: Vec<std::ffi::OsString> = ["batten", "claim", "check"]
-                .iter()
-                .chain(flags)
-                .map(std::ffi::OsString::from)
-                .collect();
-            argv.shrink_to_fit();
-            let parsed = match cli::try_parse(&cli::Followed::decided(), &argv) {
-                Ok(parsed) => parsed,
-                Err(refused) => {
-                    return Ran {
-                        code: ExitCode::Usage.code(),
-                        out: String::new(),
-                        err: refused.to_string(),
-                    };
-                }
-            };
-            let Some(cli::Command::Claim {
-                command:
-                    cli::ClaimCommand::Check {
-                        takeover,
-                        bypass_sequence,
-                        adopt,
-                        adopt_from,
-                        json,
-                        ..
-                    },
-            }) = parsed.command
-            else {
-                panic!("`claim check` parses as itself");
+            // A BARE `claim check` IS ITS DEFAULTS, so the parser is spent only
+            // where a flag is: its first build is ~0.6 ms of a 10 ms budget, and
+            // every case that passes a flag — the arity slips among them — still
+            // goes through the real argv parser.
+            let (takeover, bypass_sequence, adopt, adopt_from, json) = if flags.is_empty() {
+                (false, false, false, None, false)
+            } else {
+                let argv: Vec<std::ffi::OsString> = ["batten", "claim", "check"]
+                    .iter()
+                    .chain(flags)
+                    .map(std::ffi::OsString::from)
+                    .collect();
+                let parsed = match cli::try_parse(&cli::Followed::decided(), &argv) {
+                    Ok(parsed) => parsed,
+                    Err(refused) => {
+                        return Ran {
+                            code: ExitCode::Usage.code(),
+                            out: String::new(),
+                            err: refused.to_string(),
+                        };
+                    }
+                };
+                let Some(cli::Command::Claim {
+                    command:
+                        cli::ClaimCommand::Check {
+                            takeover,
+                            bypass_sequence,
+                            adopt,
+                            adopt_from,
+                            json,
+                            ..
+                        },
+                }) = parsed.command
+                else {
+                    panic!("`claim check` parses as itself");
+                };
+                (takeover, bypass_sequence, adopt, adopt_from, json)
             };
             let request = batten::claim::Request {
                 takeover,
