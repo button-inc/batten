@@ -751,7 +751,7 @@ pub fn wrap(
     state: &Path,
     key: &str,
     command: &[String],
-    (skip, unwrapped): (&[(String, String)], &[(String, String)]),
+    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
 ) -> Result<Vec<String>> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
@@ -847,6 +847,10 @@ pub fn judge_sealed(
     }
     keyed_moved
 }
+
+/// Cases by name and binary id: those a run holds, or those it runs with no
+/// wrapper ([`wrap`]).
+pub type CaseList<'a> = &'a [(String, String)];
 
 /// The format tag of a run's journal key ([`run_key`]), moved whenever what
 /// the key reads changes, so a journal of another reading is never this one's.
@@ -2579,7 +2583,7 @@ pub fn config_text(
     root: &Path,
     wrapper: &Path,
     journal: &Path,
-    (skip, unwrapped): (&[(String, String)], &[(String, String)]),
+    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
 ) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
         .parse()
@@ -2632,7 +2636,7 @@ pub fn config_text(
     config.push_str(&stanza);
     // NO WRAPPER ON AN EXPECTED CASE (CLOUD-2904, promise 1): its pass is
     // read from the run's report, so it pays no wrapper process.
-    let wrapped = toml_edit::Value::from(
+    let wrapper_filter = toml_edit::Value::from(
         held_filter(&toml_edit::DocumentMut::new(), "default", unwrapped)
             .unwrap_or_else(|| String::from("all()")),
     );
@@ -2641,7 +2645,7 @@ pub fn config_text(
     let _ = write!(
         config,
         "\n[scripts.wrapper.{WRAPPER}]\ncommand = [{wrapper}, \"{CASE_ARG}\", {journal}]\n\n\
-         [[profile.default.scripts]]\nfilter = {wrapped}\nrun-wrapper = \"{WRAPPER}\"\n"
+         [[profile.default.scripts]]\nfilter = {wrapper_filter}\nrun-wrapper = \"{WRAPPER}\"\n"
     );
     Ok(config)
 }
