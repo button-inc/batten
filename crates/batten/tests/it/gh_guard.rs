@@ -146,9 +146,11 @@ fn assert_no_gh_lifecycle_refusal(command: &str) {
     }
 }
 
-/// Nothing at all refused this command.
+/// Nothing at all refused this command: judged by the WHOLE committed policy,
+/// never the four lifecycle rows alone, so a deny from any other row turns
+/// the case red (the property the dying suite's allow half was written for).
 fn allowed(command: &str) {
-    let out = decision(command);
+    let out = common::decide(&bash_payload(command)).expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow: {command}\n{out}"
@@ -162,8 +164,8 @@ fn allowed(command: &str) {
 /// property is something else entirely — wrapper look-through, here — has to
 /// carry the posture or it measures that row instead of its own.
 fn allowed_backgrounded(command: &str) {
-    let out = common::decide_rows(&LIFECYCLE, &bash_payload_backgrounded(command))
-        .expect("the payload decodes");
+    // The whole committed policy, as [`allowed`].
+    let out = common::decide(&bash_payload_backgrounded(command)).expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow a backgrounded: {command}\n{out}"
@@ -346,7 +348,9 @@ fn an_allowed_command_emits_no_decision() {
     // Silence is the contract: a document per allowed call would put a line in
     // front of the agent on every tool use. Not a read, which the plan-mode
     // preset now grants out loud (CLOUD-2206).
-    let out = decision("mise exec -- gh pr checkout 63");
+    // The whole committed policy: silence from every row, not the four.
+    let out = common::decide(&bash_payload("mise exec -- gh pr checkout 63"))
+        .expect("the payload decodes");
     assert!(
         out.is_empty(),
         "an allowed command must emit no decision document\n{out}"
