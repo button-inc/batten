@@ -278,8 +278,14 @@ fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
             .unwrap_or_else(|error| panic!("hold {}: {error}", lock.display()))
             .expect("a waiting hold answers only once it holds");
         // HELD BEFORE THE REAP, so this run is never a finished one to a
-        // sibling reaping at the same moment.
-        reap_finished(&parent, &run);
+        // sibling reaping at the same moment. OFF THE CASE'S CLOCK
+        // (CLOUD-2904): it deletes other, finished runs only, so the case need
+        // not wait on it; a process exiting mid-reap leaves the rest to the next.
+        {
+            let parent = parent.clone();
+            let run = run.clone();
+            std::thread::spawn(move || reap_finished(&parent, &run));
+        }
         let dir = parent.join(&run);
         fs::create_dir_all(&dir).expect("create this run's scratch");
         // THE IN-PROCESS DOOR (CLOUD-2904): a library call over a fixture here
@@ -5154,61 +5160,60 @@ pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
     let text = TEXT.get_or_init(|| {
         std::fs::read_to_string(at_root("batten.toml")).expect("the committed config reads")
     });
-    let spelled: Vec<String> = selected
-        .iter()
-        .map(|(_, key, value)| format!("{key} = \"{value}\""))
-        .collect();
-    let mut out = String::from("version = 1\nmust_land_on = \"origin/main\"\n\n");
-    let mut found = vec![false; selected.len()];
-    // One pass: each top-level `[[table]]` block is the run of lines up to the
-    // next header that is not its own sub-table.
-    let mut block: Vec<&str> = Vec::new();
-    let mut table: Option<&str> = None;
-    let mut flush = |table: Option<&str>, block: &[&str], out: &mut String| {
-        let Some(table) = table else { return };
-        let mut taken = false;
-        for (slot, (want, _, _)) in selected.iter().enumerate() {
-            if *want == table && block.iter().any(|row| row.trim() == spelled[slot]) {
-                found[slot] = true;
-                taken = true;
+    // FOUND BY SEARCH, NOT BY SCANNING EVERY LINE (CLOUD-2904): each wanted
+    // `key = "value"` line is located with the standard library's substring
+    // search, then widened to its block — the `[[table]]` header right above it
+    // and every line up to the next header that is not one of its sub-tables.
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (table, key, value) in selected {
+        let line = format!("\n{key} = \"{value}\"\n");
+        let header = format!("[[{table}]]");
+        let mut hit = false;
+        for (at, _) in text.match_indices(&line) {
+            // The header this line sits under: the nearest line opening `[`.
+            let Some(open) = text[..=at].rfind("\n[") else {
+                continue;
+            };
+            let start = open + 1;
+            let head_end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+            if text[start..head_end].trim_end() != header {
+                continue;
             }
-        }
-        if taken {
-            for row in block {
-                // Comments carry no meaning to the loader; the rows do.
-                if !row.trim_start().starts_with('#') {
-                    out.push_str(row);
-                    out.push('\n');
+            // The block ends at the next header that is not `[[table.` or `[table.`.
+            let nested_aot = format!("[[{table}.");
+            let nested_tab = format!("[{table}.");
+            let mut end = text.len();
+            let mut from = head_end;
+            while let Some(next) = text[from..].find("\n[") {
+                let at_header = from + next + 1;
+                let rest = &text[at_header..];
+                if !(rest.starts_with(&nested_aot) || rest.starts_with(&nested_tab)) {
+                    end = at_header;
+                    break;
                 }
+                from = at_header;
             }
-            out.push('\n');
+            ranges.push((start, end));
+            hit = true;
         }
-    };
-    for line in text.lines() {
-        if line.starts_with('[') {
-            let name = line.trim_start_matches('[').trim_end_matches(']');
-            let nested = table.is_some_and(|table| {
-                name.len() > table.len()
-                    && name.starts_with(table)
-                    && name.as_bytes()[table.len()] == b'.'
-            });
-            if !nested {
-                flush(table, &block, &mut out);
-                block.clear();
-                table = line
-                    .starts_with("[[")
-                    .then_some(name)
-                    .filter(|name| !name.contains('.'));
-            }
-        }
-        if table.is_some() {
-            block.push(line);
-        }
+        assert!(
+            hit,
+            "the committed config declares {:?}",
+            (table, key, value)
+        );
     }
-    flush(table, &block, &mut out);
-    drop(flush);
-    for (slot, hit) in found.iter().enumerate() {
-        assert!(*hit, "the committed config declares {:?}", selected[slot]);
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut out = String::from("version = 1\nmust_land_on = \"origin/main\"\n\n");
+    for (start, end) in ranges {
+        for row in text[start..end].lines() {
+            // Comments carry no meaning to the loader; the rows do.
+            if !row.trim_start().starts_with('#') {
+                out.push_str(row);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
     }
     out
 }
