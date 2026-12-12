@@ -15676,7 +15676,7 @@ fn build_flags_in(
 /// What a case's selection digest reads in one tree: every function, probed
 /// as the sweep probed it, and every skeleton item, with what each names, the
 /// feature gates in each and the files each includes.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DependencyIndex {
     probes: Vec<String>,
     keyed: Vec<String>,
@@ -15927,6 +15927,38 @@ pub fn dependency_index(
     format: &Format,
 ) -> anyhow::Result<DependencyIndex> {
     INDEXED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // ONCE PER TREE AND FORMAT PER MACHINE (CLOUD-2904): an index is a
+    // function of the format and each Rust source's name and bytes alone, so
+    // one another process built over the same sources is read back.
+    let mut sources = Vec::new();
+    for file in tree_rust_files(root)? {
+        let source = crate::fsio::read_to_string(root.join(&file))?;
+        sources.push((file, source));
+    }
+    let hashed: Vec<(&str, String)> = sources
+        .iter()
+        .map(|(file, source)| {
+            (
+                file.as_str(),
+                blake3::hash(source.as_bytes()).to_hex().to_string(),
+            )
+        })
+        .collect();
+    let Ok(inputs) = serde_json::to_vec(&(&hashed, format)) else {
+        return Ok(index_sources(format, sources));
+    };
+    if let Some(held) = shared_store().and_then(|store| store.read("index", &inputs)) {
+        return Ok(held);
+    }
+    let index = index_sources(format, sources);
+    if let Some(store) = shared_store() {
+        store.write("index", &inputs, &index);
+    }
+    Ok(index)
+}
+
+/// [`dependency_index`] over the tree's Rust `sources`, each its path and text.
+fn index_sources(format: &Format, sources: Vec<(String, String)>) -> DependencyIndex {
     let mut index = DependencyIndex::default();
     let none = BTreeSet::new();
     // A NEW SOURCE OF A PROBED PACKAGE IS PROBED TOO (#1276, 10 Dec): a
@@ -15948,8 +15980,7 @@ pub fn dependency_index(
                     .unwrap_or(file)
                     .starts_with("src/"))
     };
-    for file in tree_rust_files(root)? {
-        let source = crate::fsio::read_to_string(root.join(&file))?;
+    for (file, source) in sources {
         let first = index.probes.len();
         let probe_from = probes_file(&file).then_some(first);
         // SELECTION MATCHES BY SPELLING, as it did before scoping: it reads the
@@ -15998,7 +16029,7 @@ pub fn dependency_index(
             !format.features.is_empty(),
         );
     }
-    Ok(index)
+    index
 }
 
 /// Each case's selection digest over `root` and the parts it was taken with
