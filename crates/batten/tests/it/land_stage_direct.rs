@@ -253,74 +253,95 @@ fn none_refused(table: &[(&str, bool)]) {
 /// the plan lists. The first rows are the incident itself.
 #[test]
 fn every_spelling_of_enforce_is_refused() {
-    all_refused(&[
-        (
-            "mise exec -- cargo run -p batten -- enforce --half live",
-            false,
-        ),
-        (
-            "mise exec -- cargo run -p batten -- enforce --half live",
-            true,
-        ),
-        ("batten enforce", false),
-        ("batten enforce --half tree", true),
-        ("./target/debug/batten enforce --half live", false),
-        ("./target/release/batten enforce", false),
-        ("mise x -- cargo run -p batten -- enforce", false),
-        (
-            "mise exec -- cargo run -q -p batten -- enforce --half live",
-            false,
-        ),
-        (
-            "mise exec -- cargo run --quiet --package batten -- enforce",
-            false,
-        ),
-        ("mise exec -- cargo run --bin batten -- enforce", false),
-        ("env X=1 batten enforce", false),
-        ("X=1 batten enforce", false),
-        ("time batten enforce", false),
-        ("(batten enforce)", false),
-        ("{ batten enforce; }", false),
-        ("! batten enforce", false),
-        ("command batten enforce", false),
-        ("exec batten enforce", false),
-        ("timeout 600 batten enforce", false),
-        ("if true; then batten enforce; fi", false),
-        ("bash -c 'batten enforce'", false),
-        ("sh -c \"batten enforce --half live\"", false),
-        ("bash -lc 'cargo run -p batten -- enforce'", false),
-        ("bash -c 'sh -c \"batten enforce\"'", false),
-        ("bash -c 'batten enforce \"unterminated'", false),
-        ("eval 'batten enforce'", false),
-        ("eval batten enforce", false),
-        ("echo live | xargs batten enforce --half", false),
-        ("xargs batten enforce", false),
-        ("echo $(batten enforce)", false),
-        ("out=$(mise exec -- cargo run -p batten -- enforce)", false),
-        ("echo `batten enforce`", false),
-        ("true && batten enforce", false),
-        ("true; batten enforce", false),
-        ("false || batten enforce", false),
-        ("batten enforce | tail -5", false),
-        ("cd /tmp\nbatten enforce", false),
-        (
-            "batten step run enforce-tree -- cargo run --quiet -p batten -- enforce --half tree",
-            false,
-        ),
-        ("batten enforce \"unterminated", false),
-        ("env -S 'batten enforce'", false),
-        ("env -S \"batten enforce --half live\"", false),
-        ("env --split-string='batten enforce'", false),
-        ("watch -n 5 batten enforce", false),
-        ("find . -maxdepth 0 -exec batten enforce \\;", false),
-        ("find . -maxdepth 0 -execdir batten enforce {} +", false),
-        ("find . -maxdepth 0 -ok batten enforce \\;", false),
-        // No `-p`/`--bin`: the workspace's one binary, resolved from the
-        // manifest as cargo resolves it.
-        ("mise exec -- cargo run -- enforce", false),
-        ("mise exec -- cargo run -q -- enforce --half live", false),
-    ]);
+    // ONE CASE PER SPELLING (CLOUD-2904): judging all 48 in one process was
+    // 72 ms solo, each call ~9M Ir of reach and module evaluation. Each
+    // spelling is its own `enforce_spelled::sNN`; this case holds the table and
+    // its slots to each other, and judges the incident row.
+    assert_eq!(
+        enforce_spelled::SLOTS,
+        ENFORCE.len(),
+        "every spelling has exactly one slot"
+    );
+    all_refused(&ENFORCE[..1]);
 }
+
+/// One `ENFORCE` spelling.
+fn enforce_at(index: usize) {
+    all_refused(&[ENFORCE[index]]);
+}
+
+mod enforce_spelled {
+    super::spelled!(super::enforce_at; s00 0, s01 1, s02 2, s03 3, s04 4, s05 5, s06 6, s07 7, s08 8, s09 9, s10 10, s11 11, s12 12, s13 13, s14 14, s15 15, s16 16, s17 17, s18 18, s19 19, s20 20, s21 21, s22 22, s23 23, s24 24, s25 25, s26 26, s27 27, s28 28, s29 29, s30 30, s31 31, s32 32, s33 33, s34 34, s35 35, s36 36, s37 37, s38 38, s39 39, s40 40, s41 41, s42 42, s43 43, s44 44, s45 45, s46 46, s47 47,);
+}
+
+/// Every spelling of `batten enforce` the plan lists.
+const ENFORCE: &[(&str, bool)] = &[
+    (
+        "mise exec -- cargo run -p batten -- enforce --half live",
+        false,
+    ),
+    (
+        "mise exec -- cargo run -p batten -- enforce --half live",
+        true,
+    ),
+    ("batten enforce", false),
+    ("batten enforce --half tree", true),
+    ("./target/debug/batten enforce --half live", false),
+    ("./target/release/batten enforce", false),
+    ("mise x -- cargo run -p batten -- enforce", false),
+    (
+        "mise exec -- cargo run -q -p batten -- enforce --half live",
+        false,
+    ),
+    (
+        "mise exec -- cargo run --quiet --package batten -- enforce",
+        false,
+    ),
+    ("mise exec -- cargo run --bin batten -- enforce", false),
+    ("env X=1 batten enforce", false),
+    ("X=1 batten enforce", false),
+    ("time batten enforce", false),
+    ("(batten enforce)", false),
+    ("{ batten enforce; }", false),
+    ("! batten enforce", false),
+    ("command batten enforce", false),
+    ("exec batten enforce", false),
+    ("timeout 600 batten enforce", false),
+    ("if true; then batten enforce; fi", false),
+    ("bash -c 'batten enforce'", false),
+    ("sh -c \"batten enforce --half live\"", false),
+    ("bash -lc 'cargo run -p batten -- enforce'", false),
+    ("bash -c 'sh -c \"batten enforce\"'", false),
+    ("bash -c 'batten enforce \"unterminated'", false),
+    ("eval 'batten enforce'", false),
+    ("eval batten enforce", false),
+    ("echo live | xargs batten enforce --half", false),
+    ("xargs batten enforce", false),
+    ("echo $(batten enforce)", false),
+    ("out=$(mise exec -- cargo run -p batten -- enforce)", false),
+    ("echo `batten enforce`", false),
+    ("true && batten enforce", false),
+    ("true; batten enforce", false),
+    ("false || batten enforce", false),
+    ("batten enforce | tail -5", false),
+    ("cd /tmp\nbatten enforce", false),
+    (
+        "batten step run enforce-tree -- cargo run --quiet -p batten -- enforce --half tree",
+        false,
+    ),
+    ("batten enforce \"unterminated", false),
+    ("env -S 'batten enforce'", false),
+    ("env -S \"batten enforce --half live\"", false),
+    ("env --split-string='batten enforce'", false),
+    ("watch -n 5 batten enforce", false),
+    ("find . -maxdepth 0 -exec batten enforce \\;", false),
+    ("find . -maxdepth 0 -execdir batten enforce {} +", false),
+    ("find . -maxdepth 0 -ok batten enforce \\;", false),
+    // No `-p`/`--bin`: the workspace's one binary, resolved from the
+    // manifest as cargo resolves it.
+    ("mise exec -- cargo run -- enforce", false),
+    ("mise exec -- cargo run -q -- enforce --half live", false),
+];
 
 /// The lap's own verbs, outside `mise run land` backgrounded.
 #[test]
@@ -337,27 +358,45 @@ fn every_spelling_of_a_lap_verb_is_refused() {
 /// `enforce` and `test:cargo`'s unfiltered suite, `land` reaches the lap.
 #[test]
 fn every_spelling_of_a_stage_task_is_refused() {
+    // ONE CASE PER SPELLING (CLOUD-2904), as `every_spelling_of_enforce_is_refused`.
+    assert_eq!(
+        stage_spelled::SLOTS,
+        STAGE.len(),
+        "every spelling has exactly one slot"
+    );
+    all_refused(&STAGE[..1]);
+}
+
+/// One `STAGE` spelling.
+fn stage_at(index: usize) {
+    all_refused(&[STAGE[index]]);
+}
+
+mod stage_spelled {
+    super::spelled!(super::stage_at; s00 0, s01 1, s02 2, s03 3, s04 4, s05 5, s06 6, s07 7, s08 8, s09 9, s10 10, s11 11, s12 12, s13 13, s14 14, s15 15,);
+}
+
+/// Every spelling of a stage task the plan lists.
+const STAGE: &[(&str, bool)] = &[
     // `test:cargo` and `batten-check` are not tasks since CLOUD-2974
     // (a24a4cf21): their steps are `[[step]]` rows, judged by program below.
-    all_refused(&[
-        ("mise run verify", true),
-        ("mise run verify", false),
-        ("mise r verify", true),
-        ("mise run -- verify", true),
-        ("mise run verify:gated", true),
-        ("mise tasks run verify", true),
-        ("mise -C . run verify", true),
-        ("mise verify", true),
-        ("mise run land", false),
-        ("bash -c 'mise run verify'", true),
-        ("cd /tmp && mise run verify", true),
-        ("mise run verify && git push", true),
-        ("mise watch verify", true),
-        ("mise watch -t verify", true),
-        ("mise watch --task=verify", true),
-        ("eval mise run verify", true),
-    ]);
-}
+    ("mise run verify", true),
+    ("mise run verify", false),
+    ("mise r verify", true),
+    ("mise run -- verify", true),
+    ("mise run verify:gated", true),
+    ("mise tasks run verify", true),
+    ("mise -C . run verify", true),
+    ("mise verify", true),
+    ("mise run land", false),
+    ("bash -c 'mise run verify'", true),
+    ("cd /tmp && mise run verify", true),
+    ("mise run verify && git push", true),
+    ("mise watch verify", true),
+    ("mise watch -t verify", true),
+    ("mise watch --task=verify", true),
+    ("eval mise run verify", true),
+];
 
 /// The workspace suite, run around the receipted `test:cargo` step.
 #[test]
@@ -689,3 +728,18 @@ id = "task run first"
 kind = "document"
 target = "land-stage-direct.rego"
 "#;
+
+/// One `#[test]` per table index, and `SLOTS`, how many there are: a table
+/// row with no slot is caught by the table's own case comparing the two.
+macro_rules! spelled {
+    ($body:path; $($slot:ident $index:literal),* $(,)?) => {
+        pub(super) const SLOTS: usize = [$($index),*].len();
+        $(
+            #[test]
+            fn $slot() {
+                $body($index);
+            }
+        )*
+    };
+}
+use spelled;
