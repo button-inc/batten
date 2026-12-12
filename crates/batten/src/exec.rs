@@ -5842,6 +5842,32 @@ mod tests {
         (forwarder, pid)
     }
 
+    /// Fails by: a TERM landing the instant a group is adopted killing Batten
+    /// by default disposition, or never reaching the group, which is then left
+    /// running as an orphan.
+    ///
+    /// CLOUD-746 S3, IN PROCESS (CLOUD-2904). The binary case it stands beside,
+    /// `process_group::a_signal_in_the_spawn_window_leaves_no_orphan`, swept a
+    /// spawned `batten exec` at 13 offsets. Here this case IS Batten: the
+    /// forwarder is armed, a real group adopted, and TERM sent to this process
+    /// with nothing in between: no trap, no readiness wait, no settle. Surviving
+    /// to `reap` is the assertion that the disposition was already Batten's.
+    #[test]
+    fn a_signal_the_instant_a_group_is_adopted_leaves_no_orphan() {
+        if !cfg!(unix) {
+            return;
+        }
+        let dir = crate::scratch::scratch("exec-signal-window");
+        let forwarder = Forwarding::arm(GroupDecision::OWNED, GROUP_GRACE).expect("arm");
+        let mut group = detached_group(&dir, "");
+        forwarder
+            .adopt(group.parse().expect("a numeric pid"))
+            .expect("adopt");
+        term_self();
+        reap(&mut group);
+        assert_eq!(forwarder.finish(), Some(TERM));
+    }
+
     /// Fails by: a signal Batten was sent not reaching the group it owns, or
     /// a group that left promptly being reported as escalated.
     #[test]
