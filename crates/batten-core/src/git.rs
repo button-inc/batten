@@ -1741,8 +1741,36 @@ impl Opens {
 /// this binary can open.
 fn open_configured(dir: &Path) -> Result<gix::Repository> {
     let isolated = open(dir)?;
-    gix::open(isolated.git_dir())
-        .map_err(|_| UsageError::raise(format!("{} is not a git repository", dir.display())))
+    let refused = || UsageError::raise(format!("{} is not a git repository", dir.display()));
+    // A SCOPED `HOME` NAMES THE USER SCOPE (CLOUD-2904): gix reads `$HOME` from
+    // the process, which an in-process caller cannot set, so the user files are
+    // declined and the scope's own read in their place — what a spawn with that
+    // `HOME` reads. Unscoped, gix reads the environment as it always has.
+    let Some(home) = batten_base::lap_env::host::scoped("HOME") else {
+        return gix::open(isolated.git_dir()).map_err(|_| refused());
+    };
+    let mut permissions = gix::open::Permissions::default();
+    permissions.config.user = false;
+    let mut repo = gix::open_opts(
+        isolated.git_dir(),
+        gix::open::Options::default().permissions(permissions),
+    )
+    .map_err(|_| refused())?;
+    let user: Vec<std::path::PathBuf> = match batten_base::lap_env::host::var("GIT_CONFIG_GLOBAL") {
+        Some(global) => vec![global.into()],
+        None => home.map_or_else(Vec::new, |home| {
+            let home = std::path::PathBuf::from(home);
+            vec![home.join(".config/git/config"), home.join(".gitconfig")]
+        }),
+    };
+    let mut snapshot = repo.config_snapshot_mut();
+    for path in user.into_iter().filter(|path| path.is_file()) {
+        let file = gix::config::File::from_path_no_includes(path, gix::config::Source::User)
+            .map_err(|_| refused())?;
+        snapshot.append(file);
+    }
+    snapshot.commit().map_err(|_| refused())?;
+    Ok(repo)
 }
 
 /// Read a tracked file's contents at a git ref, without touching the working
