@@ -139,7 +139,6 @@ pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
     body()
 }
 
-/// The host environment the engine reads, through one seam (CLOUD-2904).
 pub mod host {
     //!
     //! **THE SAME SEAM [`super`] IS, FOR THE HOOK.** A library caller
@@ -184,10 +183,6 @@ pub mod host {
 
     /// The scoped answer for `name`: `Some(answer)` where the scope names it,
     /// `None` where no scope does.
-    #[expect(
-        clippy::option_option,
-        reason = "the outer `None` is a name no scope holds; the inner, a name the scope holds unset"
-    )]
     #[must_use]
     pub fn scoped(name: &str) -> Option<Option<String>> {
         SCOPED.with(|scoped| {
