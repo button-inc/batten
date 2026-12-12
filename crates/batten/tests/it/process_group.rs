@@ -169,6 +169,29 @@ fn await_tree_gone(mut life: std::io::PipeReader) {
     let _ = life.read_to_end(&mut rest);
 }
 
+/// The case [`exec_command`] re-executes this binary into.
+const EXEC_CHILD: &str = "process_group::exec_child";
+
+/// The command [`exec_child`] runs, set only on its re-executed process.
+const EXEC_CHILD_COMMAND: &str = "PGROUP_EXEC_CHILD_COMMAND";
+
+/// `batten exec -- $PGROUP_EXEC_CHILD_COMMAND` in the working directory, as the
+/// binary runs it, then this process's exit with its code. A received signal is
+/// re-raised by `run_in`, so the process dies of it as the binary would.
+///
+/// Inert in every other run: without the variable it returns at once, so the
+/// suite's own pass over it costs nothing.
+#[test]
+fn exec_child() {
+    let Some(command) = std::env::var_os(EXEC_CHILD_COMMAND) else {
+        return;
+    };
+    let dir = std::env::current_dir().expect("the case's working directory");
+    let command = vec![command.into_string().expect("utf-8")];
+    let code = batten::exec::run_in(&dir, &command).expect("batten exec runs");
+    std::process::exit(code.code());
+}
+
 /// [`spawn_exec`], with the tree holding the write end of a pipe as its stdin;
 /// the read end is the case's. A script keeps it past a backgrounded command,
 /// which a shell hands `/dev/null`, with `exec 3<&0`.
@@ -197,9 +220,16 @@ fn spawn_exec(dir: &Path, home: &Path, child: &Path, env: &[(&str, &str)]) -> Ch
 /// capturing the stderr a teardown's recorded reason lands on.
 fn exec_command(dir: &Path, home: &Path, child: &Path, env: &[(&str, &str)]) -> common::Batten {
     fs::create_dir_all(home).expect("create home");
-    let mut command = common::batten();
+    // THIS TEST BINARY, NOT `batten` (CLOUD-2904): a real process is what a
+    // case signalling Batten itself needs, and the `batten` binary's own start
+    // (7.6 ms for `--version`) was most of each case's budget. The re-executed
+    // binary runs only [`exec_child`], which calls `exec::run_in` — the
+    // binary's own entry, its decision and its re-raise included. `fork` would
+    // be cheaper still, and `unsafe_code = "forbid"` puts it out of reach.
+    let mut command = common::batten_as(&std::env::current_exe().expect("this test binary"));
     command
-        .args(["exec", "--", child.to_str().expect("utf-8")])
+        .args(["--exact", EXEC_CHILD, "--test-threads", "1", "-q"])
+        .env(EXEC_CHILD_COMMAND, child)
         .current_dir(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
