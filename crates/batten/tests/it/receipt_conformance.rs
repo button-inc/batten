@@ -572,6 +572,7 @@ const IGNORED: Unit = Unit {
 const TURN_SENTINEL: &str = "turned";
 
 /// A unit that reads `a.txt`, or `b.txt` once turned: A10 adds it.
+#[cfg(target_os = "linux")]
 const TURNER: Unit = Unit {
     step: "f-t",
     file: "^a.txt|b.txt",
@@ -2476,6 +2477,7 @@ fn case_x5(_: &Case) -> Outcome {
 /// X5 at K11: the lap's push lands at the store and its reply never comes,
 /// so the receipt is pushed and the step has not exited; the lap is killed
 /// there. The next lap then runs nothing (A1), and so does the one after.
+#[cfg(unix)]
 fn k11_resumes_as_uninterrupted(name: &str) -> String {
     use crate::common::state_host::{Fault, https_host};
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
@@ -3911,6 +3913,7 @@ fn seed_into(path: &Path) {
 
 /// How far F3's store traffic may stand from B2's, in bytes either way: one
 /// push round, independent of the unit count.
+#[cfg(unix)]
 const TRAFFIC_BOUND: u64 = 1024;
 
 /// The units F3's journaled step holds: one test case each.
@@ -4418,6 +4421,7 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
 }
 
 /// How many case passes the state repository at `state_git` holds.
+#[cfg(unix)]
 fn case_passes(state_git: &Path) -> usize {
     state_rows(state_git)
         .iter()
@@ -4431,13 +4435,6 @@ fn case_passes(state_git: &Path) -> usize {
 fn kill_group(pid: u32) {
     let group = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-}
-
-/// [`kill_group`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn kill_group(_: u32) {
-    unreachable!("kill_group holds a unix process boundary")
 }
 
 /// A [`Watch`] on every live process whose environment names `owner` as its
@@ -4465,16 +4462,10 @@ fn suite_of(owner: u32) -> Vec<Watch> {
         .collect()
 }
 
-/// [`suite_of`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn suite_of(_: u32) -> Vec<Watch> {
-    unreachable!("suite_of holds a unix process boundary")
-}
-
 /// The held lap's pid once its held unit has reported on `report`, whichever
 /// comes first of that report and the lap's exit: a lap that never reached the
 /// hold panics with its `record` rather than leaving the read blocked.
+#[cfg(unix)]
 fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u32 {
     let pid = child.id();
     let (said, heard) = std::sync::mpsc::channel::<Option<String>>();
@@ -4530,17 +4521,6 @@ fn seeded_base(
         stdout(&seeded),
         stderr(&seeded)
     );
-}
-
-/// [`seeded_base`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(target_os = "linux"))]
-fn seeded_base(
-    _: &std::path::Path,
-    _: &str,
-    _: (&crate::common::state_host::Host, &std::path::Path),
-) {
-    unreachable!("seeded_base holds a unix process boundary")
 }
 
 #[cfg(unix)]
@@ -5017,13 +4997,6 @@ fn await_record_last(dir: &Path, line: &str, child: &mut std::process::Child) ->
     }
 }
 
-/// [`await_record_last`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(target_os = "linux"))]
-fn await_record_last(_: &Path, _: &str, _: &mut std::process::Child) -> bool {
-    unreachable!("await_record_last holds a unix process boundary")
-}
-
 /// Conformance T6: see its arm in [`scenario_t`].
 #[cfg(target_os = "linux")]
 fn disk_fills(case: &Case) -> Outcome {
@@ -5174,6 +5147,7 @@ fn lock_held(_: &Case) -> Outcome {
 /// reaches the fold), held at the engine's `F1` stop as it folds its passed
 /// cases. The lap record's last line is `wait fold f-u`; killed there, the
 /// same command again proceeds.
+#[cfg(target_os = "linux")]
 fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
     use batten_facts::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&own(case, "-fold"));
@@ -5200,6 +5174,7 @@ fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
 /// the engine's `WT1` stop as it provisions the lap's worktree. The lap
 /// record's last line is `wait worktree`; killed there, the same command
 /// again proceeds. `--hold` never leases, pushes or readies.
+#[cfg(target_os = "linux")]
 fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
     use batten_facts::stop::{GO, REPORT, STOP};
     let pool = Pool::new(&format!("{}-worktree", case.id.to_lowercase()));
@@ -5243,6 +5218,7 @@ fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
 /// into that slot and its first forwarded line meets a full pipe. Held at
 /// `P1`, the lap record's last line is `wait output`; killed there, the same
 /// command again proceeds.
+#[cfg(target_os = "linux")]
 fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
     use batten_facts::stop::{GO, REPORT, STOP};
     use std::io::Write as _;
@@ -5272,6 +5248,7 @@ fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
 /// at the engine's `R1` stop, inside its entry's retention pass. The lap
 /// record's last line is `wait retention`; killed there, the same command
 /// again proceeds.
+#[cfg(target_os = "linux")]
 fn retention_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
     use batten_facts::stop::{GO, REPORT, STOP};
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
@@ -8792,13 +8769,6 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
     }
 }
 
-/// [`stopped_at`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn stopped_at(_: &Case, _: &str) -> (Outcome, Outcome, usize) {
-    unreachable!("stopped_at holds a unix process boundary")
-}
-
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
 /// unwired) and K5 (killed during the push: one receive-pack that never
 /// answers). The next run, wired and answered, runs every unit and leaves the
@@ -8872,11 +8842,6 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
     // passes (A8), so whatever ran before it holds its receipt locally.
     let owed = UNITS.len() - from;
     next.status.success() && ran_now == owed && published && procs_left(&mark) == 0
-}
-
-#[cfg(not(target_os = "linux"))]
-fn record_published_after_a_stopped_push(_case: &Case, _point: &str) -> bool {
-    false
 }
 
 /// X6: a wired container's lap held at the first unit's start (K6), before any
@@ -9176,13 +9141,6 @@ fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
     (!pid.trim().is_empty()).then_some(pid)
 }
 
-/// [`report_or_exit`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn report_or_exit(_: u32, _: &Path) -> Option<String> {
-    unreachable!("report_or_exit holds a unix process boundary")
-}
-
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
 /// publish; each followed by two laps that must both exit green.
 fn stopped_retention_and_publish(case: &Case) -> Outcome {
@@ -9383,6 +9341,7 @@ fn stdout_or_err_unpushed_zero(out: &Output) -> bool {
 /// What a killed lap may leave that the next run must clear: a worktree
 /// entry whose checkout is gone, a lock file under the git dir, a dirty
 /// checkout. Each is one count.
+#[cfg(unix)]
 fn leftovers(dir: &Path) -> usize {
     let stale = common::git_in(dir, &["worktree", "prune", "--dry-run", "-v"]);
     let git_dir = dir.join(".git");
@@ -9402,6 +9361,7 @@ fn leftovers(dir: &Path) -> usize {
 /// A WORKTREE IS A LAP'S, never `land verify`'s: the arm drove `verify`, which
 /// provisions none, so neither stop could be reached and the kind failed with
 /// an empty stderr.
+#[cfg(unix)]
 fn worktree_stop_cleared(
     case: &Case,
     kind: &str,
@@ -9478,6 +9438,7 @@ fn worktree_stop_cleared(
 
 /// Whether `pid` is a running process: present, and in a state other than a
 /// zombie's (`Z`) or a dead one's (`X`).
+#[cfg(unix)]
 fn running(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
@@ -9489,6 +9450,7 @@ fn running(pid: i32) -> bool {
 }
 
 /// [`leftovers`], each kind named: `stale-worktree`, a lock file's name, `dirty`.
+#[cfg(unix)]
 fn leftover_kinds(dir: &Path) -> String {
     let mut kinds = Vec::new();
     let stale = common::git_in(dir, &["worktree", "prune", "--dry-run", "-v"]);
