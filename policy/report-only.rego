@@ -257,7 +257,7 @@ test_a_report_run_on_a_schedule_is_the_point_not_a_violation if {
 # arm reads `doc.on`, never `workflow.on`, so the sed matched nothing and the
 # mutation was a no-op reported as caught — a survivor wearing a pass. The
 # catcher is the case that actually reddens when the trigger test stops deciding.
-#MUTANT report-on-pull-request-passes|s@^\ton_pull_request(doc)$@\ttrue@|a_report_run_by_a_scheduled_workflow_is_the_point_not_a_violation
+#MUTANT report-on-pull-request-passes|s@^\ton_pull_request(doc)$@\ttrue@|a_report_run_on_a_schedule_is_the_point_not_a_violation
 #MUTANT report-lap-unread|s@^\tinvokes_task(lap_text, task)$@\tfalse@|a_report_run_by_a_lap_row_is_refused
-#MUTANT report-group-unfiltered|s@^\trow.group in lap_groups$@\ttrue@|a_report_in_a_group_the_lap_does_not_run_is_not_refused
-#MUTANT report-no-lap-unread|s@^\tcount(lap_groups) == 0$@\tfalse@|a_config_with_no_lap_groups_cannot_be_judged_and_says_so
+#MUTANT report-group-unfiltered|s@^\trow.group in lap_groups$@\ttrue@|a_report_in_a_group_the_lap_does_not_run_is_clean
+#MUTANT report-no-lap-unread|s@^\tcount(lap_groups) == 0$@\tfalse@|no_lap_groups_is_could_not_look
