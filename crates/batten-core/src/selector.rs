@@ -68,7 +68,7 @@ impl Selector {
         // A PATTERN WITH NO GLOB SYNTAX SELECTS ITSELF (CLOUD-2904): globset's
         // own literal strategy is an exact comparison, so equality answers as
         // the compiled matcher would without building a regex. Most declared
-        // sources are plain paths (`mise.toml`, `hk.pkl`), and compiling them
+        // sources are plain paths (`tools.toml`, `hooks.cfg`), and compiling them
         // was 10% of a warm `ci_parity` case (callgrind, 12 Dec).
         let pattern = self.glob.glob();
         if !pattern.contains(GLOB_SYNTAX) {
@@ -157,19 +157,24 @@ mod tests {
     /// parent or child directory (CLOUD-2904).
     #[test]
     fn a_literal_pattern_matches_exactly_as_its_compiled_glob() {
-        let patterns = ["mise.toml", "crates/batten/src/lib.rs", "hk.pkl", ".github"];
+        let patterns = [
+            "tools.toml",
+            "crates/batten/src/lib.rs",
+            "hooks.cfg",
+            ".config",
+        ];
         let paths = [
-            "mise.toml",
-            "Mise.toml",
-            "./mise.toml",
-            "mise.toml/",
-            "a/mise.toml",
+            "tools.toml",
+            "Tools.toml",
+            "./tools.toml",
+            "tools.toml/",
+            "a/tools.toml",
             "crates/batten/src/lib.rs",
             "crates/batten/src",
             "crates/batten/src/lib.rs/x",
-            "hk.pkl",
-            ".github",
-            ".github/workflows/ci.yml",
+            "hooks.cfg",
+            ".config",
+            ".config/flows/ci.yml",
             "",
         ];
         for pattern in patterns {
