@@ -52,6 +52,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
 
@@ -497,4 +498,33 @@ fn the_closure_walk_reaches_only_what_the_evaluator_builds() {
     );
     let dev = reached(&chain("reqwest", r#""dev""#, false, r#""std""#));
     assert!(!has(&dev, "reqwest"), "{dev:?}");
+}
+
+/// Restored by name (CLOUD-2904): removed by ae5afa86e, the only case resolving the REAL graph.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: resolving the REAL graph is the whole of this case, and it is the only evidence that the fixtures above agree with the tree `Cargo.toml`'s pin comment makes its claim about. The spawn is `cargo metadata` — the producer's own effect, which house-style §5 keeps outside the engine — and never a reading this tier re-implements"
+)]
+fn the_repos_real_graph_is_clean_today() {
+    // The anti-vacuity arm, against the tree as it actually resolves. Every case
+    // above drives a fixture; this one is the only evidence that the pair agrees
+    // with reality, which is the claim `Cargo.toml`'s pin comment rests on.
+    let metadata = std::process::Command::new("cargo")
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .current_dir("../..")
+        .streamed_output()
+        .expect("cargo metadata runs");
+    assert!(metadata.status.success(), "the lockfile is current");
+
+    let dir = repo("real-graph");
+    let reached = walk(&dir, &String::from_utf8_lossy(&metadata.stdout));
+    assert!(
+        reached.contains("closure "),
+        "the evaluator is in the graph\n{reached}"
+    );
+    assert!(
+        !reached.contains("crate "),
+        "and none of the nine IO crates is in its closure\n{reached}"
+    );
 }

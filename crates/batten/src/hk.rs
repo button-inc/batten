@@ -610,21 +610,35 @@ fn profile_words(profiles: &[String]) -> Vec<String> {
     words
 }
 
-/// Ask the pinned binary for one surface's plan, with any extra words the
-/// declared query adds (its `--profile` pairs).
-fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Value> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the contract IS the pinned binary's own answer, so acquiring it runs that binary — the classification, not an accident of it (CLOUD-947)"
-    )]
-    let spawned = std::process::Command::new(TOOL)
+/// The command that asks the pinned binary for one surface's plan: its argv,
+/// its working directory and its environment, unspawned (CLOUD-2904).
+///
+/// Lifted out of [`plan`] so the environment the plan runs in is a value a
+/// case can read in process: a caller's [`CALLER_SKIP`] reaching the plan
+/// drifts the contract, and that is decided here, not by the runner.
+#[doc(hidden)]
+#[must_use]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: the contract IS the pinned binary's own answer, so acquiring it runs that binary — the classification, not an accident of it (CLOUD-947)"
+)]
+pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {
+    let mut command = std::process::Command::new(TOOL);
+    command
         .args(surface)
         .args(extra)
         .args(PLAN_FLAGS)
         .current_dir(root)
         // See [`CALLER_SKIP`]: the contract is the config's plan, and this
         // variable is the caller's.
-        .env_remove(CALLER_SKIP)
+        .env_remove(CALLER_SKIP);
+    command
+}
+
+/// Ask the pinned binary for one surface's plan, with any extra words the
+/// declared query adds (its `--profile` pairs).
+fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Value> {
+    let spawned = plan_command(root, surface, extra)
         // Both streams captured, NEITHER forwarded: the runner narrates its file
         // walk on stderr, and echoing a child's stream would put output Batten
         // never shaped onto Batten's own.

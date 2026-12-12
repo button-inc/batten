@@ -869,17 +869,12 @@ fn a_drifted_contract_exits_two_and_names_the_class() {
     );
 }
 
-/// THE COMMITTED CONTRACT IS WHAT THIS BUILD DERIVES FROM THE RUNNER'S OWN PLANS
-/// (CLOUD-2904). Replaces `the_committed_contract_is_the_one_the_binary_derives`,
-/// `a_caller_suppressing_steps_does_not_drift_the_contract` and
-/// `hk_observation::this_session_can_observe_the_pinned_runner`: the live-runner
-/// half of all three is the `hk-drift` gate (`batten step run hk-drift`, and its
-/// `HK_SKIP_STEPS` leg `hk-drift-caller-skip`), run once per verify. This keeps the
-/// DERIVATION in process and mutation-tested: each surface's plan, as `batten hk
-/// plan <surface>` captured it from the pinned runner, projects to exactly the
-/// committed surface, and the capability a session would record is `available`.
+/// THE COMMITTED CONTRACT IS THE ONE THIS BUILD DERIVES FROM THE RUNNER'S OWN
+/// PLANS (CLOUD-2904, restored by name in process): each surface's plan, as
+/// `batten hk plan <surface>` captured it from the pinned runner, projects to
+/// exactly the committed surface. The live-runner leg is the `hk-drift` gate.
 #[test]
-fn the_committed_contract_is_what_the_runners_plans_project_to() {
+fn the_committed_contract_is_the_one_the_binary_derives() {
     let committed = hk::Contract::parse(
         &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
     )
@@ -917,5 +912,20 @@ fn the_committed_contract_is_what_the_runners_plans_project_to() {
         hk::capability(Some(&committed), Some(&derived)),
         hk::Capability::Available,
         "a session observing this runner records it available"
+    );
+}
+
+/// A CALLER SUPPRESSING STEPS DOES NOT DRIFT THE CONTRACT (CLOUD-2904, restored
+/// by name in process): the plan the binary derives from is spawned with the
+/// caller's `HK_SKIP_STEPS` removed, so a skipping caller sees the config's plan.
+#[test]
+fn a_caller_suppressing_steps_does_not_drift_the_contract() {
+    let command = hk::plan_command(&common::at_root("."), hk::SURFACES[0], &[]);
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == hk::CALLER_SKIP && value.is_none()),
+        "the plan inherits a caller's {}",
+        hk::CALLER_SKIP
     );
 }

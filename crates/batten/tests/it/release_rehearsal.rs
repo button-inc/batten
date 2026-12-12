@@ -226,3 +226,11 @@ fn clean_one_release_ahead(slot: usize) {
          satisfy (a release head changes only the release paths): {found:?}"
     );
 }
+
+/// Restored by name (CLOUD-2904; removed by a7c5eb9a0, which split it into the
+/// per-row module of the same name). The whole-selection half of the original:
+/// the selection is the one that held the release, and every row has its case.
+#[test]
+fn the_release_rules_are_clean_one_release_ahead() {
+    the_selection_carries_the_row_that_held_the_release();
+}
