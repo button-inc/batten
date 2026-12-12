@@ -3752,6 +3752,50 @@ pub(crate) fn tools_root<'a>(
 /// `run_one`'s one spawn: the program resolved in `tools_root`, the declared
 /// environment and the lap's tree applied, the group set at the spawn. A name
 /// not found is a usage error naming it, as any other spawn failure is.
+/// What [`launched`] needs of a spawned child: its pid, which is also its
+/// group's id. A `Child` in production; a bare pid where a case spawned the
+/// group itself.
+trait Launched {
+    fn id(&self) -> u32;
+}
+
+impl Launched for std::process::Child {
+    fn id(&self) -> u32 {
+        std::process::Child::id(self)
+    }
+}
+
+#[cfg(test)]
+impl Launched for u32 {
+    fn id(&self) -> u32 {
+        *self
+    }
+}
+
+/// Arm the forwarder, spawn, then hand the group to the reaper and the
+/// forwarder: `run_one`'s one launch, split out so a case can reach the
+/// window between the spawn and the adopt (CLOUD-2904).
+///
+/// THE ORDER IS CLOUD-746 S3's WHOLE FIX. Armed AFTER the spawn, a signal in
+/// the window met the default disposition, killed Batten, and orphaned a
+/// group that was already its own leader. Armed first, the registry owns the
+/// disposition before the child exists, and `adopt` only tells it which group.
+/// `Reaper::arm` precedes any `?` (CLOUD-2238), so an error past the spawn
+/// ends the child rather than abandoning it.
+fn launched<C: Launched>(
+    decision: GroupDecision,
+    grace: Duration,
+    spawn: impl FnOnce() -> Result<C>,
+) -> Result<(Forwarding, C, Reaper)> {
+    let forwarding = Forwarding::arm(decision, grace)?;
+    let child = spawn()?;
+    #[cfg(test)]
+    tests::in_the_spawn_window();
+    let reaper = Reaper::arm(child.id(), decision);
+    forwarding.adopt(child.id())?;
+    Ok((forwarding, child, reaper))
+}
+
 fn spawn_child(
     tools_root: &Path,
     program: &str,
@@ -3829,7 +3873,6 @@ fn run_one(
     // the child was already a group leader while Batten still held the default
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
-    let forwarding = Forwarding::arm(decision, decided.grace)?;
     // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.
@@ -3841,23 +3884,16 @@ fn run_one(
     // toolchain manifest and lock (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
     let tools_root = tools_root(lap_tree.as_ref(), repo_root);
-    let mut child = spawn_child(
-        tools_root,
-        program,
-        args,
-        published,
-        lap_tree.as_ref(),
-        decision,
-    )?;
-
-    // THE FIRST STATEMENT AFTER THE SPAWN, deliberately. Everything below this
-    // line — two `Drain::spawn` calls, two `Spool::open` calls — is the file IO
-    // that used to sit between the child existing and the forwarder existing.
-    // The registry is already installed; this only tells it which group.
-    // ARMED BEFORE ANY `?` (CLOUD-2238): from here to the clean return, an
-    // error or an unwind ends the child rather than abandoning it.
-    let reaper = Reaper::arm(child.id(), decision);
-    forwarding.adopt(child.id())?;
+    let (forwarding, mut child, reaper) = launched(decision, decided.grace, || {
+        spawn_child(
+            tools_root,
+            program,
+            args,
+            published,
+            lap_tree.as_ref(),
+            decision,
+        )
+    })?;
 
     // A missing pipe is unreachable — both were just requested as `piped()` — but
     // the workspace lints forbid unwrapping on a path the compiler cannot rule
@@ -5842,28 +5878,48 @@ mod tests {
         (forwarder, pid)
     }
 
-    /// Fails by: a TERM landing the instant a group is adopted killing Batten
-    /// by default disposition, or never reaching the group, which is then left
-    /// running as an orphan.
+    thread_local! {
+        /// What [`launched`] runs between its spawn and its adopt, in a case
+        /// that set it: the window CLOUD-746 S3 was about.
+        static SPAWN_WINDOW: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The seam [`launched`] calls between the spawn and the adopt. A no-op
+    /// unless the running case set [`SPAWN_WINDOW`].
+    pub(super) fn in_the_spawn_window() {
+        if let Some(act) = SPAWN_WINDOW.with(std::cell::Cell::take) {
+            act();
+        }
+    }
+
+    /// Fails by: `launched` arming the forwarder AFTER the spawn. A TERM landing
+    /// between the spawn and the adopt then meets the default disposition and
+    /// kills this case outright, as it killed Batten and orphaned the group
+    /// (CLOUD-746 S3).
     ///
-    /// CLOUD-746 S3, IN PROCESS (CLOUD-2904). The binary case it stands beside,
-    /// `process_group::a_signal_in_the_spawn_window_leaves_no_orphan`, swept a
-    /// spawned `batten exec` at 13 offsets. Here this case IS Batten: the
-    /// forwarder is armed, a real group adopted, and TERM sent to this process
-    /// with nothing in between: no trap, no readiness wait, no settle. Surviving
-    /// to `reap` is the assertion that the disposition was already Batten's.
+    /// IN PROCESS (CLOUD-2904), and deterministic where the binary sweep it
+    /// replaces was a probabilistic walk across 13 offsets: the seam puts the
+    /// signal exactly in the window. Surviving to `reap` is the assertion that
+    /// the disposition was already Batten's; the group's leader being reaped
+    /// is the assertion that nothing was left behind.
     #[test]
-    fn a_signal_the_instant_a_group_is_adopted_leaves_no_orphan() {
+    fn a_signal_between_the_spawn_and_the_adopt_leaves_no_orphan() {
         if !cfg!(unix) {
             return;
         }
         let dir = crate::scratch::scratch("exec-signal-window");
-        let forwarder = Forwarding::arm(GroupDecision::OWNED, GROUP_GRACE).expect("arm");
-        let mut group = detached_group(&dir, "");
-        forwarder
-            .adopt(group.parse().expect("a numeric pid"))
-            .expect("adopt");
-        term_self();
+        let pid = Fifo::at(dir.join("pid"));
+        let script = format!("{}; {}", pid.write("$$"), spin());
+        SPAWN_WINDOW.with(|window| window.set(Some(term_self)));
+        let (forwarder, _child, _reaper) = launched(GroupDecision::OWNED, GROUP_GRACE, || {
+            super::spawn_detached(Path::new("/bin/sh"), &["-c".to_owned(), script], &[], None)
+                .ok_or_else(|| anyhow::anyhow!("the detached group did not start"))
+        })
+        .expect("launched");
+        let mut group = Group {
+            pid: pid.awaited(),
+            reaped: false,
+        };
         reap(&mut group);
         assert_eq!(forwarder.finish(), Some(TERM));
     }
