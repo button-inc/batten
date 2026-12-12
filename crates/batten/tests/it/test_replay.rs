@@ -740,3 +740,69 @@ fn a_test_moved_by_a_crate_cut_with_a_changed_assertion_is_refused() {
         );
     }
 }
+
+/// A repository whose first commit holds `lib.rs` with one test, `checked`,
+/// making two assertions.
+fn a_checked_test(name: &str) -> (PathBuf, String) {
+    let dir = common::scratch(name);
+    common::write(&dir, "Cargo.toml", MANIFEST);
+    common::write(
+        &dir,
+        "src/lib.rs",
+        "pub fn two() -> u32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checked() {\n        assert_eq!(super::two(), 2);\n        assert!(super::two() > 1);\n    }\n}\n",
+    );
+    common::init_repo(&dir);
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "-qm", "base"]);
+    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    (dir, base)
+}
+
+/// Commit `checked` moved out of `lib.rs` into `cases.rs` with `body`.
+fn moved_with(dir: &Path, body: &str) {
+    common::write(
+        dir,
+        "src/lib.rs",
+        "pub fn two() -> u32 {\n    2\n}\n\n#[cfg(test)]\nmod cases;\n",
+    );
+    common::write(
+        dir,
+        "src/cases.rs",
+        &format!("#[test]\nfn checked() {{\n{body}}}\n"),
+    );
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "moved"]);
+}
+
+/// Fails by: a test moved to another file with one of its assertions traded
+/// for an `.unwrap()` read as a move, so the structural replay lets a weaker
+/// test stand in for the one it replaced (CLOUD-2904). The anti-vacuity arm: the
+/// same move keeping both assertions is clean.
+#[test]
+fn a_moved_test_that_trades_an_assertion_for_an_unwrap_is_refused() {
+    let no_fares = |_: &str, _: &str| -> Fares { unreachable!("a structural run builds nothing") };
+
+    let (kept, kept_base) = a_checked_test("replay-moved-kept");
+    moved_with(
+        &kept,
+        "    assert_eq!(crate::two(), 2);\n    assert!(crate::two() > 1);\n",
+    );
+    let (code, printed) = replayed(&kept, &kept_base, true, &no_fares);
+    assert_eq!(
+        code,
+        batten::ExitCode::Success,
+        "a faithful move is clean: {printed}"
+    );
+
+    let (traded, traded_base) = a_checked_test("replay-moved-traded");
+    moved_with(
+        &traded,
+        "    assert_eq!(crate::two(), 2);\n    Some(crate::two()).filter(|n| *n > 1).unwrap();\n",
+    );
+    let (code, printed) = replayed(&traded, &traded_base, true, &no_fares);
+    assert_ne!(code, batten::ExitCode::Success, "{printed}");
+    assert!(
+        printed.contains("test-removed src/lib.rs::tests::checked"),
+        "the traded move is refused by name: {printed}"
+    );
+}
