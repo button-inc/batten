@@ -1331,17 +1331,26 @@ pub fn vendored() -> Vec<DeclaredVerdict> {
 /// per refusal it was 30M of a 92M-instruction case (callgrind, 12 Dec).
 #[must_use]
 pub fn vendored_rows() -> &'static [DeclaredVerdict] {
-    static ROWS: std::sync::LazyLock<Vec<DeclaredVerdict>> = std::sync::LazyLock::new(|| {
-        // Native rows here, preset rows from their own manifests (CLOUD-1181).
-        // The presets' half used to sit in this same table under a comment, so
-        // a preset class and the preset that raises it were declared in
-        // different modules with nothing tying them together.
-        VENDORED
-            .iter()
-            .map(declared_from)
-            .chain(crate::config_check::preset::verdict_rows())
-            .collect()
-    });
+    vendored_shared()
+}
+
+/// [`vendored_rows`] behind one shared `Arc`, so a registry that needs every
+/// row as it is takes a reference count rather than a deep copy (CLOUD-3129:
+/// cloning each row's doc was half the per-process registry build).
+#[must_use]
+pub fn vendored_shared() -> &'static std::sync::Arc<[DeclaredVerdict]> {
+    static ROWS: std::sync::LazyLock<std::sync::Arc<[DeclaredVerdict]>> =
+        std::sync::LazyLock::new(|| {
+            // Native rows here, preset rows from their own manifests (CLOUD-1181).
+            // The presets' half used to sit in this same table under a comment, so
+            // a preset class and the preset that raises it were declared in
+            // different modules with nothing tying them together.
+            VENDORED
+                .iter()
+                .map(declared_from)
+                .chain(crate::config_check::preset::verdict_rows())
+                .collect()
+        });
     &ROWS
 }
 
