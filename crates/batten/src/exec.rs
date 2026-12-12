@@ -345,7 +345,7 @@ impl GroupDecision {
     fn observe(opt_in: bool) -> Self {
         Self::decide(
             opt_in,
-            std::env::var_os(TASK_PGID_MANAGED_ENV).is_some(),
+            batten_base::lap_env::host::var(TASK_PGID_MANAGED_ENV).is_some(),
             is_session_leader(),
         )
     }
@@ -3670,7 +3670,9 @@ pub(crate) fn classify_bounded(
     let group = decision_under(
         matches!(boundary, Boundary::Cgroup(_)),
         wants_group(settings),
-        std::env::var_os(TASK_PGID_MANAGED_ENV).is_some(),
+        // THROUGH THE HOST SEAM (CLOUD-2904): an in-process caller states the
+        // environment it means, rather than inheriting its harness's marker.
+        batten_base::lap_env::host::var(TASK_PGID_MANAGED_ENV).is_some(),
         is_session_leader(),
     );
     // NO SECOND OBSERVATION (CLOUD-427, `the_decision_is_observed_exactly_once_

@@ -194,6 +194,13 @@ pub mod host {
         })
     }
 
+    /// This thread's scope, if any: what a caller hands a thread it spawns, so
+    /// the work it moves there reads the host as the caller does (CLOUD-2904).
+    #[must_use]
+    pub fn current() -> Option<HostEnv> {
+        SCOPED.with(|scoped| scoped.borrow().clone())
+    }
+
     /// `$name`, as the scope answers it, else as the environment holds it.
     #[must_use]
     pub fn var(name: &str) -> Option<String> {

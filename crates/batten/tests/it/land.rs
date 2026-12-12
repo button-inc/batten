@@ -950,14 +950,23 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
         String::from("-c"),
         String::from("sleep 5; exit 0"),
     ];
-    let verified = batten::land::verify(
-        &repo,
-        &branch,
-        &gate,
-        &[],
-        &[],
-        &batten::exec::Boundary::Group,
-        None,
+    // THE ENVIRONMENT IS STATED, NEVER INHERITED (CLOUD-2904): under a
+    // managing parent (`batten step run`, mise) the harness carries
+    // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
+    // there is no group of its own to cancel.
+    let verified = batten_base::lap_env::host::with_env(
+        batten_base::lap_env::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+        || {
+            batten::land::verify(
+                &repo,
+                &branch,
+                &gate,
+                &[],
+                &[],
+                &batten::exec::Boundary::Group,
+                None,
+            )
+        },
     )
     .expect("the gate ran");
     assert!(
@@ -1018,18 +1027,27 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         red: |_, _| None,
         disk: None,
     };
-    let verified = batten::land::verify_raced(
-        &repo,
-        &branch,
-        batten::land::Gate {
-            command: &[gate],
-            published: &[],
-            environment: &[],
+    // THE ENVIRONMENT IS STATED, NEVER INHERITED (CLOUD-2904): under a
+    // managing parent (`batten step run`, mise) the harness carries
+    // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
+    // there is no group of its own to cancel.
+    let verified = batten_base::lap_env::host::with_env(
+        batten_base::lap_env::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+        || {
+            batten::land::verify_raced(
+                &repo,
+                &branch,
+                batten::land::Gate {
+                    command: &[gate],
+                    published: &[],
+                    environment: &[],
+                },
+                None,
+                Some(&stall),
+                &batten::exec::Boundary::Group,
+                None,
+            )
         },
-        None,
-        Some(&stall),
-        &batten::exec::Boundary::Group,
-        None,
     )
     .expect("the gate ran");
     assert!(

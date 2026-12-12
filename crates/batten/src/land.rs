@@ -3243,12 +3243,21 @@ pub fn verify_raced(
     // production, where `in_scope` runs the arm unchanged.
     let forge = crate::rest::scope();
     let lap = crate::lap_env::current();
+    // THE CALLER'S HOST SCOPE GOES WITH THE GATE (CLOUD-2904): the grouping
+    // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
+    // scope it was not handed, so an in-process caller stating its environment
+    // had the gate decide on its harness's instead.
+    let host = batten_base::lap_env::host::current();
     let raced = std::thread::scope(|scope| {
         let to_race = tx.clone();
         let gate_forge = forge.clone();
         drop(scope.spawn(move || {
             crate::rest::in_scope(gate_forge, || {
-                let answer = verify_in_scope(lap, (root, branch), gate, boundary, ceiling);
+                let run = || verify_in_scope(lap, (root, branch), gate, boundary, ceiling);
+                let answer = match host {
+                    Some(env) => batten_base::lap_env::host::with_env(env, run),
+                    None => run(),
+                };
                 // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
                 // as an arm fired answers only if it got there first. Set before the
                 // send, so the arms' next flag read ends them.
