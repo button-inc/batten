@@ -3630,7 +3630,7 @@ mod tests {
             &dir,
             &dir.join("state"),
             &Default::default(),
-            &[String::from("cargo"), String::from("test")],
+            &["cargo", "nextest", "run", "--release"].map(String::from),
             &[],
         )
         .unwrap();
