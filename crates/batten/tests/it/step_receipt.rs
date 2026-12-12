@@ -3086,6 +3086,19 @@ fn a_keyed_row_runs_its_own_command() {
     assert_eq!(repo.runs(), 1, "a hit runs nothing");
 }
 
+/// A CHECK KEYS WHAT `run` KEYS (CLOUD-2904): `step check` on a row with `run`
+/// answers from the receipt its `step run` minted, never from a key that
+/// leaves the declared command out.
+#[test]
+fn a_check_finds_the_receipt_its_rows_run_minted() {
+    let repo = Repo::new("own-check");
+    assert_eq!(repo.check(&["own"]), "miss");
+    let out = run_own(&repo, "own", &[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(repo.check(&["own"]), "hit");
+    assert_eq!(repo.runs(), 1, "a check runs nothing");
+}
+
 /// The receipt covers the row's `run`: editing it turns a hit into a miss.
 #[test]
 fn the_receipt_covers_the_rows_run_argv() {
