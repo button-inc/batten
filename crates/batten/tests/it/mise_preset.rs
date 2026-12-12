@@ -16,15 +16,15 @@
 //! tree forever. That failure is invisible to the load-time suite, invisible in
 //! the output, and is precisely the drift the row exists to catch.
 //!
-//! # The case that carries the most
+//! # Behaviours, one case each
 //!
-//! `this_repository_is_clean_today` runs the preset over this checkout, where
-//! all 24 committed workflows declare the version the `[[provision]]` row pins.
-//! `a_drifted_version_in_this_repository_is_refused` is its discriminating twin:
-//! it takes the same real tree, moves one workflow's version, and requires a
-//! finding. Together they say the rule passes the tree it should and fails the
-//! tree it should — which a fixture pair alone cannot, because a fixture
-//! supplies its own pin document and so proves nothing about the glob.
+//! - The pinned version is clean: `a_matching_version_is_clean`.
+//! - Another declared version is refused: `a_step_declaring_another_version_is_refused`.
+//! - No declared version is refused: `a_step_declaring_no_version_is_refused`.
+//! - A tool with no pin is outside the rule: `an_unpinned_tool_is_not_this_rules_business`.
+//! - A quoted version is the version as written: `the_engine_reads_the_version_as_written`.
+//! - `sources` delivers the committed pin table: `a_drifted_version_in_this_repository_is_refused`.
+//! - This checkout is clean: `clean_over_the_tree`, a sweep run by `tree-gates`.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -157,18 +157,8 @@ fn bare() -> String {
 // The tree this preset actually defends.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn this_repository_is_clean_today() {
-    // THE JUDGEMENT OVER A FIXTURE, THE CHECKOUT IN `tree-gates` (CLOUD-2904):
-    // a workflow installing the pinned version is clean, and the same workflow
-    // one version off is found. Running the preset over this whole checkout,
-    // every workflow and the full `batten.toml`, is `clean_over_the_tree`'s.
-    let pinned = tree("clean-today", PINS, &declaring("2026.9.1"));
-    assert!(findings(&pinned).is_empty(), "{:?}", findings(&pinned));
-    let drifted = tree("clean-today-drift", PINS, &declaring("2026.9.2"));
-    assert!(!findings(&drifted).is_empty(), "a drifted version is found");
-}
-
+/// This checkout is clean: every committed workflow installs the version
+/// `batten.toml` pins. A sweep of the whole tree, run by `tree-gates`.
 #[test]
 #[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
 fn clean_over_the_tree() {
