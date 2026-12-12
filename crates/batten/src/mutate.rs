@@ -2309,6 +2309,10 @@ fn spawn_suite(
 /// and the env it sets ([`scrubbed`], [`suite_scrubbed`]).
 type Scrub = fn(std::vec::IntoIter<String>, &[(String, String)]) -> Vec<String>;
 
+/// How many children this process's suite seam has started: what a case
+/// counts to prove an in-process suite started none (CLOUD-3136).
+static SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// [`spawn_as`] with `scrub` naming the inherited variables to remove.
 fn spawn_scrubbed(
     dir: &Path,
@@ -2319,6 +2323,7 @@ fn spawn_scrubbed(
     said: Said,
     scrub: Scrub,
 ) -> Result<Ran> {
+    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
     #[expect(
         clippy::disallowed_types,
@@ -3600,6 +3605,12 @@ fn run_suite(
 ) -> Selection {
     let want = row.want.as_str();
     let dir = staged.dir();
+    // IN PROCESS, ONE MODULE AND ONE RULE (CLOUD-3136): the library's own
+    // `policy` path over the staged tree, never a whole-tree `policy test`
+    // spawned per mutant (8.2 s each).
+    if let Suite::Policy { path } = suite {
+        return policy_selection(crate::policy_rule_verdict(dir, path, want));
+    }
     let cargo = matches!(suite, Suite::Cargo { .. });
     // No recorded build means the one build failed: nothing to run against, and
     // a rebuild here is the per-row cost [`Prebuilt`] exists to rule out.
@@ -3695,9 +3706,7 @@ fn run_suite(
         },
         Suite::Tofu { .. } => tofu_verdict(&ran.output, want),
         Suite::Kyverno { .. } => kyverno_verdict(&ran.output, want),
-        Suite::Policy { path } => {
-            policy_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
-        }
+        Suite::Policy { .. } => Selection::default(),
         Suite::Conftest { path } => {
             conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
         }
@@ -3928,19 +3937,8 @@ fn invocation(
             dir.to_path_buf(),
             argv(&["conftest", "verify", "-p", &parent_of(path), "-o", "json"]),
         ),
-        // THIS ENGINE'S OWN `policy test`, over the staged tree: the module's
-        // `test_` rules, loaded with the library and data the engine composes,
-        // which no external rego runner can (CLOUD-2904).
-        Suite::Policy { .. } => {
-            let engine = std::env::current_exe().map_or_else(
-                |_| String::from("batten"),
-                |exe| exe.to_string_lossy().into_owned(),
-            );
-            (
-                dir.to_path_buf(),
-                argv(&[&engine, "policy", "test", "--json"]),
-            )
-        }
+        // Judged in process by `run_suite` before any arm is built (CLOUD-3136).
+        Suite::Policy { .. } => (dir.to_path_buf(), Vec::new()),
         Suite::Pytest { path } => {
             let report = format!("--junitxml={}", junit.display());
             (
@@ -4228,33 +4226,24 @@ fn conftest_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
     }
 }
 
-/// The selected case's verdict out of `policy test --json`: each bundle lists
-/// its `passed` and `failed` `test_` rules by name, and `want` is one exactly.
-/// A rule this engine never reported but the suite file defines is selected
-/// and not ok, so a row whose rule did not run cannot read as a pass.
-fn policy_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
-    let Some(bundles) = json_array(output) else {
-        return Selection {
-            reach: Reach::of(false, !output.trim().is_empty()),
+/// A `policy:` row's verdict from its one rule, read in process (CLOUD-3136):
+/// a rule that answered is one selected case, ok when it held; a rule the
+/// module does not declare names no case; a load fault errored, never a pass.
+fn policy_selection(verdict: Result<Option<bool>>) -> Selection {
+    match verdict {
+        Ok(Some(held)) => Selection {
+            selected: 1,
+            ok: held,
+            reach: Reach::Reported,
+        },
+        Ok(None) => Selection {
+            reach: Reach::Reported,
             ..Selection::default()
-        };
-    };
-    let named = |list: &str| {
-        bundles.iter().any(|bundle| {
-            bundle[list]
-                .as_array()
-                .is_some_and(|cases| cases.iter().any(|case| case["name"].as_str() == Some(want)))
-        })
-    };
-    let (passed, failed) = (named("passed"), named("failed"));
-    let defined = suite.iter().any(|line| {
-        line.strip_prefix(want)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '{', '(', '[']))
-    });
-    Selection {
-        selected: usize::from(defined || passed || failed),
-        ok: passed && !failed,
-        reach: Reach::Reported,
+        },
+        Err(_) => Selection {
+            reach: Reach::Errored,
+            ..Selection::default()
+        },
     }
 }
 
@@ -7108,12 +7097,9 @@ mod tests {
 
     /// A `policy:` SUITE IS THE MODULE'S OWN `test_` RULES (CLOUD-2904): the
     /// prefix names it and only a `.rego` path takes it, a bare `.rego` stays
-    /// conftest's, and its verdict reads the named rule out of `policy test
-    /// --json`. A row whose rule the edit turns red is caught; one whose rule
-    /// still passes survives; one whose rule never ran is not a pass.
+    /// conftest's.
     ///
-    /// Fails by: the prefix ignored, a non-`.rego` path taken, a passing rule
-    /// read as caught, a failed one as passing, or an unreported one as ok.
+    /// Fails by: the prefix ignored, or a non-`.rego` path taken.
     #[test]
     fn a_policy_suite_judges_the_rule_the_row_names() {
         assert_eq!(
@@ -7150,55 +7136,83 @@ mod tests {
             .path(),
             "p/m.rego"
         );
-        let report = |passed: &str, failed: &str| {
-            format!(
-                r#"[{{"bundle":"b","passed":[{{"module":"p/m.rego","name":"{passed}"}}],"failed":[{{"module":"p/m.rego","name":"{failed}"}}]}}]"#
-            )
-        };
-        let suite = vec![
-            "test_held if {".to_owned(),
-            "test_kept if {".to_owned(),
-            "test_silent if {".to_owned(),
-        ];
-        let caught = policy_verdict(&report("test_kept", "test_held"), "test_held", &suite);
+    }
+
+    /// A two-rule module's mutant, judged one rule at a time in process.
+    fn judged(rule: &str) -> Selection {
+        // The mutant: `limit` was 3, the edit made it 4. `test_limit` observes
+        // it; `test_named` does not.
+        let module = "package batten.fixture\n\
+                      import rego.v1\n\
+                      limit := 4\n\
+                      name := \"fixture\"\n\
+                      test_limit if { limit == 3 }\n\
+                      test_named if { name == \"fixture\" }\n";
+        let bundle = crate::policy::compile(
+            "fixture",
+            &[("p/m.rego".to_owned(), module.to_owned())],
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        policy_selection(Ok(crate::policy::test_rule(
+            &bundle, "{}", "p/m.rego", rule,
+        )))
+    }
+
+    /// A `policy:` ROW IS JUDGED IN PROCESS, ONE RULE OF ONE MODULE
+    /// (CLOUD-3136): the rule that observes the mutant kills it, and no child
+    /// is started through the spawn seam to decide it. A rule the module does
+    /// not declare names no case; a load fault errored, never a pass.
+    ///
+    /// Fails by: a spawn per mutant, a red rule read as ok, an absent rule
+    /// selected, or a load fault read as reported.
+    #[test]
+    fn a_policy_suite_judges_one_rule_in_process_without_a_spawn() {
+        let before = SPAWNS.load(std::sync::atomic::Ordering::Relaxed);
+        let caught = judged("test_limit");
+        assert_eq!(SPAWNS.load(std::sync::atomic::Ordering::Relaxed), before);
         assert_eq!(
-            (caught.selected, caught.ok),
-            (1, false),
-            "a red rule is caught"
+            (caught.selected, caught.ok, caught.reach),
+            (1, false, Reach::Reported),
+            "the observing rule kills the mutant"
         );
-        let survived = policy_verdict(&report("test_kept", "test_held"), "test_kept", &suite);
+        let absent = judged("test_absent");
+        assert_eq!((absent.selected, absent.reach), (0, Reach::Reported));
+        // A LIBRARY row (bundle 4's gap): the staged library text, compiled
+        // alone, is caught by its own rule.
+        let library =
+            "package batten.library\nimport rego.v1\nreads := 4\ntest_reads if { reads == 3 }\n";
+        let module = "crates/batten/src/policy/library/read-only.rego";
+        assert!(crate::policy::is_library(module));
+        let caught = policy_selection(Ok(crate::policy::test_library_rule(
+            module,
+            library,
+            "test_reads",
+        )));
+        assert_eq!((caught.selected, caught.ok), (1, false));
         assert_eq!(
-            (survived.selected, survived.ok),
-            (1, true),
-            "a green rule survives"
+            crate::policy::test_library_rule(module, library, "test_absent"),
+            None
         );
-        let silent = policy_verdict(&report("test_kept", "test_held"), "test_silent", &suite);
+        assert_eq!(SPAWNS.load(std::sync::atomic::Ordering::Relaxed), before);
+        let faulted = policy_selection(Err(anyhow::anyhow!("no config")));
         assert_eq!(
-            (silent.selected, silent.ok),
-            (1, false),
-            "an unrun rule is no pass"
+            (faulted.selected, faulted.ok, faulted.reach),
+            (0, false, Reach::Errored)
         );
-        let nowhere = policy_verdict(&report("test_kept", "test_held"), "test_absent", &suite);
-        assert_eq!(nowhere.selected, 0, "a rule nobody defines names no case");
+    }
+
+    /// A ROW WHOSE RULE DOES NOT OBSERVE THE MUTATION SURVIVES (CLOUD-3136):
+    /// the named rule still holds, so the row is one selected, ok case.
+    ///
+    /// Fails by: a green rule read as a kill.
+    #[test]
+    fn a_policy_suite_row_its_rule_does_not_observe_survives() {
+        let survived = judged("test_named");
         assert_eq!(
-            policy_verdict(&report("test_kept", "test_held"), "test_held", &[]).selected,
-            1,
-            "a rule the engine reported failed is selected though the file is unread"
+            (survived.selected, survived.ok, survived.reach),
+            (1, true, Reach::Reported)
         );
-        let longer = vec!["test_held_more if {".to_owned(), "test_bare".to_owned()];
-        assert_eq!(
-            policy_verdict("[]", "test_held", &longer).selected,
-            0,
-            "a longer rule's name does not define a shorter one"
-        );
-        assert_eq!(
-            policy_verdict("[]", "test_bare", &longer).selected,
-            1,
-            "a rule's name alone on its line defines it"
-        );
-        let garbled = policy_verdict("not json", "test_held", &suite);
-        assert_eq!((garbled.selected, garbled.ok), (0, false));
-        assert_eq!(garbled.reach, Reach::of(false, true));
     }
 
     /// EVERY SWEEP LINE SAYS THE STEP ADVANCED (CLOUD-2789): a census of the

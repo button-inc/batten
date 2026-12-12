@@ -12830,6 +12830,48 @@ fn explain_json(
     })
 }
 
+/// One `test_` rule of one module under `root`, in process (CLOUD-3136): the
+/// bundle and input [`run_policy_test`] would hand the row whose bundle holds
+/// `module`, and only `rule` evaluated. `Ok(None)` when no bundle holds the
+/// module or it declares no such rule.
+///
+/// # Errors
+///
+/// The config's or a module's load fault.
+pub(crate) fn policy_rule_verdict(root: &Path, module: &str, rule: &str) -> Result<Option<bool>> {
+    if policy::is_library(module) {
+        let text = crate::fsio::read_to_string(&root.join(module))?;
+        return Ok(policy::test_library_rule(module, &text, rule));
+    }
+    let config = resolve::resolve(root, &Overrides::default())?;
+    let bundles = policy::load(
+        root,
+        &config.rules,
+        policy::Vocabulary {
+            patterns: &config.patterns,
+            verdicts: &config.verdicts,
+            words: (!config.vocabulary.is_empty()).then_some(&config.vocabulary),
+            recorders: &config.recorders,
+            registers: &config.registers,
+            traversals: &config.traversals,
+            records: &config.records,
+        },
+        policy::ModuleChecks::Run,
+        None,
+    )?;
+    let Some(bundle) = bundles.iter().find(|bundle| policy::holds(bundle, module)) else {
+        return Ok(None);
+    };
+    let Some(row) = config.rules.iter().find(|rule| rule.id == bundle.id()) else {
+        return Ok(None);
+    };
+    let tracked = crate::git::tree_files(root)?;
+    let documents = rules::acquire_declared(std::slice::from_ref(row), root, &tracked, &tracked)?;
+    let declared = policy::SuiteDeclared::of(row, &tracked)?;
+    let (input, _) = policy::suite_input_of(&declared, &documents, &tracked);
+    Ok(policy::test_rule(bundle, &input, module, rule))
+}
+
 // The length is the four report terms rendered in two output shapes, and the
 // exit derivation beneath them. Splitting the rendering out would separate the
 // terms from the verdict they feed, which is exactly the drift the exit
