@@ -5877,7 +5877,14 @@ fn head_literal_of(head: &serde_json::Value) -> Option<String> {
 fn head_of(head: &serde_json::Value) -> Option<(String, u32)> {
     for shape in ["Compr", "Set", "Func"] {
         if let Some(inner) = head.get(shape) {
-            let name = reference_path(inner.get("refr")?)?;
+            let refr = inner.get("refr")?;
+            // A PARTIAL OBJECT HEAD (`workflow[path] := doc`) indexes by a
+            // variable, which `reference_path` cannot name; the rule is the
+            // reference it indexes (CLOUD-2904). Skipped, its body's input reads
+            // fell out of every read set, and a lazy projection omitted a key
+            // the ci-hygiene preset iterates.
+            let name = reference_path(refr)
+                .or_else(|| reference_path(refr.get("RefBrack")?.get("refr")?))?;
             let line = u32::try_from(inner.get("span")?.get("line")?.as_u64()?).ok()?;
             return Some((name, line));
         }
@@ -9531,6 +9538,77 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             let opaque = bundle_of("row", &[("policy/a.rego", &source)]);
             assert_eq!(opaque.call_reads(), Reads::Opaque, "{name}");
         }
+    }
+
+    /// A `some k, v in input.tree.X` read is in the tree read set (CLOUD-2904).
+    ///
+    /// Fails by: the some-in collection left out of the input paths, so a
+    /// lazy projection drops a key the module reads (measured: the ci-hygiene
+    /// preset's set was `{lines, missing}` while it iterated `documents`).
+    #[test]
+    fn a_some_in_read_is_in_the_tree_read_set() {
+        let bundle = bundle_of(
+            "row",
+            &[(
+                "policy/a.rego",
+                "package batten.a\n\
+                 violation contains path if {\n\
+                 \tsome path, doc in input.tree.documents\n\
+                 \tdoc.x == 1\n\
+                 }\n",
+            )],
+        );
+        assert_eq!(
+            bundle.tree_reads(),
+            Reads::Known(BTreeSet::from([String::from("documents")]))
+        );
+        // AND IN A PARTIAL OBJECT RULE, the ci-hygiene preset's own shape
+        // (`workflow[path] := doc if { some path, doc in input.tree.documents }`).
+        let object = bundle_of(
+            "row",
+            &[(
+                "policy/a.rego",
+                "package batten.a\n\
+                 workflow[path] := doc if {\n\
+                 \tsome path, doc in input.tree.documents\n\
+                 \tis_object(doc.jobs)\n\
+                 }\n\
+                 violation contains path if { some path, _ in workflow }\n",
+            )],
+        );
+        assert_eq!(
+            object.tree_reads(),
+            Reads::Known(BTreeSet::from([String::from("documents")])),
+            "a partial object rule's body"
+        );
+        // AND ACROSS TWO MODULES, as the preset holds them: the union.
+        let two = bundle_of(
+            "row",
+            &[
+                (
+                    "policy/a.rego",
+                    "package batten.a\n\
+                     violation contains path if {\n\
+                     \tsome path, doc in input.tree.documents\n\
+                     \tdoc.x == 1\n\
+                     }\n",
+                ),
+                (
+                    "policy/b.rego",
+                    "package batten.b\n\
+                     violation contains path if {\n\
+                     \tsome path, _ in input.tree.lines\n\
+                     }\n",
+                ),
+            ],
+        );
+        assert_eq!(
+            two.tree_reads(),
+            Reads::Known(BTreeSet::from([
+                String::from("documents"),
+                String::from("lines"),
+            ]))
+        );
     }
 
     /// Fails by: the input paths the parity gate hollows answered as a fixed
